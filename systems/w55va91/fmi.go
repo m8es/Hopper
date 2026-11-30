@@ -137,7 +137,7 @@ func (f *fmi) run() {
 		return
 	}
 	f.sdcr &^= 1<<5 | 1<<6 // the 74 and 8 start-up clocks go out at once
-	if f.sdcr&1 != 0 { // command out
+	if f.sdcr&1 != 0 {     // command out
 		f.sdcr &^= 1
 		if c.Image == nil {
 			f.sdcr &^= 0x1e // no card: nothing answers
@@ -295,10 +295,10 @@ func csd(n uint64) [16]byte {
 	set(83, 80, readBL)
 	set(73, 62, cs)
 	set(49, 47, mult)
-	set(46, 46, 1)      // ERASE_BLK_EN
-	set(45, 39, 0x7f)   // SECTOR_SIZE
-	set(28, 26, 2)      // R2W_FACTOR
-	set(25, 22, 9)      // WRITE_BL_LEN
+	set(46, 46, 1)    // ERASE_BLK_EN
+	set(45, 39, 0x7f) // SECTOR_SIZE
+	set(28, 26, 2)    // R2W_FACTOR
+	set(25, 22, 9)    // WRITE_BL_LEN
 	set(0, 0, 1)
 	return b
 }
