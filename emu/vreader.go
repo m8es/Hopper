@@ -29,6 +29,31 @@ type vreaderCore struct {
 	live    *os.File // Storage\VReader\card.bin, written back piece by piece
 	last    time.Time
 	touched bool
+	// the sound, resampled to AudioRate
+	rsPos  float64
+	rsPrev [2]int16
+	pcm    []byte
+}
+
+// resample turns the machine's stereo samples at rate into AudioRate bytes.
+func (c *vreaderCore) resample(in []int16, rate int) []byte {
+	out := c.pcm[:0]
+	step := float64(rate) / float64(AudioRate)
+	for i := 0; i+1 < len(in); i += 2 {
+		cur := [2]int16{in[i], in[i+1]}
+		for c.rsPos < 1 {
+			f := c.rsPos
+			for ch := 0; ch < 2; ch++ {
+				v := int16(float64(c.rsPrev[ch])*(1-f) + float64(cur[ch])*f)
+				out = append(out, byte(v), byte(v>>8))
+			}
+			c.rsPos += step
+		}
+		c.rsPos--
+		c.rsPrev = cur
+	}
+	c.pcm = out
+	return out
 }
 
 // vrFastStart is how much of start-up runs unpaced: the menu's first picture
@@ -84,9 +109,48 @@ func VReaderCardCheck(img []byte) error {
 	return nil
 }
 
-// StartVReader turns on a V.Reader with the update card in fwDir; its own
-// copy of the card lives in storageDir.
-func StartVReader(fwDir, storageDir string) (*Session, error) {
+// VReaderCartOK checks that a file can be a V.Reader cartridge dump: whole
+// 528-byte NAND pages (512 bytes and 16 spare), 1 to 128 MB.
+func VReaderCartOK(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.Size() >= 1<<20 && fi.Size() <= 140<<20 && fi.Size()%528 == 0
+}
+
+// VReaderCartLooksRight checks the start of a dump too: a FAT boot sector
+// in the first page, followed by that page's 16 spare bytes.
+func VReaderCartLooksRight(path string) bool {
+	if !VReaderCartOK(path) {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var b [528]byte
+	if _, err := io.ReadFull(f, b[:]); err != nil {
+		return false
+	}
+	return b[510] == 0x55 && b[511] == 0xaa && (string(b[54:57]) == "FAT" || string(b[82:85]) == "FAT")
+}
+
+func readVReaderCart(path string) ([]byte, error) {
+	if !VReaderCartOK(path) {
+		return nil, fmt.Errorf("%s is not a V.Reader cartridge dump (whole 528-byte pages expected)", filepath.Base(path))
+	}
+	return os.ReadFile(path)
+}
+
+// StartVReader turns on a V.Reader with the update card in fwDir and the
+// cartridge at cart (or none); its own copy of the card lives in storageDir.
+func StartVReader(fwDir, storageDir, cart string) (*Session, error) {
+	var cartDump []byte
+	if cart != "" {
+		var err error
+		if cartDump, err = readVReaderCart(cart); err != nil {
+			return nil, err
+		}
+	}
 	src, err := VReaderFirmware(fwDir)
 	if err != nil {
 		return nil, err
@@ -116,6 +180,9 @@ func StartVReader(fwDir, storageDir string) (*Session, error) {
 	}
 	m := w55va91.New()
 	m.InsertSD(img)
+	if cartDump != nil {
+		m.InsertCartridge(cartDump)
+	}
 	m.SetUniqueKey(w55va91.CardFile(img, "LOADER/UNIQUE_KEY.BIN"))
 	kernel := w55va91.CardFile(img, "NAND1-1/LINUX_KERNEL.BIN")
 	initrd := w55va91.Overlay(map[string]string{"etc/profile": w55va91.BootProfile})
@@ -131,6 +198,9 @@ func StartVReader(fwDir, storageDir string) (*Session, error) {
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: w55va91.ScreenW, nativeH: w55va91.ScreenH}
 	s.vr = c
+	if cart != "" {
+		s.cartName = filepath.Base(cart)
+	}
 	go s.vreaderLoop()
 	return s, nil
 }
@@ -174,6 +244,9 @@ func (s *Session) vreaderLoop() {
 			m.Run(uint64(frame))
 			if d := time.Since(t0); d > 0 && m.CPU.Insns > i0 {
 				s.hostMIPS = s.hostMIPS*0.95 + float64(m.CPU.Insns-i0)/d.Seconds()/1e6*0.05
+			}
+			if pcm, rate := m.TakeAudio(); len(pcm) != 0 && rate != 0 && !turbo {
+				s.audioIn(c.resample(pcm, rate))
 			}
 			if m.PoweredOff() {
 				s.off = true
@@ -240,6 +313,38 @@ func (s *Session) vreaderFrame() (pix []byte, w, h int, on bool, gen uint64) {
 // IsVReader reports whether this session is a V.Reader.
 func (s *Session) IsVReader() bool { return s.vr != nil }
 
+// VReaderKeys are the V.Reader's keys by name, with their place in its key
+// matrix (row, column). Letters and digits are also there by themselves
+// ("a", "7"): the menu takes typing from a full keyboard matrix.
+var VReaderKeys = func() map[string][2]int {
+	k := map[string][2]int{
+		"ok": {4, 0}, "left": {5, 3}, "right": {5, 2}, "exit": {0, 7}, "help": {0, 1},
+		"volup": {5, 9}, "voldown": {5, 6}, "brightness": {5, 4}, "music": {0, 0},
+		"backpack": {0, 2}, "game": {0, 6}, "previous": {0, 8}, "next": {5, 0},
+		"backspace": {3, 0}, "delete": {0, 9}, "space": {5, 5}, "period": {4, 1}, "caps": {4, 9},
+	}
+	for r, row := range w55va91.KeyCodes {
+		for c, code := range row {
+			if code >= 'a' && code <= 'z' || code >= '0' && code <= '9' {
+				k[string(rune(code))] = [2]int{r, c}
+			}
+		}
+	}
+	return k
+}()
+
+// VReaderKey presses or releases a key named as in VReaderKeys.
+func (s *Session) VReaderKey(name string, down bool) {
+	k, ok := VReaderKeys[name]
+	if s.vr == nil || !ok {
+		return
+	}
+	s.mu.Lock()
+	s.vr.touched = true
+	s.vr.m.Key(k[0], k[1], down)
+	s.mu.Unlock()
+}
+
 // VReaderPower holds or releases the V.Reader's power button. Held for a
 // few seconds, it switches the console off.
 func (s *Session) VReaderPower(down bool) {
@@ -268,4 +373,29 @@ func (s *Session) vreaderStop() {
 // vreaderUptime is the emulated time since power-on.
 func (s *Session) vreaderUptime() time.Duration {
 	return time.Duration(s.vr.m.NowNS)
+}
+
+// vreaderInsert swaps the cartridge while the console runs (path "" takes it
+// out); the V.Reader notices at once, as with a real cartridge.
+func (s *Session) vreaderInsert(path string) error {
+	var dump []byte
+	if path != "" {
+		var err error
+		if dump, err = readVReaderCart(path); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.vr.m.CartridgeIn() && dump != nil {
+		// out first, so the console sees a change of cartridge
+		s.vr.m.InsertCartridge(nil)
+		s.vr.m.Run(300e6)
+	}
+	s.vr.m.InsertCartridge(dump)
+	s.cartName = ""
+	if path != "" {
+		s.cartName = filepath.Base(path)
+	}
+	return nil
 }

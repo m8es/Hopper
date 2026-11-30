@@ -27,6 +27,8 @@ mount -o bind /mnt/card/NAND1-1 /mnt/nand1-1
 mount -o bind /mnt/card/NAND1-2 /mnt/nand1-2
 [ -f /mnt/nand1-2/touch_cali_data ] || echo "65536 0 0 0 65536 0 65536" > /mnt/nand1-2/touch_cali_data
 export TSLIB_CALIBFILE=/mnt/nand1-2/touch_cali_data
+insmod /usr/gnand.ko
+insmod /usr/nanddrv.ko
 /mnt/nand1-1/exec_script
 `
 

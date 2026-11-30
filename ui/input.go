@@ -605,7 +605,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 	})
 	c.Text(a.F.Small, x+bw+a.px(16), y+a.px(11), "Esc always leaves full screen. Tablet keys act while the game window is open.", cMuted)
 	c.Text(a.F.Small, x, y+a.px(68), "MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc is Exit, Tab is Help, [ and ] are its arrow keys, / is ?, Home, End, Page Up and Page Down tilt it.", cMuted)
-	c.Text(a.F.Small, x, y+a.px(88), "V.Reader: click or drag on the screen to touch it; hold P for its power button (a few seconds switches it off).", cMuted)
+	c.Text(a.F.Small, x, y+a.px(88), "V.Reader: click or drag to touch; letters, digits, Space and Backspace type; Enter is OK, arrows its arrows, Esc Exit, Tab Help, = and - volume, F2 brightness, F3 music, F4 Backpack, Insert Game; hold End for power.", cMuted)
 	c.Text(a.F.Small, x, y+a.px(48), "ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.", cMuted)
 }
 
@@ -812,12 +812,37 @@ func (a *App) stateFolderName() string {
 	return "LeapPad2"
 }
 
-// vreaderKey gives a running V.Reader its power button (P).
+// vreaderKey passes the PC keyboard to a running V.Reader: typing, OK,
+// the arrows, Exit, Help, volume and its other buttons; End is power.
 func (a *App) vreaderKey(vk uint32, down bool) bool {
-	if a.Sess == nil || !a.Sess.IsVReader() || !a.PlayOpen || vk != 'P' {
+	if a.Sess == nil || !a.Sess.IsVReader() || !a.PlayOpen {
 		return false
 	}
-	a.Sess.VReaderPower(down)
+	if vk == 0x23 { // End
+		a.Sess.VReaderPower(down)
+		return true
+	}
+	name := ""
+	switch {
+	case vk >= 'A' && vk <= 'Z':
+		name = string(rune(vk - 'A' + 'a'))
+	case vk >= '0' && vk <= '9':
+		name = string(rune(vk))
+	case vk >= 0x60 && vk <= 0x69: // number pad
+		name = string(rune(vk - 0x60 + '0'))
+	default:
+		name = map[uint32]string{
+			0x0D: "ok", 0x25: "left", 0x27: "right", 0x1B: "exit", 0x09: "help",
+			0xBB: "volup", 0x6B: "volup", 0xBD: "voldown", 0x6D: "voldown",
+			0x71: "brightness", 0x72: "music", 0x73: "backpack", 0x2D: "game",
+			0x21: "previous", 0x22: "next", 0x08: "backspace", 0x2E: "delete",
+			0x20: "space", 0xBE: "period", 0x14: "caps",
+		}[vk]
+	}
+	if name == "" {
+		return false
+	}
+	a.Sess.VReaderKey(name, down)
 	return true
 }
 

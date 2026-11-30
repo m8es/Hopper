@@ -57,6 +57,7 @@ type Machine struct {
 	gpio gpio
 	adc  adc
 	lcd  lcd
+	apu  apu
 
 	uniqueKey []byte
 	Copies    uint64 // frames the copy engine has moved to the screen
@@ -75,6 +76,8 @@ func New() *Machine {
 	m.fmi.r = map[uint32]uint32{}
 	m.gpio.m = m
 	m.adc.m = m
+	m.apu.m = m
+	m.regs[pllReg] = pllBoot
 	m.gpio.r = map[uint32]uint32{}
 	return m
 }
@@ -159,6 +162,9 @@ func (m *Machine) Run(ns uint64) {
 			if f := m.lcd.next; next == 0 || f < next {
 				next = f
 			}
+			if f := m.apu.next(); f != 0 && f < next {
+				next = f
+			}
 			if next == 0 || next > end {
 				next = end
 			}
@@ -174,6 +180,9 @@ func (m *Machine) Run(ns uint64) {
 		}
 		m.tim.update()
 		m.lcdTick()
+		if m.apu.con&1 != 0 {
+			m.apu.advance()
+		}
 		m.gpio.poll()
 	}
 }
@@ -203,6 +212,8 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 		return m.adc.read(addr & 0xfff)
 	case addr == lcdInt:
 		return m.lcdRead()
+	case addr>>12 == apuReg>>12:
+		return m.apu.read(addr & 0xfff)
 	case addr>>12 == fmiReg>>12:
 		if size == 1 {
 			return m.fmi.readByte(addr & 0xfff)
@@ -243,6 +254,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 		return
 	case addr == dmaReg:
 		m.dmaWrite(0, v)
+		return
+	case addr>>12 == apuReg>>12:
+		m.apu.write(addr&0xfff, v)
 		return
 	}
 	if addr == ipReset {

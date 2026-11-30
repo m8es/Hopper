@@ -365,10 +365,10 @@ func (a *App) chooseGames() {
 		if err := walk(p, 0); err != nil {
 			return "", err
 		}
-		if n["LeapPad2"]+n["ClickStart"]+n["MobiGo"] == 0 {
+		if n["LeapPad2"]+n["ClickStart"]+n["MobiGo"]+n["VReader"] == 0 {
 			return "No new cartridge files were found there.", nil
 		}
-		return fmt.Sprintf("Added %d LeapPad2, %d ClickStart and %d MobiGo cartridge files.", n["LeapPad2"], n["ClickStart"], n["MobiGo"]), nil
+		return fmt.Sprintf("Added %d LeapPad2, %d ClickStart, %d MobiGo and %d V.Reader cartridge files.", n["LeapPad2"], n["ClickStart"], n["MobiGo"], n["VReader"]), nil
 	})
 }
 
@@ -377,6 +377,9 @@ func cartSystem(p string) string {
 	ext := strings.ToLower(filepath.Ext(p))
 	if ext != ".bin" && ext != ".zip" {
 		return ""
+	}
+	if ext == ".bin" && emu.VReaderCartLooksRight(p) {
+		return "VReader"
 	}
 	if ext == ".bin" {
 		if _, err := emu.ReadCartInfo(p); err == nil {

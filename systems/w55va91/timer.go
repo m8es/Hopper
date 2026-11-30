@@ -165,8 +165,17 @@ func (a *aic) raw() uint32 {
 	if m.uart.pending() {
 		r |= 1 << IRQUART0
 	}
-	if m.gpio.isr != 0 {
+	if m.gpio.isr&^(keyIntBits|cartIntBit) != 0 {
 		r |= 1 << IRQGPIO
+	}
+	if m.gpio.isr&cartIntBit != 0 {
+		r |= 1 << IRQCartridge
+	}
+	if m.gpio.isr&keyIntBits != 0 {
+		r |= 1 << IRQKeypad
+	}
+	if m.apu.pending() {
+		r |= 1 << IRQAPU
 	}
 	if m.lcdIRQ() {
 		r |= 1 << IRQLCD

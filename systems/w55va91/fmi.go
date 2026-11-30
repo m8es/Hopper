@@ -42,6 +42,7 @@ type fmi struct {
 	sar                uint32
 
 	card sdCard
+	nand nandPort
 	nlog int
 }
 
@@ -88,6 +89,9 @@ func (f *fmi) read(r uint32) uint32 {
 	case r < 0x400:
 		return binary.LittleEndian.Uint32(f.buf[r&^3:])
 	}
+	if v, ok := f.nandRead(r); ok {
+		return v
+	}
 	switch r {
 	case 0x408:
 		return f.sar
@@ -126,6 +130,9 @@ func (f *fmi) write(r, v uint32) {
 		binary.LittleEndian.PutUint32(f.buf[r&^3:], v)
 		return
 	}
+	if f.nandWrite(r, v) {
+		return
+	}
 	switch r {
 	case 0x408:
 		f.sar = v
@@ -146,7 +153,9 @@ func (f *fmi) write(r, v uint32) {
 	f.m.aic.update()
 }
 
-func (f *fmi) pending() bool { return f.sdisr&f.sdier&0xffff != 0 }
+func (f *fmi) pending() bool {
+	return f.sdisr&f.sdier&0xffff != 0 || f.nand.isr&f.nand.ier&1 != 0
+}
 
 // run carries out whatever the command register asks, at once.
 func (f *fmi) run() {
@@ -335,16 +344,17 @@ type gpio struct {
 	m        *Machine
 	r        map[uint32]uint32
 	isr      uint32
-	signaled bool // the card's insertion has been reported
-	power    bool // the power button is held
+	signaled bool            // the card's insertion has been reported
+	power    bool            // the power button is held
+	keys     [KeyRows]uint32 // keypad: the columns held down in each row
 }
 
-// Inputs read by the system manager's driver: port B (+0x2C) bit 0 is the
-// power button and port C (+0x4C) bit 13 another switch, both low when
-// active; port C bit 3 is the card-detect switch, low with a card in.
+// Inputs: port C (+0x2C) bit 0 is the power button, low when pressed, and
+// bit 6 the cartridge switch (nand.go); port E (+0x4C) bit 3 is the SD
+// card-detect switch, low with a card in, and bits 4-13 are
+// the keypad's columns (keypad.go).
 const (
 	gpioPowerBit = 1 << 0
-	gpioC13      = 1 << 13
 )
 
 func (g *gpio) read(r uint32) uint32 {
@@ -352,13 +362,16 @@ func (g *gpio) read(r uint32) uint32 {
 	case 0xb8:
 		return g.isr
 	case 0x2c:
-		v := g.r[r] | gpioPowerBit
+		v := g.r[r] | gpioPowerBit | cartDetectC
 		if g.power {
 			v &^= gpioPowerBit
 		}
+		if g.m.fmi.nand.cart != nil {
+			v &^= cartDetectC
+		}
 		return v
 	case 0x4c:
-		v := g.r[r] | 1<<3 | gpioC13
+		v := g.r[r]&^(0x3ff<<4) | 1<<3 | g.columns(false)<<4
 		if g.m.fmi.card.Image != nil {
 			v &^= 1 << 3
 		}

@@ -83,9 +83,11 @@ func (a *App) scanGames(force bool) {
 			g := &game{sys: sys, file: e.Name(), path: p, title: base, mod: stamp}
 			var icon []byte
 			if sys.ID == "vreader" {
-				continue // its cartridges are not supported yet
-			}
-			if sys.ID == "mobigo" || sys.ID == "mobigo2" {
+				if ext != ".bin" {
+					continue
+				}
+				g.readable = emu.VReaderCartOK(p)
+			} else if sys.ID == "mobigo" || sys.ID == "mobigo2" {
 				if ext != ".bin" {
 					continue
 				}

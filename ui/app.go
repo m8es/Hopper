@@ -307,6 +307,22 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		return
 	}
+	if a.Sess != nil && sysID == "vreader" && a.runSys == sysID && a.Sess.IsVReader() {
+		// a running V.Reader takes the new cartridge without restarting
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		if err := a.Sess.InsertCart(path); err != nil {
+			a.toast(sys.Name + ": " + err.Error())
+			return
+		}
+		a.runCart, a.playTitle = cart, title
+		if a.OpenPlay != nil {
+			a.OpenPlay(title)
+		}
+		return
+	}
 	if a.Sess != nil {
 		a.Sess.Stop()
 		a.Sess = nil
@@ -346,7 +362,11 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
 	case "vreader":
-		s, err := emu.StartVReader(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder))
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartVReader(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path)
 		if err != nil {
 			a.toast(sys.Name + ": " + err.Error())
 			a.page = pgFirmware

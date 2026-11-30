@@ -849,7 +849,7 @@ func (s *Session) InsertCart(path string) error {
 		return errors.New("turn the MobiGo off to change its cartridge")
 	}
 	if s.vr != nil {
-		return errors.New("V.Reader cartridges are not supported yet")
+		return s.vreaderInsert(path)
 	}
 	img, err := os.ReadFile(path)
 	if err != nil {
@@ -874,6 +874,10 @@ func (s *Session) InsertCart(path string) error {
 
 // EjectCart empties the slot.
 func (s *Session) EjectCart() {
+	if s.vr != nil {
+		s.vreaderInsert("")
+		return
+	}
 	if s.small() {
 		return
 	}
