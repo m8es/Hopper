@@ -14,6 +14,7 @@
 package w55va91
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -50,6 +51,8 @@ type Machine struct {
 	uart uart
 	tim  timers
 	aic  aic
+	fmi  fmi
+	gpio gpio
 }
 
 // New makes a V.Reader with nothing loaded.
@@ -61,6 +64,10 @@ func New() *Machine {
 	m.SetMIPS(200)
 	m.aic.m = m
 	m.tim.m = m
+	m.fmi.m = m
+	m.fmi.r = map[uint32]uint32{}
+	m.gpio.m = m
+	m.gpio.r = map[uint32]uint32{}
 	return m
 }
 
@@ -71,10 +78,29 @@ func (m *Machine) SetMIPS(n int) { m.NSPerIn = uint64(1024 * 1000 / n) }
 // a branch at 0 over 32 KB, the kernel itself at 0x8000) into memory and sets
 // up the boot parameters Linux expects from its boot loader.
 func (m *Machine) LoadKernel(img []byte, cmdline string) error {
+	return m.LoadKernelInitrd(img, cmdline, nil)
+}
+
+// initrdAt is where an extra initramfs is placed (it is laid over the
+// kernel's built-in one).
+const initrdAt = 0x01800000
+
+// LoadKernelInitrd is LoadKernel with an extra initramfs (a cpio archive,
+// optionally gzipped) whose files replace or add to the built-in ones.
+func (m *Machine) LoadKernelInitrd(img []byte, cmdline string, initrd []byte) error {
 	if len(img) < kernelAt+1024 || len(img) > RAMSize/2 {
 		return fmt.Errorf("the kernel image is %d bytes; that is not a V.Reader kernel", len(img))
 	}
 	copy(m.RAM, img)
+	// The kernel's machine description (number 1860) says where its boot
+	// tags are; VTech's says nowhere (0), so Linux would ignore Hopper's.
+	// Point it at them.
+	desc := make([]byte, 8)
+	binary.LittleEndian.PutUint32(desc, MachineNr)
+	binary.LittleEndian.PutUint32(desc[4:], 0xfff80000)
+	if i := bytes.Index(m.RAM[:len(img)], desc); i >= 0 {
+		binary.LittleEndian.PutUint32(m.RAM[i+16:], atagAddr)
+	}
 	p := uint32(atagAddr)
 	put := func(v uint32) { binary.LittleEndian.PutUint32(m.RAM[p:], v); p += 4 }
 	put(5)
@@ -95,6 +121,16 @@ func (m *Machine) LoadKernel(img []byte, cmdline string) error {
 		put(0x54410009) // ATAG_CMDLINE
 		copy(m.RAM[p:], b)
 		p += uint32(len(b))
+	}
+	if len(initrd) != 0 {
+		if initrdAt+len(initrd) > RAMSize {
+			return fmt.Errorf("the extra initramfs is too large")
+		}
+		copy(m.RAM[initrdAt:], initrd)
+		put(4)
+		put(0x54420005) // ATAG_INITRD2
+		put(initrdAt)
+		put(uint32(len(initrd)))
 	}
 	put(0)
 	put(0) // ATAG_NONE
@@ -125,6 +161,7 @@ func (m *Machine) Run(ns uint64) {
 			m.nsFrac &= 1023
 		}
 		m.tim.update()
+		m.gpio.poll()
 	}
 }
 
@@ -147,6 +184,13 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 		return m.tim.read(addr & 0xfff)
 	case addr>>12 == aicReg>>12:
 		return m.aic.read(addr & 0xfff)
+	case addr>>12 == gpioReg>>12:
+		return m.gpio.read(addr & 0xfff)
+	case addr>>12 == fmiReg>>12:
+		if size == 1 {
+			return m.fmi.readByte(addr & 0xfff)
+		}
+		return m.fmi.read(addr & 0xfff)
 	}
 	v := m.regs[addr]
 	m.note("R", addr, v)
@@ -164,6 +208,12 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 		return
 	case addr>>12 == aicReg>>12:
 		m.aic.write(addr&0xfff, v)
+		return
+	case addr>>12 == fmiReg>>12:
+		m.fmi.write(addr&0xfff, v)
+		return
+	case addr>>12 == gpioReg>>12:
+		m.gpio.write(addr&0xfff, v)
 		return
 	}
 	m.note("W", addr, v)

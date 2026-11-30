@@ -163,6 +163,12 @@ func (a *aic) raw() uint32 {
 	if m.uart.pending() {
 		r |= 1 << IRQUART0
 	}
+	if m.gpio.isr != 0 {
+		r |= 1 << IRQGPIO
+	}
+	if m.fmi.pending() {
+		r |= 1 << IRQFMI
+	}
 	return r
 }
 

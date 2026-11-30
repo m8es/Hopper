@@ -146,9 +146,10 @@ desktop PC; not yet seen on the owner's PC. cmd/mobigohead runs it headless (tra
 
 ## V.Reader (started in 0.15.0)
 
-See "V.Reader hardware notes". The kernel from the owner's update card boots in systems/w55va91 (run with
-cmd/vreaderhead) through BusyBox init and its start-up script, and loads the NAND drivers, which wait for the
-flash controller. No picture, sound or input yet; not in the interface.
+See "V.Reader hardware notes". In systems/w55va91 (run with cmd/vreaderhead -sd <update card image>) the
+kernel boots from the update card used as an SD card (emulated SD port, card detect, Hopper's own start-up
+script), mounts it, runs VTech's exec_script and starts the menu program (saplayer). No picture, sound or input
+yet; not in the interface.
 
 ## How save states work
 - core/snap walks the machine's Go structures by reflection (unexported fields included) and writes every
@@ -163,8 +164,8 @@ flash controller. No picture, sound or input yet; not in the interface.
 
 ## Roadmap
 
-1. V.Reader: the FMI storage controller, then run the update card's own updater to write the flash; then picture,
-   touch, keys and sound (see V.Reader hardware notes).
+1. V.Reader: the LCD controller, then touch, keys and sound; cartridges on the FMI NAND port; then the
+   interface (see V.Reader hardware notes).
 2. Dumping tool (the next big project, planned for after the V.Reader and MobiGo work): for every console, copy
    the games and system software from the owner's own console and cartridges over USB, with the cartridge
    inserted, into files Hopper can use.

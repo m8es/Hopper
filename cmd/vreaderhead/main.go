@@ -18,6 +18,7 @@ func main() {
 	secs := flag.Float64("secs", 5, "emulated seconds to run")
 	io := flag.Bool("io", false, "log the first use of unknown registers")
 	cmd := flag.String("append", "", "kernel command line (empty: the kernel's own)")
+	sd := flag.String("sd", "", "SD card image (the V.Reader update card); boots from it with Hopper's start-up script")
 	flag.Parse()
 	img, err := os.ReadFile(*kernel)
 	if err != nil {
@@ -29,7 +30,17 @@ func main() {
 	if *io {
 		m.Debug = os.Stderr
 	}
-	if err := m.LoadKernel(img, *cmd); err != nil {
+	var initrd []byte
+	if *sd != "" {
+		card, err := os.ReadFile(*sd)
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		m.InsertSD(card)
+		initrd = w55va91.Overlay(map[string]string{"etc/profile": w55va91.BootProfile})
+	}
+	if err := m.LoadKernelInitrd(img, *cmd, initrd); err != nil {
 		fmt.Println(err)
 		os.Exit(1)
 	}

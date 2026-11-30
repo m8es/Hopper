@@ -75,10 +75,35 @@ spare byte 0xFF and a plain FAT16 file system from the first sector (no GNAND), 
 container. The NAND driver has two sets of routines (nandInit0/nandInit1 and so on) and a card-detect
 interrupt, so the cartridge is the FMI's second NAND chip select.
 
+## Booting from the SD card (0.16.0)
+Hopper now boots the V.Reader from the update card image used as an SD card:
+
+- Boot tags: Linux 2.6.17 takes its tags from the machine description's boot_params field, not from r2. VTech's
+  description (number 1860, phys_io 0xFFF80000) has boot_params 0, so the kernel ignored every tag. Hopper sets
+  the field to 0x100 in memory before starting the kernel; ATAG_MEM and ATAG_INITRD2 then work.
+- Start-up script: an extra initramfs (ATAG_INITRD2, a plain cpio) replaces /etc/profile. Instead of the NAND
+  drivers it loads w55va91_sdio.ko, mounts /dev/sda1 (the card's FAT16 partition) on /mnt/card and links
+  /mnt/card/NAND1-1 and NAND1-2 to /mnt/nand1-1 and /mnt/nand1-2, then runs exec_script as the real one does.
+  ts_calibrate is skipped. (Recompressing the built-in initramfs instead does not fit: Go's deflate output is
+  41 KB larger.)
+- SD port (FMI +0x820..): writes to SDCR start steps at once and clear their bits: 0 command, 1 48-bit
+  response, 2 data in, 3 data out, 4 136-bit response, 5 and 6 the 74 and 8 start-up clocks (the driver waits for
+  them), 14 reset. SDISR bit 7 (DAT0 high, card not busy) must read 1 (sdCheckRB waits for it); bit 2 response CRC
+  good, bit 3 data CRC good, bit 0 block done (raises interrupt 22 when SDIER bit 0 is set). R2 responses are read
+  byte by byte from the buffer at +0x001. FMICR bit 0 and DMACCSR bit 1 are resets that clear themselves.
+  Card: standard capacity, byte addressing, CSD version 1. The driver runs CMD0, 8, 55/41, 2, 3, 9, 7, ACMD6, 16,
+  then CMD18/CMD12 reads.
+- GPIO block at 0xFFF84000 (the one unidentified before). Card detect: port +0x4C bit 3 (low = card in);
+  interrupt 4; the interrupt status is +0xB8 (write 1 to clear) and the card-detect pin is bit 19 there. On a
+  card-detect interrupt the driver waits 50, then 125 timer ticks and reads the pin; at start-up it reads the
+  pin directly.
+- Result (cmd/vreaderhead -sd): the card is identified, the FAT partition mounted, exec_script runs and
+  starts saplayer with SystemMenu.swf (VTech's Qt/Flash menu). Nothing is drawn yet: the LCD controller is the
+  next piece. During this the kernel also reads from physical 0xFFE7xxxx (not identified; possibly on-chip
+  memory or the display's memory).
+
 ## Next
-- Storage. Either emulate the NAND controller and produce a NAND image in GNAND's format (unknown), or
-  emulate the SD controller (w55va91_sdio.ko) with a card built from the update files, and let the start-up
-  script mount that in place of /dev/sda1 (by editing the script in memory after the initramfs is unpacked).
-  The SD route looks shorter: SD cards follow a public standard.
-- Then the LCD controller (picture), touch screen and keypad, and sound (DAC).
-- Not yet in Hopper's interface.
+- The LCD controller (picture), then the touch screen (tslib on /dev/input/event0; a /etc/pointercal so
+  ts_calibrate is not needed), the keypad (/dev/keypad) and sound (DAC).
+- Cartridges: the FMI NAND port on chip select 1 (nandInit1...), serving the owner's FAT16 cartridge dumps.
+- Then Hopper's interface (V.Reader in the library, Set up card for the update card image).

@@ -52,11 +52,17 @@
 **Releases**
 - GitHub now publishes a release by itself whenever a new version reaches the main branch.
 
-**V.Reader**
-- Its storage controller is identified: Nuvoton's FMI (flash and SD interface) at 0xFFF09000, with DMA at +0x400,
-  the SD card at +0x820 and NAND at +0x8A0, and VTech's flash uses Nuvoton's GNAND format. Plan: emulate that one
-  controller and let the V.Reader's own SD-card updater write a blank flash, as a real update card does, instead
-  of reverse-engineering GNAND. Not in the interface yet.
+**V.Reader (not in the interface yet)**
+- It now boots from the owner's update card image, used as an SD card: Hopper emulates the SD half of the
+  storage controller (Nuvoton's FMI at 0xFFF09000) and the card-detect pin, and starts the system with its own
+  small start-up script, which mounts the card's NAND1-1 and NAND1-2 folders where the system expects its
+  built-in flash. This skips VTech's flash format (GNAND) entirely. The kernel identifies the card, mounts it,
+  runs VTech's start script and starts the menu program (saplayer with SystemMenu.swf). Nothing is drawn yet:
+  the screen controller is next, then touch, keys and sound.
+- V.Reader cartridges (the owner's four dumps) are plain FAT16 file systems on a 64 MB NAND; they will be served
+  on the same controller's NAND port.
+- A detail that cost a while: VTech's kernel ignores the boot loader's parameters (its machine description says
+  they are nowhere); Hopper points it at them.
 
 ## 0.15.0 (30 November 2026)
 **LeapPad2**
