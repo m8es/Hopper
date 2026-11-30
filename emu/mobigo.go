@@ -225,6 +225,24 @@ func (s *Session) mobigoLoop() {
 		}
 		s.mu.Lock()
 		paused, turbo := s.paused, s.turbo
+		if !paused && s.mg.m.Asleep() {
+			// Switched itself off: a dark screen until the next touch or key.
+			s.fmu.Lock()
+			for i := range s.mg.pix {
+				if i&3 == 3 {
+					s.mg.pix[i] = 255
+				} else {
+					s.mg.pix[i] = 0
+				}
+			}
+			s.mg.frames++
+			s.fmu.Unlock()
+			s.mg.saveNAND(false)
+			s.mu.Unlock()
+			time.Sleep(50 * time.Millisecond)
+			next = time.Now()
+			continue
+		}
 		if !paused {
 			c := s.mg
 			m := c.m
@@ -234,15 +252,13 @@ func (s *Session) mobigoLoop() {
 			if d := time.Since(t0); d > 0 {
 				s.hostMIPS = s.hostMIPS*0.95 + float64(m.CPU.Insns-i0)/d.Seconds()/1e6*0.05
 			}
-			if m.CPU.Fault != nil {
+			if m.CPU.Fault != nil && !s.off {
 				s.off = true
+				s.offWhy = "The MobiGo stopped: its program reached an instruction it does not have. If this happens with one cartridge only, that cartridge's dump may be damaged."
 			}
 			if len(m.Audio.Out) != 0 {
 				s.audioIn(c.resample(m.Audio.Out))
 				m.Audio.Out = m.Audio.Out[:0]
-			}
-			if m.Bus.PoweroffRequested || m.Bus.SleepRequested {
-				s.off = true
 			}
 			s.fmu.Lock()
 			if m.Video.Compose(m.Bus, m.CPU, true) {
@@ -327,7 +343,13 @@ func (s *Session) MobiGoKey(name string, down bool) {
 		return
 	}
 	s.mu.Lock()
-	s.mg.m.Bus.SetMatrixKey(k[0], k[1], down)
+	if s.mg.m.Asleep() {
+		if down {
+			s.mg.m.Wake()
+		}
+	} else {
+		s.mg.m.Bus.SetMatrixKey(k[0], k[1], down)
+	}
 	s.mu.Unlock()
 }
 
@@ -351,6 +373,13 @@ func (s *Session) mobigoTouch(x, y int, down bool) {
 	ax := uint16(xMax - x*(xMax-xMin)/(gpl16250.W-1))
 	ay := uint16(yMax - y*(yMax-yMin)/(gpl16250.H-1))
 	s.mu.Lock()
+	if s.mg.m.Asleep() {
+		if down {
+			s.mg.m.Wake()
+		}
+		s.mu.Unlock()
+		return
+	}
 	b := s.mg.m.Bus
 	if down {
 		b.SetTouch(true, ax, ay)

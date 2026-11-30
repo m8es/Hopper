@@ -45,6 +45,8 @@ func main() {
 	trace := flag.Uint64("trace", 0, "print state every N instructions")
 	every := flag.Uint64("frames", 0, "save a frame every N instructions")
 	out := flag.String("out", "/tmp/mg", "frame file prefix")
+	jumps := flag.Int("jumps", 0, "print the first N jumps into the banked window (0x200000 and up)")
+	jumpsAfter := flag.Uint64("jumpsafter", 0, "start the jump log after this many instructions")
 	lenient := flag.Bool("lenient", false, "treat undefined ALU operations as no-ops")
 	tap := flag.String("tap", "", "touch the screen: x,y@instruction[;x,y@instruction...]")
 	flag.Parse()
@@ -76,7 +78,15 @@ func main() {
 	}
 	n := 0
 	for i := uint64(1); i <= *steps; i++ {
+		pc0 := c.LPC()
 		m.Step()
+		if *jumps > 0 && i > *jumpsAfter {
+			if pc := c.LPC(); (pc >= 0x200000) != (pc0 >= 0x200000) {
+				fmt.Printf("jump %06x -> %06x at %d bank=%04x mcs=%04x %04x %04x %04x\n", pc0, pc, i, b.MMIO[0x7810-0x7000],
+					b.MMIO[0x7820-0x7000], b.MMIO[0x7821-0x7000], b.MMIO[0x7822-0x7000], b.MMIO[0x7823-0x7000])
+				*jumps--
+			}
+		}
 		if len(m.Audio.Out) > 1<<22 {
 			m.Audio.Out = m.Audio.Out[:0]
 		}

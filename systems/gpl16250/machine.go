@@ -130,3 +130,19 @@ func (m *Machine) step() {
 		m.Video.renderPPUToFramebuffer(b)
 	}
 }
+
+// Asleep reports that the console has switched itself off (power key, or
+// the firmware's idle time-out).
+func (m *Machine) Asleep() bool { return m.Bus.PoweroffRequested || m.Bus.SleepRequested }
+
+// Wake turns the console back on, as its power key does: a system reset with
+// memory and flash kept.
+func (m *Machine) Wake() {
+	b := m.Bus
+	b.SystemReset()
+	b.applyBoardSettings()
+	m.Audio.resetTimeline(b)
+	m.CPU.ResetCore(uint32(b.Read(0x00fff7)))
+	m.segClock = b.SystemClockHz()
+	m.clockGen = b.ClockChangeGeneration
+}

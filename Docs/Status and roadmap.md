@@ -140,8 +140,8 @@ count and memory after 300 million instructions on the MobiGo 2 (start-up to the
 the MobiGo. Save states restore exactly (test with MOBIGO_FW set). The US MobiGo 2 firmware reaches its home
 menu; a tap through Hopper's window opened the paint studio. Cartridges: 13 of the owner's 14 reach their title
 and main menu with sound on the MobiGo 2; mobigo_251100.bin stops just after starting (the reference emulator
-stops at the same instruction). The first MobiGo boots to "Please insert a cartridge" and does not see
-cartridges yet (nor does the reference). Speed in the menus: about 80 % of real time on the 2.1 GHz test server, so full speed expected on a
+stops at the same instruction). The first MobiGo runs the same 13 (its cartridge slot is chip select 2,
+found in 0.16.0). mobigo_251100.bin fails on both consoles (likely a bad dump). Speed in the menus: about 80 % of real time on the 2.1 GHz test server, so full speed expected on a
 desktop PC; not yet seen on the owner's PC. cmd/mobigohead runs it headless (traces and frames).
 
 ## V.Reader (started in 0.15.0)
@@ -168,7 +168,7 @@ flash controller. No picture, sound or input yet; not in the interface.
 2. Dumping tool (the next big project, planned for after the V.Reader and MobiGo work): for every console, copy
    the games and system software from the owner's own console and cartridges over USB, with the cartridge
    inserted, into files Hopper can use.
-3. MobiGo: fix mobigo_251100.bin and cartridge detection on the first MobiGo; confirm full speed on the owner's PC; speed up the processor loop if needed.
+3. MobiGo: re-dump mobigo_251100.bin to tell a bad dump from a missing feature; confirm full speed on the owner's PC; speed up the processor loop if needed.
 4. Play further into the cartridges; fill OpenGL gaps as they show up.
 5. Confirm tilt directions with a tilt game; camera for the Camera app.
 6. More processor speed (Thumb fast path, cheaper dispatch) so heavy loading runs nearer the real tablet.

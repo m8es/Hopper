@@ -52,6 +52,7 @@ type Session struct {
 	mu       sync.Mutex
 	cs       *clickCore  // set when the session is a ClickStart rather than a LeapPad2
 	mg       *mobigoCore // set when the session is a MobiGo
+	offWhy   string      // why the console stopped by itself, when it says more than "switched itself off"
 	m        *lf2000.Machine
 	fw       *firmware.Set
 	opt      Options
@@ -515,6 +516,9 @@ func (s *Session) SetupPart() (i, n int) {
 	defer s.mu.Unlock()
 	return s.partN - len(s.parts) + 1, s.partN
 }
+
+// OffReason says why the console stopped by itself ("" for a plain power-off).
+func (s *Session) OffReason() string { s.mu.Lock(); defer s.mu.Unlock(); return s.offWhy }
 
 // PoweredOff is true once the tablet has switched itself off.
 func (s *Session) PoweredOff() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.off }

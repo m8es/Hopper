@@ -12,8 +12,14 @@
   Mouse, Thomas and Friends, Jake and the Never Land Pirates, Mickey Mouse Clubhouse, Tangled and Toy Story 3.
   mobigo_251100.bin stops just after it starts (a return to a wrong address inside the cartridge's code); the
   emulator this is ported from stops at the same instruction, so the cause is something neither models yet.
-- The first MobiGo boots its system software to "Please insert a cartridge" but does not yet see a cartridge
-  (nor does the emulator this is ported from). Play MobiGo cartridges on the MobiGo 2 for now.
+  On the first MobiGo the same 13 reach their game menus (three first ask "What's your name?", the console's
+  normal first-run question). Its cartridge slot turned out to be on chip select 2, where its system looks for
+  the cartridge, not chip select 3 as on the MobiGo 2 (the emulator this is ported from had it on 3, so its
+  MobiGo 1 never saw a cartridge). mobigo_251100.bin fails on both consoles, on the first MobiGo by running into
+  blank memory, which points to a damaged or incomplete dump.
+- When a MobiGo switches itself off (its power key, or its own idle time-out) the screen goes dark as on the real
+  console, and the next touch or key turns it back on, instead of closing the game window. If a MobiGo program
+  stops, Hopper says why instead of "The tablet switched itself off".
 - This is a port to Go of the MobiGo2Emulator project's machine code (C++, GPL-2.0 or later). Before it was used,
   the port was run side by side with that emulator: after 300 million instructions (start-up to the MobiGo 2
   home menu) and 200 million on the MobiGo, every register, the cycle count and all of memory were identical.
@@ -33,6 +39,11 @@
 **Licence**
 - Hopper is now free software under the GNU General Public License, version 2 or later (needed to use the
   MobiGo2Emulator code). It still includes no LeapFrog or VTech software.
+
+**Pixel perfect (all consoles)**
+- Settings, Upscaling: a fourth choice, Pixel perfect. The picture is always enlarged by a whole number (also in
+  full screen and with "Fill the window"), each console pixel an exact square block, with plain borders for the
+  space left over.
 
 **Set up page**
 - ClickStart, MobiGo 2 and MobiGo share one row; "Add games from a folder" and "Open games folder" moved next to

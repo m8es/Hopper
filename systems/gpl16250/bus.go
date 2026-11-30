@@ -427,6 +427,11 @@ func (b *Bus) csRead(offset uint32) uint16 {
 		if phys < b.mcsStart(2) {
 			return b.SDRAM[(phys-b.mcsStart(1))&(sdramWords-1)]
 		}
+		// The MobiGo's cartridge slot is on chip select 2 (its system
+		// looks for the cartridge header at the start of that window).
+		if n := uint32(len(b.CartMem)); n != 0 && phys < b.mcsStart(3) {
+			return b.CartMem[(phys-b.mcsStart(2))%n]
+		}
 	}
 	if co, ok := b.cartAddress(offset); ok {
 		return b.CartMem[co]
@@ -446,6 +451,9 @@ func (b *Bus) csWrite(offset uint32, v uint16) {
 		if phys < b.mcsStart(2) {
 			b.SDRAM[(phys-b.mcsStart(1))&(sdramWords-1)] = v
 			return
+		}
+		if len(b.CartMem) != 0 && phys < b.mcsStart(3) {
+			return // cartridge ROM
 		}
 	}
 	if _, ok := b.cartAddress(offset); ok {

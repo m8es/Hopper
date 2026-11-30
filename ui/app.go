@@ -166,7 +166,7 @@ func NewApp(dir string, scale float64) *App {
 		json.Unmarshal(b, &a.Set)
 	}
 	a.Set.Rotate &= 3
-	if a.Set.Filter < 0 || a.Set.Filter > 2 {
+	if a.Set.Filter < 0 || a.Set.Filter > 3 {
 		a.Set.Filter = 0
 	}
 	if a.Set.HD < 1 || a.Set.HD > 4 {
@@ -753,8 +753,15 @@ func (a *App) Draw(c *Canvas) {
 		a.maybeAutoCheck()
 	}
 	if a.Sess != nil && a.Sess.PoweredOff() {
+		why := a.Sess.OffReason()
+		if why == "" {
+			why = "The tablet switched itself off"
+			if sys, ok := emu.SystemByID(a.runSys); ok && sys.ID != "leappad2" {
+				why = "The " + sys.Name + " switched itself off"
+			}
+		}
 		a.PowerOff()
-		a.toast("The tablet switched itself off")
+		a.toast(why)
 	}
 	c.Fill(0, 0, c.W, c.H, cPaper)
 	rail := a.px(208)
@@ -910,8 +917,8 @@ func (a *App) drawScreen(c *Canvas, x, y, w, h int, immersive bool) {
 	if ky < k {
 		k = ky
 	}
-	if !fill && k >= 1 {
-		k = float64(int(k)) // whole-number enlargement
+	if (!fill || a.Set.Filter == FilterPixel) && k >= 1 {
+		k = float64(int(k)) // whole-number enlargement (always, when pixel perfect)
 	}
 	if k < 0.25 {
 		k = 0.25
@@ -1087,7 +1094,7 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 			a.Sess.SetHD(a.Set.HD)
 		}
 	})
-	y += a.choice(c, x, y, w, "Upscaling", "How the picture is enlarged to fit the window. Enhanced smooths edges, up to 4K.", []string{"Sharp", "Smooth", "Enhanced 4K"}, a.Set.Filter, func(i int) { a.Set.Filter = i; a.save() })
+	y += a.choice(c, x, y, w, "Upscaling", "How the picture is enlarged. Enhanced smooths edges, up to 4K. Pixel perfect keeps every pixel an exact square at a whole-number size, for every console, also in full screen.", []string{"Sharp", "Smooth", "Enhanced 4K", "Pixel perfect"}, a.Set.Filter, func(i int) { a.Set.Filter = i; a.save() })
 	half := (w - a.px(24)) / 2
 	x2 := x + half + a.px(24)
 	a.choice(c, x, y, half, "Menus", "Sign-in and home screens.", []string{"0", "90", "180", "270"}, a.Set.Rotate, func(i int) { a.Set.Rotate = i; a.save() })
