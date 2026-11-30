@@ -22,6 +22,14 @@ Hopper and replace only the program.
 Go 1.24 or later, standard library only. `tools/release.sh` builds `Hopper.exe`, its checksum and
 `HopperSetup.exe` into `dist/`. See `BUILDING.md`.
 
+## Making a release
+
+1. Set `Version` in `ui/app.go` and add a `## <version> (<date>)` section at the top of `Docs/Changelog.md`.
+2. Push a tag: `git tag v<version> && git push origin v<version>`.
+
+GitHub then tests, builds and publishes the release (`.github/workflows/release.yml`); installed copies of
+Hopper offer it within a day.
+
 ## Credits
 
 The ClickStart's sound formats, keyboard layout and several hardware details were learned from the notes and
