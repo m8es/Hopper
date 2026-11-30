@@ -60,7 +60,7 @@ func main() {
 				time.Sleep(200 * time.Millisecond)
 				s.Touch(367, 150, false)
 			}
-			if shot := os.Getenv("HOME_SHOT"); shot != "" && strings.Contains(l, "HomePickerState::Resume") {
+			if shot := os.Getenv("HOME_SHOT"); shot != "" && (strings.Contains(l, "HomePickerState::Resume") || s.Uptime() > 60*time.Second) {
 				time.Sleep(6 * time.Second)
 				pix, w, h, _, _ := s.Frame()
 				f, _ := os.Create(shot)
@@ -81,6 +81,11 @@ func main() {
 		}
 	}
 	fmt.Println("the game did not start")
+	if os.Getenv("DUMP") != "" {
+		for _, l := range s.Console(80) {
+			fmt.Println("| " + l)
+		}
+	}
 	s.Stop()
 	os.Exit(2)
 }

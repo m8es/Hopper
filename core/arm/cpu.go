@@ -36,6 +36,12 @@ type CPU struct {
 	R [16]uint32
 	// CPSR split
 	N, Z, C, V, Q bool
+	// V5 selects ARMv5 behaviour (ARM926): page tables read the ARMv5 way
+	// (four access-permission fields per small page, no execute-never or
+	// APX bits) and misaligned word loads rotate the aligned word. It sits in
+	// what was padding and is left out of save states, so the LeapPad2's
+	// state layout is unchanged.
+	V5 bool
 	GE            uint32 // 4 bits
 	IT            uint32 // 8 bits ITSTATE
 	T             bool

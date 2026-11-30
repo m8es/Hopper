@@ -70,8 +70,9 @@ func (g *GL) paletteMatrix() *mat {
 }
 
 // skinned reports whether draws should use the palette, and if so returns a
-// function giving vertex ix's eye-space position.
-func (g *GL) skinned(c *call) func(ix int, p [4]float32) [4]float32 {
+// function giving vertex ix's eye-space position and (for lighting) the
+// weighted normal matrix.
+func (g *GL) skinned(c *call) func(ix int, p [4]float32, n *[3]float32) [4]float32 {
 	e := palExts[g]
 	if e == nil || !g.caps[paletteCap] || !e.mi.on || !e.wt.on {
 		return nil
@@ -83,10 +84,11 @@ func (g *GL) skinned(c *call) func(ix int, p [4]float32) [4]float32 {
 	if n > maxVertexUnits {
 		n = maxVertexUnits
 	}
-	return func(ix int, p [4]float32) [4]float32 {
+	return func(ix int, p [4]float32, nrm *[3]float32) [4]float32 {
 		mi := g.fetch(c, &e.mi, ix, n, [4]float32{})
 		wt := g.fetch(c, &e.wt, ix, n, [4]float32{})
 		var out [4]float32
+		var nout [3]float32
 		for k := 0; k < n; k++ {
 			i := int(mi[k])
 			if i < 0 || i >= maxPalette || wt[k] == 0 {
@@ -97,6 +99,15 @@ func (g *GL) skinned(c *call) func(ix int, p [4]float32) [4]float32 {
 			out[1] += wt[k] * y
 			out[2] += wt[k] * z
 			out[3] += wt[k] * w
+			if nrm != nil {
+				nx, ny, nz, _ := e.pal[i].apply(nrm[0], nrm[1], nrm[2], 0)
+				nout[0] += wt[k] * nx
+				nout[1] += wt[k] * ny
+				nout[2] += wt[k] * nz
+			}
+		}
+		if nrm != nil {
+			*nrm = nout
 		}
 		return out
 	}

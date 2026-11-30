@@ -72,6 +72,8 @@ var (
 	pSHGetFolderPathW   = shell32.NewProc("SHGetFolderPathW")
 	pCreateMutexW       = kernel32.NewProc("CreateMutexW")
 	pFindWindowW        = user32.NewProc("FindWindowW")
+	dwmapi              = syscall.NewLazyDLL("dwmapi.dll")
+	pDwmFlush           = dwmapi.NewProc("DwmFlush")
 )
 
 const (
@@ -672,10 +674,25 @@ func main() {
 		mainSurf.canvas = ui.NewCanvas(int(cr.right), int(cr.bottom))
 	}
 	pSetTimer.Call(hwnd, 1, 16, 0)
-	// Repaint the game on the tablet's own frame clock, not only on the
-	// coarse window timer, so motion is shown evenly.
+	// Show each new picture from the tablet at the start of one of the
+	// monitor's own refreshes: DwmFlush waits for the desktop compositor's
+	// next frame, so pictures arrive on an even beat with no tearing, and a
+	// 30-frame game shows each of its frames for exactly two refreshes. The
+	// game itself runs at its own speed; only the showing is timed. Without
+	// the compositor (or if it refuses), the tablet's frame clock is used.
 	go func() {
+		compositor := pDwmFlush.Find() == nil
 		for {
+			if compositor && hwndPlay != 0 && app.Sess != nil {
+				if r, _, _ := pDwmFlush.Call(); r != 0 {
+					compositor = false
+					continue
+				}
+				if app.NewFrame() {
+					pInvalidateRect.Call(hwndPlay, 0, 0)
+				}
+				continue
+			}
 			if app.FrameTick(100*time.Millisecond) && hwndPlay != 0 {
 				pInvalidateRect.Call(hwndPlay, 0, 0)
 			}

@@ -25,6 +25,7 @@ var Files = GLFiles
 // needs its calibration screen.
 const PointerCal = "-36409 0 34588444 0 -22599 20338759 65536"
 
-// Version changes whenever Files or PointerCal change, so storage prepared by
-// an older emulator gets updated on its next start.
-const Version = "2"
+// Version changes whenever Files or PointerCal change, or the storage update
+// step does something new, so storage prepared by an older emulator gets
+// updated on its next start. 3: the built-in apps are shown to every profile.
+const Version = "3"

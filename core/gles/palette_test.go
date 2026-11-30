@@ -42,7 +42,7 @@ func TestMatrixPalette(t *testing.T) {
 	if skin == nil {
 		t.Fatal("palette not in use")
 	}
-	if p := skin(0, [4]float32{1, 2, 3, 1}); p != [4]float32{16, 2, 3, 1} {
+	if p := skin(0, [4]float32{1, 2, 3, 1}, nil); p != [4]float32{16, 2, 3, 1} {
 		t.Fatalf("got %v, want [16 2 3 1]", p)
 	}
 	// The model-view matrix itself was not touched.

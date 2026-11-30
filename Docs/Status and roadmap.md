@@ -1,6 +1,6 @@
 # Hopper (LeapPad2 and ClickStart emulator): status and roadmap
 
-Version 0.14.0, 30 November 2026. Hopper runs two systems: the LeapPad2 and the ClickStart. Versions up to
+Version 0.15.0, 30 November 2026. Hopper runs two systems, the LeapPad2 and the ClickStart; a third, the V.Reader, is started. Versions up to
 0.5.0 are confirmed working on the owner's PC, including sound. The two-window interface (0.8.0) and everything
 about the ClickStart (0.9.0 to 0.12.0) have been run and tested on the build machine only, through the same
 interface code, not yet on Windows.
@@ -29,7 +29,7 @@ runs a game from a cartridge file at the game's full frame rate:
 | Touch screen | Working and exact: fixed calibration installed |
 | Sound | Working (confirmed by the owner): 32 kHz 16-bit stereo through Windows waveOut |
 | Cartridge slot | Working for FAT game cartridges; insert and remove while running; write-protected |
-| 3D (OpenGL ES 1.1) | Software renderer behind stand-in guest libraries. Covers what all 80 tested cartridges use, including render-to-texture, the matrix palette (animated characters) and state read-back. The surface takes the size of its window (480 x 272, or 320 x 240 for Leapster Explorer games). Only texture unit 0 is drawn; lighting, fog, stencil and point/line drawing are not implemented |
+| 3D (OpenGL ES 1.1) | Software renderer behind stand-in guest libraries. Covers what all 80 tested cartridges use, including render-to-texture, the matrix palette (animated characters), per-vertex lighting and state read-back. The surface takes the size of its window (480 x 272, or 320 x 240 for Leapster Explorer games). Only texture unit 0 is drawn; fog, stencil and point/line drawing are not implemented |
 | Buttons | Working: direction pad, Home, volume up/down. Power button not connected (use Power off) |
 | Controls | Every action rebindable on the Controls page, keyboard and controller. Controller support is XInput only and has not been tried with a real controller yet (none on the build machine) |
 | Save states | Working: six slots. Verified by continuing from a state and matching an uninterrupted run exactly (instruction count, memory, picture), both during boot and in the middle of the cartridge game, and by a live save / run on / load test in a real-time session |
@@ -52,16 +52,13 @@ Known faults:
 - A white band along one edge of the tablet's menu screens (about 45 pixels, with the profile name and stars).
   It is drawn by the tablet's own interface, not by the display unit (that layer is fully opaque there), so it
   may be the real design; a photo of a real home screen would settle it.
-- The home screen lists only Cartridge, My Books and Sneak Peeks, even with the built-in apps installed (Camera,
-  Gallery, Pet Pad, Music Player and others are in /LF/Bulk/ProgramFiles with valid meta.inf files). Each
-  profile keeps its own app list (ProgramFileAppOrder.json), and one made before the content was installed
-  lists only two apps; giving it LeapFrog's full list did not add icons, so another check in the interface's
-  Flash code decides. Not solved.
+- The Camera app opens, but taking pictures needs camera emulation (not started). The Music player has no music
+  until files are put on the tablet.
 - Games and menus are drawn the opposite way round; Hopper now switches between a menu rotation and a game
   rotation by itself.
 - Whether the firmware itself turns the direction pad for upright screens is unknown, so the arrow-key mapping
   in rotated views is a best guess.
-- The picture is not synchronised to the monitor's refresh, so slight tearing is possible.
+- The picture is now shown in step with the monitor's refresh (0.15.0); not yet seen on the owner's PC.
 
 ## Cartridge test, 30 November 2026 (repeated with 0.13.0)
 
@@ -132,10 +129,17 @@ Known faults:
 - Untested on Windows: the installer, the updater's download and swap, the folder dialog and the single-copy
   guard were built and unit-tested on the build machine only.
 
+## V.Reader (started in 0.15.0)
+
+See "V.Reader hardware notes". The kernel from the owner's update card boots in systems/w55va91 (run with
+cmd/vreaderhead) through BusyBox init and its start-up script, and loads the NAND drivers, which wait for the
+flash controller. No picture, sound or input yet; not in the interface.
+
 ## How save states work
 - core/snap walks the machine's Go structures by reflection (unexported fields included) and writes every
   value; functions and interfaces (wiring) are left alone. A layout signature ties a state to the machine's
   layout: a state loads in any version with the same layout and is refused, with a message, otherwise.
+  Tests (statelayout_test.go in each system) fail if a change alters the layout.
 - Memory is stored as its non-empty 4K pages, the flash chip as all its pages (this is most of the roughly
   180 MB), the 3D renderer's textures and buffers with the rest of the machine. Translation caches are rebuilt.
 - Capture takes about a quarter of a second with the tablet held; compression and writing happen on another
@@ -144,14 +148,14 @@ Known faults:
 
 ## Roadmap
 
-1. Play further into the cartridges; fill OpenGL gaps as they show up (lighting is the most visible: Pet
-   Pals 2's animals are drawn unlit).
-2. Confirm tilt directions with a tilt game.
-3. The missing built-in apps on the home screen (see Known faults).
+1. V.Reader: storage (SD or NAND controller), then picture, touch, keys and sound (see V.Reader hardware notes).
+2. Play further into the cartridges; fill OpenGL gaps as they show up.
+3. Confirm tilt directions with a tilt game; camera for the Camera app.
 4. More processor speed (Thumb fast path, cheaper dispatch) so heavy loading runs nearer the real tablet.
 5. Smaller save states (store only flash pages that changed), more slots, rewind.
 6. ClickStart: confirm the speech rate against a recording of real speech.
-7. Other systems: LeapsterGS first (same chip and firmware family as the LeapPad2), then LeapPad Ultra.
+7. Other systems: LeapsterGS (same chip and firmware family as the LeapPad2), LeapPad Ultra, and the VTech
+   InnoTab and MobiGo once their firmware is available.
 
 ## What would help
 
