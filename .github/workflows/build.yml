@@ -1,0 +1,16 @@
+# Builds and tests every change and pull request.
+name: Build
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - run: GOOS=windows GOARCH=amd64 go build -o /tmp/Hopper.exe ./cmd/leappad2

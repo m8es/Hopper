@@ -1,0 +1,39 @@
+# Publishes a release when a version tag (v0.15.0 and so on) is pushed:
+# runs the tests, builds Hopper.exe, its checksum and HopperSetup.exe, and
+# attaches them to a GitHub release whose notes are that version's section of
+# Docs/Changelog.md. Installed copies of Hopper find it within a day.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: The tag matches the version in the program
+        run: |
+          v=$(sed -n 's/^const Version = "\(.*\)"/\1/p' ui/app.go)
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "ui/app.go says $v but the tag is $GITHUB_REF_NAME"; exit 1
+          fi
+      - name: Test
+        run: go test ./...
+      - name: Build
+        run: sh tools/release.sh
+      - name: Release notes from the changelog
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          awk -v h="## $v " 'index($0,h)==1{on=1;next} /^## /{if(on)exit} on' Docs/Changelog.md > notes.md
+          printf '\n---\n**New install:** download `HopperSetup.exe` and run it. **Already installed:** Hopper offers this update by itself.\n\nHopper includes none of LeapFrog'"'"'s software; you supply your own firmware, BIOS and cartridge dumps.\n' >> notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/Hopper.exe dist/Hopper.exe.sha256 dist/HopperSetup.exe \
+            --title "Hopper ${GITHUB_REF_NAME#v}" --notes-file notes.md

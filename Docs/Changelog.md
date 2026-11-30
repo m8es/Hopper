@@ -5,7 +5,7 @@
 - Hopper can be installed: `HopperSetup.exe` installs it for your Windows user (no administrator rights), with
   Start menu and Desktop shortcuts and an entry in Windows' installed-apps list that uninstalls it. An installed
   Hopper keeps firmware, games, saves and settings in Documents\Hopper. A Hopper folder that already holds them
-  (like the one on your Desktop) keeps using itself, exactly as before.
+  (a copy unzipped by hand) keeps using itself, exactly as before.
 - Updates: Hopper checks the m8es/Hopper releases on GitHub once a day (or on Check now, on the Set up page) and
   offers a newer version. The new program is downloaded, checked against its published SHA-256 checksum (a
   file that does not match is never used), swapped in, and Hopper restarts. Only the program changes. The
