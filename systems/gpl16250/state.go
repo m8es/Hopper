@@ -19,7 +19,7 @@ var stateCodec = &snap.Codec{
 	Skip: map[string]bool{
 		"Bus.CartMem": true, "Bus.BoardROM": true, "Bus.InternalROM": true,
 		"NAND.Bytes": true, "NAND.Dirty": true, "SPINor.Bytes": true,
-		"CPU.bus": true, "CPU.Fault": true, "Audio.Out": true,
+		"CPU.bus": true, "CPU.Fault": true, "CPU.LenientALU": true, "Audio.Out": true,
 	},
 }
 
