@@ -52,6 +52,10 @@ type CPU struct {
 	Insns     uint64
 	CurrentOp uint16
 
+	// LenientALU treats the undefined ALU operations as doing nothing instead
+	// of stopping (the reference emulator's --allow-invalid-alu-nop).
+	LenientALU bool
+
 	// Fault, when not nil, is why the processor stopped (an unknown opcode).
 	Fault error
 }
@@ -276,6 +280,9 @@ func (c *CPU) alu(op uint8, res *uint32, a, b uint16, store uint32, flags bool) 
 		return false
 	case 0xd:
 		c.write16(store, a)
+		return false
+	}
+	if c.LenientALU {
 		return false
 	}
 	c.unknown(c.CurrentOp)

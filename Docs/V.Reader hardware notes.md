@@ -69,6 +69,12 @@ Plan: emulate the FMI block (DMA, SD and NAND ports), start with a blank flash, 
 the SD card and boot the card's own updater (SDBoot.bin / FATLoader), which writes the flash in GNAND format as on
 a real console. Then boot the kernel from that flash.
 
+## Cartridges (seen in 0.16.0)
+The owner's four cartridge dumps are 69,206,016 bytes: a 64 MB NAND (512-byte pages + 16 spare bytes) with every
+spare byte 0xFF and a plain FAT16 file system from the first sector (no GNAND), holding the book in a VTFlip
+container. The NAND driver has two sets of routines (nandInit0/nandInit1 and so on) and a card-detect
+interrupt, so the cartridge is the FMI's second NAND chip select.
+
 ## Next
 - Storage. Either emulate the NAND controller and produce a NAND image in GNAND's format (unknown), or
   emulate the SD controller (w55va91_sdio.ko) with a card built from the update files, and let the start-up
