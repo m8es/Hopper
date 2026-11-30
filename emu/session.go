@@ -138,13 +138,24 @@ func (w conWriter) Write(p []byte) (int, error) {
 }
 
 const setupScript1 = ". /etc/profile; mount -a; mdev -s; ubimkvol /dev/ubi0 -N RFS -m && mount -t ubifs ubi0:RFS /mnt && echo MOUNTED\n"
-const contentScript = ". /etc/profile; mount -a; mdev -s; ubiattach -m 6 && mdev -s && mount -t ubifs ubi0:ubi_bulk /mnt && rm -f /mnt/doom /mnt/*/doom /mnt/*/*/doom; cp -a /bulk/. /mnt/ && sync && umount /mnt && ubidetach -m 6 && echo CHUNKDONE || echo SETUPFAILED\n"
+const contentScript = ". /etc/profile; mount -a; mdev -s; ubiattach -m 6 && mdev -s && mount -t ubifs ubi0:ubi_bulk /mnt && rm -f /mnt/doom /mnt/*/doom /mnt/*/*/doom; cp -a /bulk/. /mnt/ && { B=/mnt; " + appsForEveryone + "; true; } && sync && umount /mnt && ubidetach -m 6 && echo CHUNKDONE || echo SETUPFAILED\n"
 const setupScript2 = "cd / && cp -a bin etc lib sbin usr var LF Firmware flags linuxrc erootfs.md5 /mnt/ && mkdir /mnt/proc /mnt/sys /mnt/dev /mnt/tmp /mnt/mnt && mknod /mnt/dev/console c 5 1 && mknod /mnt/dev/null c 1 3 && touch /mnt/flags/console_out && echo '" + guest.PointerCal + "' > /mnt/flags/pointercal && sync && umount /mnt && echo RFSDONE && ubiattach -m 6 && mdev -s && ubimkvol /dev/ubi1 -N ubi_bulk -m && mount -t ubifs ubi1:ubi_bulk /mnt && sync && umount /mnt && ubidetach -m 6 && ubidetach -m 5 && { mfgdata set locale en-us; mfgdata set locale en-us; echo ALLDONE; } || echo SETUPFAILED\n"
 
 // watch follows the first-use storage setup through the serial console.
 // Called with s.mu held (from inside Machine.Run).
 // patchScript brings storage made by an older emulator version up to date.
-var patchScript = ". /etc/profile; mount -a; mdev -s; mount -t ubifs ubi0:RFS /mnt && echo '" + guest.PointerCal + "' > /mnt/flags/pointercal" + patchCopy() + " && sync && umount /mnt && ubidetach -m 5 && echo PATCHDONE || echo SETUPFAILED\n"
+var patchScript = ". /etc/profile; mount -a; mdev -s; mount -t ubifs ubi0:RFS /mnt && echo '" + guest.PointerCal + "' > /mnt/flags/pointercal" + patchCopy() + " && " + appAccessPatch + " && sync && umount /mnt && ubidetach -m 5 && echo PATCHDONE || echo SETUPFAILED\n"
+
+// appsForEveryone makes the built-in apps visible to every player profile.
+// The home screen lists an app only if its meta.inf grants access, to all
+// profiles (DeviceAccess=1, as My Books has) or to chosen ones; the built-in
+// Pet Pad, Camera, Gallery and Music Player say nothing, so no profile saw
+// them. $B is where the content partition is mounted.
+const appsForEveryone = "for f in $B/ProgramFiles/*/meta.inf; do grep -q Access $f || { echo >> $f; echo DeviceAccess=1 >> $f; }; done"
+
+// appAccessPatch applies appsForEveryone to existing storage. It never fails
+// the update: a tablet without the content is left as it is.
+const appAccessPatch = "{ ubiattach -m 6 && mdev -s && mkdir -p /b && mount -t ubifs ubi1:ubi_bulk /b && B=/b && " + appsForEveryone + "; sync; umount /b; ubidetach -m 6; true; }"
 
 func patchCopy() string {
 	out := ""
@@ -656,6 +667,9 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 
 // FrameTick blocks until the tablet starts a new display frame (60 per
 // second of tablet time) or the timeout passes, and reports which.
+// FrameSignal is the channel FrameTick waits on.
+func (s *Session) FrameSignal() <-chan struct{} { return s.frameCh }
+
 func (s *Session) FrameTick(timeout time.Duration) bool {
 	select {
 	case <-s.frameCh:

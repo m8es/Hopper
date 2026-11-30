@@ -239,6 +239,7 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 		delete(fboExts, g)
 		delete(palExts, g)
 		delete(texExts, g)
+		delete(lightExts, g)
 		g.reset()
 		g.Active = true
 		return 1
@@ -342,6 +343,8 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			g.ca.on = on
 		case 0x8078:
 			g.ta.on = on
+		case normalArr:
+			g.lightExt().na.on = on
 		case matrixIndexArr:
 			g.palExt().mi.on = on
 		case weightArr:
@@ -722,15 +725,18 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 		}
 
 	case "glShadeModel", "glHint", "glFlush", "glFinish", "glDepthRangef", "glDepthRangex", "glClearDepthf", "glClearDepthx",
-		"glCullFace", "glFrontFace", "glNormalPointer", "glLineWidthx", "glLineWidth",
-		"glStencilMask", "glStencilFunc", "glStencilOp", "glClearStencil", "glColorMask", "glMaterialx", "glMaterialxv",
-		"glLightx", "glLightxv", "glPointSizex", "glBlendEquationOES", "glGetTexParameteriv":
+		"glCullFace", "glFrontFace", "glLineWidthx", "glLineWidth",
+		"glStencilMask", "glStencilFunc", "glStencilOp", "glClearStencil", "glColorMask",
+		"glPointSizex", "glBlendEquationOES", "glGetTexParameteriv":
 		// accepted, no effect in this renderer
 	default:
 		if r, ok := g.fboCall(name, c); ok {
 			return r
 		}
 		if r, ok := g.paletteCall(name, c); ok {
+			return r
+		}
+		if r, ok := g.lightCall(name, c); ok {
 			return r
 		}
 		g.warn(name)
@@ -960,5 +966,6 @@ func (g *GL) AfterRestore() {
 	delete(fboExts, g)
 	delete(palExts, g)
 	delete(texExts, g)
+	delete(lightExts, g)
 	g.allocFronts()
 }

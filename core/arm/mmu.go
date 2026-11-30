@@ -61,6 +61,14 @@ func (c *CPU) translate(va uint32, acc int, priv bool) (pa uint32, fsr uint32, o
 			xn = d2&1 != 0
 		}
 		ap = (d2>>4)&3 | ((d2>>9)&1)<<2
+		if c.V5 {
+			// ARMv5: one AP field per quarter of the page, no XN or APX
+			sub := (va >> 10) & 3
+			if d2&3 == 1 {
+				sub = (va >> 14) & 3
+			}
+			ap, xn = (d2>>(4+2*sub))&3, false
+		}
 	case 2:
 		if d&(1<<18) != 0 {
 			pa = d&0xff000000 | va&0x00ffffff
@@ -71,6 +79,11 @@ func (c *CPU) translate(va uint32, acc int, priv bool) (pa uint32, fsr uint32, o
 		}
 		ap = (d>>10)&3 | ((d>>15)&1)<<2
 		xn = d&0x10 != 0
+		if c.V5 { // bit 4 must be set on ARMv5 and means nothing
+			ap, xn = (d>>10)&3, false
+			pa = d&0xfff00000 | va&0x000fffff
+			dom = (d >> 5) & 0xf
+		}
 	}
 	dt := (c.DACR >> (dom * 2)) & 3
 	if dt == 3 {
@@ -221,6 +234,11 @@ func (c *CPU) Read16(va uint32) (uint32, bool) {
 }
 
 func (c *CPU) Read32(va uint32) (uint32, bool) {
+	if va&3 != 0 && c.V5 {
+		v, ok := c.Read32(va &^ 3)
+		r := (va & 3) * 8
+		return v>>r | v<<(32-r), ok
+	}
 	if va&0xfff > 0xffc {
 		var v uint32
 		for i := uint32(0); i < 4; i++ {
@@ -282,6 +300,9 @@ func (c *CPU) Write16(va, v uint32) bool {
 }
 
 func (c *CPU) Write32(va, v uint32) bool {
+	if va&3 != 0 && c.V5 {
+		va &^= 3 // ARMv5 ignores the low address bits of a word store
+	}
 	if va&0xfff > 0xffc {
 		if _, _, ok := c.translate(va+3, accWrite, c.priv != 0); !ok {
 			return c.Write8(va+3, v>>24)

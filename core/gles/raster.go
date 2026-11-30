@@ -90,6 +90,11 @@ func (g *GL) draw(c *call, prim uint32, first, count int, itype, iptr uint32, in
 	vs := g.vs[:count]
 	skin := g.skinned(c)
 	bound0, tex0, ta0 := g.unit0()
+	lit := g.lighting()
+	var nmat [9]float32
+	if lit != nil {
+		nmat = normalMatrix(mv)
+	}
 	colScale := float32(1)
 	if g.ca.on && (g.ca.typ == 0x1401) {
 		colScale = 1.0 / 255
@@ -111,11 +116,39 @@ func (g *GL) draw(c *call, prim uint32, first, count int, itype, iptr uint32, in
 			return
 		}
 		v := &vs[i]
+		var eye [4]float32
+		var nrm [3]float32
+		if lit != nil {
+			nrm = lit.normal
+			if lit.na.on {
+				f := g.fetch(c, &lit.na, ix, 3, [4]float32{0, 0, 1, 0})
+				nrm = [3]float32{f[0], f[1], f[2]}
+			}
+		}
 		if skin != nil {
-			e := skin(ix, p)
-			v.x, v.y, v.z, v.w = pr.apply(e[0], e[1], e[2], e[3])
+			var np *[3]float32
+			if lit != nil {
+				np = &nrm
+			}
+			eye = skin(ix, p, np)
+			v.x, v.y, v.z, v.w = pr.apply(eye[0], eye[1], eye[2], eye[3])
 		} else {
 			v.x, v.y, v.z, v.w = mvp.apply(p[0], p[1], p[2], p[3])
+			if lit != nil {
+				x, y, z, w := mv.apply(p[0], p[1], p[2], p[3])
+				eye = [4]float32{x, y, z, w}
+				nrm = [3]float32{
+					nmat[0]*nrm[0] + nmat[1]*nrm[1] + nmat[2]*nrm[2],
+					nmat[3]*nrm[0] + nmat[4]*nrm[1] + nmat[5]*nrm[2],
+					nmat[6]*nrm[0] + nmat[7]*nrm[1] + nmat[8]*nrm[2],
+				}
+			}
+		}
+		if lit != nil {
+			if c.bad {
+				return
+			}
+			col = g.shade(lit, eye, norm3(nrm), col)
 		}
 		v.r, v.g, v.b, v.a = col[0], col[1], col[2], col[3]
 		s, t, _, q := tm.apply(tc[0], tc[1], tc[2], tc[3])

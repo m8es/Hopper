@@ -1,0 +1,256 @@
+// Package w55va91 emulates the VTech V.Reader: a Nuvoton (Winbond) W55VA91
+// system-on-chip, an ARM926EJ-S (ARMv5) with 32 MB of memory, running Linux
+// 2.6.17.
+//
+// Found in the V.Reader's own kernel: machine number 1860, peripherals in the
+// top megabyte of the address space (0xFFF00000 up, as on Winbond's W90P710
+// family), chip ID 0x29550091 in the first register, default command line
+// "root=/dev/ram0 console=ttyS0,115200n8 rdinit=/sbin/init mem=32M".
+//
+// This is the start of the emulation: memory, the processor, the chip ID,
+// the serial console, the timer and the interrupt controller. Everything
+// else reads as zero, and the first use of each unknown register is logged so
+// the next pieces can be found.
+package w55va91
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+
+	"leapemu/core/arm"
+)
+
+const (
+	RAMSize   = 32 << 20
+	MachineNr = 1860
+	ChipID    = 0x29550091
+	atagAddr  = 0x100
+	kernelAt  = 0x8000
+
+	ioBase  = 0xfff00000
+	uartReg = 0xfff80000
+	timReg  = 0xfff81000
+	aicReg  = 0xfff83000
+)
+
+// Machine is one V.Reader.
+type Machine struct {
+	CPU     *arm.CPU
+	RAM     []byte
+	NowNS   uint64
+	nsFrac  uint64
+	NSPerIn uint64 // nanoseconds per instruction x 1024
+
+	Console io.Writer // serial output
+	Debug   io.Writer // first use of each unknown register
+	seen    map[uint32]bool
+	regs    map[uint32]uint32 // registers without a model yet: remembered
+
+	uart uart
+	tim  timers
+	aic  aic
+}
+
+// New makes a V.Reader with nothing loaded.
+func New() *Machine {
+	m := &Machine{RAM: make([]byte, RAMSize), seen: map[uint32]bool{}, regs: map[uint32]uint32{}}
+	m.CPU = arm.New(m.RAM, 0, m)
+	m.CPU.V5 = true
+	m.CPU.MIDR = 0x41069265 // ARM926EJ-S
+	m.SetMIPS(200)
+	m.aic.m = m
+	m.tim.m = m
+	return m
+}
+
+// SetMIPS sets the emulated processor speed.
+func (m *Machine) SetMIPS(n int) { m.NSPerIn = uint64(1024 * 1000 / n) }
+
+// LoadKernel puts the kernel image (linux_kernel.bin from the update card:
+// a branch at 0 over 32 KB, the kernel itself at 0x8000) into memory and sets
+// up the boot parameters Linux expects from its boot loader.
+func (m *Machine) LoadKernel(img []byte, cmdline string) error {
+	if len(img) < kernelAt+1024 || len(img) > RAMSize/2 {
+		return fmt.Errorf("the kernel image is %d bytes; that is not a V.Reader kernel", len(img))
+	}
+	copy(m.RAM, img)
+	p := uint32(atagAddr)
+	put := func(v uint32) { binary.LittleEndian.PutUint32(m.RAM[p:], v); p += 4 }
+	put(5)
+	put(0x54410001) // ATAG_CORE
+	put(0)
+	put(4096)
+	put(0)
+	put(4)
+	put(0x54410002) // ATAG_MEM
+	put(RAMSize)
+	put(0)
+	if cmdline != "" {
+		b := append([]byte(cmdline), 0)
+		for len(b)%4 != 0 {
+			b = append(b, 0)
+		}
+		put(uint32(2 + len(b)/4))
+		put(0x54410009) // ATAG_CMDLINE
+		copy(m.RAM[p:], b)
+		p += uint32(len(b))
+	}
+	put(0)
+	put(0) // ATAG_NONE
+	c := m.CPU
+	c.Reset()
+	c.R[0], c.R[1], c.R[2] = 0, MachineNr, atagAddr
+	c.R[15] = kernelAt
+	return nil
+}
+
+// Run advances the machine by ns nanoseconds of emulated time.
+func (m *Machine) Run(ns uint64) {
+	end := m.NowNS + ns
+	for m.NowNS < end {
+		if m.CPU.Halted && !m.CPU.IRQLine {
+			next := m.tim.next()
+			if next == 0 || next > end {
+				next = end
+			}
+			if next <= m.NowNS {
+				next = m.NowNS + 1000
+			}
+			m.NowNS = next
+		} else {
+			n := m.CPU.Run(2000)
+			m.nsFrac += uint64(n) * m.NSPerIn
+			m.NowNS += m.nsFrac >> 10
+			m.nsFrac &= 1023
+		}
+		m.tim.update()
+	}
+}
+
+func (m *Machine) note(kind string, addr, v uint32) {
+	if m.Debug == nil || m.seen[addr] {
+		return
+	}
+	m.seen[addr] = true
+	fmt.Fprintf(m.Debug, "[io] %s %08x = %08x  pc=%08x\n", kind, addr, v, m.CPU.R[15])
+}
+
+// Read is the processor's view of everything outside RAM.
+func (m *Machine) Read(addr uint32, size int) uint32 {
+	switch {
+	case addr == ioBase:
+		return ChipID
+	case addr>>12 == uartReg>>12:
+		return m.uart.read(m, addr&0xfff)
+	case addr>>12 == timReg>>12:
+		return m.tim.read(addr & 0xfff)
+	case addr>>12 == aicReg>>12:
+		return m.aic.read(addr & 0xfff)
+	}
+	v := m.regs[addr]
+	m.note("R", addr, v)
+	return v
+}
+
+// Write is the processor's view of everything outside RAM.
+func (m *Machine) Write(addr uint32, size int, v uint32) {
+	switch {
+	case addr>>12 == uartReg>>12:
+		m.uart.write(m, addr&0xfff, v)
+		return
+	case addr>>12 == timReg>>12:
+		m.tim.write(addr&0xfff, v)
+		return
+	case addr>>12 == aicReg>>12:
+		m.aic.write(addr&0xfff, v)
+		return
+	}
+	m.note("W", addr, v)
+	m.regs[addr] = v
+}
+
+// ---- serial port (16550-like, registers 4 bytes apart) ----
+
+type uart struct {
+	ier, lcr, mcr, scr, dll, dlm uint32
+	rx                           []byte
+}
+
+func (u *uart) read(m *Machine, r uint32) uint32 {
+	dlab := u.lcr&0x80 != 0
+	switch r {
+	case 0x00:
+		if dlab {
+			return u.dll
+		}
+		if len(u.rx) > 0 {
+			b := u.rx[0]
+			u.rx = u.rx[1:]
+			return uint32(b)
+		}
+		return 0
+	case 0x04:
+		if dlab {
+			return u.dlm
+		}
+		return u.ier
+	case 0x08: // interrupt identification
+		if u.ier&2 != 0 {
+			return 0x02 // transmitter empty
+		}
+		if u.ier&1 != 0 && len(u.rx) > 0 {
+			return 0x04
+		}
+		return 0x01
+	case 0x0c:
+		return u.lcr
+	case 0x10:
+		return u.mcr
+	case 0x14: // line status: the transmitter is always ready
+		v := uint32(0x60)
+		if len(u.rx) > 0 {
+			v |= 1
+		}
+		return v
+	case 0x18:
+		return 0xb0
+	case 0x1c:
+		return u.scr
+	}
+	m.note("R", uartReg+r, 0)
+	return 0
+}
+
+func (u *uart) write(m *Machine, r, v uint32) {
+	dlab := u.lcr&0x80 != 0
+	switch r {
+	case 0x00:
+		if dlab {
+			u.dll = v
+		} else if m.Console != nil {
+			m.Console.Write([]byte{byte(v)})
+		}
+	case 0x04:
+		if dlab {
+			u.dlm = v
+		} else {
+			u.ier = v
+		}
+		m.aic.update()
+	case 0x08:
+	case 0x0c:
+		u.lcr = v
+	case 0x10:
+		u.mcr = v
+	case 0x1c:
+		u.scr = v
+	default:
+		m.note("W", uartReg+r, v)
+	}
+}
+
+// Input queues characters for the serial console.
+func (m *Machine) Input(b []byte) { m.uart.rx = append(m.uart.rx, b...); m.aic.update() }
+
+func (u *uart) pending() bool { return u.ier&2 != 0 || u.ier&1 != 0 && len(u.rx) > 0 }

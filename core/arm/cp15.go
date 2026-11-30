@@ -1,6 +1,12 @@
 package arm
 
 func (c *CPU) cp15Read(crn, op1, crm, op2 uint32) (uint32, bool) {
+	// ARM926 "test and clean" / "test, clean and invalidate" the data cache:
+	// read into PC, they set Z when the whole cache is clean. Caches are not
+	// modelled, so it is always clean.
+	if c.V5 && crn == 7 && op1 == 0 && op2 == 3 && (crm == 10 || crm == 14) {
+		return 1 << 30, true
+	}
 	switch crn {
 	case 0:
 		if op1 == 0 {

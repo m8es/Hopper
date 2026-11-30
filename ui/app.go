@@ -12,7 +12,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.14.0"
+const Version = "0.15.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -1175,6 +1175,25 @@ func (a *App) drawStatus(c *Canvas, x, y, w int) {
 // FrameTick waits for the tablet's next display frame (or the timeout) and
 // reports whether the window needs repainting because the picture changed.
 // It is called from a helper thread, not the window thread.
+// NewFrame reports, without waiting, whether the tablet has a picture the
+// play window has not been asked to show yet.
+func (a *App) NewFrame() bool {
+	s := a.Sess
+	if s == nil {
+		return false
+	}
+	select { // keep the tablet's frame signal from piling up
+	case <-s.FrameSignal():
+	default:
+	}
+	_, _, _, _, gen := s.Frame()
+	if gen == a.tickGen {
+		return false
+	}
+	a.tickGen = gen
+	return true
+}
+
 func (a *App) FrameTick(timeout time.Duration) bool {
 	s := a.Sess
 	if s == nil {

@@ -25,10 +25,11 @@ Go 1.24 or later, standard library only. `tools/release.sh` builds `Hopper.exe`,
 ## Making a release
 
 1. Set `Version` in `ui/app.go` and add a `## <version> (<date>)` section at the top of `Docs/Changelog.md`.
-2. Push a tag: `git tag v<version> && git push origin v<version>`.
+2. Merge that change into `main`.
 
-GitHub then tests, builds and publishes the release (`.github/workflows/release.yml`); installed copies of
-Hopper offer it within a day.
+GitHub then tests, builds, tags and publishes the release (`.github/workflows/release.yml`); installed
+copies of Hopper offer it within a day. A version that already has a release is skipped, so ordinary merges
+publish nothing.
 
 ## Credits
 

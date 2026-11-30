@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.15.0 (30 November 2026)
+**LeapPad2**
+- The built-in apps are on the home screen: Pet Pad, Camera, My Stuff (the gallery), Music and Sneak Peeks next
+  to Cartridge and My Books. Each app's meta.inf says which player profiles may see it; My Books grants every
+  profile (DeviceAccess=1), the others said nothing, so no profile saw them. Hopper's storage update step now
+  grants the built-in apps to every profile, once, on the next start of an existing tablet, and when the
+  built-in content is installed on a new one. Pet Pad, the Camera menu and the Music player were opened and run.
+- 3D lighting: games that light their models (Pet Pals 2's animals) are drawn shaded instead of flat. Per-vertex
+  lighting as OpenGL ES 1.1 defines it: up to eight lights, materials, attenuation, spot lights, colour material;
+  animated (skinned) models light correctly too.
+- Smoother picture: each new frame from the tablet is shown at the start of one of the monitor's own refreshes
+  (timed by Windows' desktop compositor), so frames arrive on an even beat with no tearing, and a 30-frame game
+  shows each of its frames for exactly two refreshes. Games still run at their own speed: nothing about their
+  timing changes.
+
+**Save states**
+- Tests now fail if a change would alter the save-state layout of either console, so states keep loading across
+  versions. (During this version a change to the processor briefly did; it was caught and undone.)
+
+**V.Reader (started; not in the interface yet)**
+- The V.Reader is a Nuvoton W55VA91 (ARM926, ARMv5) running Linux 2.6.17. Hopper now has the start of its
+  machine: memory, processor, chip ID, serial port, timers and interrupt controller, and an ARMv5 mode in the
+  processor core (ARMv5 page tables, rotated misaligned loads, the ARM926's cache "test and clean"). The
+  V.Reader's own kernel, from the owner's update card, boots through to its BusyBox start-up script and loads its
+  storage drivers, which wait for the flash controller, the next part to emulate. Notes: Docs\V.Reader hardware
+  notes.md.
+
 ## 0.14.0 (30 November 2026)
 **Installing and updating**
 - Hopper can be installed: `HopperSetup.exe` installs it for your Windows user (no administrator rights), with
