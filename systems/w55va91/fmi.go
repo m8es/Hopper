@@ -49,6 +49,7 @@ type fmi struct {
 type sdCard struct {
 	Image []byte
 	Dirty bool
+	dirty map[int]bool // 64 KiB chunks written since TakeSDChanges
 	rca   uint32
 	app   bool // the next command is an application command (after CMD55)
 	state uint32
@@ -56,6 +57,25 @@ type sdCard struct {
 	addr  uint32 // where the next data transfer starts
 	write bool   // the pending data transfer writes
 }
+
+// SDChunkBits sets the size of the pieces TakeSDChanges reports (64 KiB).
+const SDChunkBits = 16
+
+// TakeSDChanges lists the 64 KiB pieces of the card image written since the
+// last call, so they can be saved.
+func (m *Machine) TakeSDChanges() []int {
+	c := &m.fmi.card
+	var out []int
+	for k := range c.dirty {
+		out = append(out, k)
+	}
+	c.dirty = nil
+	c.Dirty = false
+	return out
+}
+
+// SDImage is the card image in the slot (changed in place by writes).
+func (m *Machine) SDImage() []byte { return m.fmi.card.Image }
 
 // InsertSD puts an SD card image in the slot (nil: empty). The image is
 // written in place.
@@ -195,6 +215,10 @@ func (f *fmi) transfer(out bool) {
 			if src+int(blen) <= len(c.Image) {
 				copy(c.Image[src:], ram[dst:dst+int(blen)])
 				c.Dirty = true
+				if c.dirty == nil {
+					c.dirty = map[int]bool{}
+				}
+				c.dirty[src>>SDChunkBits] = true
 			}
 		} else {
 			if src+int(blen) <= len(c.Image) {

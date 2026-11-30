@@ -18,6 +18,7 @@ func (m *Machine) dmaWrite(r, v uint32) bool {
 	if v&1 == 0 {
 		return true
 	}
+	m.Copies++
 	src, dst := m.regs[dmaReg+4], m.regs[dmaReg+8]
 	n := int(m.regs[dmaReg+0xc]) * 32
 	if m.Debug != nil {

@@ -173,6 +173,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 		a.toggleFS()
 		return true
 	}
+	if a.vreaderKey(vk, down) {
+		return true
+	}
 	if a.mobigoKey(vk, down) {
 		return true
 	}
@@ -602,6 +605,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 	})
 	c.Text(a.F.Small, x+bw+a.px(16), y+a.px(11), "Esc always leaves full screen. Tablet keys act while the game window is open.", cMuted)
 	c.Text(a.F.Small, x, y+a.px(68), "MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc is Exit, Tab is Help, [ and ] are its arrow keys, / is ?, Home, End, Page Up and Page Down tilt it.", cMuted)
+	c.Text(a.F.Small, x, y+a.px(88), "V.Reader: click or drag on the screen to touch it; hold P for its power button (a few seconds switches it off).", cMuted)
 	c.Text(a.F.Small, x, y+a.px(48), "ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.", cMuted)
 }
 
@@ -806,6 +810,15 @@ func (a *App) stateFolderName() string {
 		return sys.Folder
 	}
 	return "LeapPad2"
+}
+
+// vreaderKey gives a running V.Reader its power button (P).
+func (a *App) vreaderKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsVReader() || !a.PlayOpen || vk != 'P' {
+		return false
+	}
+	a.Sess.VReaderPower(down)
+	return true
 }
 
 // mobigoKey passes the PC keyboard to a running MobiGo: its keyboard,

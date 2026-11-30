@@ -1,7 +1,7 @@
 # Hopper (LeapPad2 and ClickStart emulator): status and roadmap
 
 Version 0.16.0, 30 November 2026. Hopper runs four systems: the LeapPad2, the ClickStart, the MobiGo 2 and the
-MobiGo; a fifth, the V.Reader, is started. Hopper is free software under the GPL (version 2 or later). Versions up to
+MobiGo; a fifth, the V.Reader, runs its own menu with touch (buttons, sound and cartridges to come). Hopper is free software under the GPL (version 2 or later). Versions up to
 0.5.0 are confirmed working on the owner's PC, including sound. The two-window interface (0.8.0) and everything
 about the ClickStart (0.9.0 to 0.12.0) have been run and tested on the build machine only, through the same
 interface code, not yet on Windows.
@@ -144,12 +144,13 @@ stops at the same instruction). The first MobiGo runs the same 13 (its cartridge
 found in 0.16.0). mobigo_251100.bin fails on both consoles (likely a bad dump). Speed in the menus: about 80 % of real time on the 2.1 GHz test server, so full speed expected on a
 desktop PC; not yet seen on the owner's PC. cmd/mobigohead runs it headless (traces and frames).
 
-## V.Reader (started in 0.15.0)
+## V.Reader (started in 0.15.0; in the library from 0.16.0)
 
-See "V.Reader hardware notes". In systems/w55va91 (run with cmd/vreaderhead -sd <update card image>) the
-kernel boots from the update card used as an SD card (emulated SD port, card detect, Hopper's own start-up
-script), mounts it, runs VTech's exec_script and starts the menu program (saplayer). No picture, sound or input
-yet; not in the interface.
+See "V.Reader hardware notes". In systems/w55va91 (headless: cmd/vreaderhead -sd <update card image> -shots 10
+-tap "x,y@seconds") the kernel boots from the update card used as an SD card, mounts it, decrypts and mounts the
+menu package and runs VTech's menu, with the screen and touch working. In Hopper: library tile, Set up card,
+touch, power button (P), its own copy of the card in Storage\VReader. Not yet: buttons, sound, cartridges,
+save states.
 
 ## How save states work
 - core/snap walks the machine's Go structures by reflection (unexported fields included) and writes every
@@ -164,8 +165,8 @@ yet; not in the interface.
 
 ## Roadmap
 
-1. V.Reader: the LCD controller, then touch, keys and sound; cartridges on the FMI NAND port; then the
-   interface (see V.Reader hardware notes).
+1. V.Reader: its buttons (keypad, interrupt 2) and sound; cartridges on the FMI NAND port; save states (see
+   V.Reader hardware notes).
 2. Dumping tool (the next big project, planned for after the V.Reader and MobiGo work): for every console, copy
    the games and system software from the owner's own console and cartridges over USB, with the cartridge
    inserted, into files Hopper can use.

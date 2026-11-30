@@ -102,8 +102,44 @@ Hopper now boots the V.Reader from the update card image used as an SD card:
   next piece. During this the kernel also reads from physical 0xFFE7xxxx (not identified; possibly on-chip
   memory or the display's memory).
 
+## Screen, touch and the menu (0.16.0)
+The V.Reader's own menu (saplayer with SystemMenu.swf) now starts and answers touches. What it took:
+
+- Kernel static map: virtual 0xF0000000 is the interrupt controller (0xFFF83000) and virtual 0xF0083000 the
+  global control block (0xFFF00000); the other 0xF00xx000 pages map 0xFFF0x000 one to one.
+- Global control 0xFFF00018: one reset bit per block (bit 16 the USB device block); the driver sets a bit and
+  waits for it to clear. 0xFFF0002C bit 1: written by the power-off routine (then `b .` with interrupts off).
+- Watchdog (timers +0x1C): bit 0 restarts the count and clears itself; the driver waits for it.
+- Interrupts in use (from the kernel's irq_desc): 2 keypad, 4 GPIO/card detect, 8 LCD, 9 ADC (shared),
+  11 system tick, 18 USB device, 22 FMI.
+- LCD controller 0xFFF06000: +0x50 is the address of the picture on show (0x00580000), RGB565, 480 x 272 with
+  rows of 640 pixels (1280 bytes). +0x08: bit 17 frame-interrupt enable, bits 7-0 flags (bit 1 frame done),
+  cleared by writing 0. Hopper raises the frame interrupt 60 times a second.
+- Copy engine 0xFFF03000: +0x04 source, +0x08 destination, +0x0C length in 32-byte units; writing bit 0 of +0x00
+  starts it and it reads 1 until done. The frame buffer driver draws at 0x01A00000 and copies each frame to
+  0x00580000 with it (0x2A80 units = 640 x 272 x 2 bytes).
+- ADC 0xFFF85000 (driver w55va91-ts, which also reads the battery): +0x00 control: bit 23 pen-down interrupt
+  enable, bit 21 start, bit 20 pen-down flag, bit 18 conversion done, bit 17 its interrupt enable (the two
+  flags are cleared by writing 0), bits 15-14 mode (2 touch X and Y, 0 one channel, 3 wait for the pen),
+  bits 11-9 channel (7 battery). +0x04 bit 0 pen down now. +0x0C and +0x10 10-bit results. The driver turns X
+  round (screen x = 480 - X x 480 / 1024; y = Y x 272 / 1024), so tslib's calibration can be the identity.
+  Battery: /sys/devices/platform/w55va91-adc/adc gives the reading as two bytes; the system manager treats
+  below about 304 as low and below 276 as empty. Hopper reads 0x3A0.
+- GPIO port B input (+0x2C) bit 0 is the power button, low when pressed: held for a dozen checks the system
+  manager warns the menu and then switches off. Port C bit 13 is another active-low switch; both read high.
+- The unique-key block: the boot loader leaves 16 KB at physical 0xFFE76000 (the reads seen before);
+  /dev/sysmgr2's ioctl 0x80045301 copies its first 0x3FE0 bytes out. It starts with a 28-character ID; +0x1C
+  is the device key and +0x2C the key of the built-in flash's packages. lmaid decrypts SystemMenu.bin with
+  AES-128 using the +0x2C key (types nand1-1/nand1-2) or the device key (nand2-1, sd), and checks the image's
+  real path starts with /mnt/nand1-1, /mnt/nand1-2, /mnt/nand2-1 or /mnt/sd. The update card carries the block
+  as LOADER\unique_key.bin (16,360 bytes); Hopper serves it at 0xFFE76000.
+- Start-up script: bind mounts (not links) put the card's NAND1-1 and NAND1-2 at /mnt/nand1-1 and
+  /mnt/nand1-2, and an identity calibration is written to /mnt/nand1-2/touch_cali_data if there is none.
+- Idle: default_idle is empty on this kernel, so the processor spins between tasks. Hopper puts the ARM926
+  wait-for-interrupt in it; 90 s of the console's time then takes about 4 s. The menu shows about 31 s after
+  power-on; Hopper runs that start-up at full speed (about 6 s on a PC).
+
 ## Next
-- The LCD controller (picture), then the touch screen (tslib on /dev/input/event0; a /etc/pointercal so
-  ts_calibrate is not needed), the keypad (/dev/keypad) and sound (DAC).
+- The keypad (interrupt 2, /dev/keypad) and sound (the DAC driver, /sys/devices/platform/w55va91-dac).
 - Cartridges: the FMI NAND port on chip select 1 (nandInit1...), serving the owner's FAT16 cartridge dumps.
-- Then Hopper's interface (V.Reader in the library, Set up card for the update card image).
+- Save states.

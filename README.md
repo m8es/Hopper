@@ -1,7 +1,7 @@
 # Hopper
 
-A multi-console LeapFrog emulator for Windows. It runs the **LeapPad2** and the **ClickStart**, with more
-LeapFrog and VTech systems planned.
+A multi-console LeapFrog and VTech emulator for Windows. It runs the **LeapPad2**, the **ClickStart**, the
+**MobiGo** and **MobiGo 2**, and the **V.Reader** (its menu and touch so far), with more systems planned.
 
 Hopper comes with **none of LeapFrog's software**: no firmware, BIOS or games. You supply your own, once, on
 Hopper's Set up page:
@@ -9,6 +9,8 @@ Hopper's Set up page:
 - **LeapPad2:** LeapFrog Connect (LeapFrog's own program) downloads the tablet's system software when a LeapPad2
   is plugged in. Hopper builds its firmware from those downloads, or from a firmware folder you already have.
 - **ClickStart:** a dump of your console's BIOS.
+- **MobiGo / MobiGo 2:** dumps of your console's ROM (and, for the MobiGo 2, its SPI and NAND flash).
+- **V.Reader:** an image of your V.Reader update card.
 - **Games:** your own cartridge dumps.
 
 ## Install

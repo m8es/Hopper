@@ -227,6 +227,44 @@ func (a *App) mobigoBusy() error {
 	return nil
 }
 
+// chooseVReaderCard imports the V.Reader update card: an image of the SD
+// card VTech's updater makes (it holds the kernel, the system's files and
+// the key block the menu needs).
+func (a *App) chooseVReaderCard() {
+	p := a.PickFile("Choose your V.Reader update card image", []string{"Card images", "*.bin;*.img;*.raw", "All files", "*.*"})
+	if p == "" {
+		return
+	}
+	a.run("Checking the V.Reader card…", func(say func(string)) (string, error) {
+		if a.Sess != nil && a.Sess.IsVReader() {
+			return "", fmt.Errorf("turn the V.Reader off first")
+		}
+		img, err := os.ReadFile(p)
+		if err != nil {
+			return "", err
+		}
+		if len(img) < 32<<20 || len(img)%512 != 0 {
+			return "", fmt.Errorf("that file is %d bytes; a V.Reader card image is a whole SD card (32 MB or more)", len(img))
+		}
+		if err := emu.VReaderCardCheck(img); err != nil {
+			return "", err
+		}
+		dst := filepath.Join(a.Dir, "Firmware", "VReader")
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			return "", err
+		}
+		say("Copying the card…")
+		out := filepath.Join(dst, "vreader_card.img")
+		if err := os.WriteFile(out+".tmp", img, 0o644); err != nil {
+			return "", err
+		}
+		if err := os.Rename(out+".tmp", out); err != nil {
+			return "", err
+		}
+		return "V.Reader card added.", nil
+	})
+}
+
 func (a *App) chooseMobiGo2Folder() {
 	if a.PickFolder == nil {
 		return
@@ -483,6 +521,11 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	card(x+third+gap, third, hh, "MobiGo 2", m2OK, st(m2OK), m2Body, []btn{{"Folder…", a.chooseMobiGo2Folder}, {"Zip…", a.chooseMobiGo2Zip}})
 	card(x+2*(third+gap), third, hh, "MobiGo", m1OK, st(m1OK), m1Body, []btn{{"Choose ROM file…", a.chooseMobiGo1}})
 	y += hh + gap
+	vrSys, _ := emu.SystemByID("vreader")
+	vrOK := a.systemReady(vrSys)
+	y += card(x, w, 0, "V.Reader", vrOK, st(vrOK),
+		"Needs an image of your V.Reader update card (the SD card VTech's updater writes). Hopper starts the console from it and keeps its own copy in Storage\\VReader, so your names and settings stay.",
+		[]btn{{"Choose card image…", a.chooseVReaderCard}}) + gap
 
 	// what the last job did, between the cards and Updates
 	msg, col := "", Color(cInk)

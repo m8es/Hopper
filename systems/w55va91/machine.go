@@ -29,11 +29,12 @@ const (
 	atagAddr  = 0x100
 	kernelAt  = 0x8000
 
-	ioBase  = 0xfff00000
-	ipReset = 0xfff00018 // global control: one reset bit per block, self-clearing (bit 16 audio)
-	uartReg = 0xfff80000
-	timReg  = 0xfff81000
-	aicReg  = 0xfff83000
+	ioBase   = 0xfff00000
+	powerReg = 0xfff0002c // global control: the kernel's power-off writes 2 here
+	ipReset  = 0xfff00018 // global control: one reset bit per block, self-clearing (bit 16 audio)
+	uartReg  = 0xfff80000
+	timReg   = 0xfff81000
+	aicReg   = 0xfff83000
 )
 
 // Machine is one V.Reader.
@@ -58,6 +59,7 @@ type Machine struct {
 	lcd  lcd
 
 	uniqueKey []byte
+	Copies    uint64 // frames the copy engine has moved to the screen
 }
 
 // New makes a V.Reader with nothing loaded.
@@ -351,3 +353,6 @@ func patchIdle(ram []byte) {
 		binary.LittleEndian.PutUint32(ram[idleAt+20:], 0xee070f90) // mcr p15, 0, r0, c7, c0, 4
 	}
 }
+
+// PoweredOff reports that the system has switched the console off.
+func (m *Machine) PoweredOff() bool { return m.regs[powerReg]&2 != 0 }

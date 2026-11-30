@@ -322,8 +322,8 @@ func (s *Session) mobigoFrame() (pix []byte, w, h int, on bool, gen uint64) {
 func (s *Session) IsMobiGo() bool { return s.mg != nil }
 
 // Upright reports a console whose picture is never turned and which has no
-// tablet controls (ClickStart, MobiGo).
-func (s *Session) Upright() bool { return s.cs != nil || s.mg != nil }
+// tablet controls (ClickStart, MobiGo, V.Reader).
+func (s *Session) Upright() bool { return s.small() }
 
 // MobiGoKeys are the console's keys, by name, with their place in its
 // key matrix (row, column).

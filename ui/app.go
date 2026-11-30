@@ -345,6 +345,15 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
+	case "vreader":
+		s, err := emu.StartVReader(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder))
+		if err != nil {
+			a.toast(sys.Name + ": " + err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
 	default:
 		a.Set.Cart = cart
 		a.save()

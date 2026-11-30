@@ -65,6 +65,21 @@ func main() {
 		a.Tick()
 		a.DrawPlay(p)
 		os.WriteFile(out+"/play.png", p.PNG(), 0o644)
+	} else if len(os.Args) > 4 && os.Args[4] == "vreader" {
+		// Play window with a V.Reader: wait for its menu, tap a key.
+		a.Launch("vreader", "", "V.Reader")
+		time.Sleep(10 * time.Second)
+		p := ui.NewCanvas(int(700*scale), int(600*scale))
+		a.DrawPlay(p)
+		x, y, w, h := a.ScreenRect()
+		mx, my := x+w*90/480, y+h*165/272 // the "!" key of the name screen
+		a.PlayMouseDown(mx, my)
+		time.Sleep(200 * time.Millisecond)
+		a.PlayMouseUp(mx, my)
+		time.Sleep(2 * time.Second)
+		a.Tick()
+		a.DrawPlay(p)
+		os.WriteFile(out+"/play.png", p.PNG(), 0o644)
 	} else if len(os.Args) > 4 {
 		a.Launch("leappad2", "", "LeapPad2")
 		time.Sleep(22 * time.Second)

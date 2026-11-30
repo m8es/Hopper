@@ -132,7 +132,7 @@ func matchesLong(ent []byte, want string) bool {
 	if dot >= 0 {
 		base, ext = want[:dot], want[dot+1:]
 	}
-	base = strings.ReplaceAll(base, "_", "")
+	base = strings.ReplaceAll(base, " ", "")
 	if len(base) > 6 {
 		base = base[:6]
 	}

@@ -52,13 +52,20 @@
 **Releases**
 - GitHub now publishes a release by itself whenever a new version reaches the main branch.
 
-**V.Reader (not in the interface yet)**
-- It now boots from the owner's update card image, used as an SD card: Hopper emulates the SD half of the
-  storage controller (Nuvoton's FMI at 0xFFF09000) and the card-detect pin, and starts the system with its own
-  small start-up script, which mounts the card's NAND1-1 and NAND1-2 folders where the system expects its
-  built-in flash. This skips VTech's flash format (GNAND) entirely. The kernel identifies the card, mounts it,
-  runs VTech's start script and starts the menu program (saplayer with SystemMenu.swf). Nothing is drawn yet:
-  the screen controller is next, then touch, keys and sound.
+**V.Reader (new: in the library, menu and touch)**
+- The V.Reader is in the library and can be turned on. It starts from the owner's update card image (Set up >
+  V.Reader > Choose card image…, kept in Firmware\VReader); Hopper keeps its own copy of the card in
+  Storage\VReader, so the name and settings entered on the console stay. VTech's own menu runs: the first-time
+  "my name" screen, then the menu. Click or drag on the picture to touch it; hold P for the power button.
+  Start-up (about 30 s on the console) runs at full PC speed, so the menu shows after about 6 s.
+- Not yet: its buttons, sound, cartridges and save states.
+- How: Hopper emulates the SD half of the storage controller (Nuvoton's FMI) and the card-detect pin and starts
+  the system with its own small start-up script, which puts the card's NAND1-1 and NAND1-2 folders where the
+  system expects its built-in flash, skipping VTech's flash format (GNAND). New in this version: the screen
+  (LCD controller, its frame interrupt and the copy engine that moves each frame to it), the touch panel and
+  battery reader, the power button, the watchdog and reset bits, and the unique-key block the boot loader leaves
+  in on-chip memory (taken from the card's LOADER folder), which the menu package's decryption needs. The
+  kernel's idle loop now waits for an interrupt instead of spinning, so the console uses little of the PC.
 - V.Reader cartridges (the owner's four dumps) are plain FAT16 file systems on a 64 MB NAND; they will be served
   on the same controller's NAND port.
 - A detail that cost a while: VTech's kernel ignores the boot loader's parameters (its machine description says
