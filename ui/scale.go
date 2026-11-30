@@ -13,6 +13,7 @@ const (
 	FilterSharp    = 0 // crisp pixels at any size
 	FilterSmooth   = 1 // plain bilinear
 	FilterEnhanced = 2 // edge-smoothing upscale (up to 8x = 4K), then fit
+	FilterPixel    = 3 // pixel perfect: whole-number enlargement, every pixel an exact square
 )
 
 func (c *Canvas) u32() []uint32 {
@@ -243,6 +244,13 @@ func (s *scaler) render(src []byte, w, h int, gen uint64, rot, filter, dw, dh in
 	s.Passes = 0
 	sharp := 0.0
 	switch filter {
+	case FilterPixel:
+		if dw%cw == 0 && dh%ch == 0 {
+			replicate(cur, cw, ch, s.out, dw/cw, dh/ch)
+			s.gen, s.rot, s.filter, s.dw, s.dh, s.valid = gen, rot, filter, dw, dh, true
+			return s.out
+		}
+		sharp = 2
 	case FilterSharp:
 		sharp = 2
 	case FilterEnhanced:
@@ -282,4 +290,24 @@ func (c *Canvas) blit32(img []uint32, w, h, dx, dy int) {
 			copy(dst[ty*c.W+dx+x0:ty*c.W+dx+x1], img[y*w+x0:y*w+x1])
 		}
 	}
+}
+
+// replicate enlarges src by whole numbers kx, ky: each source pixel becomes an
+// exact kx by ky block.
+func replicate(src []uint32, w, h int, dst []uint32, kx, ky int) {
+	dw := w * kx
+	parallel(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			row := dst[y*ky*dw : (y*ky+1)*dw]
+			s := src[y*w : (y+1)*w]
+			for x, v := range s {
+				for i := 0; i < kx; i++ {
+					row[x*kx+i] = v
+				}
+			}
+			for r := 1; r < ky; r++ {
+				copy(dst[(y*ky+r)*dw:(y*ky+r+1)*dw], row)
+			}
+		}
+	})
 }

@@ -1,6 +1,7 @@
 # Hopper (LeapPad2 and ClickStart emulator): status and roadmap
 
-Version 0.15.0, 30 November 2026. Hopper runs two systems, the LeapPad2 and the ClickStart; a third, the V.Reader, is started. Versions up to
+Version 0.16.0, 30 November 2026. Hopper runs five systems: the LeapPad2, the ClickStart, the MobiGo 2, the
+MobiGo and the V.Reader. Hopper is free software under the GPL (version 2 or later). Versions up to
 0.5.0 are confirmed working on the owner's PC, including sound. The two-window interface (0.8.0) and everything
 about the ClickStart (0.9.0 to 0.12.0) have been run and tested on the build machine only, through the same
 interface code, not yet on Windows.
@@ -129,11 +130,27 @@ Known faults:
 - Untested on Windows: the installer, the updater's download and swap, the folder dialog and the single-copy
   guard were built and unit-tested on the build machine only.
 
-## V.Reader (started in 0.15.0)
+## Where it stands: MobiGo 2 and MobiGo (0.16.0)
 
-See "V.Reader hardware notes". The kernel from the owner's update card boots in systems/w55va91 (run with
-cmd/vreaderhead) through BusyBox init and its start-up script, and loads the NAND drivers, which wait for the
-flash controller. No picture, sound or input yet; not in the interface.
+systems/gpl16250 is a Go port of the MobiGo2Emulator project's machine code (GPL-2.0 or later): unSP 2.0
+processor, GPL16250 picture unit and frame-base renderer, sound unit and DACs, timers, RTC, DMA, key matrix,
+touch panel, BMA222E motion sensor, NAND and SPI flash, and the MobiGo 1's external NOR. Checked by running it
+in lockstep with that emulator (built here from its source with a stand-in for SDL): identical registers, cycle
+count and memory after 300 million instructions on the MobiGo 2 (start-up to the home menu) and 200 million on
+the MobiGo. Save states restore exactly (test with MOBIGO_FW set). The US MobiGo 2 firmware reaches its home
+menu; a tap through Hopper's window opened the paint studio. Cartridges: 13 of the owner's 14 reach their title
+and main menu with sound on the MobiGo 2; mobigo_251100.bin stops just after starting (the reference emulator
+stops at the same instruction). The first MobiGo runs the same 13 (its cartridge slot is chip select 2,
+found in 0.16.0). mobigo_251100.bin fails on both consoles (likely a bad dump). Speed in the menus: about 80 % of real time on the 2.1 GHz test server, so full speed expected on a
+desktop PC; not yet seen on the owner's PC. cmd/mobigohead runs it headless (traces and frames).
+
+## V.Reader (started in 0.15.0; in the library from 0.16.0)
+
+See "V.Reader hardware notes". In systems/w55va91 (headless: cmd/vreaderhead -sd <update card image> -shots 10
+-tap "x,y@seconds") the kernel boots from the update card used as an SD card, mounts it, decrypts and mounts the
+menu package and runs VTech's menu. In Hopper: library tile and cartridges, Set up card, touch, buttons, sound,
+cartridges (all four of the owner's books open and play with narration; books can be swapped while running),
+save states, its own copy of the card in Storage\VReader. Not emulated: microphone, USB.
 
 ## How save states work
 - core/snap walks the machine's Go structures by reflection (unexported fields included) and writes every
@@ -148,14 +165,18 @@ flash controller. No picture, sound or input yet; not in the interface.
 
 ## Roadmap
 
-1. V.Reader: storage (SD or NAND controller), then picture, touch, keys and sound (see V.Reader hardware notes).
-2. Play further into the cartridges; fill OpenGL gaps as they show up.
-3. Confirm tilt directions with a tilt game; camera for the Camera app.
-4. More processor speed (Thumb fast path, cheaper dispatch) so heavy loading runs nearer the real tablet.
-5. Smaller save states (store only flash pages that changed), more slots, rewind.
-6. ClickStart: confirm the speech rate against a recording of real speech.
-7. Other systems: LeapsterGS (same chip and firmware family as the LeapPad2), LeapPad Ultra, and the VTech
-   InnoTab and MobiGo once their firmware is available.
+1. V.Reader: confirm the key mapping against a real console; try it on the owner's PC.
+2. Dumping tool (the next big project, planned for after the V.Reader and MobiGo work): for every console, copy
+   the games and system software from the owner's own console and cartridges over USB, with the cartridge
+   inserted, into files Hopper can use.
+3. MobiGo: re-dump mobigo_251100.bin to tell a bad dump from a missing feature; confirm full speed on the owner's PC; speed up the processor loop if needed.
+4. Play further into the cartridges; fill OpenGL gaps as they show up.
+5. Confirm tilt directions with a tilt game; camera for the Camera app.
+6. More processor speed (Thumb fast path, cheaper dispatch) so heavy loading runs nearer the real tablet.
+7. Smaller save states (store only flash pages that changed), more slots, rewind.
+8. ClickStart: confirm the speech rate against a recording of real speech.
+9. Other systems: LeapsterGS (same chip and firmware family as the LeapPad2), LeapPad Ultra, and the VTech
+   InnoTab once its firmware is available.
 
 ## What would help
 

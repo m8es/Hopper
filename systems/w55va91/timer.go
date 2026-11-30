@@ -99,7 +99,9 @@ func (ts *timers) write(r, v uint32) {
 		ts.tisr &^= v
 		ts.m.aic.update()
 	case 0x1c:
-		ts.wtcr = v
+		// watchdog: bit 0 restarts its count and clears itself at once. The
+		// time-out itself is not modelled, so the watchdog never bites.
+		ts.wtcr = v &^ 1
 	default:
 		ts.m.note("W", timReg+r, v)
 	}
@@ -162,6 +164,27 @@ func (a *aic) raw() uint32 {
 	}
 	if m.uart.pending() {
 		r |= 1 << IRQUART0
+	}
+	if m.gpio.isr&^(keyIntBits|cartIntBit) != 0 {
+		r |= 1 << IRQGPIO
+	}
+	if m.gpio.isr&cartIntBit != 0 {
+		r |= 1 << IRQCartridge
+	}
+	if m.gpio.isr&keyIntBits != 0 {
+		r |= 1 << IRQKeypad
+	}
+	if m.apu.pending() {
+		r |= 1 << IRQAPU
+	}
+	if m.lcdIRQ() {
+		r |= 1 << IRQLCD
+	}
+	if m.adc.irq() {
+		r |= 1 << IRQADC
+	}
+	if m.fmi.pending() {
+		r |= 1 << IRQFMI
 	}
 	return r
 }

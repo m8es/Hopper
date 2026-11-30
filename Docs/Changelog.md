@@ -1,5 +1,82 @@
 # Changelog
 
+## 0.16.0 (30 November 2026)
+**New consoles: VTech MobiGo 2 and MobiGo**
+- Hopper runs the MobiGo 2 and the first MobiGo: the GPL16250 chip's unSP 2.0 processor, picture unit (tile pages,
+  sprites, blending, fades, the frame-base renderer), 32-voice sound unit and the two DAC channels, timers, the
+  real-time clock, DMA, the key matrix, the touch panel, the motion sensor, and the MobiGo 2's NAND and SPI flash.
+  The US MobiGo 2 firmware boots to its home menu; tapping an icon opens it (tested with the paint studio).
+- Cartridges, tested on the MobiGo 2 with the owner's 14 dumps (start from the home menu's Cartridge icon, choose
+  the player, run to the game's menu): 13 reach their title and main menu with picture and sound: Shrek Forever
+  After, Elmo and Abby, SpongeBob, Scooby-Doo, Chuggington, Brave, Penguins of Madagascar, La Casa de Mickey
+  Mouse, Thomas and Friends, Jake and the Never Land Pirates, Mickey Mouse Clubhouse, Tangled and Toy Story 3.
+  mobigo_251100.bin stops just after it starts (a return to a wrong address inside the cartridge's code); the
+  emulator this is ported from stops at the same instruction, so the cause is something neither models yet.
+  On the first MobiGo the same 13 reach their game menus (three first ask "What's your name?", the console's
+  normal first-run question). Its cartridge slot turned out to be on chip select 2, where its system looks for
+  the cartridge, not chip select 3 as on the MobiGo 2 (the emulator this is ported from had it on 3, so its
+  MobiGo 1 never saw a cartridge). mobigo_251100.bin fails on both consoles, on the first MobiGo by running into
+  blank memory, which points to a damaged or incomplete dump.
+- When a MobiGo switches itself off (its power key, or its own idle time-out) the screen goes dark as on the real
+  console, and the next touch or key turns it back on, instead of closing the game window. If a MobiGo program
+  stops, Hopper says why instead of "The tablet switched itself off".
+- This is a port to Go of the MobiGo2Emulator project's machine code (C++, GPL-2.0 or later). Before it was used,
+  the port was run side by side with that emulator: after 300 million instructions (start-up to the MobiGo 2
+  home menu) and 200 million on the MobiGo, every register, the cycle count and all of memory were identical.
+- Controls: click or drag on the picture to touch; letters, Space, Enter and Backspace type on its keyboard;
+  arrows are the direction pad, Ctrl is OK, Esc is Exit, F2 is Help (Tab stays Hopper's fast-forward), [ and ] are its keyboard arrows, / is ?;
+  Home, End, Page Up and Page Down tilt it. Save states work (about 1 MB each). The console's flash, with its
+  profiles and saved games, is kept in Storage\MobiGo2\nand.bin (with a .bak of the previous copy).
+- V.Reader cartridges (the owner's four dumps) are 64 MB NAND chips with spare bytes, holding a plain FAT16 file
+  system with the book in a VTFlip container; they sit on the same flash controller as the built-in memory.
+- Set up has MobiGo 2 and MobiGo cards. The MobiGo 2 needs its 128 KB internal ROM, 2 MB SPI flash and 132 MB
+  NAND flash: choose a folder or zip holding them and Hopper finds each by size (a NAND split into .part files is
+  joined). The MobiGo needs its 8 MB system ROM. MobiGo cartridges go in Cartridges\MobiGo and appear under both
+  consoles. "Add games from a folder" sorts MobiGo cartridges there.
+- Speed: on the 2 GHz test machine the MobiGo 2 runs at about 80 % of real time in its menus; a typical desktop
+  processor is about twice as fast, so it should run at full speed on most PCs; not yet measured on the owner's PC.
+
+**Licence**
+- Hopper is now free software under the GNU General Public License, version 2 or later (needed to use the
+  MobiGo2Emulator code). It still includes no LeapFrog or VTech software.
+
+**Pixel perfect (all consoles)**
+- Settings, Upscaling: a fourth choice, Pixel perfect. The picture is always enlarged by a whole number (also in
+  full screen and with "Fill the window"), each console pixel an exact square block, with plain borders for the
+  space left over.
+
+**Set up page**
+- ClickStart, MobiGo 2 and MobiGo share one row; "Add games from a folder" and "Open games folder" moved next to
+  the title, so the page fits the window.
+
+**Releases**
+- GitHub now publishes a release by itself whenever a new version reaches the main branch.
+
+**V.Reader (new)**
+- The V.Reader is in the library and works as a whole console: its own menu, touch, buttons, sound, cartridges
+  and save states. It starts from the owner's update card image (Set up > V.Reader > Choose card image…, kept in
+  Firmware\VReader); Hopper keeps its own copy of the card in Storage\VReader, so the name and settings entered on
+  the console stay. Start-up (about 30 s on the console) runs at full PC speed, so the menu shows after about 6 s.
+- Cartridges: put dumps in Cartridges\VReader (or use "Add games from a folder"); they appear under V.Reader with
+  readable titles. All four of the owner's books (Dora and the 3 Little Pigs, Hello Kitty's Surprise, Princess
+  Gift from the Heart, Tinker Bell and the Great Fairy Rescue) show on the menu, open, and play with narration.
+  Choosing another book while the V.Reader runs swaps the cartridge without restarting it.
+- Controls: click or drag on the picture to touch; letters, digits, Space and Backspace type; Enter is OK, the
+  arrow keys are its arrows, Esc is Exit, F2 Help, = and - volume, F3 brightness, F4 music, Insert Backpack, Home
+  Game; hold End for the power button. Save states work (about 10 MB each; a state belongs to the book that was
+  in).
+- How: Hopper emulates the SD half of the storage controller (Nuvoton's FMI) and starts the system with its own
+  small start-up script, which puts the card's NAND1-1 and NAND1-2 folders where the system expects its
+  built-in flash. Also emulated: the screen (LCD controller, frame interrupt and copy engine), the touch panel and
+  battery reader, the keypad, the audio unit (22 kHz, the single speaker played on both sides), the cartridge
+  port (the FMI's NAND port, with the cartridges' XtraROM ID), the power button, the watchdog and reset bits, and
+  the unique-key block the boot loader leaves in on-chip memory (taken from the card's LOADER folder), which the
+  menu package's decryption needs. Much of this was confirmed against VTech's GPL source release for the
+  V.Reader (the owner's copy), which names the keypad's keys, the audio unit and the NAND driver. The kernel's
+  idle loop now waits for an interrupt instead of spinning, so the console uses little of the PC.
+- A detail that cost a while: VTech's kernel ignores the boot loader's parameters (its machine description says
+  they are nowhere); Hopper points it at them.
+
 ## 0.15.0 (30 November 2026)
 **LeapPad2**
 - The built-in apps are on the home screen: Pet Pad, Camera, My Stuff (the gallery), Music and Sneak Peeks next

@@ -1,7 +1,7 @@
 # Hopper
 
-A multi-console LeapFrog emulator for Windows. It runs the **LeapPad2** and the **ClickStart**, with more
-LeapFrog and VTech systems planned.
+A multi-console LeapFrog and VTech emulator for Windows. It runs the **LeapPad2**, the **ClickStart**, the
+**MobiGo** and **MobiGo 2**, and the **V.Reader**, with more systems planned.
 
 Hopper comes with **none of LeapFrog's software**: no firmware, BIOS or games. You supply your own, once, on
 Hopper's Set up page:
@@ -9,6 +9,8 @@ Hopper's Set up page:
 - **LeapPad2:** LeapFrog Connect (LeapFrog's own program) downloads the tablet's system software when a LeapPad2
   is plugged in. Hopper builds its firmware from those downloads, or from a firmware folder you already have.
 - **ClickStart:** a dump of your console's BIOS.
+- **MobiGo / MobiGo 2:** dumps of your console's ROM (and, for the MobiGo 2, its SPI and NAND flash).
+- **V.Reader:** an image of your V.Reader update card.
 - **Games:** your own cartridge dumps.
 
 ## Install
@@ -31,7 +33,17 @@ GitHub then tests, builds, tags and publishes the release (`.github/workflows/re
 copies of Hopper offer it within a day. A version that already has a release is skipped, so ordinary merges
 publish nothing.
 
+## Licence
+
+Hopper is free software under the GNU General Public License, version 2 or (at your option) any later
+version; see LICENSE. It includes no firmware, BIOS or game software from LeapFrog or VTech: you supply your
+own, and those files are not covered by this licence.
+
 ## Credits
 
+The MobiGo and MobiGo 2 support is a Go port of the MobiGo2Emulator project's machine code (C++, GPL-2.0 or
+later), whose processor core in turn draws on MAME's unSP core by Segher Boessenkool, Ryan Holtz and David
+Haywood. Its hardware notes (DISCOVERY.md) are the source for how the MobiGo works.
+
 The ClickStart's sound formats, keyboard layout and several hardware details were learned from the notes and
-source of the Ribbit emulator (github.com/MotifMixes/ribbit). No Ribbit code is used; Hopper's code is its own.
+source of the Ribbit emulator (github.com/MotifMixes/ribbit). No Ribbit code is used.

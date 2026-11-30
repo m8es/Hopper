@@ -34,7 +34,7 @@ type game struct {
 }
 
 func (a *App) cartDirOf(sys emu.System) string {
-	return filepath.Join(a.Dir, "Cartridges", sys.Folder)
+	return filepath.Join(a.Dir, "Cartridges", sys.CartFolder())
 }
 
 // scanGames refreshes the list, at most every couple of seconds. Files that
@@ -45,7 +45,7 @@ func (a *App) scanGames(force bool) {
 	}
 	old := map[string]*game{}
 	for _, g := range a.games {
-		old[g.path] = g
+		old[g.sys.ID+"|"+g.path] = g // two consoles can share a folder
 	}
 	var list []*game
 	for _, sys := range emu.Systems {
@@ -76,13 +76,24 @@ func (a *App) scanGames(force bool) {
 					stamp = pf.ModTime()
 				}
 			}
-			if g := old[p]; g != nil && g.mod.Equal(stamp) && g.boxArt == (pic != "") {
+			if g := old[sys.ID+"|"+p]; g != nil && g.mod.Equal(stamp) && g.boxArt == (pic != "") {
 				list = append(list, g)
 				continue
 			}
 			g := &game{sys: sys, file: e.Name(), path: p, title: base, mod: stamp}
 			var icon []byte
-			if sys.ID == "clickstart" {
+			if sys.ID == "vreader" {
+				if ext != ".bin" {
+					continue
+				}
+				g.readable = emu.VReaderCartOK(p)
+				g.title = emu.VReaderCartTitle(e.Name())
+			} else if sys.ID == "mobigo" || sys.ID == "mobigo2" {
+				if ext != ".bin" {
+					continue
+				}
+				g.readable = emu.MobiGoCartOK(p)
+			} else if sys.ID == "clickstart" {
 				if ext != ".zip" && ext != ".bin" {
 					continue
 				}
@@ -407,7 +418,33 @@ var wellColour = func() color.RGBA {
 // systemReady reports whether a system's firmware is in place. The answer
 // for the ClickStart is looked up at most every few seconds.
 func (a *App) systemReady(sys emu.System) bool {
-	if sys.ID != "clickstart" {
+	switch sys.ID {
+	case "mobigo2", "mobigo":
+		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
+			dir := filepath.Join(a.Dir, "Firmware", sys.Folder)
+			var err error
+			if sys.ID == "mobigo2" {
+				_, _, _, err = emu.MobiGo2Firmware(dir)
+			} else {
+				_, err = emu.MobiGo1Firmware(dir)
+			}
+			if a.mgFwAt == nil {
+				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
+			}
+			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
+		}
+		return a.mgFwOK[sys.ID]
+	case "vreader":
+		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
+			_, err := emu.VReaderFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
+			if a.mgFwAt == nil {
+				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
+			}
+			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
+		}
+		return a.mgFwOK[sys.ID]
+	case "clickstart":
+	default:
 		return a.fwOK
 	}
 	if time.Since(a.clickFwAt) > 3*time.Second {

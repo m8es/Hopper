@@ -12,7 +12,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.15.0"
+const Version = "0.16.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -148,8 +148,10 @@ type App struct {
 	// there); InstallUpdate swaps a downloaded program in and restarts.
 	ProgramDir    string
 	InstallUpdate func(newProgram string) error
-	runSys        string // system the running session belongs to
-	runCart       string // cartridge file it was started with
+	runSys        string               // system the running session belongs to
+	mgFwOK        map[string]bool      // MobiGo firmware present, by system
+	mgFwAt        map[string]time.Time // when that was last looked up
+	runCart       string               // cartridge file it was started with
 	clickArrows   byte
 	clickHeld     []byte // ClickStart keyboard keys held, oldest first
 	touching      bool
@@ -164,14 +166,14 @@ func NewApp(dir string, scale float64) *App {
 		json.Unmarshal(b, &a.Set)
 	}
 	a.Set.Rotate &= 3
-	if a.Set.Filter < 0 || a.Set.Filter > 2 {
+	if a.Set.Filter < 0 || a.Set.Filter > 3 {
 		a.Set.Filter = 0
 	}
 	if a.Set.HD < 1 || a.Set.HD > 4 {
 		a.Set.HD = 1
 	}
 	for _, sys := range emu.Systems {
-		dir := filepath.Join(a.Dir, "Cartridges", sys.Folder)
+		dir := filepath.Join(a.Dir, "Cartridges", sys.CartFolder())
 		os.MkdirAll(dir, 0o755)
 		if note := filepath.Join(dir, "Put cartridge files here.txt"); sys.Supported {
 			os.WriteFile(note, []byte("Put "+sys.Name+" cartridge files in this folder; they appear in "+AppName+"'s Games list.\r\nBox art: put a picture with the same name next to a cartridge file (for example \"My Game.bin\" and \"My Game.png\").\r\n"), 0o644)
@@ -305,6 +307,22 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		return
 	}
+	if a.Sess != nil && sysID == "vreader" && a.runSys == sysID && a.Sess.IsVReader() {
+		// a running V.Reader takes the new cartridge without restarting
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		if err := a.Sess.InsertCart(path); err != nil {
+			a.toast(sys.Name + ": " + err.Error())
+			return
+		}
+		a.runCart, a.playTitle = cart, title
+		if a.OpenPlay != nil {
+			a.OpenPlay(title)
+		}
+		return
+	}
 	if a.Sess != nil {
 		a.Sess.Stop()
 		a.Sess = nil
@@ -329,6 +347,33 @@ func (a *App) Launch(sysID, cart, title string) {
 			a.toast("ClickStart: " + err.Error())
 			return
 		}
+	case "mobigo2", "mobigo":
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartMobiGo(sysID == "mobigo2", filepath.Join(a.Dir, "Firmware", sys.Folder), path,
+			filepath.Join(a.Dir, "Storage", sys.Folder))
+		if err != nil {
+			a.toast(sys.Name + ": " + err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+	case "vreader":
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartVReader(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path)
+		if err != nil {
+			a.toast(sys.Name + ": " + err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
 	default:
 		a.Set.Cart = cart
 		a.save()
@@ -626,7 +671,7 @@ func (a *App) tapHome() {
 // viewRot is the quarter turns applied to the picture: the setting for the
 // LeapPad2, none for consoles whose picture is always upright.
 func (a *App) viewRot() int {
-	if a.Sess != nil && a.Sess.IsClick() {
+	if a.Sess != nil && a.Sess.Upright() {
 		return 0
 	}
 	if a.gameView() {
@@ -737,8 +782,15 @@ func (a *App) Draw(c *Canvas) {
 		a.maybeAutoCheck()
 	}
 	if a.Sess != nil && a.Sess.PoweredOff() {
+		why := a.Sess.OffReason()
+		if why == "" {
+			why = "The tablet switched itself off"
+			if sys, ok := emu.SystemByID(a.runSys); ok && sys.ID != "leappad2" {
+				why = "The " + sys.Name + " switched itself off"
+			}
+		}
 		a.PowerOff()
-		a.toast("The tablet switched itself off")
+		a.toast(why)
 	}
 	c.Fill(0, 0, c.W, c.H, cPaper)
 	rail := a.px(208)
@@ -874,7 +926,7 @@ func (a *App) drawScreen(c *Canvas, x, y, w, h int, immersive bool) {
 		rw, rh = sh, sw
 	}
 	fill := immersive || a.Set.Fill
-	shell := a.Set.Shell && !fill && !(a.Sess != nil && a.Sess.IsClick()) // the shell is a tablet: not for the ClickStart
+	shell := a.Set.Shell && !fill && !(a.Sess != nil && a.Sess.Upright()) // the shell is a LeapPad2: not for the other consoles
 	// shell padding: controls sit at the two ends of the tablet's long side
 	endPad, sidePad := 0, 0
 	if shell {
@@ -894,8 +946,8 @@ func (a *App) drawScreen(c *Canvas, x, y, w, h int, immersive bool) {
 	if ky < k {
 		k = ky
 	}
-	if !fill && k >= 1 {
-		k = float64(int(k)) // whole-number enlargement
+	if (!fill || a.Set.Filter == FilterPixel) && k >= 1 {
+		k = float64(int(k)) // whole-number enlargement (always, when pixel perfect)
 	}
 	if k < 0.25 {
 		k = 0.25
@@ -1005,7 +1057,7 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 	}
 	bar := []barButton{{"Home", a.tapHome}, {"Shake", a.Shake}, {"Rotate", a.rotate}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
 		{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
-	if a.Sess.IsClick() { // no tablet buttons, no accelerometer, picture always upright
+	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 	}
 	for _, b := range bar {
@@ -1071,7 +1123,7 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 			a.Sess.SetHD(a.Set.HD)
 		}
 	})
-	y += a.choice(c, x, y, w, "Upscaling", "How the picture is enlarged to fit the window. Enhanced smooths edges, up to 4K.", []string{"Sharp", "Smooth", "Enhanced 4K"}, a.Set.Filter, func(i int) { a.Set.Filter = i; a.save() })
+	y += a.choice(c, x, y, w, "Upscaling", "How the picture is enlarged. Enhanced smooths edges, up to 4K. Pixel perfect keeps every pixel an exact square at a whole-number size, for every console, also in full screen.", []string{"Sharp", "Smooth", "Enhanced 4K", "Pixel perfect"}, a.Set.Filter, func(i int) { a.Set.Filter = i; a.save() })
 	half := (w - a.px(24)) / 2
 	x2 := x + half + a.px(24)
 	a.choice(c, x, y, half, "Menus", "Sign-in and home screens.", []string{"0", "90", "180", "270"}, a.Set.Rotate, func(i int) { a.Set.Rotate = i; a.save() })
