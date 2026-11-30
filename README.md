@@ -1,7 +1,7 @@
 # Hopper
 
 A multi-console LeapFrog and VTech emulator for Windows. It runs the **LeapPad2**, the **ClickStart**, the
-**MobiGo** and **MobiGo 2**, and the **V.Reader** (its menu and touch so far), with more systems planned.
+**MobiGo** and **MobiGo 2**, and the **V.Reader**, with more systems planned.
 
 Hopper comes with **none of LeapFrog's software**: no firmware, BIOS or games. You supply your own, once, on
 Hopper's Set up page:

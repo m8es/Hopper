@@ -591,6 +591,16 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		})
 		y += rh
 	}
+	// the right column ends sooner: the notes on each console's keys go there
+	ny := y + a.px(14)
+	for _, note := range []string{
+		"Esc always leaves full screen. Tablet keys act while the game window is open.",
+		"ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.",
+		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc is Exit, F2 is Help, [ and ] are its arrow keys, / is ?, Home, End, Page Up and Page Down tilt it.",
+		"V.Reader: click or drag to touch; letters, digits, Space and Backspace type; Enter is OK, the arrows are its arrows, Esc is Exit, F2 Help, = and - volume, F3 brightness, F4 music, Insert Backpack, Home Game; hold End for power.",
+	} {
+		ny = a.wrap(c, a.F.Small, x, ny, colW, note, cMuted) + a.px(6)
+	}
 	if y > yEnd {
 		yEnd = y
 	}
@@ -603,10 +613,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		a.save()
 		a.toast("Controls are back to their defaults")
 	})
-	c.Text(a.F.Small, x+bw+a.px(16), y+a.px(11), "Esc always leaves full screen. Tablet keys act while the game window is open.", cMuted)
-	c.Text(a.F.Small, x, y+a.px(68), "MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc is Exit, Tab is Help, [ and ] are its arrow keys, / is ?, Home, End, Page Up and Page Down tilt it.", cMuted)
-	c.Text(a.F.Small, x, y+a.px(88), "V.Reader: click or drag to touch; letters, digits, Space and Backspace type; Enter is OK, arrows its arrows, Esc Exit, Tab Help, = and - volume, F2 brightness, F3 music, F4 Backpack, Insert Game; hold End for power.", cMuted)
-	c.Text(a.F.Small, x, y+a.px(48), "ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.", cMuted)
+	_ = bw
 }
 
 // ---- save states ----
@@ -770,6 +777,8 @@ func (a *App) drawStates(c *Canvas, x, y, w int) {
 	note := "Each state is a file of roughly 200 MB in Storage\\LeapPad2\\States. States from other emulator versions cannot be loaded."
 	if a.Sess != nil && a.Sess.IsClick() {
 		note = "ClickStart states are small files in Storage\\ClickStart\\States and belong to the game they were saved in. States from other emulator versions cannot be loaded."
+	} else if a.Sess != nil && a.Sess.IsVReader() {
+		note = "V.Reader states are files of about 10 MB in Storage\\" + a.stateFolderName() + "\\States and belong to the book that was in. States from other Hopper versions cannot be loaded."
 	} else if a.Sess != nil && a.Sess.IsMobiGo() {
 		note = "MobiGo states are files of about 1 MB in Storage\\" + a.stateFolderName() + "\\States and belong to the game they were saved in. States from other emulator versions cannot be loaded."
 	}
@@ -813,7 +822,8 @@ func (a *App) stateFolderName() string {
 }
 
 // vreaderKey passes the PC keyboard to a running V.Reader: typing, OK,
-// the arrows, Exit, Help, volume and its other buttons; End is power.
+// the arrows, Exit, Help (F2), volume and its other buttons; End is power.
+// Tab is left to Hopper's fast-forward.
 func (a *App) vreaderKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsVReader() || !a.PlayOpen {
 		return false
@@ -832,9 +842,9 @@ func (a *App) vreaderKey(vk uint32, down bool) bool {
 		name = string(rune(vk - 0x60 + '0'))
 	default:
 		name = map[uint32]string{
-			0x0D: "ok", 0x25: "left", 0x27: "right", 0x1B: "exit", 0x09: "help",
+			0x0D: "ok", 0x25: "left", 0x27: "right", 0x1B: "exit", 0x71: "help",
 			0xBB: "volup", 0x6B: "volup", 0xBD: "voldown", 0x6D: "voldown",
-			0x71: "brightness", 0x72: "music", 0x73: "backpack", 0x2D: "game",
+			0x72: "brightness", 0x73: "music", 0x2D: "backpack", 0x24: "game",
 			0x21: "previous", 0x22: "next", 0x08: "backspace", 0x2E: "delete",
 			0x20: "space", 0xBE: "period", 0x14: "caps",
 		}[vk]
@@ -864,7 +874,7 @@ func (a *App) mobigoKey(vk uint32, down bool) bool {
 	default:
 		name = map[uint32]string{
 			0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
-			0x11: "ok", 0xa2: "ok", 0xa3: "ok", 0x1b: "exit", 0x09: "help",
+			0x11: "ok", 0xa2: "ok", 0xa3: "ok", 0x1b: "exit", 0x71: "help",
 			0x20: "space", 0x0d: "enter", 0x08: "delete", 0x2e: "delete", 0x14: "caps",
 			0xdb: "keyleft", 0xdd: "keyright", 0xbf: "question", 0x90: "num",
 		}[vk]

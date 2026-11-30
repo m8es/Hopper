@@ -44,7 +44,10 @@ type nandPort struct {
 func (m *Machine) InsertCartridge(dump []byte) {
 	had := m.fmi.nand.cart != nil
 	m.fmi.nand.cart = dump
-	if had != (dump != nil) {
+	// an edge on the switch is only latched once its interrupt is enabled
+	// (GPIO C interrupt enable, +0x98 bit 6); a cartridge in from power-on
+	// is found by the driver reading the pin
+	if had != (dump != nil) && m.gpio.r[0x98]&cartIntBit != 0 {
 		m.gpio.isr |= cartIntBit
 		m.aic.update()
 	}

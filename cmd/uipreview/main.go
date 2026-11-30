@@ -39,7 +39,7 @@ func main() {
 		a.PlayMouseDown(mx, my)
 		time.Sleep(200 * time.Millisecond)
 		a.PlayMouseUp(mx, my)
-		time.Sleep(6 * time.Second)
+		time.Sleep(10 * time.Second)
 		a.KeyEvent(0x74, true, false) // F5: quick save
 		a.KeyEvent(0x74, false, false)
 		time.Sleep(time.Second)
@@ -66,17 +66,34 @@ func main() {
 		a.DrawPlay(p)
 		os.WriteFile(out+"/play.png", p.PNG(), 0o644)
 	} else if len(os.Args) > 4 && os.Args[4] == "vreader" {
-		// Play window with a V.Reader: wait for its menu, tap a key.
-		a.Launch("vreader", "", "V.Reader")
-		time.Sleep(10 * time.Second)
+		// Play window with a V.Reader and a book: open it, save, load.
+		cart := ""
+		if len(os.Args) > 5 {
+			cart = os.Args[5]
+		}
+		a.Launch("vreader", cart, "V.Reader")
+		time.Sleep(25 * time.Second)
 		p := ui.NewCanvas(int(700*scale), int(600*scale))
 		a.DrawPlay(p)
+		os.WriteFile(out+"/menu.png", p.PNG(), 0o644)
 		x, y, w, h := a.ScreenRect()
-		mx, my := x+w*90/480, y+h*165/272 // the "!" key of the name screen
+		mx, my := x+w*208/480, y+h*113/272 // the book on the menu
 		a.PlayMouseDown(mx, my)
 		time.Sleep(200 * time.Millisecond)
 		a.PlayMouseUp(mx, my)
-		time.Sleep(2 * time.Second)
+		time.Sleep(10 * time.Second)
+		a.KeyEvent(0x74, true, false) // F5: quick save
+		a.KeyEvent(0x74, false, false)
+		time.Sleep(4 * time.Second)
+		a.Tick()
+		a.DrawPlay(p)
+		os.WriteFile(out+"/saved.png", p.PNG(), 0o644)
+		a.KeyEvent(0x1B, true, false) // Esc: Exit
+		a.KeyEvent(0x1B, false, false)
+		time.Sleep(3 * time.Second)
+		a.KeyEvent(0x76, true, false) // F7: quick load
+		a.KeyEvent(0x76, false, false)
+		time.Sleep(3 * time.Second)
 		a.Tick()
 		a.DrawPlay(p)
 		os.WriteFile(out+"/play.png", p.PNG(), 0o644)

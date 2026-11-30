@@ -24,7 +24,7 @@
   the port was run side by side with that emulator: after 300 million instructions (start-up to the MobiGo 2
   home menu) and 200 million on the MobiGo, every register, the cycle count and all of memory were identical.
 - Controls: click or drag on the picture to touch; letters, Space, Enter and Backspace type on its keyboard;
-  arrows are the direction pad, Ctrl is OK, Esc is Exit, Tab is Help, [ and ] are its keyboard arrows, / is ?;
+  arrows are the direction pad, Ctrl is OK, Esc is Exit, F2 is Help (Tab stays Hopper's fast-forward), [ and ] are its keyboard arrows, / is ?;
   Home, End, Page Up and Page Down tilt it. Save states work (about 1 MB each). The console's flash, with its
   profiles and saved games, is kept in Storage\MobiGo2\nand.bin (with a .bak of the previous copy).
 - V.Reader cartridges (the owner's four dumps) are 64 MB NAND chips with spare bytes, holding a plain FAT16 file
@@ -52,22 +52,28 @@
 **Releases**
 - GitHub now publishes a release by itself whenever a new version reaches the main branch.
 
-**V.Reader (new: in the library, menu and touch)**
-- The V.Reader is in the library and can be turned on. It starts from the owner's update card image (Set up >
-  V.Reader > Choose card image…, kept in Firmware\VReader); Hopper keeps its own copy of the card in
-  Storage\VReader, so the name and settings entered on the console stay. VTech's own menu runs: the first-time
-  "my name" screen, then the menu. Click or drag on the picture to touch it; hold P for the power button.
-  Start-up (about 30 s on the console) runs at full PC speed, so the menu shows after about 6 s.
-- Not yet: its buttons, sound, cartridges and save states.
-- How: Hopper emulates the SD half of the storage controller (Nuvoton's FMI) and the card-detect pin and starts
-  the system with its own small start-up script, which puts the card's NAND1-1 and NAND1-2 folders where the
-  system expects its built-in flash, skipping VTech's flash format (GNAND). New in this version: the screen
-  (LCD controller, its frame interrupt and the copy engine that moves each frame to it), the touch panel and
-  battery reader, the power button, the watchdog and reset bits, and the unique-key block the boot loader leaves
-  in on-chip memory (taken from the card's LOADER folder), which the menu package's decryption needs. The
-  kernel's idle loop now waits for an interrupt instead of spinning, so the console uses little of the PC.
-- V.Reader cartridges (the owner's four dumps) are plain FAT16 file systems on a 64 MB NAND; they will be served
-  on the same controller's NAND port.
+**V.Reader (new)**
+- The V.Reader is in the library and works as a whole console: its own menu, touch, buttons, sound, cartridges
+  and save states. It starts from the owner's update card image (Set up > V.Reader > Choose card image…, kept in
+  Firmware\VReader); Hopper keeps its own copy of the card in Storage\VReader, so the name and settings entered on
+  the console stay. Start-up (about 30 s on the console) runs at full PC speed, so the menu shows after about 6 s.
+- Cartridges: put dumps in Cartridges\VReader (or use "Add games from a folder"); they appear under V.Reader with
+  readable titles. All four of the owner's books (Dora and the 3 Little Pigs, Hello Kitty's Surprise, Princess
+  Gift from the Heart, Tinker Bell and the Great Fairy Rescue) show on the menu, open, and play with narration.
+  Choosing another book while the V.Reader runs swaps the cartridge without restarting it.
+- Controls: click or drag on the picture to touch; letters, digits, Space and Backspace type; Enter is OK, the
+  arrow keys are its arrows, Esc is Exit, F2 Help, = and - volume, F3 brightness, F4 music, Insert Backpack, Home
+  Game; hold End for the power button. Save states work (about 10 MB each; a state belongs to the book that was
+  in).
+- How: Hopper emulates the SD half of the storage controller (Nuvoton's FMI) and starts the system with its own
+  small start-up script, which puts the card's NAND1-1 and NAND1-2 folders where the system expects its
+  built-in flash. Also emulated: the screen (LCD controller, frame interrupt and copy engine), the touch panel and
+  battery reader, the keypad, the audio unit (22 kHz, the single speaker played on both sides), the cartridge
+  port (the FMI's NAND port, with the cartridges' XtraROM ID), the power button, the watchdog and reset bits, and
+  the unique-key block the boot loader leaves in on-chip memory (taken from the card's LOADER folder), which the
+  menu package's decryption needs. Much of this was confirmed against VTech's GPL source release for the
+  V.Reader (the owner's copy), which names the keypad's keys, the audio unit and the NAND driver. The kernel's
+  idle loop now waits for an interrupt instead of spinning, so the console uses little of the PC.
 - A detail that cost a while: VTech's kernel ignores the boot loader's parameters (its machine description says
   they are nowhere); Hopper points it at them.
 

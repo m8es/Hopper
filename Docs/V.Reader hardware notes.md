@@ -139,7 +139,38 @@ The V.Reader's own menu (saplayer with SystemMenu.swf) now starts and answers to
   wait-for-interrupt in it; 90 s of the console's time then takes about 4 s. The menu shows about 31 s after
   power-on; Hopper runs that start-up at full speed (about 6 s on a PC).
 
+## Buttons, sound, cartridges, states (0.16.0)
+VTech's GPL source release for the V.Reader (vreader_src.tar.gz: Linux 2.6.17.14 with the W55VA91 drivers;
+GNAND is binary-only) confirmed and named what follows.
+
+- GPIO ports (0xFFF84000): A +0x00, B +0x10, C +0x20, D +0x30, E +0x40, each OMD, PUEN, DOUT, PIN. Port C PIN bit 0
+  power button (low pressed), bit 6 cartridge switch (low with a cartridge); port E PIN bit 3 SD card detect, bits
+  4-13 keypad columns; GPE15 the NAND chip select (high built-in flash, low cartridge). The interrupt status at
+  +0xB8 holds port C pins as bits 0-15 and port E pins as bits 16+ (as observed; the header's names differ).
+  Interrupt lines: keypad columns 2, cartridge switch 3, SD card detect 4. Port C's interrupt enable is +0x98.
+- Keypad (driver w55va91_keypad_6x10.c, CONFIG1 with PORT_CDE): rows 0-3 on GPIO D DOUT bits 0-3, rows 4-5 on GPIO
+  C DOUT bits 4-5, a row selected by a low level; columns on GPIO E PIN bits 4-13, low when pressed. The key map is
+  a full keyboard; the V.Reader menu reacts to typing and to these codes: 0x0D OK, 0x25/0x27 left/right (also the
+  driver's "legacy" byte), 0x83 Exit, 0x81 Help, 0x90/0x91 volume up/down, 0x80 brightness, 0x82 music on/off,
+  0x8E Backpack, 0x87 Game, 0x88/0x89 previous/next. Which of these are buttons on a real V.Reader is not known.
+- Audio unit (sound/oss/w55va91_apu.c) at 0xFFF0A000, interrupt 7: APUCON bit 0 run, PARCON bit 0 mono, VOLCON
+  left bits 12-8 and right 4-0, APUINT threshold flags bits 0-1 (written 0 to clear) and enables bits 16-17,
+  RAMBSAD/THAD1/THAD2 the ring buffer and its two halves, CURAD the position. The rate is the PLL / 256 / (ADOCKDIV
+  + 1), ADOCKDIV in 0xFFF00014 bits 9-0; the PLL (0xFFF0000C) is set by the boot loader, so Hopper starts it at
+  27 MHz x 282 / 28, which puts every standard rate within 0.6 %. The menu and books play 16-bit stereo at
+  22,050 Hz with the right volume at 0 (the single speaker): Hopper plays the left side on both.
+- Cartridges (drivers/scsi/nuvoton_nand, gnand.ko and nanddrv.ko): the FMI's NAND port, SMCSR +0x8A0 (bit 1
+  DMA-read a page to DMACSAR2), SMIER +0x8A8, SMISR +0x8AC (bit 0 DMA done, bit 10 ready edge, bit 18 ready pin),
+  SMCMD +0x8B0, SMADDR +0x8B4 (bit 31 last byte), SMDATA +0x8B8. The cartridges answer ID 0xC2 0x5A (Macronix
+  XtraROM, 64 MB, 512-byte pages, 32 a block); vendor 0xC2 turns ECC checking off, and GNAND reads them as plain
+  disks. The owner's dumps (528-byte pages, spare bytes 0xFF, FAT16 from the first sector) work as they are. The
+  driver finds a cartridge present at load by reading the pin; an edge is latched only once its interrupt is
+  enabled (latching one earlier sent the handler into an uninitialised timer). nanddrv.ko also probes the
+  built-in flash, which does not answer; that half fails on its own without harm.
+- Save states: the machine by reflection (core/snap), memory as non-empty 4 KiB pages, the SD card as the 64 KiB
+  pieces that differ from the update card image. A saved and reloaded state continues exactly as the original
+  (tested with and without a cartridge).
+
 ## Next
-- The keypad (interrupt 2, /dev/keypad) and sound (the DAC driver, /sys/devices/platform/w55va91-dac).
-- Cartridges: the FMI NAND port on chip select 1 (nandInit1...), serving the owner's FAT16 cartridge dumps.
-- Save states.
+- Confirm which keys a real V.Reader has (photo or manual) and adjust the PC mapping.
+- The microphone and USB link are not emulated.

@@ -19,6 +19,7 @@ import (
 	"leapemu/systems/gpl16250"
 	"leapemu/systems/lf2000"
 	"leapemu/systems/spg2xx"
+	"leapemu/systems/w55va91"
 )
 
 type Options struct {
@@ -987,10 +988,7 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 		return s.mobigoSave(path, version, done)
 	}
 	if s.vr != nil {
-		if done != nil {
-			done(errors.New("save states are not available for the V.Reader yet"))
-		}
-		return false
+		return s.vreaderSave(path, version, done)
 	}
 	s.mu.Lock()
 	if s.stage != StageNone || s.off {
@@ -1048,7 +1046,18 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 			}
 			mst, e := gpl16250.ReadState(f, true)
 			if e != nil {
-				return nil, err
+				// a V.Reader one?
+				if _, e := f.Seek(0, 0); e != nil {
+					return nil, err
+				}
+				vst, e := w55va91.ReadState(f, true)
+				if e != nil {
+					return nil, err
+				}
+				info := &StateInfo{}
+				json.Unmarshal(vst.Meta, info)
+				info.ThumbW, info.ThumbH, info.Thumb = vst.ThumbW, vst.ThumbH, vst.Thumb
+				return info, nil
 			}
 			info := &StateInfo{}
 			json.Unmarshal(mst.Meta, info)
@@ -1078,7 +1087,7 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 		return s.mobigoLoad(path)
 	}
 	if s.vr != nil {
-		return "", errors.New("save states are not available for the V.Reader yet")
+		return s.vreaderLoad(path)
 	}
 	f, err := os.Open(path)
 	if err != nil {

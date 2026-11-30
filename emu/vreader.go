@@ -1,12 +1,14 @@
 package emu
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"leapemu/systems/w55va91"
@@ -23,6 +25,7 @@ import (
 
 type vreaderCore struct {
 	m       *w55va91.Machine
+	fwCard  string // the update card the console started from (the base of states)
 	pix     []byte // last frame, RGBA
 	px      []uint32
 	frames  uint64
@@ -190,7 +193,7 @@ func StartVReader(fwDir, storageDir, cart string) (*Session, error) {
 		live.Close()
 		return nil, err
 	}
-	c := &vreaderCore{m: m, live: live, last: time.Now(),
+	c := &vreaderCore{m: m, live: live, last: time.Now(), fwCard: src,
 		pix: make([]byte, w55va91.ScreenW*w55va91.ScreenH*4), px: make([]uint32, w55va91.ScreenW*w55va91.ScreenH)}
 	for i := 3; i < len(c.pix); i += 4 {
 		c.pix[i] = 255
@@ -398,4 +401,137 @@ func (s *Session) vreaderInsert(path string) error {
 		s.cartName = filepath.Base(path)
 	}
 	return nil
+}
+
+func (s *Session) vreaderSave(path, version string, done func(error)) bool {
+	pristine, err := os.ReadFile(s.vr.fwCard)
+	if err != nil {
+		if done != nil {
+			done(err)
+		}
+		return false
+	}
+	s.mu.Lock()
+	if s.off {
+		s.mu.Unlock()
+		return false
+	}
+	st := s.vr.m.CaptureState(pristine)
+	info := StateInfo{Version: version, Cart: s.cartName, Saved: time.Now(), Uptime: float64(s.vr.m.NowNS) / 1e9}
+	s.mu.Unlock()
+	st.Meta, _ = json.Marshal(info)
+	go func() {
+		err := func() error {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				return err
+			}
+			f, err := os.Create(path + ".tmp")
+			if err != nil {
+				return err
+			}
+			if _, err := st.WriteTo(f); err != nil {
+				f.Close()
+				os.Remove(path + ".tmp")
+				return err
+			}
+			if err := f.Close(); err != nil {
+				return err
+			}
+			return os.Rename(path+".tmp", path)
+		}()
+		if done != nil {
+			done(err)
+		}
+	}()
+	return true
+}
+
+func (s *Session) vreaderLoad(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	st, err := w55va91.ReadState(f, false)
+	if err != nil {
+		return "", err
+	}
+	var info StateInfo
+	json.Unmarshal(st.Meta, &info)
+	pristine, err := os.ReadFile(s.vr.fwCard)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if info.Cart != s.cartName {
+		what := "the console with no cartridge"
+		if info.Cart != "" {
+			what = info.Cart
+		}
+		return "", fmt.Errorf("this state belongs to %s; put that in first", what)
+	}
+	if err := s.vr.m.RestoreState(st, pristine); err != nil {
+		return "", err
+	}
+	s.vr.touched = true
+	s.off = false
+	s.amu.Lock()
+	s.abuf = s.abuf[:0]
+	s.amu.Unlock()
+	return info.Cart, nil
+}
+
+// VReaderCartTitle makes a readable title from a dump's file name, dropping
+// a "v.reader_" prefix and the chip and code suffixes dumps often carry
+// ("..._n23512t_c276"): "v.reader_dora_and_the_3_little_pigs_n23512t_c276"
+// becomes "Dora and the 3 Little Pigs".
+func VReaderCartTitle(file string) string {
+	base := strings.TrimSuffix(file, filepath.Ext(file))
+	low := strings.ToLower(base)
+	for _, p := range []string{"v.reader_", "v.reader ", "vreader_", "vreader "} {
+		if strings.HasPrefix(low, p) {
+			base = base[len(p):]
+			break
+		}
+	}
+	words := strings.FieldsFunc(base, func(r rune) bool { return r == '_' || r == ' ' })
+	// trailing chip names and codes: a word of letters then digits, or c + digits
+	for len(words) > 1 {
+		w := strings.ToLower(words[len(words)-1])
+		if isChipWord(w) {
+			words = words[:len(words)-1]
+			continue
+		}
+		break
+	}
+	small := map[string]bool{"a": true, "an": true, "and": true, "the": true, "of": true, "to": true,
+		"in": true, "on": true, "for": true, "from": true, "with": true}
+	for i, w := range words {
+		switch {
+		case i > 0 && small[strings.ToLower(w)]:
+			words[i] = strings.ToLower(w)
+		case w != "" && w == strings.ToLower(w):
+			words[i] = strings.ToUpper(w[:1]) + w[1:]
+		}
+	}
+	if len(words) == 0 {
+		return file
+	}
+	return strings.Join(words, " ")
+}
+
+func isChipWord(w string) bool {
+	digits, letters := 0, 0
+	for _, r := range w {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case r >= 'a' && r <= 'z':
+			letters++
+		default:
+			return false
+		}
+	}
+	return digits >= 3 && letters >= 1
 }

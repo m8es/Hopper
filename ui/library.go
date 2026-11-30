@@ -87,6 +87,7 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.readable = emu.VReaderCartOK(p)
+				g.title = emu.VReaderCartTitle(e.Name())
 			} else if sys.ID == "mobigo" || sys.ID == "mobigo2" {
 				if ext != ".bin" {
 					continue

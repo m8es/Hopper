@@ -6,12 +6,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"flag"
 	"fmt"
-	"encoding/binary"
 	"image"
-	"math"
 	"image/png"
+	"math"
 	"os"
 	"strings"
 
