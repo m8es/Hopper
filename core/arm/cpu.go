@@ -93,6 +93,7 @@ type CPU struct {
 	Insns   uint64
 	Trace   func(c *CPU, pc uint32, insn uint32, thumb bool)
 	OnUndef func(c *CPU, pc uint32, insn uint32) bool // return true if handled
+	OnSVC   func(c *CPU)                                // called on each SVC from user mode, before it is taken (debugging)
 	Log     func(format string, a ...interface{})
 	itAdv   bool
 }
@@ -288,6 +289,9 @@ const (
 // enterException: retAddr is the value placed into LR of the target mode.
 func (c *CPU) enterException(kind int, retAddr uint32) {
 	old := c.CPSR()
+	if kind == excSVC && c.OnSVC != nil && c.Mode == ModeUSR {
+		c.OnSVC(c)
+	}
 	var mode, vec uint32
 	switch kind {
 	case excUndef:

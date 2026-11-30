@@ -8,7 +8,10 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
+	"strings"
 
 	"leapemu/systems/w55va91"
 )
@@ -19,6 +22,8 @@ func main() {
 	io := flag.Bool("io", false, "log the first use of unknown registers")
 	cmd := flag.String("append", "", "kernel command line (empty: the kernel's own)")
 	sd := flag.String("sd", "", "SD card image (the V.Reader update card); boots from it with Hopper's start-up script")
+	taps := flag.String("tap", "", "touches, \"x,y@seconds;...\", each held for 0.15 s")
+	shots := flag.Float64("shots", 0, "save the screen to screen-N.png every this many emulated seconds")
 	flag.Parse()
 	img, err := os.ReadFile(*kernel)
 	if err != nil {
@@ -38,6 +43,7 @@ func main() {
 			os.Exit(1)
 		}
 		m.InsertSD(card)
+		m.SetUniqueKey(w55va91.CardFile(card, "LOADER/UNIQUE_KEY.BIN"))
 		initrd = w55va91.Overlay(map[string]string{"etc/profile": w55va91.BootProfile})
 	}
 	if err := m.LoadKernelInitrd(img, *cmd, initrd); err != nil {
@@ -45,8 +51,32 @@ func main() {
 		os.Exit(1)
 	}
 	hist := map[uint32]int{}
+	type tap struct {
+		x, y int
+		at   float64
+	}
+	var tapList []tap
+	for _, t := range strings.Split(*taps, ";") {
+		var tp tap
+		if _, err := fmt.Sscanf(t, "%d,%d@%g", &tp.x, &tp.y, &tp.at); err == nil {
+			tapList = append(tapList, tp)
+		}
+	}
+	next := *shots
 	for t := 0.0; t < *secs; t += 0.01 {
 		m.Run(10e6)
+		for _, tp := range tapList {
+			if t >= tp.at && t < tp.at+0.01 {
+				m.Touch(tp.x, tp.y, true)
+			}
+			if t >= tp.at+0.15 && t < tp.at+0.16 {
+				m.Touch(tp.x, tp.y, false)
+			}
+		}
+		if *shots > 0 && t >= next {
+			next += *shots
+			saveShot(m, fmt.Sprintf("screen-%03d.png", int(t)))
+		}
 		if t > *secs/2 {
 			hist[m.CPU.R[15]&^0xff]++
 		}
@@ -70,4 +100,18 @@ func main() {
 		}
 		fmt.Fprintf(os.Stderr, "--- log buffer at %x:\n%s\n", i, bytes.TrimRight(m.RAM[i:end], "\x00"))
 	}
+}
+
+func saveShot(m *w55va91.Machine, name string) {
+	px := make([]uint32, w55va91.ScreenW*w55va91.ScreenH)
+	if !m.Screen(px) {
+		return
+	}
+	im := image.NewRGBA(image.Rect(0, 0, w55va91.ScreenW, w55va91.ScreenH))
+	for i, v := range px {
+		im.Pix[4*i], im.Pix[4*i+1], im.Pix[4*i+2], im.Pix[4*i+3] = byte(v>>16), byte(v>>8), byte(v), 255
+	}
+	f, _ := os.Create(name)
+	png.Encode(f, im)
+	f.Close()
 }

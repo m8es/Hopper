@@ -6,7 +6,10 @@ import "fmt"
 // The real one loads the NAND drivers and mounts the console's flash; Hopper
 // has no flash image, so it loads the SD driver instead, mounts the update
 // card (whose NAND1-1 and NAND1-2 folders hold exactly what the flash holds)
-// and links those folders where the system expects its flash partitions.
+// and binds those folders where the system expects its flash partitions
+// (bind mounts, not links: lmaid checks the real path of the menu image).
+// The emulated touch panel reports screen positions directly, so the
+// calibration it writes (if the card has none) is the identity.
 const BootProfile = `export QWS_MOUSE_PROTO="Tslib:/dev/input/event0"
 export TSLIB_CONFFILE="/usr/gui/tslib/ts.conf"
 export TSLIB_PLUGINDIR="/usr/gui/tslib"
@@ -18,8 +21,12 @@ insmod /usr/w55va91_sdio.ko
 usleep 1500000
 mkdir /mnt/card
 mount -t vfat -o shortname=mixed,noatime /dev/sda1 /mnt/card
-ln -s /mnt/card/NAND1-1 /mnt/nand1-1
-ln -s /mnt/card/NAND1-2 /mnt/nand1-2
+mkdir /mnt/nand1-1
+mkdir /mnt/nand1-2
+mount -o bind /mnt/card/NAND1-1 /mnt/nand1-1
+mount -o bind /mnt/card/NAND1-2 /mnt/nand1-2
+[ -f /mnt/nand1-2/touch_cali_data ] || echo "65536 0 0 0 65536 0 65536" > /mnt/nand1-2/touch_cali_data
+export TSLIB_CALIBFILE=/mnt/nand1-2/touch_cali_data
 /mnt/nand1-1/exec_script
 `
 

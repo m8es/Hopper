@@ -312,14 +312,29 @@ type gpio struct {
 	r        map[uint32]uint32
 	isr      uint32
 	signaled bool // the card's insertion has been reported
+	power    bool // the power button is held
 }
+
+// Inputs read by the system manager's driver: port B (+0x2C) bit 0 is the
+// power button and port C (+0x4C) bit 13 another switch, both low when
+// active; port C bit 3 is the card-detect switch, low with a card in.
+const (
+	gpioPowerBit = 1 << 0
+	gpioC13      = 1 << 13
+)
 
 func (g *gpio) read(r uint32) uint32 {
 	switch r {
 	case 0xb8:
 		return g.isr
+	case 0x2c:
+		v := g.r[r] | gpioPowerBit
+		if g.power {
+			v &^= gpioPowerBit
+		}
+		return v
 	case 0x4c:
-		v := g.r[r] | 1<<3
+		v := g.r[r] | 1<<3 | gpioC13
 		if g.m.fmi.card.Image != nil {
 			v &^= 1 << 3
 		}
@@ -348,3 +363,7 @@ func (g *gpio) poll() {
 		g.m.aic.update()
 	}
 }
+
+// PowerButton holds or releases the power button. Held for a few seconds,
+// the V.Reader switches itself off.
+func (m *Machine) PowerButton(down bool) { m.gpio.power = down }

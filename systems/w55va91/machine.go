@@ -30,6 +30,7 @@ const (
 	kernelAt  = 0x8000
 
 	ioBase  = 0xfff00000
+	ipReset = 0xfff00018 // global control: one reset bit per block, self-clearing (bit 16 audio)
 	uartReg = 0xfff80000
 	timReg  = 0xfff81000
 	aicReg  = 0xfff83000
@@ -53,6 +54,10 @@ type Machine struct {
 	aic  aic
 	fmi  fmi
 	gpio gpio
+	adc  adc
+	lcd  lcd
+
+	uniqueKey []byte
 }
 
 // New makes a V.Reader with nothing loaded.
@@ -67,6 +72,7 @@ func New() *Machine {
 	m.fmi.m = m
 	m.fmi.r = map[uint32]uint32{}
 	m.gpio.m = m
+	m.adc.m = m
 	m.gpio.r = map[uint32]uint32{}
 	return m
 }
@@ -92,6 +98,7 @@ func (m *Machine) LoadKernelInitrd(img []byte, cmdline string, initrd []byte) er
 		return fmt.Errorf("the kernel image is %d bytes; that is not a V.Reader kernel", len(img))
 	}
 	copy(m.RAM, img)
+	patchIdle(m.RAM)
 	// The kernel's machine description (number 1860) says where its boot
 	// tags are; VTech's says nowhere (0), so Linux would ignore Hopper's.
 	// Point it at them.
@@ -147,6 +154,9 @@ func (m *Machine) Run(ns uint64) {
 	for m.NowNS < end {
 		if m.CPU.Halted && !m.CPU.IRQLine {
 			next := m.tim.next()
+			if f := m.lcd.next; next == 0 || f < next {
+				next = f
+			}
 			if next == 0 || next > end {
 				next = end
 			}
@@ -161,6 +171,7 @@ func (m *Machine) Run(ns uint64) {
 			m.nsFrac &= 1023
 		}
 		m.tim.update()
+		m.lcdTick()
 		m.gpio.poll()
 	}
 }
@@ -186,11 +197,18 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 		return m.aic.read(addr & 0xfff)
 	case addr>>12 == gpioReg>>12:
 		return m.gpio.read(addr & 0xfff)
+	case addr>>12 == adcReg>>12:
+		return m.adc.read(addr & 0xfff)
+	case addr == lcdInt:
+		return m.lcdRead()
 	case addr>>12 == fmiReg>>12:
 		if size == 1 {
 			return m.fmi.readByte(addr & 0xfff)
 		}
 		return m.fmi.read(addr & 0xfff)
+	}
+	if v, ok := m.readUniqueKey(addr, size); ok {
+		return v
 	}
 	v := m.regs[addr]
 	m.note("R", addr, v)
@@ -215,6 +233,18 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 	case addr>>12 == gpioReg>>12:
 		m.gpio.write(addr&0xfff, v)
 		return
+	case addr>>12 == adcReg>>12:
+		m.adc.write(addr&0xfff, v)
+		return
+	case addr == lcdInt:
+		m.lcdWrite(v)
+		return
+	case addr == dmaReg:
+		m.dmaWrite(0, v)
+		return
+	}
+	if addr == ipReset {
+		v = 0 // the blocks come out of reset at once
 	}
 	m.note("W", addr, v)
 	m.regs[addr] = v
@@ -304,3 +334,20 @@ func (u *uart) write(m *Machine, r, v uint32) {
 func (m *Machine) Input(b []byte) { m.uart.rx = append(m.uart.rx, b...); m.aic.update() }
 
 func (u *uart) pending() bool { return u.ier&2 != 0 || u.ier&1 != 0 && len(u.rx) > 0 }
+
+// idleAt is the V.Reader kernel's default_idle: with interrupts masked it
+// reads the thread flags and does nothing else (its arch_idle is empty), so
+// the processor spins whenever there is no work. Hopper replaces that read
+// with the ARM926 wait-for-interrupt, which sleeps until an interrupt is
+// raised; then the emulation skips ahead to the next timer event instead of
+// running the idle loop.
+const idleAt = 0x169cf4
+
+var idleCode = []byte{0x00, 0x30, 0x0f, 0xe1, 0x80, 0x30, 0x83, 0xe3, 0x03, 0xf0, 0x21, 0xe1,
+	0x7f, 0x3d, 0xcd, 0xe3, 0x3f, 0x30, 0xc3, 0xe3, 0x00, 0x30, 0x93, 0xe5}
+
+func patchIdle(ram []byte) {
+	if len(ram) >= idleAt+len(idleCode) && bytes.Equal(ram[idleAt:idleAt+len(idleCode)], idleCode) {
+		binary.LittleEndian.PutUint32(ram[idleAt+20:], 0xee070f90) // mcr p15, 0, r0, c7, c0, 4
+	}
+}
