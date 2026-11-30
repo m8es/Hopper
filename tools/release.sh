@@ -15,5 +15,6 @@ cp dist/Hopper.exe cmd/setup/payload/Hopper.exe
 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$FLAGS" -o dist/HopperSetup.exe ./cmd/setup
 (cd dist && sha256sum Hopper.exe > Hopper.exe.sha256)
 rm -f "dist/hopper-$V-source.zip"
-(cd .. && zip -qr "leapemu/dist/hopper-$V-source.zip" leapemu -x 'leapemu/dist/*' 'leapemu/cmd/setup/payload/*' 'leapemu/.git/*')
+# Works whatever the source folder is called (leapemu here, Hopper on GitHub).
+zip -qr "dist/hopper-$V-source.zip" . -x 'dist/*' 'cmd/setup/payload/*' '.git/*' '.github/*'
 echo "Hopper $V built in dist/"
