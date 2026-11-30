@@ -1,0 +1,418 @@
+package ui
+
+import (
+	"bytes"
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	_ "image/jpeg"
+	_ "image/png"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"leapemu/emu"
+)
+
+// The games library: every cartridge file found in the Cartridges folders,
+// grouped by console, each with a title and a picture.
+
+type game struct {
+	sys      emu.System
+	file     string // file name inside the system's cartridge folder
+	path     string
+	title    string
+	version  string
+	mod      time.Time
+	art      []byte // RGBA
+	aw, ah   int
+	boxArt   bool // a picture supplied next to the file (not the cartridge's own small icon)
+	readable bool
+}
+
+func (a *App) cartDirOf(sys emu.System) string {
+	return filepath.Join(a.Dir, "Cartridges", sys.Folder)
+}
+
+// scanGames refreshes the list, at most every couple of seconds. Files that
+// have not changed keep their decoded pictures.
+func (a *App) scanGames(force bool) {
+	if !force && time.Since(a.gamesAt) < 2*time.Second {
+		return
+	}
+	old := map[string]*game{}
+	for _, g := range a.games {
+		old[g.path] = g
+	}
+	var list []*game
+	for _, sys := range emu.Systems {
+		dir := a.cartDirOf(sys)
+		ents, _ := os.ReadDir(dir)
+		names := map[string]string{} // lower-case base name -> picture file
+		for _, e := range ents {
+			ext := strings.ToLower(filepath.Ext(e.Name()))
+			if ext == ".png" || ext == ".jpg" || ext == ".jpeg" {
+				names[strings.ToLower(strings.TrimSuffix(e.Name(), filepath.Ext(e.Name())))] = e.Name()
+			}
+		}
+		for _, e := range ents {
+			ext := strings.ToLower(filepath.Ext(e.Name()))
+			if e.IsDir() || ext == ".txt" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tmp" {
+				continue
+			}
+			fi, err := e.Info()
+			if err != nil {
+				continue
+			}
+			p := filepath.Join(dir, e.Name())
+			base := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
+			pic := names[strings.ToLower(base)]
+			stamp := fi.ModTime()
+			if pic != "" {
+				if pf, err := os.Stat(filepath.Join(dir, pic)); err == nil && pf.ModTime().After(stamp) {
+					stamp = pf.ModTime()
+				}
+			}
+			if g := old[p]; g != nil && g.mod.Equal(stamp) && g.boxArt == (pic != "") {
+				list = append(list, g)
+				continue
+			}
+			g := &game{sys: sys, file: e.Name(), path: p, title: base, mod: stamp}
+			var icon []byte
+			if sys.ID == "clickstart" {
+				if ext != ".zip" && ext != ".bin" {
+					continue
+				}
+				if t, err := emu.ClickCartTitle(p); err == nil {
+					g.readable = true
+					if t != "" {
+						g.title = t
+					}
+				}
+			} else if info, err := emu.ReadCartInfo(p); err == nil {
+				g.title, g.version, icon, g.readable = info.Title, info.Version, info.Icon, true
+			}
+			if pic != "" {
+				if b, err := os.ReadFile(filepath.Join(dir, pic)); err == nil {
+					if g.art, g.aw, g.ah = decodeRGBA(b); g.art != nil {
+						g.boxArt = true
+					}
+				}
+			}
+			if g.art == nil && icon != nil {
+				g.art, g.aw, g.ah = decodeRGBA(icon)
+			}
+			list = append(list, g)
+		}
+	}
+	sort.SliceStable(list, func(i, j int) bool { return strings.ToLower(list[i].title) < strings.ToLower(list[j].title) })
+	a.games, a.gamesAt = list, time.Now()
+}
+
+func decodeRGBA(b []byte) ([]byte, int, int) {
+	img, _, err := image.Decode(bytes.NewReader(b))
+	if err != nil {
+		return nil, 0, 0
+	}
+	r := img.Bounds()
+	if r.Dx() <= 0 || r.Dy() <= 0 || r.Dx() > 4096 || r.Dy() > 4096 {
+		return nil, 0, 0
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	// Pictures with transparency sit on the colour of the card's art well.
+	draw.Draw(dst, dst.Bounds(), image.NewUniform(wellColour), image.Point{}, draw.Src)
+	draw.Draw(dst, dst.Bounds(), img, r.Min, draw.Over)
+	return dst.Pix, r.Dx(), r.Dy()
+}
+
+func (a *App) countGames(sysID string) int {
+	n := 0
+	for _, g := range a.games {
+		if sysID == "" || g.sys.ID == sysID {
+			n++
+		}
+	}
+	return n
+}
+
+func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
+	a.scanGames(false)
+	gap := a.px(16)
+	headH := a.px(118)
+	cols := (w + gap) / (a.px(206) + gap)
+	if cols < 2 {
+		cols = 2
+	}
+	cw := (w - (cols-1)*gap) / cols
+	artH := cw - a.px(24)
+	ch := artH + a.px(118)
+
+	// cards first; the header is painted over whatever scrolls under it
+	type card struct {
+		sys *emu.System // a console card
+		g   *game
+	}
+	var cards []card
+	for i := range emu.Systems {
+		if s := &emu.Systems[i]; a.sysTab == "" && s.Supported || a.sysTab == s.ID {
+			cards = append(cards, card{sys: s})
+		}
+	}
+	for _, g := range a.games {
+		if a.sysTab == "" || g.sys.ID == a.sysTab {
+			cards = append(cards, card{g: g})
+		}
+	}
+	rows := (len(cards) + cols - 1) / cols
+	top := y + headH
+	a.libMax = rows*(ch+gap) - (h - top) + a.px(8)
+	if a.libMax < 0 {
+		a.libMax = 0
+	}
+	if a.libScroll > a.libMax {
+		a.libScroll = a.libMax
+	}
+	var over []hit // card targets, added after the header's so the header wins where they overlap
+	for i, cd := range cards {
+		cx := x + (i%cols)*(cw+gap)
+		cy := top + (i/cols)*(ch+gap) - a.libScroll
+		if cy+ch < top || cy > h {
+			continue
+		}
+		if cd.sys != nil {
+			a.drawSystemCard(c, cx, cy, cw, ch, artH, *cd.sys, top, &over)
+		} else {
+			a.drawGameCard(c, cx, cy, cw, ch, artH, cd.g, top, &over)
+		}
+	}
+	a.hits = append(a.hits, over...)
+
+	// header
+	c.Fill(x-a.px(32), 0, w+a.px(64), top-a.px(6), cPaper)
+	c.Text(a.F.Title, x, y, "Games", cInk)
+	bx := x + w
+	rw := a.F.Strong.Width("Refresh") + a.px(36)
+	bx -= rw
+	a.button(c, bx, y-a.px(2), rw, "Refresh", false, func() { a.scanGames(true); a.toast("Games list refreshed") })
+	fw := a.F.Strong.Width("Open games folder") + a.px(36)
+	bx -= fw + a.px(10)
+	a.button(c, bx, y-a.px(2), fw, "Open games folder", true, func() {
+		dir := filepath.Join(a.Dir, "Cartridges")
+		if s, ok := emu.SystemByID(a.sysTab); ok {
+			dir = a.cartDirOf(s)
+		}
+		if a.OpenFolder != nil {
+			a.OpenFolder(dir)
+		}
+	})
+	// console tabs
+	tx, ty := x, y+a.px(58)
+	tab := func(id, name string, n int, enabled bool) {
+		label := name
+		cnt := fmt.Sprintf("%d", n)
+		tw := a.F.Strong.Width(label) + a.px(8) + a.F.Small.Width(cnt)
+		col := Color(cMuted)
+		if a.sysTab == id {
+			col = cInk
+			c.RoundRect(tx, ty+a.px(30), tw, a.px(3), a.px(1), cSun)
+		} else if a.hover(tx, ty-a.px(4), tw, a.px(36)) {
+			col = cInk
+		}
+		f := a.F.Body
+		if a.sysTab == id {
+			f = a.F.Strong
+		}
+		c.Text(f, tx, ty, label, col)
+		c.Text(a.F.Small, tx+a.F.Strong.Width(label)+a.px(8), ty+a.px(4), cnt, cMuted)
+		a.hits = append(a.hits, hit{tx, ty - a.px(4), tw, a.px(40), func() { a.sysTab, a.libScroll = id, 0 }})
+		tx += tw + a.px(28)
+	}
+	tab("", "All games", a.countGames(""), true)
+	for _, s := range emu.Systems {
+		tab(s.ID, s.Name, a.countGames(s.ID), s.Supported)
+	}
+	c.Fill(x, ty+a.px(40), w, 1, cLine)
+}
+
+// cardFrame draws a card's body and reports whether the pointer is on it.
+func (a *App) cardFrame(c *Canvas, x, y, w, h int, selected bool, top int) bool {
+	hov := a.hover(x, y, w, h) && a.my >= top
+	line := Color(cLine)
+	if selected {
+		line = cSun
+	} else if hov {
+		line = 0x3F6A7C
+	}
+	c.Outline(x, y, w, h, a.px(14), a.px(1)+b2i(selected), line, cCard)
+	return hov
+}
+
+func (a *App) drawSystemCard(c *Canvas, x, y, w, h, artH int, sys emu.System, top int, over *[]hit) {
+	a.cardFrame(c, x, y, w, h, false, top)
+	ax, ay, aw := x+a.px(12), y+a.px(12), w-a.px(24)
+	c.RoundRect(ax, ay, aw, artH, a.px(10), cDeep)
+	// a little picture of the console
+	bw, bh := aw*72/100, aw*40/100
+	if sys.ID != "leapstergs" {
+		bx, by := ax+(aw-bw)/2, ay+(artH-bh)/2
+		c.RoundRect(bx, by, bw, bh, bh*22/100, cShell)
+		c.RoundRect(bx+bh*10/100, by+bh*10/100, bw-bh*20/100, bh*80/100, bh*16/100, cShell2)
+		c.RoundRect(bx+bw*22/100, by+bh*18/100, bw*56/100, bh*64/100, a.px(4), cDeep)
+		d := bh * 26 / 100
+		c.RoundRect(bx+bw*6/100, by+(bh-d)/2, d, d, d/2, cShell)
+		c.RoundRect(bx+bw-bw*6/100-d*7/10, by+(bh-d*7/10)/2, d*7/10, d*7/10, d*35/100, cShell)
+	} else {
+		bw = aw * 78 / 100
+		bx, by := ax+(aw-bw)/2, ay+(artH-bh)/2
+		c.RoundRect(bx, by, bw, bh, bh/2, cShell)
+		c.RoundRect(bx+bw*30/100, by+bh*16/100, bw*40/100, bh*68/100, a.px(4), cDeep)
+		d := bh * 30 / 100
+		c.RoundRect(bx+bw*8/100, by+(bh-d)/2, d, d, d/2, cShell2)
+		c.RoundRect(bx+bw-bw*8/100-d, by+(bh-d)/2, d, d, d/2, cShell2)
+	}
+	ty := ay + artH + a.px(12)
+	c.Text(a.F.Strong, ax, ty, sys.Name, cInk)
+	c.Text(a.F.Small, ax, ty+a.px(24), sys.Screen+", "+sys.Chip, cMuted)
+	by := y + h - a.px(50)
+	if !sys.Supported {
+		pw := a.F.Small.Width("Planned") + a.px(20)
+		c.RoundRect(ax, by+a.px(8), pw, a.px(24), a.px(12), cHover)
+		c.Text(a.F.Small, ax+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, "Planned", cMuted)
+		return
+	}
+	running := a.Sess != nil && a.runSys == sys.ID && a.runCart == ""
+	label := "Turn on"
+	if running {
+		label = "Show"
+	}
+	if y+h-a.px(50) >= top-a.px(10) {
+		n := len(a.hits)
+		a.button(c, ax, by, 0, label, true, func() { a.Launch(sys.ID, "", sys.Name) })
+		*over = append(*over, a.hits[n:]...)
+		a.hits = a.hits[:n]
+	}
+	if !a.systemReady(sys) {
+		c.Text(a.F.Small, ax+a.px(96), by+a.px(11), "needs firmware", cWarnFg)
+	}
+}
+
+func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, over *[]hit) {
+	selected := a.sel == g.path
+	hov := a.cardFrame(c, x, y, w, h, selected, top)
+	ax, ay, aw := x+a.px(12), y+a.px(12), w-a.px(24)
+	c.RoundRect(ax, ay, aw, artH, a.px(10), cDeep)
+	if g.art != nil {
+		// Fit the picture inside the well. Small cartridge icons are
+		// enlarged by at most three times so they do not turn to mush.
+		dw, dh := aw, aw*g.ah/g.aw
+		if dh > artH {
+			dw, dh = artH*g.aw/g.ah, artH
+		}
+		if !g.boxArt && dw > g.aw*3*int(a.Scale+0.5) {
+			dw, dh = g.aw*3*int(a.Scale+0.5), g.ah*3*int(a.Scale+0.5)
+		}
+		if !g.boxArt {
+			dw, dh = dw*82/100, dh*82/100
+		}
+		c.BlitRGBA(g.art, g.aw, g.ah, ax+(aw-dw)/2, ay+(artH-dh)/2, dw, dh, true)
+	} else {
+		drawFrog(c, ax+aw/2-a.px(30), ay+artH/2-a.px(34), a.px(60))
+	}
+	ty := ay + artH + a.px(12)
+	// title, up to two lines
+	words := strings.Fields(g.title)
+	line, lines := "", []string{}
+	for _, wd := range words {
+		t := strings.TrimSpace(line + " " + wd)
+		if a.F.Strong.Width(t) > aw && line != "" {
+			lines = append(lines, line)
+			line = wd
+		} else {
+			line = t
+		}
+	}
+	lines = append(lines, line)
+	if len(lines) > 2 {
+		l := lines[1]
+		for a.F.Strong.Width(l+"…") > aw && len(l) > 2 {
+			l = l[:len(l)-1]
+		}
+		lines = []string{lines[0], l + "…"}
+	}
+	for i, l := range lines {
+		c.Text(a.F.Strong, ax, ty+i*a.px(22), l, cInk)
+	}
+	by := y + h - a.px(50)
+	playable := g.sys.Supported
+	running := a.Sess != nil && a.runSys == g.sys.ID && a.runCart == g.file
+	if (hov || selected || running) && playable {
+		label := "Play"
+		if running {
+			label = "Show"
+		}
+		if by >= top-a.px(10) {
+			n := len(a.hits)
+			a.button(c, ax, by, 0, label, true, func() { a.Launch(g.sys.ID, g.file, g.title) })
+			*over = append(*over, a.hits[n:]...)
+			a.hits = a.hits[:n]
+		}
+		if running {
+			c.Text(a.F.Small, ax+a.px(84), by+a.px(11), "running", cOkFg)
+		}
+	} else {
+		badge := "Cartridge"
+		if !playable {
+			badge = g.sys.Name
+		}
+		pw := a.F.Small.Width(badge) + a.px(20)
+		c.RoundRect(ax, by+a.px(8), pw, a.px(24), a.px(12), cHover)
+		c.Text(a.F.Small, ax+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, badge, cInk)
+		meta := ""
+		switch {
+		case !playable:
+			meta = "not playable yet"
+		case g.version != "":
+			meta = "version " + g.version
+		case !g.readable:
+			meta = "unrecognised file"
+		}
+		c.Text(a.F.Small, ax+pw+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, meta, cMuted)
+	}
+	// The whole card selects; a second click soon after plays (double-click).
+	if y+h > top {
+		cy, chh := y, h
+		if cy < top {
+			chh -= top - cy
+			cy = top
+		}
+		*over = append([]hit{{x, cy, w, chh, func() {
+			if a.sel == g.path && time.Since(a.selAt) < 500*time.Millisecond {
+				a.Launch(g.sys.ID, g.file, g.title)
+				return
+			}
+			a.sel, a.selAt = g.path, time.Now()
+		}}}, *over...)
+	}
+}
+
+// wellColour is cDeep as an image colour.
+var wellColour = func() color.RGBA {
+	v := uint32(cDeep)
+	return color.RGBA{uint8(v >> 16 & 255), uint8(v >> 8 & 255), uint8(v & 255), 255}
+}()
+
+// systemReady reports whether a system's firmware is in place. The answer
+// for the ClickStart is looked up at most every few seconds.
+func (a *App) systemReady(sys emu.System) bool {
+	if sys.ID != "clickstart" {
+		return a.fwOK
+	}
+	if time.Since(a.clickFwAt) > 3*time.Second {
+		_, err := emu.FindClickBIOS(filepath.Join(a.Dir, "Firmware", sys.Folder))
+		a.clickFwOK, a.clickFwAt = err == nil, time.Now()
+	}
+	return a.clickFwOK
+}

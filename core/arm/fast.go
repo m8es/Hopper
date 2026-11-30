@@ -1,0 +1,114 @@
+package arm
+
+import "encoding/binary"
+
+//go:generate python3 gen_fast.py
+
+// condLUT[cond] has bit (N<<3 | Z<<2 | C<<1 | V) set when the condition holds.
+var condLUT [16]uint16
+
+func init() {
+	for cond := uint32(0); cond < 16; cond++ {
+		for f := 0; f < 16; f++ {
+			n, z, cf, v := f&8 != 0, f&4 != 0, f&2 != 0, f&1 != 0
+			var ok bool
+			switch cond >> 1 {
+			case 0:
+				ok = z
+			case 1:
+				ok = cf
+			case 2:
+				ok = n
+			case 3:
+				ok = v
+			case 4:
+				ok = cf && !z
+			case 5:
+				ok = n == v
+			case 6:
+				ok = n == v && !z
+			case 7:
+				ok = true
+			}
+			if cond&1 != 0 && cond != 15 {
+				ok = !ok
+			}
+			if ok {
+				condLUT[cond] |= 1 << uint(f)
+			}
+		}
+	}
+	for i := range armFast {
+		if armFast[i] == nil {
+			armFast[i] = (*CPU).execARM
+		}
+	}
+}
+
+// runARM executes ARM-state instructions until n are done or the CPU leaves
+// the fast path (Thumb state, halt, pending interrupt line, tracing).
+func (c *CPU) runARM(n int) int {
+	i := 0
+	for i < n && !c.T && !c.Halted {
+		pc := c.R[15]
+		if pc>>12 != c.xTag {
+			// crossing into another page: let the slow path map it
+			if _, ok := c.fetch32(pc); !ok {
+				i++
+				continue // prefetch abort taken
+			}
+			if pc>>12 != c.xTag {
+				c.step() // not plain RAM
+				i++
+				continue
+			}
+		}
+		// Stay inside this page (and this batch) without rechecking the mapping.
+		page := c.Ram[c.xOff : c.xOff+4096 : c.xOff+4096]
+		tag := c.xTag
+		for i < n {
+			insn := binary.LittleEndian.Uint32(page[pc&0xffc:])
+			c.R[15] = pc + 8
+			i++
+			if cond := insn >> 28; cond != 0xe {
+				if cond == 0xf {
+					c.execARMUncond(insn)
+					goto next
+				}
+				f := b2u(c.N)<<3 | b2u(c.Z)<<2 | b2u(c.C)<<1 | b2u(c.V)
+				if condLUT[cond]>>f&1 == 0 {
+					pc += 4
+					c.R[15] = pc
+					if pc>>12 != tag {
+						break
+					}
+					continue
+				}
+			}
+			armFast[insn>>16&0xff0|insn>>4&0xf](c, insn)
+		next:
+			if c.branch {
+				c.branch = false
+				pc = c.R[15]
+				if c.T || pc&3 != 0 || pc>>12 != tag {
+					break
+				}
+			} else {
+				pc += 4
+				c.R[15] = pc
+				if pc>>12 != tag {
+					break
+				}
+			}
+			// Anything that needs the outer loop's attention: WFI, an
+			// interrupt line raised by a device write, a changed mapping.
+			if c.Halted || c.IRQLine || c.FIQLine || c.xTag != tag {
+				break
+			}
+		}
+		if c.IRQLine || c.FIQLine {
+			break
+		}
+	}
+	return i
+}

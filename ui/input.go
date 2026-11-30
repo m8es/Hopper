@@ -1,0 +1,855 @@
+package ui
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"leapemu/emu"
+)
+
+// Controls: every action the keyboard or a controller can trigger, the
+// bindings for each, and the pages that show and change them.
+
+type action struct {
+	id, label, group string
+	key              uint32 // default keyboard key (Windows virtual-key code), 0 = none
+	pad              int    // default controller input (padXxx), -1 = none
+	hold             bool   // acts while held (needs the release too)
+}
+
+// Controller inputs: the 16 XInput button bits, then triggers and sticks
+// treated as buttons.
+const (
+	padDUp = iota
+	padDDown
+	padDLeft
+	padDRight
+	padStart
+	padBack
+	padLS
+	padRS
+	padLB
+	padRB
+	padGuide
+	_
+	padA
+	padB
+	padX
+	padY
+	padLT
+	padRT
+	padCount
+)
+
+var padNames = [padCount]string{padDUp: "D-pad up", padDDown: "D-pad down", padDLeft: "D-pad left", padDRight: "D-pad right",
+	padStart: "Start", padBack: "Back", padLS: "Left stick click", padRS: "Right stick click", padLB: "Left bumper", padRB: "Right bumper",
+	padGuide: "Guide", padA: "A", padB: "B", padX: "X", padY: "Y", padLT: "Left trigger", padRT: "Right trigger"}
+
+var actions = []action{
+	{"up", "Direction pad up", "Tablet", 0x26, padDUp, true},
+	{"down", "Direction pad down", "Tablet", 0x28, padDDown, true},
+	{"left", "Direction pad left", "Tablet", 0x25, padDLeft, true},
+	{"right", "Direction pad right", "Tablet", 0x27, padDRight, true},
+	{"home", "Home button", "Tablet", 0x24, padStart, true},
+	{"volup", "Volume up", "Tablet", 0x21, padRB, true},
+	{"voldown", "Volume down", "Tablet", 0x22, padLB, true},
+	{"shake", "Shake the tablet", "Tablet", 0x77, padX, false},
+	{"touch", "Touch at the pointer", "Tablet", 0, padA, true},
+	{"tiltleft", "Tilt left", "Tablet", 'A', -1, true},
+	{"tiltright", "Tilt right", "Tablet", 'D', -1, true},
+	{"tiltup", "Tilt away from you", "Tablet", 'W', -1, true},
+	{"tiltdown", "Tilt toward you", "Tablet", 'S', -1, true},
+	{"tiltmod", "Left stick tilts (hold)", "Tablet", 0, padLT, true},
+	{"quicksave", "Quick save", "Emulator", 0x74, -1, false},
+	{"quickload", "Quick load", "Emulator", 0x76, -1, false},
+	{"pause", "Pause / resume", "Emulator", 0x75, -1, false},
+	{"fast", "Fast-forward (hold)", "Emulator", 0x09, padRT, true},
+	{"rotate", "Rotate the picture", "Emulator", 0x78, padY, false},
+	{"fullscreen", "Full screen", "Emulator", 0x7A, -1, false},
+	{"screenshot", "Screenshot", "Emulator", 0x7B, -1, false},
+	{"controls", "Show this page", "Emulator", 0x70, padBack, false},
+}
+
+// keyName gives a readable name for a Windows virtual-key code.
+func keyName(vk uint32) string {
+	names := map[uint32]string{0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x10: "Shift", 0x11: "Ctrl", 0x12: "Alt", 0x13: "Pause",
+		0x14: "Caps Lock", 0x20: "Space", 0x21: "Page Up", 0x22: "Page Down", 0x23: "End", 0x24: "Home", 0x25: "Left arrow", 0x26: "Up arrow",
+		0x27: "Right arrow", 0x28: "Down arrow", 0x2D: "Insert", 0x2E: "Delete", 0xBA: ";", 0xBB: "=", 0xBC: ",", 0xBD: "-", 0xBE: ".",
+		0xBF: "/", 0xC0: "`", 0xDB: "[", 0xDC: "\\", 0xDD: "]", 0xDE: "'", 0x6A: "Numpad *", 0x6B: "Numpad +", 0x6D: "Numpad -", 0x6E: "Numpad .", 0x6F: "Numpad /"}
+	switch {
+	case vk == 0:
+		return "Not set"
+	case names[vk] != "":
+		return names[vk]
+	case vk >= '0' && vk <= '9', vk >= 'A' && vk <= 'Z':
+		return string(rune(vk))
+	case vk >= 0x60 && vk <= 0x69:
+		return fmt.Sprintf("Numpad %d", vk-0x60)
+	case vk >= 0x70 && vk <= 0x87:
+		return fmt.Sprintf("F%d", vk-0x6F)
+	}
+	return fmt.Sprintf("Key %d", vk)
+}
+
+func padName(b int) string {
+	if b < 0 || b >= padCount || padNames[b] == "" {
+		return "Not set"
+	}
+	return padNames[b]
+}
+
+func (a *App) keyFor(id string) uint32 {
+	if v, ok := a.Set.Keys[id]; ok {
+		return v
+	}
+	for _, ac := range actions {
+		if ac.id == id {
+			return ac.key
+		}
+	}
+	return 0
+}
+
+func (a *App) padFor(id string) int {
+	if v, ok := a.Set.Pad[id]; ok {
+		return v
+	}
+	for _, ac := range actions {
+		if ac.id == id {
+			return ac.pad
+		}
+	}
+	return -1
+}
+
+// setKey binds vk to an action and takes it away from any other action.
+func (a *App) setKey(id string, vk uint32) {
+	a.padMu.Lock()
+	if a.Set.Keys == nil {
+		a.Set.Keys = map[string]uint32{}
+	}
+	for _, ac := range actions {
+		if vk != 0 && ac.id != id && a.keyFor(ac.id) == vk {
+			a.Set.Keys[ac.id] = 0
+		}
+	}
+	a.Set.Keys[id] = vk
+	a.padMu.Unlock()
+	a.save()
+}
+
+func (a *App) setPad(id string, b int) {
+	if a.Set.Pad == nil {
+		a.Set.Pad = map[string]int{}
+	}
+	for _, ac := range actions {
+		if b >= 0 && ac.id != id && a.padFor(ac.id) == b {
+			a.Set.Pad[ac.id] = -1
+		}
+	}
+	a.Set.Pad[id] = b
+}
+
+// KeyEvent handles a key press or release. repeat marks keyboard
+// auto-repeat. It reports whether the key was used.
+func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
+	if a.capKey != "" {
+		if !down {
+			return true
+		}
+		switch vk {
+		case 0x1B: // Esc: leave it as it was
+		case 0x2E, 0x08: // Delete, Backspace: no key
+			a.setKey(a.capKey, 0)
+		default:
+			a.setKey(a.capKey, vk)
+		}
+		a.capKey = ""
+		return true
+	}
+	if vk == 0x1B && down && a.Fullscreen {
+		a.toggleFS()
+		return true
+	}
+	if a.clickKey(vk, down) {
+		return true
+	}
+	for _, ac := range actions {
+		if a.keyFor(ac.id) == vk && vk != 0 {
+			if repeat {
+				return true
+			}
+			a.doAction(ac, down, false)
+			return true
+		}
+	}
+	return false
+}
+
+// doAction carries out an action. fromPad calls arrive on the controller
+// thread: tablet inputs are applied at once, everything else is queued for
+// the window thread.
+func (a *App) doAction(ac action, down, fromPad bool) {
+	s := a.Sess
+	playing := s != nil && a.PlayOpen
+	dirs := map[string]int{"up": 0, "right": 1, "down": 2, "left": 3}
+	if i, ok := dirs[ac.id]; ok {
+		if playing || !down {
+			if s != nil {
+				// Directions follow the picture: "up" is whichever pad
+				// direction points up on screen in the current rotation.
+				btns := []emu.Button{emu.BtnUp, emu.BtnRight, emu.BtnDown, emu.BtnLeft}
+				s.Button(btns[(i+4-a.viewRot())&3], down)
+			}
+		}
+		return
+	}
+	switch ac.id {
+	case "home", "volup", "voldown":
+		if s != nil && (playing || !down) {
+			s.Button(map[string]emu.Button{"home": emu.BtnHome, "volup": emu.BtnVolUp, "voldown": emu.BtnVolDown}[ac.id], down)
+		}
+		return
+	case "shake":
+		if down && playing {
+			s.Shake()
+		}
+		return
+	case "tiltleft", "tiltright", "tiltup", "tiltdown":
+		i := map[string]int{"tiltup": 0, "tiltright": 1, "tiltdown": 2, "tiltleft": 3}[ac.id]
+		a.tiltKeys[i] = down && playing
+		a.applyTilt()
+		return
+	case "tiltmod":
+		a.tiltMod = down
+		if !down {
+			a.tiltStick = [2]float64{}
+		}
+		a.applyTilt()
+		return
+	case "touch":
+		if s != nil && (playing || !down) {
+			a.padTouch(down)
+		}
+		return
+	case "fast":
+		if s != nil {
+			s.SetTurbo(down || a.Set.Turbo)
+		}
+		return
+	}
+	if !down {
+		return
+	}
+	if fromPad {
+		a.queue = append(a.queue, ac.id) // padMu is held by the caller
+		return
+	}
+	a.runEmuAction(ac.id)
+}
+
+func (a *App) runEmuAction(id string) {
+	switch id {
+	case "quicksave":
+		a.SaveSlot(0)
+	case "quickload":
+		a.LoadSlot(0)
+	case "pause":
+		if a.Sess != nil {
+			a.Sess.SetPaused(!a.Sess.Paused())
+		}
+	case "rotate":
+		a.rotate()
+	case "fullscreen":
+		a.toggleFS()
+	case "screenshot":
+		a.Screenshot()
+	case "controls":
+		a.showControls()
+	}
+}
+
+// applyTilt sends the lean asked for by the tilt keys or the controller's
+// stick to the tablet. Directions are as seen on screen, so they are turned
+// back by the picture's rotation first.
+func (a *App) applyTilt() {
+	s := a.Sess
+	if s == nil {
+		return
+	}
+	dx, dy := a.tiltStick[0], a.tiltStick[1] // right, toward the viewer
+	if a.tiltKeys[1] {
+		dx += 1
+	}
+	if a.tiltKeys[3] {
+		dx -= 1
+	}
+	if a.tiltKeys[2] {
+		dy += 1
+	}
+	if a.tiltKeys[0] {
+		dy -= 1
+	}
+	dx, dy = clampF(dx, -1, 1), clampF(dy, -1, 1)
+	switch a.viewRot() {
+	case 1:
+		dx, dy = dy, -dx
+	case 2:
+		dx, dy = -dx, -dy
+	case 3:
+		dx, dy = -dy, dx
+	}
+	if a.Set.TiltFlipX {
+		dx = -dx
+	}
+	if a.Set.TiltFlipY {
+		dy = -dy
+	}
+	s.SetTilt(dx, dy)
+}
+
+// Tick runs on the window thread several times a second: it carries out
+// actions queued by the controller thread.
+func (a *App) Tick() {
+	a.padMu.Lock()
+	q := a.queue
+	a.queue = nil
+	r := a.saveDone
+	a.saveDone = nil
+	a.padMu.Unlock()
+	if r != nil {
+		a.saving = false
+		switch {
+		case r.load && r.err != nil:
+			a.toast("Could not load: " + r.err.Error())
+		case r.load:
+			if a.Set.Cart != r.cart {
+				a.Set.Cart = r.cart
+				a.save()
+			}
+			a.toast(slotName(r.slot) + " loaded")
+		case r.err != nil:
+			a.toast(slotName(r.slot) + " could not be saved: " + r.err.Error())
+		default:
+			a.toast(slotName(r.slot) + " saved")
+		}
+	}
+	for _, id := range q {
+		a.runEmuAction(id)
+	}
+}
+
+// ---- controller ----
+
+// PadInput is one reading of a controller.
+type PadInput struct {
+	Connected      bool
+	Buttons        uint16 // XInput button bits
+	LT, RT         uint8
+	LX, LY, RX, RY int16 // sticks; up is positive Y
+}
+
+// PadState takes a controller reading. It is called every few milliseconds
+// from the controller thread.
+func (a *App) PadState(in PadInput) {
+	a.padMu.Lock()
+	defer a.padMu.Unlock()
+	now := time.Now()
+	dt := now.Sub(a.padAt).Seconds()
+	a.padAt = now
+	if dt > 0.05 {
+		dt = 0.05
+	}
+	a.padOn = in.Connected
+	if !in.Connected {
+		in = PadInput{}
+	}
+	var bits uint32 = uint32(in.Buttons)
+	if in.LT > 60 {
+		bits |= 1 << padLT
+	}
+	if in.RT > 60 {
+		bits |= 1 << padRT
+	}
+	changed := bits ^ a.padBits
+	if a.capPad != "" && changed&bits != 0 {
+		for b := 0; b < padCount; b++ {
+			if changed&bits&(1<<uint(b)) != 0 {
+				a.setPad(a.capPad, b)
+				a.capPad = ""
+				a.padDirty = true
+				break
+			}
+		}
+		a.padBits = bits
+		return
+	}
+	// The left stick doubles as the direction pad.
+	const dead = 12000
+	stick := [4]bool{in.LY > dead, in.LX > dead, in.LY < -dead, in.LX < -dead} // up right down left
+	if a.tiltMod {
+		// With the tilt button held the left stick leans the tablet instead.
+		stick = [4]bool{}
+		lx, ly := float64(in.LX)/32768, -float64(in.LY)/32768
+		if lx > -0.15 && lx < 0.15 {
+			lx = 0
+		}
+		if ly > -0.15 && ly < 0.15 {
+			ly = 0
+		}
+		if t := [2]float64{lx, ly}; t != a.tiltStick {
+			a.tiltStick = t
+			a.applyTilt()
+		}
+	}
+	for _, ac := range actions {
+		b := a.padFor(ac.id)
+		down := b >= 0 && bits&(1<<uint(b)) != 0
+		was := b >= 0 && a.padBits&(1<<uint(b)) != 0
+		if i, ok := map[string]int{"up": 0, "right": 1, "down": 2, "left": 3}[ac.id]; ok {
+			down = down || stick[i]
+			was = was || a.padStick[i]
+		}
+		if down != was {
+			a.doAction(ac, down, true)
+		}
+	}
+	a.padBits, a.padStick = bits, stick
+	// The right stick moves a pointer over the tablet's screen.
+	rx, ry := float64(in.RX), float64(in.RY)
+	if rx > -8000 && rx < 8000 {
+		rx = 0
+	}
+	if ry > -8000 && ry < 8000 {
+		ry = 0
+	}
+	if (rx != 0 || ry != 0) && a.Sess != nil {
+		const speed = 260.0 // screen pixels per second at full tilt
+		dx, dy := rx/32768*speed*dt, -ry/32768*speed*dt
+		switch a.viewRot() {
+		case 1:
+			dx, dy = dy, -dx
+		case 2:
+			dx, dy = -dx, -dy
+		case 3:
+			dx, dy = -dy, dx
+		}
+		a.ptrX, a.ptrY = clampF(a.ptrX+dx, 0, 479), clampF(a.ptrY+dy, 0, 271)
+		a.ptrSeen = now
+		if a.ptrDown {
+			a.Sess.Touch(int(a.ptrX), int(a.ptrY), true)
+		}
+	}
+}
+
+func clampF(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// padTouch presses or lifts the pointer (padMu held).
+func (a *App) padTouch(down bool) {
+	a.ptrDown = down
+	a.ptrSeen = time.Now()
+	if a.Sess != nil {
+		a.Sess.Touch(int(a.ptrX), int(a.ptrY), down)
+	}
+}
+
+// pointer reports where the controller's pointer is, in tablet screen
+// pixels, and whether it should be drawn.
+func (a *App) pointer() (x, y int, show, down bool) {
+	a.padMu.Lock()
+	defer a.padMu.Unlock()
+	return int(a.ptrX), int(a.ptrY), a.padOn && time.Since(a.ptrSeen) < 4*time.Second, a.ptrDown
+}
+
+// drawPointer marks where the controller's pointer is on the tablet picture.
+func (a *App) drawPointer(c *Canvas) {
+	px, py, show, down := a.pointer()
+	if !show || a.scr.w == 0 || a.Sess == nil {
+		return
+	}
+	var rx, ry int
+	// The pointer is in tablet pixels; the picture may be an HD frame.
+	nw, nh := a.Sess.NativeSize()
+	px, py = px*a.scr.sw/nw, py*a.scr.sh/nh
+	rw, rh := a.scr.sw, a.scr.sh
+	switch a.scr.rot {
+	case 0:
+		rx, ry = px, py
+	case 1:
+		rx, ry, rw, rh = a.scr.sh-1-py, px, rh, rw
+	case 2:
+		rx, ry = a.scr.sw-1-px, a.scr.sh-1-py
+	default:
+		rx, ry, rw, rh = py, a.scr.sw-1-px, rh, rw
+	}
+	x := a.scr.x + (rx*a.scr.w+a.scr.w/2)/rw
+	y := a.scr.y + (ry*a.scr.h+a.scr.h/2)/rh
+	r := a.px(11)
+	c.RoundRect(x-r, y-r, 2*r, 2*r, r, 0xFFFFFF)
+	in := r - a.px(3)
+	col := Color(cLeaf)
+	if down {
+		col = cSun
+	}
+	c.RoundRect(x-in, y-in, 2*in, 2*in, in, col)
+}
+
+// ---- Controls page ----
+
+func (a *App) drawControls(c *Canvas, x, y, w int) {
+	a.padMu.Lock()
+	padOn, capPad := a.padOn, a.capPad
+	if a.padDirty {
+		a.padDirty = false
+		defer a.save()
+	}
+	a.padMu.Unlock()
+	sub := "Click a key or controller button to change it, then press the new one (Esc keeps the old one, Delete clears a key). The mouse touches the screen; on a controller the left stick is also the direction pad and the right stick moves a pointer."
+	y -= a.px(8)
+	y = a.heading(c, x, y, w, "Controls", sub)
+	// Two columns: the tablet's controls on the left, the emulator's on the right.
+	w = min(w, a.px(940))
+	x0, yTop, yEnd := x, y, y
+	colW := (w - a.px(28)) / 2
+	cw := a.px(128)
+	colK, colP := x+colW-2*cw-a.px(6), x+colW-cw
+	rh := a.px(27)
+	padState := "No controller"
+	if padOn {
+		padState = "Controller on"
+	}
+	group := ""
+	for _, ac := range actions {
+		if ac.group != group {
+			if group != "" { // second column
+				yEnd = y
+				x, y = x0+colW+a.px(28), yTop
+				colK, colP = x+colW-2*cw-a.px(6), x+colW-cw
+			}
+			group = ac.group
+			c.Text(a.F.Strong, x, y, group, cInk)
+			c.Text(a.F.Small, colK+a.px(10), y+a.px(3), "Keyboard", cMuted)
+			lbl := "Controller"
+			if group == "Tablet" {
+				lbl = padState
+			}
+			c.Text(a.F.Small, colP+a.px(10), y+a.px(3), lbl, cMuted)
+			y += a.px(26)
+		}
+		c.Text(a.F.Body, x+a.px(4), y+(rh-a.F.Body.Height())/2, ac.label, cInk)
+		id := ac.id
+		cell := func(cx int, text string, active bool, fn func()) {
+			line, bg, fg := cLine, cCard, cInk
+			if active {
+				line, bg, text = cLeaf, Color(cPick), "Press one…"
+			} else if text == "Not set" {
+				fg = cMuted
+			}
+			c.Outline(cx, y+a.px(2), cw, rh-a.px(4), a.px(6), 1, line, bg)
+			c.Text(a.F.Small, cx+a.px(10), y+(rh-a.F.Small.Height())/2, text, fg)
+			a.hits = append(a.hits, hit{cx, y, cw, rh, fn})
+		}
+		if ac.id != "touch" && ac.id != "tiltmod" {
+			cell(colK, keyName(a.keyFor(id)), a.capKey == id, func() {
+				a.padMu.Lock()
+				a.capPad = ""
+				a.padMu.Unlock()
+				if a.capKey == id {
+					a.capKey = ""
+				} else {
+					a.capKey = id
+				}
+			})
+		} else {
+			c.Text(a.F.Small, colK+a.px(10), y+(rh-a.F.Small.Height())/2, map[string]string{"touch": "Mouse click", "tiltmod": "Controller only"}[ac.id], cMuted)
+		}
+		cell(colP, padName(a.padFor(id)), capPad == id, func() {
+			a.capKey = ""
+			a.padMu.Lock()
+			if a.capPad == id {
+				a.capPad = ""
+			} else {
+				a.capPad = id
+			}
+			a.padMu.Unlock()
+		})
+		y += rh
+	}
+	if y > yEnd {
+		yEnd = y
+	}
+	x, y = x0, yEnd+a.px(14)
+	bw := a.button(c, x, y, 0, "Restore defaults", false, func() {
+		a.padMu.Lock()
+		a.Set.Keys, a.Set.Pad, a.capPad = nil, nil, ""
+		a.padMu.Unlock()
+		a.capKey = ""
+		a.save()
+		a.toast("Controls are back to their defaults")
+	})
+	c.Text(a.F.Small, x+bw+a.px(16), y+a.px(11), "Esc always leaves full screen. Tablet keys act while the game window is open.", cMuted)
+	c.Text(a.F.Small, x, y+a.px(48), "ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.", cMuted)
+}
+
+// ---- save states ----
+
+const stateSlots = 6
+
+func (a *App) statePath(slot int) string {
+	name := "quick.state"
+	if slot > 0 {
+		name = fmt.Sprintf("slot%d.state", slot)
+	}
+	folder := "LeapPad2"
+	if a.Sess != nil && a.Sess.IsClick() {
+		folder = "ClickStart" // each console keeps its own slots
+	}
+	return filepath.Join(a.Dir, "Storage", folder, "States", name)
+}
+
+func slotName(slot int) string {
+	if slot == 0 {
+		return "Quick save"
+	}
+	return fmt.Sprintf("Slot %d", slot)
+}
+
+// SaveSlot saves the tablet's state into a slot.
+func (a *App) SaveSlot(slot int) {
+	if a.Sess == nil {
+		a.toast("Power on first")
+		return
+	}
+	if a.saving {
+		a.toast("Still busy with the last save or load")
+		return
+	}
+	ok := a.Sess.SaveState(a.statePath(slot), Version, func(err error) {
+		a.padMu.Lock()
+		a.saveDone = &saveResult{slot: slot, err: err}
+		a.padMu.Unlock()
+	})
+	if !ok {
+		a.toast("The tablet cannot be saved while it is being set up")
+		return
+	}
+	a.saving = true
+	a.toast(slotName(slot) + ": saving…")
+}
+
+// LoadSlot restores the tablet from a slot.
+func (a *App) LoadSlot(slot int) {
+	if a.Sess == nil {
+		a.toast("Power on first")
+		return
+	}
+	if _, err := os.Stat(a.statePath(slot)); err != nil {
+		a.toast(slotName(slot) + " is empty")
+		return
+	}
+	if a.saving {
+		a.toast("Still busy with the last save or load")
+		return
+	}
+	a.saving = true
+	a.toast(slotName(slot) + ": loading…")
+	sess, path, dir := a.Sess, a.statePath(slot), a.cartDir()
+	go func() {
+		// Reading a state takes a few seconds; keep the window responsive.
+		cart, err := sess.LoadState(path, Version, dir)
+		a.padMu.Lock()
+		a.saveDone = &saveResult{slot: slot, err: err, load: true, cart: cart}
+		a.padMu.Unlock()
+	}()
+}
+
+type saveResult struct {
+	slot int
+	err  error
+	load bool
+	cart string
+}
+
+type slotInfo struct {
+	mod   time.Time
+	info  *emu.StateInfo
+	thumb []byte // as stored
+}
+
+func (a *App) slot(i int) *slotInfo {
+	fi, err := os.Stat(a.statePath(i))
+	if err != nil {
+		a.slots[i] = nil
+		return nil
+	}
+	if s := a.slots[i]; s != nil && s.mod.Equal(fi.ModTime()) {
+		return s
+	}
+	info, err := emu.ReadStateInfo(a.statePath(i))
+	if err != nil {
+		a.slots[i] = &slotInfo{mod: fi.ModTime()}
+		return a.slots[i]
+	}
+	a.slots[i] = &slotInfo{mod: fi.ModTime(), info: info, thumb: info.Thumb}
+	return a.slots[i]
+}
+
+func (a *App) drawStates(c *Canvas, x, y, w int) {
+	y = a.heading(c, x, y, w, "Save states", "Freeze the console exactly as it is and come back to that moment later. Loading also puts its storage back to how it was then. Each console has its own slots; these are the running one's (the LeapPad2's when nothing is running).")
+	w = min(w, a.px(900))
+	gap := a.px(16)
+	cwid := (w - 2*gap) / 3
+	tw, th := cwid-a.px(24), (cwid-a.px(24))*272/480
+	chgt := th + a.px(104)
+	for i := 0; i < stateSlots; i++ {
+		cx, cy := x+(i%3)*(cwid+gap), y+(i/3)*(chgt+gap)
+		c.Outline(cx, cy, cwid, chgt, a.px(12), 1, cLine, cCard)
+		tx, ty := cx+a.px(12), cy+a.px(12)
+		c.Fill(tx, ty, tw, th, cDeep)
+		s := a.slot(i)
+		line := "Empty"
+		if s != nil && s.info != nil {
+			if len(s.thumb) == s.info.ThumbW*s.info.ThumbH*4 && s.info.ThumbW > 0 {
+				// Shown the way the picture is currently turned, fitted into the frame.
+				pix, pw, ph := turnRGBA(s.thumb, s.info.ThumbW, s.info.ThumbH, a.viewRot())
+				dw, dh := tw, tw*ph/pw
+				if dh > th {
+					dw, dh = th*pw/ph, th
+				}
+				c.BlitRGBA(pix, pw, ph, tx+(tw-dw)/2, ty+(th-dh)/2, dw, dh, true)
+			}
+			line = s.info.Saved.Format("2 Jan 15:04")
+			if s.info.Version != Version {
+				line += "  (from version " + s.info.Version + ", cannot be loaded)"
+			} else if s.info.Cart != "" {
+				name := s.info.Cart
+				for a.F.Small.Width(line+", "+name) > tw && len(name) > 6 {
+					name = name[:len(name)-2]
+				}
+				if name != s.info.Cart {
+					name += "…"
+				}
+				line += ", " + name
+			}
+		} else if s != nil {
+			line = "Unreadable file"
+		}
+		title := slotName(i)
+		if i == 0 {
+			title += "   (" + keyName(a.keyFor("quicksave")) + " / " + keyName(a.keyFor("quickload")) + ")"
+		}
+		c.Text(a.F.Strong, tx, ty+th+a.px(10), title, cInk)
+		c.Text(a.F.Small, tx, ty+th+a.px(34), line, cMuted)
+		slot := i
+		bx := tx
+		bx += a.button(c, bx, ty+th+a.px(54), 0, "Save", false, func() { a.SaveSlot(slot) }) + a.px(8)
+		if s != nil && s.info != nil && s.info.Version == Version {
+			a.button(c, bx, ty+th+a.px(54), 0, "Load", true, func() { a.LoadSlot(slot) })
+		}
+	}
+	note := "Each state is a file of roughly 200 MB in Storage\\LeapPad2\\States. States from other emulator versions cannot be loaded."
+	if a.Sess != nil && a.Sess.IsClick() {
+		note = "ClickStart states are small files in Storage\\ClickStart\\States and belong to the game they were saved in. States from other emulator versions cannot be loaded."
+	}
+	c.Text(a.F.Small, x, y+2*(chgt+gap), note, cMuted)
+}
+
+// turnRGBA rotates a picture by quarter turns clockwise.
+func turnRGBA(src []byte, w, h, rot int) ([]byte, int, int) {
+	rot &= 3
+	if rot == 0 {
+		return src, w, h
+	}
+	nw, nh := w, h
+	if rot&1 != 0 {
+		nw, nh = h, w
+	}
+	dst := make([]byte, nw*nh*4)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			var dx, dy int
+			switch rot {
+			case 1:
+				dx, dy = h-1-y, x
+			case 2:
+				dx, dy = w-1-x, h-1-y
+			default:
+				dx, dy = y, w-1-x
+			}
+			copy(dst[(dy*nw+dx)*4:(dy*nw+dx)*4+4], src[(y*w+x)*4:(y*w+x)*4+4])
+		}
+	}
+	return dst, nw, nh
+}
+
+// clickKey passes the PC keyboard to a running ClickStart, which has a real
+// keyboard of its own: letters, digits, space and backspace. Other keys keep
+// their Hopper meaning. The console is told about at most two held keys.
+func (a *App) clickKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsClick() || !a.PlayOpen {
+		return false
+	}
+	// The arrow pad is four bits of its own, not key codes.
+	if bit := map[uint32]byte{0x25: emu.ClickLeft, 0x26: emu.ClickUp, 0x27: emu.ClickRight, 0x28: emu.ClickDown}[vk]; bit != 0 {
+		if down {
+			a.clickArrows |= bit
+		} else {
+			a.clickArrows &^= bit
+		}
+		a.Sess.ClickDpad(a.clickArrows)
+		return true
+	}
+	var code byte
+	switch {
+	case vk >= 'A' && vk <= 'Z', vk >= '0' && vk <= '9', vk == ' ', vk == 8, vk == 0x0d:
+		code = emu.ClickKeyFor(rune(vk))
+	case vk >= 0x60 && vk <= 0x69: // number pad
+		code = emu.ClickKeyFor(rune('0' + vk - 0x60))
+	case vk == 0xbe: // .
+		code = emu.ClickKeyPeriod
+	case vk == 0xbf: // / and ?
+		code = emu.ClickKeyQuestion
+	case vk == 0x14: // Caps Lock: the Aa key
+		code = emu.ClickKeyCaps
+	case vk == 0x13: // Pause
+		code = emu.ClickKeyPause
+	case vk == 0x23: // End: Hint
+		code = emu.ClickKeyHint
+	case vk >= 0x71 && vk <= 0x74 && vk != 0x74: // F2, F3, F4 and Insert: the four picture keys
+		code = emu.ClickKeyPicture1 + byte(vk-0x71)
+	case vk == 0x2d:
+		code = emu.ClickKeyPicture1 + 3
+	}
+	if code == 0 {
+		return false
+	}
+	held := a.clickHeld[:0]
+	for _, k := range a.clickHeld {
+		if k != code {
+			held = append(held, k)
+		}
+	}
+	if down {
+		held = append(held, code)
+	}
+	a.clickHeld = held
+	var k1, k2 byte
+	if n := len(held); n > 0 {
+		k1 = held[n-1]
+		if n > 1 {
+			k2 = held[n-2]
+		}
+	}
+	a.Sess.ClickKeys(k1, k2)
+	return true
+}

@@ -1,0 +1,1193 @@
+package ui
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"leapemu/emu"
+	"leapemu/firmware"
+)
+
+const Version = "0.14.0"
+
+// AppName is what the emulator is called everywhere a person sees it.
+const AppName = "Hopper"
+
+// Colours: a pond at dusk. Deep blue-green water, lily-pad green for the
+// things you press, a low sun for highlights.
+const (
+	cPine   Color = 0x0A1C25 // side rail
+	cPine2  Color = 0x163645 // selected rail item
+	cLeaf   Color = 0x4FB85C
+	cLeafDk Color = 0x3C9A49
+	cPaper  Color = 0x0F2732 // page background
+	cCard   Color = 0x173543
+	cInk    Color = 0xEEF4F1
+	cMuted  Color = 0x95B0B4
+	cLine   Color = 0x2A4C5C
+	cSun    Color = 0xF6C945
+	cClay   Color = 0xF08A6B
+	cShell  Color = 0x49B05A
+	cShell2 Color = 0xE9F0E7
+	cHover  Color = 0x21475A // hovered button, neutral pill
+	cRule   Color = 0x23424F // row separators
+	cWarnBg Color = 0x4A3F14
+	cWarnFg Color = 0xF6D873
+	cOkBg   Color = 0x1D4A2E
+	cOkFg   Color = 0x8FE39B
+	cPick   Color = 0x1E4A33 // cell waiting for input
+	cToast  Color = 0x05131A
+	cDeep   Color = 0x0B1E28 // art wells, picture surround
+)
+
+type Settings struct {
+	Fill   bool `json:"fillWindow"`
+	Filter int  `json:"filter"`
+	Rotate int  `json:"rotate"` // quarter turns clockwise for the tablet's menus
+	// Games are drawn the other way up from the tablet's menus; this is the
+	// turn used while one runs (see viewRot).
+	GameRotate int    `json:"rotateGames"`
+	OneRotate  bool   `json:"sameRotationForGames"`
+	Shell      bool   `json:"deviceShell"`
+	Turbo      bool   `json:"fastForward"`
+	AutoStart  bool   `json:"powerOnAtLaunch"`
+	Mute       bool   `json:"mute"`
+	HD         int    `json:"hdScale"` // internal 3D resolution multiplier, 1-4
+	TiltFlipX  bool   `json:"tiltFlipLeftRight"`
+	TiltFlipY  bool   `json:"tiltFlipUpDown"`
+	Cart       string `json:"cartridge"` // file name of the cartridge left in the slot
+	// Starting a game from its card: sign in, close the "Connect now"
+	// reminder and tap the cartridge icon automatically.
+	NoAutoGame bool `json:"dontStartCartridgeGames"`
+	KeepNag    bool `json:"keepConnectReminder"`
+	SignInSlot int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
+	// Updates
+	NoUpdateCheck   bool              `json:"noUpdateCheck"`
+	LastUpdateCheck time.Time         `json:"lastUpdateCheck"`
+	Keys            map[string]uint32 `json:"keys,omitempty"`       // action -> Windows virtual-key code (0 = none); absent = default
+	Pad             map[string]int    `json:"controller,omitempty"` // action -> controller input (-1 = none); absent = default
+}
+
+type hit struct {
+	x, y, w, h int
+	fn         func()
+}
+
+// App is the whole interface: state, drawing and input handling.
+type App struct {
+	Dir    string // application folder (holds Firmware, Screenshots, settings)
+	Scale  float64
+	F      *FontSet
+	Set    Settings
+	Sess   *emu.Session
+	page   int
+	hits   []hit
+	mx, my int
+	note   string
+	noteAt time.Time
+	fwErr  string
+	fwOK   bool
+	fwVer  string
+	// PickFile shows the platform's open-file dialog (filters: pairs of
+	// description and pattern); PickFolder its folder dialog. "" = cancelled.
+	PickFile   func(title string, filters []string) string
+	PickFolder func(title string) string
+	OpenURL    func(url string) // open a web page in the browser
+	Quit       func()
+	// Fullscreen is set by the platform layer; ToggleFullscreen asks it to switch.
+	Fullscreen       bool
+	ToggleFullscreen func()
+	sc               scaler
+	fsHintAt         time.Time
+	// Platform hooks for the second window and the desktop.
+	OpenPlay       func(title string) // open (or bring forward) the play window
+	ClosePlay      func()
+	ShowMain       func()            // bring the library window forward
+	OpenFolder     func(path string) // show a folder in the file manager
+	PlayOpen       bool              // the play window exists (set by the platform)
+	phits          []hit             // click targets in the play window
+	pmx, pmy       int
+	sysTab         string // console tab shown in the library ("" = all)
+	games          []*game
+	gamesAt        time.Time
+	sel            string // selected card
+	selAt          time.Time
+	libScroll      int
+	libMax         int
+	playTitle      string
+	tiltKeys       [4]bool // up right down left, as seen on screen
+	tiltStick      [2]float64
+	tiltMod        bool
+	tickGen        uint64
+	padMu          sync.Mutex // guards everything the controller thread touches, and the binding maps
+	padAt          time.Time
+	padOn          bool
+	padBits        uint32
+	padStick       [4]bool
+	padDirty       bool
+	capKey, capPad string // action waiting for a new key / controller button
+	queue          []string
+	ptrX, ptrY     float64
+	ptrDown        bool
+	ptrSeen        time.Time
+	saving         bool
+	saveDone       *saveResult
+	slots          [stateSlots]*slotInfo
+	scr            struct{ x, y, w, h, rot, sw, sh int } // where the tablet screen was last drawn
+	clickFwOK      bool
+	clickFwAt      time.Time
+	work           job // slow setup work running on another thread
+	workSeen       int
+	upd            updater
+	autoChecked    bool
+	// ProgramDir is the folder holding the program (updates are written
+	// there); InstallUpdate swaps a downloaded program in and restarts.
+	ProgramDir    string
+	InstallUpdate func(newProgram string) error
+	runSys        string // system the running session belongs to
+	runCart       string // cartridge file it was started with
+	clickArrows   byte
+	clickHeld     []byte // ClickStart keyboard keys held, oldest first
+	touching      bool
+}
+
+var pages = []string{"Games", "Save states", "Controls", "Settings", "Set up", "Console", "Status"}
+
+func NewApp(dir string, scale float64) *App {
+	a := &App{Dir: dir, Scale: scale, F: Fonts(scale)}
+	a.Set = Settings{Shell: true, Rotate: 3} // the tablet's interface is drawn for portrait use
+	if b, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
+		json.Unmarshal(b, &a.Set)
+	}
+	a.Set.Rotate &= 3
+	if a.Set.Filter < 0 || a.Set.Filter > 2 {
+		a.Set.Filter = 0
+	}
+	if a.Set.HD < 1 || a.Set.HD > 4 {
+		a.Set.HD = 1
+	}
+	for _, sys := range emu.Systems {
+		dir := filepath.Join(a.Dir, "Cartridges", sys.Folder)
+		os.MkdirAll(dir, 0o755)
+		if note := filepath.Join(dir, "Put cartridge files here.txt"); sys.Supported {
+			os.WriteFile(note, []byte("Put "+sys.Name+" cartridge files in this folder; they appear in "+AppName+"'s Games list.\r\nBox art: put a picture with the same name next to a cartridge file (for example \"My Game.bin\" and \"My Game.png\").\r\n"), 0o644)
+		}
+	}
+	a.checkFirmware()
+	if _, err := emu.FindClickBIOS(filepath.Join(dir, "Firmware", "ClickStart")); !a.fwOK && err != nil {
+		a.page = pgFirmware // nothing set up yet: start on Set up
+	}
+	return a
+}
+
+func (a *App) save() {
+	b, _ := json.MarshalIndent(a.Set, "", "  ")
+	// through a temporary file, so a crash never leaves settings half-written
+	name := filepath.Join(a.Dir, "settings.json")
+	if os.WriteFile(name+".tmp", b, 0o644) == nil {
+		os.Rename(name+".tmp", name)
+	}
+}
+
+func (a *App) fwDir() string   { return filepath.Join(a.Dir, "Firmware", "LeapPad2") }
+func (a *App) cartDir() string { return filepath.Join(a.Dir, "Cartridges", "LeapPad2") }
+
+func (a *App) checkFirmware() {
+	_, e1 := os.Stat(filepath.Join(a.fwDir(), "kernel.uImage"))
+	_, e2 := os.Stat(filepath.Join(a.fwDir(), "rootfs.tar.gz"))
+	a.fwOK = e1 == nil && e2 == nil
+}
+
+// PullAudio hands the Windows layer the tablet's sound (32 kHz 16-bit stereo).
+// It returns 0 when there is nothing to play or sound is off.
+func (a *App) PullAudio(dst []byte) int {
+	s := a.Sess
+	if s == nil {
+		return 0
+	}
+	n := s.PullAudio(dst)
+	if a.Set.Mute || a.Set.Turbo || s.Paused() {
+		return 0 // discard, so stale sound does not play later
+	}
+	return n
+}
+
+// AudioBuffered reports how much sound is waiting, in bytes.
+func (a *App) AudioBuffered() int {
+	if s := a.Sess; s != nil {
+		return s.AudioBuffered()
+	}
+	return 0
+}
+
+func (a *App) toast(s string) { a.note, a.noteAt = s, time.Now() }
+
+func (a *App) PowerOn() {
+	if a.Sess != nil {
+		return
+	}
+	fw, err := firmware.LoadDir(a.fwDir())
+	if err != nil {
+		a.fwErr = err.Error()
+		a.page = pgFirmware
+		if a.ShowMain != nil {
+			a.ShowMain()
+		}
+		return
+	}
+	s, err := emu.Start(fw, emu.Options{
+		StoragePath:     filepath.Join(a.Dir, "Storage", "LeapPad2", "internal-storage.nand"),
+		LaunchCart:      !a.Set.NoAutoGame,
+		SignInColumn:    a.Set.SignInSlot - 1,
+		CloseConnectNag: !a.Set.KeepNag,
+		OnSignIn: func(col int) {
+			if a.Set.SignInSlot != col+1 {
+				a.Set.SignInSlot = col + 1
+				a.save()
+			}
+		},
+	})
+	if err != nil {
+		a.fwErr = "The firmware could not be started: " + err.Error()
+		a.page = pgFirmware
+		return
+	}
+	s.SetTurbo(a.Set.Turbo)
+	s.SetHD(a.Set.HD)
+	a.Sess = s
+	if s.Recovered() {
+		a.toast("The tablet's storage was damaged; its previous copy was used")
+	}
+	a.fwErr = ""
+	if a.Set.Cart != "" {
+		if err := s.InsertCart(filepath.Join(a.cartDir(), a.Set.Cart)); err != nil {
+			a.Set.Cart = ""
+			a.save()
+		}
+	}
+}
+
+func (a *App) PowerOff() {
+	if a.Sess != nil {
+		a.Sess.Stop()
+		a.Sess = nil
+	}
+	if a.PlayOpen && a.ClosePlay != nil {
+		a.ClosePlay()
+	}
+}
+
+// PlayClosed is called by the platform when the person closes the play
+// window: the tablet is switched off and its storage saved.
+func (a *App) PlayClosed() {
+	a.PlayOpen = false
+	if a.Sess != nil {
+		a.Sess.Stop()
+		a.Sess = nil
+	}
+}
+
+// Launch turns a system on in the play window, with the named cartridge
+// file in its slot ("" for none).
+func (a *App) Launch(sysID, cart, title string) {
+	sys, ok := emu.SystemByID(sysID)
+	if !ok || !sys.Supported {
+		a.toast(sys.Name + " cannot be played yet")
+		return
+	}
+	if a.Sess != nil && a.runSys == sysID && a.runCart == cart {
+		if a.OpenPlay != nil {
+			a.OpenPlay(a.playTitle) // already running: just show it
+		}
+		return
+	}
+	if a.Sess != nil {
+		a.Sess.Stop()
+		a.Sess = nil
+	}
+	a.clickHeld, a.clickArrows = nil, 0
+	switch sysID {
+	case "clickstart":
+		dir := filepath.Join(a.Dir, "Firmware", sys.Folder)
+		bios, err := emu.FindClickBIOS(dir)
+		if err == nil {
+			path := ""
+			if cart != "" {
+				path = filepath.Join(a.cartDirOf(sys), cart)
+			}
+			var s *emu.Session
+			if s, err = emu.StartClick(bios, path, filepath.Join(a.Dir, "Storage", sys.Folder, "profiles.bin")); err == nil {
+				s.SetTurbo(a.Set.Turbo)
+				a.Sess = s
+			}
+		}
+		if err != nil {
+			a.toast("ClickStart: " + err.Error())
+			return
+		}
+	default:
+		a.Set.Cart = cart
+		a.save()
+		a.PowerOn()
+		if a.Sess == nil {
+			return // PowerOn has switched to the Firmware page with the reason
+		}
+	}
+	a.runSys, a.runCart = sysID, cart
+	a.playTitle = title
+	if a.OpenPlay != nil {
+		a.OpenPlay(title)
+	}
+}
+
+func (a *App) Screenshot() {
+	if a.Sess == nil {
+		a.toast("Power on first to take a screenshot")
+		return
+	}
+	pix, w, h, _, gen := a.Sess.Frame()
+	// saved the way it is shown: rotated, and enlarged when Enhanced is on
+	var one scaler
+	rw, rh := w, h
+	if a.viewRot()&1 != 0 {
+		rw, rh = h, w
+	}
+	k := 1
+	if a.Set.Filter == FilterEnhanced {
+		k = 8
+	}
+	img := one.render(pix, w, h, gen, a.viewRot(), a.Set.Filter, rw*k, rh*k)
+	c := NewCanvas(rw*k, rh*k)
+	c.blit32(img, rw*k, rh*k, 0, 0)
+	dir := filepath.Join(a.Dir, "Screenshots")
+	os.MkdirAll(dir, 0o755)
+	name := time.Now().Format("LeapPad2 2006-01-02 15.04.05") + ".png"
+	if err := os.WriteFile(filepath.Join(dir, name), c.PNG(), 0o644); err != nil {
+		a.toast("Screenshot could not be saved: " + err.Error())
+		return
+	}
+	a.toast("Screenshot saved to Screenshots\\" + name)
+}
+
+// ---- input ----
+
+// sendTouch converts a window position to a panel pixel, undoing scaling and rotation.
+func (a *App) sendTouch(x, y int, down bool) {
+	if a.Sess == nil || a.scr.w == 0 {
+		return
+	}
+	rw, rh := a.scr.sw, a.scr.sh
+	if a.scr.rot&1 != 0 {
+		rw, rh = rh, rw
+	}
+	rx := (x - a.scr.x) * rw / a.scr.w
+	ry := (y - a.scr.y) * rh / a.scr.h
+	if rx < 0 {
+		rx = 0
+	} else if rx >= rw {
+		rx = rw - 1
+	}
+	if ry < 0 {
+		ry = 0
+	} else if ry >= rh {
+		ry = rh - 1
+	}
+	var px, py int
+	switch a.scr.rot {
+	case 0:
+		px, py = rx, ry
+	case 1:
+		px, py = ry, a.scr.sh-1-rx
+	case 2:
+		px, py = a.scr.sw-1-rx, a.scr.sh-1-ry
+	default:
+		px, py = a.scr.sw-1-ry, rx
+	}
+	// The picture can be an HD frame; the touch panel is always native size.
+	nw, nh := a.Sess.NativeSize()
+	a.Sess.Touch(px*nw/a.scr.sw, py*nh/a.scr.sh, down)
+}
+
+// ScreenRect reports where the tablet screen was last drawn (for tests).
+func (a *App) ScreenRect() (x, y, w, h int) { return a.scr.x, a.scr.y, a.scr.w, a.scr.h }
+
+// MouseDown starts a touch if the pointer is on the tablet's screen; otherwise it is a click.
+// Mouse in the library window.
+func (a *App) MouseDown(x, y int) {
+	a.Click(x, y)
+}
+
+func (a *App) MouseUp(x, y int) {}
+
+func (a *App) MouseMove(x, y int) { a.mx, a.my = x, y }
+
+// Wheel scrolls the games list; delta is positive when rolled away.
+func (a *App) Wheel(delta int) {
+	if a.page != pgLibrary {
+		return
+	}
+	a.libScroll -= delta * a.px(90) / 120
+	if a.libScroll > a.libMax {
+		a.libScroll = a.libMax
+	}
+	if a.libScroll < 0 {
+		a.libScroll = 0
+	}
+}
+
+// Mouse in the play window: on the picture it is a finger on the screen.
+func (a *App) PlayMouseDown(x, y int) {
+	a.pmx, a.pmy = x, y
+	if a.Sess != nil && x >= a.scr.x && y >= a.scr.y && x < a.scr.x+a.scr.w && y < a.scr.y+a.scr.h {
+		a.touching = true
+		a.sendTouch(x, y, true)
+		return
+	}
+	for i := len(a.phits) - 1; i >= 0; i-- {
+		h := a.phits[i]
+		if x >= h.x && y >= h.y && x < h.x+h.w && y < h.y+h.h {
+			h.fn()
+			return
+		}
+	}
+}
+
+func (a *App) PlayMouseUp(x, y int) {
+	if a.touching {
+		a.touching = false
+		a.sendTouch(x, y, false)
+	}
+}
+
+func (a *App) PlayMouseMove(x, y int) {
+	a.pmx, a.pmy = x, y
+	if a.touching {
+		a.sendTouch(x, y, true)
+	} else if a.Sess != nil && a.Sess.IsClick() && x >= a.scr.x && y >= a.scr.y && x < a.scr.x+a.scr.w && y < a.scr.y+a.scr.h {
+		a.sendTouch(x, y, false) // a mouse, not a finger: the pointer follows without a press
+	}
+}
+
+func (a *App) Click(x, y int) {
+	a.mx, a.my = x, y
+	for i := len(a.hits) - 1; i >= 0; i-- {
+		h := a.hits[i]
+		if x >= h.x && y >= h.y && x < h.x+h.w && y < h.y+h.h {
+			h.fn()
+			return
+		}
+	}
+}
+
+// Char receives typed characters (Console page forwards them to the system).
+func (a *App) Char(r rune) {
+	if a.page == pgConsole && a.Sess != nil && r < 128 {
+		if r == '\r' {
+			r = '\n'
+		}
+		a.Sess.Type([]byte{byte(r)})
+	}
+}
+
+// ---- drawing ----
+
+func (a *App) px(v float64) int { return int(v*a.Scale + 0.5) }
+
+func (a *App) hover(x, y, w, h int) bool {
+	return a.mx >= x && a.my >= y && a.mx < x+w && a.my < y+h
+}
+
+func (a *App) button(c *Canvas, x, y, w int, label string, primary bool, fn func()) int {
+	h := a.px(38)
+	if w == 0 {
+		w = a.F.Strong.Width(label) + a.px(36)
+	}
+	bg, fg := cCard, cInk
+	if primary {
+		bg, fg = cLeaf, 0xFFFFFF
+	}
+	if a.hover(x, y, w, h) {
+		if primary {
+			bg = cLeafDk
+		} else {
+			bg = cHover
+		}
+	}
+	if primary {
+		c.RoundRect(x, y, w, h, a.px(10), bg)
+	} else {
+		c.Outline(x, y, w, h, a.px(10), a.px(1)+0, cLine, bg)
+	}
+	c.Text(a.F.Strong, x+(w-a.F.Strong.Width(label))/2, y+(h-a.F.Strong.Height())/2, label, fg)
+	a.hits = append(a.hits, hit{x, y, w, h, fn})
+	return w
+}
+
+func (a *App) toggle(c *Canvas, x, y, w int, title, desc string, on bool, fn func()) int {
+	h := a.px(72)
+	c.Outline(x, y, w, h, a.px(12), 1, cLine, cCard)
+	c.Text(a.F.Strong, x+a.px(20), y+a.px(14), title, cInk)
+	c.Text(a.F.Small, x+a.px(20), y+a.px(40), desc, cMuted)
+	tw, th := a.px(46), a.px(26)
+	tx, ty := x+w-tw-a.px(20), y+(h-th)/2
+	track := Color(0xC3CDC6)
+	if on {
+		track = cLeaf
+	}
+	c.RoundRect(tx, ty, tw, th, th/2, track)
+	k := th - a.px(6)
+	kx := tx + a.px(3)
+	if on {
+		kx = tx + tw - k - a.px(3)
+	}
+	c.RoundRect(kx, ty+a.px(3), k, k, k/2, 0xFFFFFF)
+	a.hits = append(a.hits, hit{x, y, w, h, fn})
+	return h + a.px(12)
+}
+
+func (a *App) wrap(c *Canvas, f *Font, x, y, w int, s string, col Color) int {
+	line := ""
+	lh := f.Height() + a.px(3)
+	flush := func() {
+		c.Text(f, x, y, line, col)
+		y += lh
+		line = ""
+	}
+	word := ""
+	for _, r := range s + " " {
+		if r == ' ' || r == '\n' {
+			t := line
+			if t != "" {
+				t += " "
+			}
+			if f.Width(t+word) > w && line != "" {
+				flush()
+				line = word
+			} else {
+				line = t + word
+			}
+			word = ""
+			if r == '\n' {
+				flush()
+			}
+			continue
+		}
+		word += string(r)
+	}
+	if line != "" {
+		flush()
+	}
+	return y
+}
+
+const (
+	pgLibrary = iota
+	pgStates
+	pgControls
+	pgEnh
+	pgFirmware
+	pgConsole
+	pgStatus
+)
+
+func (a *App) toggleFS() {
+	if a.ToggleFullscreen != nil {
+		a.ToggleFullscreen()
+		if a.Fullscreen {
+			a.fsHintAt = time.Now()
+		}
+	}
+}
+
+// Shake shakes the tablet (for games with a shake move).
+func (a *App) Shake() {
+	if a.Sess != nil {
+		a.Sess.Shake()
+	}
+}
+
+// tapHome presses and releases the Home button.
+func (a *App) tapHome() {
+	s := a.Sess
+	if s == nil {
+		return
+	}
+	s.Button(emu.BtnHome, true)
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		s.Button(emu.BtnHome, false)
+	}()
+}
+
+// viewRot is the quarter turns applied to the picture: the setting for the
+// LeapPad2, none for consoles whose picture is always upright.
+func (a *App) viewRot() int {
+	if a.Sess != nil && a.Sess.IsClick() {
+		return 0
+	}
+	if a.gameView() {
+		return a.Set.GameRotate & 3
+	}
+	return a.Set.Rotate & 3
+}
+
+// gameView reports whether the game rotation is in force: a game is running
+// and the person has not asked for one rotation for everything.
+func (a *App) gameView() bool {
+	return !a.Set.OneRotate && a.Sess != nil && a.Sess.InGame()
+}
+
+// rotate turns whichever picture is showing, the menus or a game; each is
+// remembered.
+func (a *App) rotate() {
+	if a.gameView() {
+		a.Set.GameRotate = (a.Set.GameRotate + 1) & 3
+	} else {
+		a.Set.Rotate = (a.Set.Rotate + 1) & 3
+	}
+	a.save()
+}
+
+// Stamp summarises everything that affects the library window; when it is
+// unchanged the window does not need repainting.
+func (a *App) Stamp() uint64 {
+	a.Tick()
+	h := uint64(a.page)<<56 ^ uint64(a.mx)<<28 ^ uint64(a.my)<<8 ^ uint64(a.viewRot())<<4 ^ uint64(a.Set.Filter)
+	mix := func(v uint64) { h = (h ^ v) * 1099511628211 }
+	if a.Sess != nil {
+		mix(uint64(a.Sess.Speed() * 100))
+		mix(uint64(a.Sess.CPUSpeed() * 100))
+		if a.page == pgConsole {
+			mix(uint64(a.Sess.ConsoleCount()))
+		}
+		if a.Sess.Paused() {
+			mix(7)
+		}
+		st, el := a.Sess.Setup()
+		mix(uint64(st)<<32 | uint64(el/time.Second))
+		if a.Sess.PoweredOff() {
+			mix(11)
+		}
+	}
+	for _, b := range []bool{a.Sess != nil, a.Set.Fill, a.Set.Shell, a.Set.Turbo, a.Set.Mute, a.Set.TiltFlipX, a.Set.TiltFlipY, a.fwOK, a.Set.NoAutoGame, a.Set.KeepNag, a.Set.OneRotate, a.gameView(),
+		a.note != "" && time.Since(a.noteAt) < 4*time.Second} {
+		h <<= 1
+		if b {
+			h |= 1
+		}
+	}
+	mix(uint64(len(a.fwErr)))
+	mix(a.workStamp())
+	mix(a.updStamp())
+	mix(uint64(len(a.games))<<8 | uint64(a.Set.HD))
+	mix(uint64(a.libScroll)<<16 | uint64(len(a.sysTab)))
+	mix(uint64(len(a.sel)) ^ uint64(a.gamesAt.UnixNano()))
+	mix(uint64(len(a.Set.Cart)))
+	mix(uint64(len(a.capKey))<<8 | uint64(len(a.capPad)))
+	a.padMu.Lock()
+	if a.padOn {
+		mix(5)
+	}
+	if a.saveDone != nil || a.padDirty {
+		mix(uint64(time.Now().UnixNano()))
+	}
+	a.padMu.Unlock()
+	return h
+}
+
+// PlayStamp does the same for the play window.
+func (a *App) PlayStamp() uint64 {
+	h := uint64(a.pmx)<<28 ^ uint64(a.pmy)<<8 ^ uint64(a.viewRot())<<4 ^ uint64(a.Set.Filter)
+	mix := func(v uint64) { h = (h ^ v) * 1099511628211 }
+	if a.Sess != nil {
+		_, _, _, _, gen := a.Sess.Frame()
+		mix(gen)
+		if a.Sess.Paused() {
+			mix(7)
+		}
+		st, el := a.Sess.Setup()
+		mix(uint64(st)<<32 | uint64(el/time.Second))
+	}
+	for _, b := range []bool{a.Fullscreen, a.Set.Fill, a.Set.Shell, a.note != "" && time.Since(a.noteAt) < 4*time.Second, time.Since(a.fsHintAt) < 3*time.Second} {
+		h <<= 1
+		if b {
+			h |= 1
+		}
+	}
+	px, py, show, pdown := a.pointer()
+	if show {
+		mix(uint64(px)<<20 | uint64(py)<<4 | 2)
+		if pdown {
+			mix(3)
+		}
+	}
+	return h
+}
+
+// Draw renders the whole window.
+func (a *App) Draw(c *Canvas) {
+	a.hits = a.hits[:0]
+	a.syncWork()
+	if !a.autoChecked {
+		a.autoChecked = true
+		a.maybeAutoCheck()
+	}
+	if a.Sess != nil && a.Sess.PoweredOff() {
+		a.PowerOff()
+		a.toast("The tablet switched itself off")
+	}
+	c.Fill(0, 0, c.W, c.H, cPaper)
+	rail := a.px(208)
+	c.Fill(0, 0, rail, c.H, cPine)
+	drawFrog(c, a.px(20), a.px(18), a.px(46))
+	c.Text(a.F.Title, a.px(76), a.px(22), AppName, 0xFFFFFF)
+	c.Text(a.F.Small, a.px(78), a.px(56), "version "+Version, 0x7FA0A6)
+	y := a.px(104)
+	for i, name := range pages {
+		ih := a.px(42)
+		x := a.px(12)
+		w := rail - a.px(24)
+		if i == a.page {
+			c.RoundRect(x, y, w, ih, a.px(10), cPine2)
+			c.RoundRect(x, y+a.px(10), a.px(4), ih-a.px(20), a.px(2), cSun)
+			c.Text(a.F.Strong, x+a.px(18), y+(ih-a.F.Strong.Height())/2, name, 0xFFFFFF)
+		} else {
+			col := Color(0xA9C3C7)
+			if a.hover(x, y, w, ih) {
+				col = 0xFFFFFF
+			}
+			c.Text(a.F.Body, x+a.px(18), y+(ih-a.F.Body.Height())/2, name, col)
+		}
+		idx := i
+		a.hits = append(a.hits, hit{x, y, w, ih, func() { a.page = idx }})
+		y += ih + a.px(4)
+	}
+	// What is running, in the rail footer. Clicking it brings the game forward.
+	state, dot := "Nothing running", Color(0x5E7C84)
+	if a.Sess != nil {
+		state, dot = "Running", cLeaf
+		if a.Sess.Paused() {
+			state, dot = "Paused", cSun
+		}
+	}
+	fy := c.H - a.px(44)
+	if a.Sess != nil {
+		fy -= a.px(62)
+		title := a.playTitle
+		for a.F.Small.Width(title) > rail-a.px(60) && len(title) > 4 {
+			title = title[:len(title)-2]
+		}
+		if title != a.playTitle {
+			title += "…"
+		}
+		c.Text(a.F.Small, a.px(46), fy+a.px(26), title, 0xDCE8E0)
+		c.Text(a.F.Small, a.px(46), fy+a.px(48), fmt.Sprintf("Speed %d%%", int(a.Sess.Speed()*100+0.5)), 0x8FAAB0)
+		c.Text(a.F.Small, a.px(46), fy+a.px(68), fmt.Sprintf("Processor %d%%", int(a.Sess.CPUSpeed()*100+0.5)), 0x8FAAB0)
+		a.hits = append(a.hits, hit{0, fy, rail, a.px(90), func() {
+			if a.OpenPlay != nil {
+				a.OpenPlay(a.playTitle)
+			}
+		}})
+	}
+	c.RoundRect(a.px(26), fy+a.px(5), a.px(10), a.px(10), a.px(5), dot)
+	c.Text(a.F.Body, a.px(46), fy, state, 0xDCE8E0)
+
+	x0, y0 := rail+a.px(32), a.px(28)
+	w0, h0 := c.W-rail-a.px(64), c.H-a.px(56)
+	switch a.page {
+	case pgLibrary:
+		a.drawLibrary(c, x0, y0, w0, c.H)
+	case pgStates:
+		a.drawStates(c, x0, y0, w0)
+	case pgControls:
+		a.drawControls(c, x0, y0, w0)
+	case pgEnh:
+		a.drawEnh(c, x0, y0, w0)
+	case pgFirmware:
+		a.drawSetup(c, x0, y0, w0)
+	case pgConsole:
+		a.drawConsole(c, x0, y0, w0, h0)
+	case pgStatus:
+		a.drawStatus(c, x0, y0, w0)
+	}
+	a.drawToast(c, rail)
+}
+
+func (a *App) drawToast(c *Canvas, left int) {
+	if a.note != "" && time.Since(a.noteAt) < 4*time.Second {
+		tw := a.F.Body.Width(a.note) + a.px(40)
+		tx := left + (c.W-left-tw)/2
+		c.Outline(tx, c.H-a.px(64), tw, a.px(40), a.px(20), 1, cLine, cToast)
+		c.Text(a.F.Body, tx+a.px(20), c.H-a.px(64)+(a.px(40)-a.F.Body.Height())/2, a.note, 0xFFFFFF)
+	}
+}
+
+// DrawPlay draws the play window: the tablet's picture and its control bar,
+// or only the picture in full screen.
+func (a *App) DrawPlay(c *Canvas) {
+	mh, mx, my := a.hits, a.mx, a.my
+	a.hits, a.mx, a.my = a.phits[:0], a.pmx, a.pmy
+	defer func() { a.phits, a.hits, a.mx, a.my = a.hits, mh, mx, my }()
+	if a.Fullscreen {
+		c.Fill(0, 0, c.W, c.H, 0x000000)
+		a.drawScreen(c, 0, 0, c.W, c.H, true)
+		if time.Since(a.fsHintAt) < 3*time.Second {
+			msg := "Esc or " + keyName(a.keyFor("fullscreen")) + " leaves full screen.  " + keyName(a.keyFor("controls")) + " shows the controls."
+			tw := a.F.Body.Width(msg) + a.px(40)
+			c.RoundRect((c.W-tw)/2, c.H-a.px(72), tw, a.px(40), a.px(20), cToast)
+			c.Text(a.F.Body, (c.W-tw)/2+a.px(20), c.H-a.px(72)+(a.px(40)-a.F.Body.Height())/2, msg, 0xFFFFFF)
+		}
+		return
+	}
+	c.Fill(0, 0, c.W, c.H, cPaper)
+	a.drawPlay(c, 0, 0, c.W, c.H)
+	a.drawToast(c, 0)
+}
+
+func (a *App) heading(c *Canvas, x, y, w int, title, sub string) int {
+	c.Text(a.F.Title, x, y, title, cInk)
+	y += a.F.Title.Height() + a.px(4)
+	if sub != "" {
+		y = a.wrap(c, a.F.Body, x, y, min(w, a.px(640)), sub, cMuted)
+	}
+	return y + a.px(18)
+}
+
+// drawScreen draws the tablet's screen (and optionally its shell) centred in
+// the given area. immersive = nothing but the picture, as large as possible.
+func (a *App) drawScreen(c *Canvas, x, y, w, h int, immersive bool) {
+	defer a.drawPointer(c)
+	sw, sh := 480, 272
+	var pix []byte
+	var gen uint64
+	on := false
+	if a.Sess != nil {
+		pix, sw, sh, on, gen = a.Sess.Frame()
+	}
+	rot := a.viewRot()
+	rw, rh := sw, sh
+	if rot&1 != 0 {
+		rw, rh = sh, sw
+	}
+	fill := immersive || a.Set.Fill
+	shell := a.Set.Shell && !fill && !(a.Sess != nil && a.Sess.IsClick()) // the shell is a tablet: not for the ClickStart
+	// shell padding: controls sit at the two ends of the tablet's long side
+	endPad, sidePad := 0, 0
+	if shell {
+		endPad, sidePad = a.px(120), a.px(36)
+	}
+	padX, padY := endPad, sidePad
+	if rot&1 != 0 {
+		padX, padY = sidePad, endPad
+	}
+	availW, availH := w, h
+	if !immersive {
+		availW, availH = w-a.px(48), h-a.px(40)
+	}
+	kx := float64(availW-2*padX) / float64(rw)
+	ky := float64(availH-2*padY) / float64(rh)
+	k := kx
+	if ky < k {
+		k = ky
+	}
+	if !fill && k >= 1 {
+		k = float64(int(k)) // whole-number enlargement
+	}
+	if k < 0.25 {
+		k = 0.25
+	}
+	dw, dh := int(float64(rw)*k+0.5), int(float64(rh)*k+0.5)
+	bw, bh := dw+2*padX, dh+2*padY
+	bx, by := x+(w-bw)/2, y+(h-bh)/2
+	sx, sy := bx+padX, by+padY
+	a.scr.x, a.scr.y, a.scr.w, a.scr.h, a.scr.rot, a.scr.sw, a.scr.sh = sx, sy, dw, dh, rot, sw, sh
+	if shell {
+		c.RoundRect(bx, by, bw, bh, a.px(44), cShell)
+		c.RoundRect(bx+a.px(10), by+a.px(10), bw-a.px(20), bh-a.px(20), a.px(36), cShell2)
+		c.RoundRect(sx-a.px(10), sy-a.px(10), dw+a.px(20), dh+a.px(20), a.px(10), 0x1E2A24)
+		// centres of the two ends in tablet terms (direction pad end, home button end)
+		var px, py, hx, hy int
+		switch rot {
+		case 0:
+			px, py, hx, hy = bx+endPad/2+a.px(4), by+bh/2, bx+bw-endPad/2-a.px(4), by+bh/2
+		case 1:
+			px, py, hx, hy = bx+bw/2, by+endPad/2+a.px(4), bx+bw/2, by+bh-endPad/2-a.px(4)
+		case 2:
+			px, py, hx, hy = bx+bw-endPad/2-a.px(4), by+bh/2, bx+endPad/2+a.px(4), by+bh/2
+		default:
+			px, py, hx, hy = bx+bw/2, by+bh-endPad/2-a.px(4), bx+bw/2, by+endPad/2+a.px(4)
+		}
+		d := a.px(64)
+		c.RoundRect(px-d/2, py-d/2, d, d, d/2, cShell)
+		t := a.px(14)
+		c.RoundRect(px-t/2, py-d/2+a.px(12), t, d-a.px(24), a.px(4), cShell2)
+		c.RoundRect(px-d/2+a.px(12), py-t/2, d-a.px(24), t, a.px(4), cShell2)
+		hb := a.px(40)
+		c.RoundRect(hx-hb/2, hy-hb/2, hb, hb, hb/2, cShell)
+		c.RoundRect(hx-hb/2+a.px(11), hy-hb/2+a.px(11), hb-a.px(22), hb-a.px(22), a.px(4), cShell2)
+	} else if !immersive {
+		c.Fill(sx-2, sy-2, dw+4, dh+4, 0x1E2A24)
+	}
+	stage, el := emu.StageNone, time.Duration(0)
+	if a.Sess != nil {
+		stage, el = a.Sess.Setup()
+	}
+	if stage != emu.StageNone {
+		c.Fill(sx, sy, dw, dh, 0x0B0F0D)
+		lines := []string{"Setting up the tablet's storage", "", "This happens once and takes a few minutes."}
+		switch stage {
+		case emu.StageBoot, emu.StageFormat:
+			lines[1] = "Step 1 of 3: preparing the flash chip"
+		case emu.StageCopy:
+			lines[1] = "Step 2 of 3: installing the system software"
+		case emu.StageBulk:
+			lines[1] = "Step 3 of 3: creating the storage partition"
+		case emu.StageContent:
+			i, n := a.Sess.SetupPart()
+			lines[0] = "Installing built-in apps and the language pack"
+			lines[1] = fmt.Sprintf("Part %d of %d", i, n)
+		case emu.StagePatch:
+			lines = []string{"Updating the tablet's system software", "", "This happens once after an emulator update and takes under a minute."}
+		case emu.StageFailed:
+			lines = []string{"Storage setup did not finish", "The Console page shows what went wrong.", ""}
+		}
+		if stage != emu.StageFailed {
+			lines[1] += fmt.Sprintf("  (%d:%02d)", int(el.Minutes()), int(el.Seconds())%60)
+		}
+		ty := sy + dh/2 - a.px(40)
+		for i, l := range lines {
+			f, col := a.F.Small, Color(0x8FA297)
+			if i == 0 {
+				f, col = a.F.Strong, 0xFFFFFF
+			}
+			if f.Width(l) < dw {
+				c.Text(f, sx+(dw-f.Width(l))/2, ty, l, col)
+			}
+			ty += a.px(28)
+		}
+	} else if on {
+		img := a.sc.render(pix, sw, sh, gen, rot, a.Set.Filter, dw, dh)
+		c.blit32(img, dw, dh, sx, sy)
+	} else {
+		c.Fill(sx, sy, dw, dh, 0x0B0F0D)
+		msg := "Press Power on to start the LeapPad2"
+		if !a.fwOK {
+			msg = "No firmware yet. Open Set up to add your files."
+		} else if a.Sess != nil {
+			msg = "Starting…"
+		}
+		if a.F.Body.Width(msg) < dw {
+			c.Text(a.F.Body, sx+(dw-a.F.Body.Width(msg))/2, sy+dh/2-a.F.Body.Height()/2, msg, 0x8FA297)
+		}
+	}
+}
+
+func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
+	barH := a.px(62)
+	a.drawScreen(c, x, y, w, h-barH, false)
+	ty := y + h - barH + a.px(12)
+	c.Fill(x, y+h-barH, w, 1, cLine)
+	if a.Sess == nil {
+		return
+	}
+	bxn := x + a.px(16)
+	lbl := "Pause"
+	if a.Sess.Paused() {
+		lbl = "Resume"
+	}
+	type barButton struct {
+		label string
+		fn    func()
+	}
+	bar := []barButton{{"Home", a.tapHome}, {"Shake", a.Shake}, {"Rotate", a.rotate}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
+		{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+	if a.Sess.IsClick() { // no tablet buttons, no accelerometer, picture always upright
+		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+	}
+	for _, b := range bar {
+		bw := a.F.Strong.Width(b.label) + a.px(28)
+		if bxn+bw > x+w-a.px(8) {
+			break // narrow window: the rest are on the keyboard
+		}
+		bxn += a.button(c, bxn, ty, bw, b.label, false, b.fn) + a.px(8)
+	}
+}
+
+// showControls brings the library window forward on the Controls page.
+func (a *App) showControls() {
+	a.page = pgControls
+	if a.ShowMain != nil {
+		a.ShowMain()
+	}
+}
+
+func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (a *App) choice(c *Canvas, x, y, w int, title, desc string, opts []string, cur int, fn func(int)) int {
+	h := a.px(72)
+	c.Outline(x, y, w, h, a.px(12), 1, cLine, cCard)
+	c.Text(a.F.Strong, x+a.px(20), y+a.px(14), title, cInk)
+	c.Text(a.F.Small, x+a.px(20), y+a.px(40), desc, cMuted)
+	sw := 0
+	for _, o := range opts {
+		sw += a.F.Small.Width(o) + a.px(24)
+	}
+	sx, sy, sh := x+w-sw-a.px(20), y+(h-a.px(32))/2, a.px(32)
+	c.RoundRect(sx-a.px(3), sy-a.px(3), sw+a.px(6), sh+a.px(6), a.px(11), cHover)
+	for i, o := range opts {
+		ow := a.F.Small.Width(o) + a.px(24)
+		col := cMuted
+		if i == cur {
+			c.RoundRect(sx, sy, ow, sh, a.px(8), cLeaf)
+			col = 0xFFFFFF
+		}
+		c.Text(a.F.Small, sx+a.px(12), sy+(sh-a.F.Small.Height())/2, o, col)
+		idx := i
+		a.hits = append(a.hits, hit{sx, sy, ow, sh, func() { fn(idx) }})
+		sx += ow
+	}
+	return h + a.px(12)
+}
+
+func (a *App) drawEnh(c *Canvas, x, y, w int) {
+	y = a.heading(c, x, y, w, "Settings", "")
+	w = min(w, a.px(860))
+	y -= a.px(10)
+	y += a.choice(c, x, y, w, "HD vectors", "Draw games that use the 3D chip at a multiple of 480 x 272, for cleaner edges and scaling.", []string{"Off", "2x", "3x", "4x"}, a.Set.HD-1, func(i int) {
+		a.Set.HD = i + 1
+		a.save()
+		if a.Sess != nil {
+			a.Sess.SetHD(a.Set.HD)
+		}
+	})
+	y += a.choice(c, x, y, w, "Upscaling", "How the picture is enlarged to fit the window. Enhanced smooths edges, up to 4K.", []string{"Sharp", "Smooth", "Enhanced 4K"}, a.Set.Filter, func(i int) { a.Set.Filter = i; a.save() })
+	half := (w - a.px(24)) / 2
+	x2 := x + half + a.px(24)
+	a.choice(c, x, y, half, "Menus", "Sign-in and home screens.", []string{"0", "90", "180", "270"}, a.Set.Rotate, func(i int) { a.Set.Rotate = i; a.save() })
+	y += a.choice(c, x2, y, half, "Games", "Hopper switches by itself.", []string{"0", "90", "180", "270"}, a.Set.GameRotate, func(i int) { a.Set.GameRotate = i; a.save() })
+	y0 := y
+	y += a.toggle(c, x, y, half, "Fill the window", "Make the picture as large as the window allows.", a.Set.Fill, func() { a.Set.Fill = !a.Set.Fill; a.save() })
+	y += a.toggle(c, x, y, half, "Show the tablet's shell", "Draw the tablet's body around the picture.", a.Set.Shell, func() { a.Set.Shell = !a.Set.Shell; a.save() })
+	y += a.toggle(c, x, y, half, "Mute sound", "Sound is also off while fast-forward is on.", a.Set.Mute, func() { a.Set.Mute = !a.Set.Mute; a.save() })
+	y = y0
+	y += a.toggle(c, x2, y, half, "Fast-forward", "Run as fast as this PC allows.", a.Set.Turbo, func() {
+		a.Set.Turbo = !a.Set.Turbo
+		a.save()
+		if a.Sess != nil {
+			a.Sess.SetTurbo(a.Set.Turbo)
+		}
+	})
+	y += a.toggle(c, x2, y, half, "Reverse tilt left / right", "If a game leans the wrong way sideways.", a.Set.TiltFlipX, func() { a.Set.TiltFlipX = !a.Set.TiltFlipX; a.save(); a.applyTilt() })
+	y += a.toggle(c, x2, y, half, "Reverse tilt up / down", "If a game leans the wrong way front to back.", a.Set.TiltFlipY, func() { a.Set.TiltFlipY = !a.Set.TiltFlipY; a.save(); a.applyTilt() })
+	y = max(y, y0)
+	y0 = y
+	a.toggle(c, x, y, half, "Start games from their card", "Signs in and opens the game by itself.", !a.Set.NoAutoGame, func() { a.Set.NoAutoGame = !a.Set.NoAutoGame; a.save() })
+	a.toggle(c, x2, y0, half, "Close \"Connect now\" reminders", "The tablet's reminder to plug into a PC.", !a.Set.KeepNag, func() { a.Set.KeepNag = !a.Set.KeepNag; a.save() })
+}
+
+func (a *App) drawConsole(c *Canvas, x, y, w, h int) {
+	y1 := a.heading(c, x, y, w, "Console", "The tablet's serial port. Click here and type to use its built-in Linux shell once startup has finished.")
+	bh := y + h - y1
+	c.RoundRect(x, y1, w, bh, a.px(12), 0x10201A)
+	lh := a.F.Mono.Height() + a.px(2)
+	rows := (bh - a.px(24)) / lh
+	if a.Sess == nil {
+		c.Text(a.F.Mono, x+a.px(16), y1+a.px(12), "Powered off.", 0x7F9A8C)
+		return
+	}
+	lines := a.Sess.Console(rows)
+	maxw := w - a.px(32)
+	for i, l := range lines {
+		for len(l) > 0 && a.F.Mono.Width(l) > maxw {
+			l = l[:len(l)-1]
+		}
+		if i == len(lines)-1 {
+			l += "_"
+		}
+		c.Text(a.F.Mono, x+a.px(16), y1+a.px(12)+i*lh, l, 0xCFE6D8)
+	}
+}
+
+type hwRow struct {
+	name  string
+	state int // 2 working, 1 partial, 0 not yet
+	note  string
+}
+
+var hardware = []hwRow{
+	{"Processor, memory, Linux kernel", 2, "The tablet's stock software boots unmodified."},
+	{"Screen and movies", 2, "Both picture layers and the video overlay."},
+	{"Internal storage and built-in content", 2, "Built on first start; saved between sessions."},
+	{"Touch screen", 2, "Mouse, or a controller's pointer."},
+	{"Home screen and profiles", 2, "First-run screens, sign in, home."},
+	{"Sound", 2, "Through Windows at the tablet's own 32 kHz."},
+	{"Buttons", 2, "Keyboard or controller; see Controls."},
+	{"Save states", 2, "Six slots; memory, storage and picture come back exactly."},
+	{"Speed", 2, "Processor speed follows what this PC can do while keeping real time."},
+	{"Cartridges", 1, "Started from the Games page. One title tested so far."},
+	{"3D graphics and HD", 1, "Drawn in software, optionally at 2x to 4x. Covers what the tested game uses."},
+	{"Shake and tilt", 1, "Works at the sensor; not yet tried in a game that uses it, so tilt directions may need reversing in Settings."},
+	{"Controller", 1, "Xbox-style controllers; not yet tried with a real one."},
+	{"Camera, microphone, USB", 0, ""},
+	{"Other consoles", 0, "LeapsterGS and LeapPad Ultra are listed on the Games page and planned."},
+}
+
+func (a *App) drawStatus(c *Canvas, x, y, w int) {
+	y = a.heading(c, x, y, w, "Status", "What the emulated LeapPad2 can do today, part by part.")
+	w = min(w, a.px(860))
+	rh := a.px(39)
+	c.Outline(x, y, w, rh*len(hardware)+2, a.px(12), 1, cLine, cCard)
+	for i, r := range hardware {
+		ry := y + 1 + i*rh
+		if i > 0 {
+			c.Fill(x+a.px(16), ry, w-a.px(32), 1, cRule)
+		}
+		lbl, pc, tc := "Not yet", Color(cHover), cMuted
+		if r.state == 2 {
+			lbl, pc, tc = "Working", cOkBg, cOkFg
+		} else if r.state == 1 {
+			lbl, pc, tc = "Partly", cWarnBg, cWarnFg
+		}
+		pw := a.px(76)
+		c.RoundRect(x+a.px(16), ry+(rh-a.px(24))/2, pw, a.px(24), a.px(12), pc)
+		c.Text(a.F.Small, x+a.px(16)+(pw-a.F.Small.Width(lbl))/2, ry+(rh-a.F.Small.Height())/2, lbl, tc)
+		tx := x + a.px(108)
+		if r.note == "" {
+			c.Text(a.F.Body, tx, ry+(rh-a.F.Body.Height())/2, r.name, cInk)
+		} else {
+			c.Text(a.F.Body, tx, ry+a.px(2), r.name, cInk)
+			c.Text(a.F.Small, tx, ry+a.px(21), r.note, cMuted)
+		}
+	}
+}
+
+// FrameTick waits for the tablet's next display frame (or the timeout) and
+// reports whether the window needs repainting because the picture changed.
+// It is called from a helper thread, not the window thread.
+func (a *App) FrameTick(timeout time.Duration) bool {
+	s := a.Sess
+	if s == nil {
+		time.Sleep(timeout)
+		return false
+	}
+	if !s.FrameTick(timeout) {
+		return false
+	}
+	_, _, _, _, gen := s.Frame()
+	if gen == a.tickGen {
+		return false
+	}
+	a.tickGen = gen
+	return true
+}
