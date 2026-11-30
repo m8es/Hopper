@@ -1,0 +1,439 @@
+package ui
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"leapemu/emu"
+	"leapemu/firmware"
+)
+
+// The Set up page: getting each console's system software and the games
+// into Hopper. Hopper comes with none of LeapFrog's software; each person
+// supplies their own. For the LeapPad2 the easiest source is LeapFrog's own
+// program, LeapFrog Connect, which downloads the tablet's system software
+// when a tablet is connected and keeps the packages in a cache folder.
+
+// LeapFrogSupport is LeapFrog's own LeapPad2 page, where LeapFrog Connect is offered.
+const LeapFrogSupport = "https://www.leapfrog.com/en-us/support/products/leappad2"
+
+type job struct {
+	mu      sync.Mutex
+	running bool
+	gen     int    // counts finished jobs
+	what    string // what is happening now
+	result  string // what came of it
+	failed  bool
+}
+
+func (j *job) set(f func(*job)) { j.mu.Lock(); f(j); j.mu.Unlock() }
+func (j *job) get() (running bool, what, result string, failed bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.running, j.what, j.result, j.failed
+}
+
+// run does slow work on another thread; the page shows its progress.
+func (a *App) run(title string, fn func(say func(string)) (string, error)) {
+	if r, _, _, _ := a.work.get(); r {
+		return
+	}
+	a.work.set(func(j *job) { j.running, j.what, j.result, j.failed = true, title, "", false })
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				a.work.set(func(j *job) {
+					j.running, j.result, j.failed = false, fmt.Sprint("Something went wrong: ", r), true
+					j.gen++
+				})
+			}
+		}()
+		res, err := fn(func(s string) { a.work.set(func(j *job) { j.what = s }) })
+		a.work.set(func(j *job) {
+			j.running = false
+			j.gen++
+			if err != nil {
+				j.result, j.failed = err.Error(), true
+			} else {
+				j.result = res
+			}
+		})
+	}()
+}
+
+// syncWork refreshes what the page shows after a job finished. Called on
+// the window thread.
+func (a *App) syncWork() {
+	a.work.mu.Lock()
+	gen := a.work.gen
+	a.work.mu.Unlock()
+	if gen != a.workSeen {
+		a.workSeen = gen
+		a.checkFirmware()
+		a.clickFwAt = time.Time{}
+		a.scanGames(true)
+	}
+}
+
+func (a *App) workStamp() uint64 {
+	r, what, res, _ := a.work.get()
+	h := uint64(len(what))<<20 ^ uint64(len(res))<<4
+	for _, c := range what {
+		h = h*31 + uint64(c)
+	}
+	if r {
+		h ^= 1
+	}
+	return h
+}
+
+// connectRoots are the folders searched for LeapFrog Connect's packages.
+func connectRoots() []string {
+	var roots []string
+	add := func(p ...string) {
+		if p[0] == "" {
+			return
+		}
+		roots = append(roots, filepath.Join(p...))
+	}
+	if runtime.GOOS == "windows" {
+		for _, env := range []string{"ProgramData", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)"} {
+			if v := os.Getenv(env); v != "" {
+				add(v, "LeapFrog")
+			}
+		}
+		if home := os.Getenv("USERPROFILE"); home != "" {
+			add(home, "Documents")
+			add(home, "Downloads")
+			add(home, "Desktop")
+		}
+	} else if home, _ := os.UserHomeDir(); home != "" {
+		add(home)
+	}
+	return roots
+}
+
+func (a *App) findConnect() {
+	a.run("Looking for LeapFrog Connect's downloads…", func(say func(string)) (string, error) {
+		dirs := firmware.FindConnectCaches(connectRoots(), 4)
+		if len(dirs) == 0 {
+			return "", fmt.Errorf("LeapFrog Connect's downloads were not found on this PC. Install LeapFrog Connect from LeapFrog's site and update a LeapPad2 with it, or choose the folder yourself")
+		}
+		return a.importLeapPad(dirs[0], say)
+	})
+}
+
+func (a *App) chooseLeapPadFolder() {
+	if a.PickFolder == nil {
+		return
+	}
+	if p := a.PickFolder("Choose a folder of LeapFrog packages, or a Hopper firmware folder"); p != "" {
+		a.run("Reading the folder…", func(say func(string)) (string, error) { return a.importLeapPad(p, say) })
+	}
+}
+
+func (a *App) chooseLeapPadFile() {
+	if a.PickFile == nil {
+		return
+	}
+	p := a.PickFile("Choose LeapFrog's Firmware-Base package, or a Hopper firmware zip", []string{"LeapFrog package or zip", "*.lfp;*.zip", "All files", "*.*"})
+	if p != "" {
+		a.run("Reading the file…", func(say func(string)) (string, error) { return a.importLeapPad(p, say) })
+	}
+}
+
+// importLeapPad builds the LeapPad2 firmware folder from whatever the
+// person pointed at.
+func (a *App) importLeapPad(src string, say func(string)) (string, error) {
+	if a.Sess != nil && !a.Sess.IsClick() {
+		return "", fmt.Errorf("turn the LeapPad2 off first")
+	}
+	st, err := os.Stat(src)
+	if err != nil {
+		return "", err
+	}
+	dst := a.fwDir()
+	switch {
+	case st.IsDir() && firmware.IsHopperFirmware(src):
+		say("Copying the firmware…")
+		if err := firmware.CopyHopperFirmware(src, dst); err != nil {
+			return "", err
+		}
+		return "LeapPad2 firmware copied.", nil
+	case st.IsDir():
+		rep, err := firmware.ImportConnectFolder(src, dst, say)
+		if err != nil {
+			return "", err
+		}
+		return "LeapPad2 firmware built from LeapFrog's packages. Built-in content: " + rep.String() + ".", nil
+	case strings.EqualFold(filepath.Ext(src), ".lfp"):
+		if !firmware.IsFirmwareBase(src) {
+			return "", fmt.Errorf("this package is not LeapFrog's Firmware-Base. Choose the folder it is in instead, and Hopper finds the right one")
+		}
+		if err := firmware.ImportFirmwareBase(src, dst, say); err != nil {
+			return "", err
+		}
+		return "LeapPad2 system software built. For the built-in apps, choose the whole folder of packages.", nil
+	default:
+		say("Reading the zip…")
+		if err := firmware.ImportZip(src, dst); err != nil {
+			return "", err
+		}
+		return "LeapPad2 firmware imported.", nil
+	}
+}
+
+func (a *App) chooseClickBIOS() {
+	if a.PickFile == nil {
+		return
+	}
+	p := a.PickFile("Choose your ClickStart BIOS (an 8 MB .bin, or a .zip holding it)", []string{"ClickStart BIOS", "*.bin;*.zip", "All files", "*.*"})
+	if p == "" {
+		return
+	}
+	a.run("Checking the BIOS…", func(say func(string)) (string, error) {
+		dir := filepath.Join(a.Dir, "Firmware", "ClickStart")
+		tmp := filepath.Join(dir, ".check")
+		os.RemoveAll(tmp)
+		if err := os.MkdirAll(tmp, 0o755); err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(tmp)
+		name := filepath.Base(p)
+		if err := copyFile(p, filepath.Join(tmp, name)); err != nil {
+			return "", err
+		}
+		if _, err := emu.FindClickBIOS(tmp); err != nil {
+			return "", fmt.Errorf("%s is not a ClickStart BIOS Hopper can read", name)
+		}
+		if err := copyFile(p, filepath.Join(dir, name)); err != nil {
+			return "", err
+		}
+		return "ClickStart BIOS added.", nil
+	})
+}
+
+func (a *App) chooseGames() {
+	if a.PickFolder == nil {
+		return
+	}
+	p := a.PickFolder("Choose a folder with your cartridge files")
+	if p == "" {
+		return
+	}
+	a.run("Looking for cartridge files…", func(say func(string)) (string, error) {
+		n := map[string]int{}
+		var walk func(dir string, depth int) error
+		walk = func(dir string, depth int) error {
+			ents, err := os.ReadDir(dir)
+			if err != nil {
+				return err
+			}
+			for _, e := range ents {
+				full := filepath.Join(dir, e.Name())
+				if e.IsDir() {
+					if depth < 3 {
+						walk(full, depth+1)
+					}
+					continue
+				}
+				sys := cartSystem(full)
+				if sys == "" {
+					continue
+				}
+				dst := filepath.Join(a.Dir, "Cartridges", sys, e.Name())
+				if _, err := os.Stat(dst); err == nil {
+					continue // already there
+				}
+				say("Copying " + e.Name())
+				if err := copyFile(full, dst); err != nil {
+					return err
+				}
+				n[sys]++
+				// box art with the same name comes along
+				base := strings.TrimSuffix(full, filepath.Ext(full))
+				for _, ext := range []string{".png", ".jpg", ".jpeg"} {
+					if _, err := os.Stat(base + ext); err == nil {
+						copyFile(base+ext, strings.TrimSuffix(dst, filepath.Ext(dst))+ext)
+					}
+				}
+			}
+			return nil
+		}
+		if err := walk(p, 0); err != nil {
+			return "", err
+		}
+		if n["LeapPad2"]+n["ClickStart"] == 0 {
+			return "No new cartridge files were found there.", nil
+		}
+		return fmt.Sprintf("Added %d LeapPad2 and %d ClickStart cartridge files.", n["LeapPad2"], n["ClickStart"]), nil
+	})
+}
+
+// cartSystem tells which console a cartridge file is for, or "".
+func cartSystem(p string) string {
+	ext := strings.ToLower(filepath.Ext(p))
+	if ext != ".bin" && ext != ".zip" {
+		return ""
+	}
+	if ext == ".bin" {
+		if _, err := emu.ReadCartInfo(p); err == nil {
+			return "LeapPad2"
+		}
+	}
+	st, err := os.Stat(p)
+	if err != nil || st.Size() > 16<<20 || st.Size() < 64<<10 {
+		return ""
+	}
+	return "ClickStart"
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp := dst + ".part"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+// drawSetup is the Set up page.
+func (a *App) drawSetup(c *Canvas, x, y, w int) {
+	sub := "Hopper runs each console's own system software and your own cartridges. It comes with none of LeapFrog's software: you add it once."
+	if !a.fwOK && !a.systemReady(emu.Systems[1]) {
+		sub = "Welcome! " + sub
+	}
+	y = a.heading(c, x, y, w, "Set up", sub)
+	w = min(w, a.px(860))
+	running, what, result, failed := a.work.get()
+	type btn = struct {
+		label string
+		fn    func()
+	}
+	// card draws one card at (cx, y) and returns its height; minH evens up
+	// cards side by side.
+	card := func(cx, cw, minH int, title string, ok bool, status, body string, buttons []btn) int {
+		textW := cw - a.px(40)
+		lines := a.measure(a.F.Small, textW, body)
+		h := max(minH, a.px(50)+lines*(a.F.Small.Height()+a.px(3))+a.px(12)+a.px(38)+a.px(18))
+		c.Outline(cx, y, cw, h, a.px(12), 1, cLine, cCard)
+		dot := cClay
+		if ok {
+			dot = cLeaf
+		}
+		c.RoundRect(cx+a.px(20), y+a.px(22), a.px(10), a.px(10), a.px(5), dot)
+		c.Text(a.F.Strong, cx+a.px(40), y+a.px(16), title, cInk)
+		c.Text(a.F.Small, cx+a.px(40)+a.F.Strong.Width(title)+a.px(14), y+a.px(19), status, cMuted)
+		a.wrap(c, a.F.Small, cx+a.px(20), y+a.px(48), textW, body, cMuted)
+		bx, by := cx+a.px(20), y+h-a.px(38)-a.px(18)
+		for i, b := range buttons {
+			fn := b.fn
+			if running {
+				fn = func() {}
+			}
+			bx += a.button(c, bx, by, 0, b.label, i == 0 && !ok, fn) + a.px(10)
+		}
+		return h
+	}
+	measureCard := func(cw int, body string) int {
+		return a.px(50) + a.measure(a.F.Small, cw-a.px(40), body)*(a.F.Small.Height()+a.px(3)) + a.px(12) + a.px(38) + a.px(18)
+	}
+
+	lpStatus := "not set up yet"
+	if a.fwOK {
+		lpStatus = "ready"
+		if _, err := os.Stat(filepath.Join(a.fwDir(), "bulk-content.tar.gz")); err != nil {
+			lpStatus = "ready, without the built-in apps"
+		}
+	}
+	y += card(x, w, 0, "LeapPad2", a.fwOK, lpStatus,
+		"LeapFrog Connect, LeapFrog's own program for the tablet, downloads the LeapPad2's system software when a tablet is plugged in. "+
+			"Hopper builds its firmware from those downloads: install LeapFrog Connect, update a LeapPad2 with it, then press Find. "+
+			"A firmware folder or zip from an earlier Hopper works too.",
+		[]btn{{"Find Connect's downloads", a.findConnect}, {"Choose folder…", a.chooseLeapPadFolder}, {"Choose file…", a.chooseLeapPadFile},
+			{"Get LeapFrog Connect", func() {
+				if a.OpenURL != nil {
+					a.OpenURL(LeapFrogSupport)
+				}
+			}}}) + a.px(14)
+
+	half := (w - a.px(14)) / 2
+	csOK := a.systemReady(emu.Systems[1])
+	csStatus := "not set up yet"
+	if csOK {
+		csStatus = "ready"
+	}
+	csBody := "Its built-in software (BIOS) comes from the console itself; LeapFrog offers no download. Choose your dump: an 8 MB .bin or a .zip holding it."
+	gBody := "Choose a folder of cartridge files. Hopper sorts them by console and copies in the ones it does not have yet."
+	hh := max(measureCard(half, csBody), measureCard(half, gBody))
+	card(x, half, hh, "ClickStart", csOK, csStatus, csBody, []btn{{"Choose BIOS file…", a.chooseClickBIOS}})
+	card(x+half+a.px(14), half, hh, "Games", true, fmt.Sprintf("%d in the library", len(a.games)), gBody,
+		[]btn{{"Add from a folder…", a.chooseGames}, {"Open folder", func() {
+			if a.OpenFolder != nil {
+				a.OpenFolder(filepath.Join(a.Dir, "Cartridges"))
+			}
+		}}})
+	y += hh + a.px(14)
+
+	// what the last job did, between the cards and Updates
+	msg, col := "", Color(cInk)
+	switch {
+	case running:
+		msg = what
+	case result != "":
+		msg = result
+		if failed {
+			col = cClay
+		}
+	case a.fwErr != "":
+		msg, col = a.fwErr, cClay
+	}
+	if msg != "" {
+		y = a.wrap(c, a.F.Body, x, y, w, msg, col) + a.px(10)
+	}
+	a.drawUpdates(c, x, y, w)
+}
+
+// measure counts the lines wrap would use.
+func (a *App) measure(f *Font, w int, s string) int {
+	n, line := 0, ""
+	for _, word := range strings.Fields(s) {
+		try := word
+		if line != "" {
+			try = line + " " + word
+		}
+		if f.Width(try) > w && line != "" {
+			n++
+			line = word
+		} else {
+			line = try
+		}
+	}
+	if line != "" {
+		n++
+	}
+	return n
+}

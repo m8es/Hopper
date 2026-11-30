@@ -1,0 +1,1098 @@
+// Package emu runs an emulated system on its own goroutine and exposes a
+// thread-safe view of it to the interface.
+package emu
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"leapemu/firmware"
+	"leapemu/guest"
+	"leapemu/systems/lf2000"
+	"leapemu/systems/spg2xx"
+)
+
+type Options struct {
+	StoragePath string // file holding the tablet's internal storage
+	// LaunchCart starts the cartridge game by itself once the tablet reaches
+	// its home screen (see autolaunch.go).
+	LaunchCart bool
+	// SignInColumn is the sign-in screen column (0-3) to tap when launching
+	// a cartridge, or -1 to wait for the person.
+	SignInColumn int
+	// CloseConnectNag closes the "Connect now" reminder automatically.
+	CloseConnectNag bool
+	// OnSignIn is told which column the person tapped on the sign-in screen.
+	// It is called on the caller's thread of Touch, without locks held.
+	OnSignIn func(column int)
+}
+
+// Setup stages, reported while the internal storage is prepared on first use.
+const (
+	StageNone = iota
+	StageBoot
+	StageFormat
+	StageCopy
+	StageBulk
+	StageContent
+	StagePatch // installing an emulator system update into existing storage
+	StageFailed
+)
+
+type Session struct {
+	mu       sync.Mutex
+	cs       *clickCore // set when the session is a ClickStart rather than a LeapPad2
+	m        *lf2000.Machine
+	fw       *firmware.Set
+	opt      Options
+	stop     chan struct{}
+	done     chan struct{}
+	paused   bool
+	turbo    bool
+	conMu    sync.Mutex
+	lines    []string
+	cur      strings.Builder
+	speed    float64
+	started  time.Time
+	frame    []byte
+	stage    int
+	stageAt  time.Time
+	setupOK  bool
+	off      bool
+	lastSave time.Time
+	nor      *lf2000.SPINor
+	parts    [][]byte // content pieces still to install
+	partN    int
+	patchOK  bool
+	cart     *lf2000.NAND // cartridge in the slot (survives guest restarts)
+	cartName string
+	amu      sync.Mutex
+	abuf     []byte     // sound waiting to be played: 32 kHz 16-bit stereo
+	mips     float64    // emulated processor speed now in force
+	hd       int        // internal 3D resolution multiplier asked for
+	tiltWant [2]float64 // lean asked for (right, toward), as sines
+	tilt     [2]float64 // lean in force, eased toward tiltWant
+	nativeW  int
+	nativeH  int
+	frameOwn bool       // s.frame is our own buffer (not the 3D renderer's)
+	hostMIPS float64    // smoothed estimate of what this PC can execute
+	saveMu   sync.Mutex // one storage write at a time
+	fmu      sync.Mutex // guards the composed picture below
+	fseq     uint64     // display frame number the picture was composed for
+	fgen     uint64
+	fw2, fh2 int
+	fon      bool
+	vsyncs   atomic.Uint64
+	frameCh  chan struct{}
+	chunkOK  bool
+	// recovered: the newest storage was damaged or missing and the copy
+	// before it was used (Recovered reports it once)
+	recovered bool
+
+	// starting a cartridge straight from its card (autolaunch.go)
+	appPath       string // program the firmware last started (LoadNewApp)
+	launchPending bool
+	inSignIn      bool
+	userTouching  bool
+	taps          []tap
+	tapUp         uint64
+	tapX, tapY    int
+}
+
+type conWriter struct{ s *Session }
+
+func (w conWriter) Write(p []byte) (int, error) {
+	s := w.s
+	s.conMu.Lock()
+	for _, b := range p {
+		switch {
+		case b == '\n':
+			s.watch(s.cur.String())
+			s.lines = append(s.lines, s.cur.String())
+			s.cur.Reset()
+			if len(s.lines) > 2000 {
+				s.lines = append(s.lines[:0], s.lines[500:]...)
+			}
+		case b == '\r' || b == 7:
+		case b == 8:
+			if t := s.cur.String(); len(t) > 0 {
+				s.cur.Reset()
+				s.cur.WriteString(t[:len(t)-1])
+			}
+		case b == '\t':
+			s.cur.WriteString("    ")
+		case b >= 32 && b < 127:
+			s.cur.WriteByte(b)
+		}
+	}
+	s.conMu.Unlock()
+	return len(p), nil
+}
+
+const setupScript1 = ". /etc/profile; mount -a; mdev -s; ubimkvol /dev/ubi0 -N RFS -m && mount -t ubifs ubi0:RFS /mnt && echo MOUNTED\n"
+const contentScript = ". /etc/profile; mount -a; mdev -s; ubiattach -m 6 && mdev -s && mount -t ubifs ubi0:ubi_bulk /mnt && rm -f /mnt/doom /mnt/*/doom /mnt/*/*/doom; cp -a /bulk/. /mnt/ && sync && umount /mnt && ubidetach -m 6 && echo CHUNKDONE || echo SETUPFAILED\n"
+const setupScript2 = "cd / && cp -a bin etc lib sbin usr var LF Firmware flags linuxrc erootfs.md5 /mnt/ && mkdir /mnt/proc /mnt/sys /mnt/dev /mnt/tmp /mnt/mnt && mknod /mnt/dev/console c 5 1 && mknod /mnt/dev/null c 1 3 && touch /mnt/flags/console_out && echo '" + guest.PointerCal + "' > /mnt/flags/pointercal && sync && umount /mnt && echo RFSDONE && ubiattach -m 6 && mdev -s && ubimkvol /dev/ubi1 -N ubi_bulk -m && mount -t ubifs ubi1:ubi_bulk /mnt && sync && umount /mnt && ubidetach -m 6 && ubidetach -m 5 && { mfgdata set locale en-us; mfgdata set locale en-us; echo ALLDONE; } || echo SETUPFAILED\n"
+
+// watch follows the first-use storage setup through the serial console.
+// Called with s.mu held (from inside Machine.Run).
+// patchScript brings storage made by an older emulator version up to date.
+var patchScript = ". /etc/profile; mount -a; mdev -s; mount -t ubifs ubi0:RFS /mnt && echo '" + guest.PointerCal + "' > /mnt/flags/pointercal" + patchCopy() + " && sync && umount /mnt && ubidetach -m 5 && echo PATCHDONE || echo SETUPFAILED\n"
+
+func patchCopy() string {
+	out := ""
+	for name := range guest.Files {
+		out += " && cp /" + name + " /mnt/" + name
+	}
+	return out
+}
+
+func (s *Session) watch(line string) {
+	if s.stage == StageFailed {
+		return
+	}
+	t := strings.TrimSpace(line)
+	if i := strings.Index(t, "] "); i >= 0 && strings.HasPrefix(t, "[") {
+		t = t[i+2:]
+	}
+	if s.stage == StageNone {
+		s.autoWatch(t)
+		return
+	}
+	switch {
+	case s.stage == StageContent && strings.HasPrefix(t, "Freeing init memory"):
+		s.m.ConsoleInput([]byte(contentScript))
+	case s.stage == StagePatch && strings.HasPrefix(t, "Freeing init memory"):
+		s.m.ConsoleInput([]byte(patchScript))
+	case t == "PATCHDONE":
+		s.patchOK = true
+	case t == "CHUNKDONE":
+		s.chunkOK = true
+	case s.stage == StageBoot && strings.HasPrefix(t, "Freeing init memory"):
+		s.m.ConsoleInput([]byte(setupScript1 + setupScript2))
+		s.stage = StageFormat
+	case t == "MOUNTED":
+		s.stage = StageCopy
+	case t == "RFSDONE":
+		s.stage = StageBulk
+	case t == "ALLDONE":
+		s.setupOK = true
+	case t == "SETUPFAILED":
+		s.stage = StageFailed
+	}
+}
+
+// Start powers on a LeapPad 2 with the given firmware. If the internal
+// storage file does not exist yet, the session first builds it using the
+// firmware's own tools and then restarts into a normal boot.
+func Start(fw *firmware.Set, o Options) (*Session, error) {
+	s := &Session{frameCh: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), fw: fw, opt: o}
+	flash := lf2000.NewNAND1G()
+	have := false
+	if o.StoragePath != "" {
+		if f, err := os.Open(o.StoragePath); err == nil {
+			err = flash.Load(f)
+			f.Close()
+			if err != nil {
+				// The newest copy is damaged: use the one before it.
+				bak := o.StoragePath + ".bak"
+				if b, berr := os.Open(bak); berr == nil {
+					flash = lf2000.NewNAND1G()
+					berr = flash.Load(b)
+					b.Close()
+					if berr == nil {
+						os.Rename(o.StoragePath, o.StoragePath+".damaged")
+						copyErr := copyFileSynced(bak, o.StoragePath)
+						if copyErr == nil {
+							err = nil
+							s.recovered = true
+						}
+					}
+				}
+			}
+			if err != nil {
+				return nil, fmt.Errorf("the storage file could not be read (%v). Move or delete %s to start with fresh storage", err, o.StoragePath)
+			}
+			have = true
+		} else if b, berr := os.Open(o.StoragePath + ".bak"); berr == nil {
+			// Only the previous copy exists (Hopper stopped between the two
+			// renames of a save): carry on from it.
+			berr = flash.Load(b)
+			b.Close()
+			if berr == nil && copyFileSynced(o.StoragePath+".bak", o.StoragePath) == nil {
+				have, s.recovered = true, true
+			} else {
+				flash = lf2000.NewNAND1G()
+			}
+		}
+	}
+	s.nor = lf2000.NewSPINor()
+	if b, err := os.ReadFile(s.norPath()); err == nil && len(b) == len(s.nor.Data) {
+		copy(s.nor.Data, b)
+	}
+	mode := modeNormal
+	if !have {
+		mode = modeSetup
+	} else if s.patchPending() {
+		mode = modePatch
+	} else if s.contentPending() {
+		mode = modeContent
+	}
+	if err := s.boot(flash, mode, nil); err != nil {
+		return nil, err
+	}
+	go s.loop()
+	return s, nil
+}
+
+// boot creates a fresh machine around the given flash chip.
+const (
+	modeNormal = iota
+	modeSetup
+	modeContent
+	modePatch
+)
+
+func (s *Session) patchMarker() string { return s.opt.StoragePath + ".system-version" }
+
+// patchPending reports whether the storage was prepared by an older version
+// of the emulator and still needs the current guest libraries.
+func (s *Session) patchPending() bool {
+	if s.opt.StoragePath == "" || len(s.fw.RootFS) == 0 {
+		return false
+	}
+	b, _ := os.ReadFile(s.patchMarker())
+	return strings.TrimSpace(string(b)) != guest.Version
+}
+
+func (s *Session) next() int {
+	switch {
+	case s.patchPending():
+		return modePatch
+	case s.contentPending():
+		return modeContent
+	}
+	return modeNormal
+}
+
+func (s *Session) markerPath() string { return s.opt.StoragePath + ".content-installed" }
+
+// contentPending reports whether the factory content still has to be copied
+// into the storage partition, preparing the pieces on first call.
+func (s *Session) contentPending() bool {
+	if len(s.parts) > 0 {
+		return true
+	}
+	if len(s.fw.Bulk) == 0 || s.opt.StoragePath == "" {
+		return false
+	}
+	if _, err := os.Stat(s.markerPath()); err == nil {
+		return false
+	}
+	parts, err := firmware.SplitBulk(s.fw.Bulk, 90<<20)
+	if err != nil || len(parts) == 0 {
+		return false
+	}
+	s.parts, s.partN = parts, len(parts)
+	return true
+}
+
+func (s *Session) boot(flash *lf2000.NAND, mode int, alive map[uint32]uint32) error {
+	setup := mode == modeSetup
+	m := lf2000.New()
+	m.Flash = flash
+	m.NOR = s.nor
+	m.Console = conWriter{s}
+	if s.mips == 0 {
+		s.mips = 150
+	}
+	m.SetSpeed(int(s.mips))
+	if err := m.LoadKernel(s.fw.Kernel); err != nil {
+		return err
+	}
+	if alive != nil {
+		m.SetAliveRegs(alive)
+	}
+	if setup || mode == modePatch {
+		rd, err := firmware.BuildInitramfs(s.fw.RootFS)
+		if err != nil {
+			return err
+		}
+		m.SetSpeed(300)
+		m.Cmdline = "console=ttyS0,115200n8 mem=70M@0x80200000 mem=240M@0x88000000 ubi.mtd=RFS rdinit=/bin/sh"
+		m.Boot(rd)
+		s.stage, s.stageAt = StageBoot, time.Now()
+		if mode == modePatch {
+			s.stage = StagePatch
+		}
+	} else if mode == modeContent {
+		rd, err := firmware.BuildContentInitramfs(s.fw.RootFS, s.parts[0])
+		if err != nil {
+			return err
+		}
+		m.SetSpeed(300)
+		m.Cmdline = "console=ttyS0,115200n8 mem=70M@0x80200000 mem=240M@0x88000000 rdinit=/bin/sh"
+		m.Boot(rd)
+		if s.stage != StageContent {
+			s.stageAt = time.Now()
+		}
+		s.stage = StageContent
+	} else {
+		m.Boot(nil) // stock boot: the kernel's own command line, root on flash
+		s.stage = StageNone
+		m.AudioOut = s.audioIn
+		if s.hd > 1 {
+			m.GL.SetScale(s.hd)
+		}
+		if s.cart != nil {
+			m.InsertCart(s.cart)
+		}
+	}
+	s.m = m
+	return nil
+}
+
+func (s *Session) norPath() string {
+	return filepath.Join(filepath.Dir(s.opt.StoragePath), "factory-data.nor")
+}
+
+// save writes the internal storage to disk. Called with s.mu held.
+func (s *Session) save() error {
+	if s.opt.StoragePath == "" || s.stage != StageNone && !s.setupOK {
+		return nil
+	}
+	s.m.Flash.Dirty, s.nor.Dirty = false, false
+	s.lastSave = time.Now()
+	return s.writeStorage(s.m.Flash, s.nor.Data)
+}
+
+// saveAsync writes storage from a snapshot on another thread, so a long play
+// session is saved now and then without the tablet pausing.
+func (s *Session) saveAsync() {
+	if s.opt.StoragePath == "" {
+		return
+	}
+	snap := s.m.Flash.Snapshot()
+	nor := append([]byte(nil), s.nor.Data...)
+	s.m.Flash.Dirty, s.nor.Dirty = false, false
+	s.lastSave = time.Now()
+	go s.writeStorage(snap, nor)
+}
+
+func (s *Session) writeStorage(flash *lf2000.NAND, nor []byte) error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	os.MkdirAll(filepath.Dir(s.opt.StoragePath), 0o755)
+	tmp := s.opt.StoragePath + ".tmp"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	if err := flash.Save(f); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	// On the disk for certain before it replaces anything: a power cut
+	// must leave either the old storage or the new, never half of one.
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	// The previous storage is kept as .bak, to fall back on if the newest
+	// is ever found damaged.
+	bak := s.opt.StoragePath + ".bak"
+	if _, err := os.Stat(s.opt.StoragePath); err == nil {
+		os.Remove(bak)
+		if err := os.Rename(s.opt.StoragePath, bak); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(tmp, s.opt.StoragePath); err != nil {
+		os.Rename(bak, s.opt.StoragePath)
+		return err
+	}
+	return writeSynced(s.norPath(), nor)
+}
+
+// writeSynced writes a file through a temporary name, flushed to disk.
+func writeSynced(name string, data []byte) error {
+	tmp := name + ".tmp"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, name)
+}
+
+// housekeeping runs between slices with s.mu held.
+func (s *Session) housekeeping() {
+	switch {
+	case s.setupOK, s.patchOK:
+		s.setupOK = true // allow save() during setup
+		s.save()
+		s.setupOK, s.patchOK = false, false
+		if s.opt.StoragePath != "" {
+			os.WriteFile(s.patchMarker(), []byte(guest.Version+"\n"), 0o644)
+		}
+		s.boot(s.m.Flash, s.next(), nil)
+	case s.chunkOK:
+		s.chunkOK = false
+		s.parts = s.parts[1:]
+		s.setupOK = true // allow save() during setup
+		s.save()
+		s.setupOK = false
+		if len(s.parts) > 0 {
+			s.boot(s.m.Flash, modeContent, nil)
+		} else {
+			os.WriteFile(s.markerPath(), []byte("factory content installed\n"), 0o644)
+			s.boot(s.m.Flash, modeNormal, nil)
+		}
+	case s.m.ResetRequested:
+		if s.stage == StageNone {
+			s.boot(s.m.Flash, modeNormal, s.m.AliveRegs())
+		}
+	case s.m.PowerOffRequested:
+		s.save()
+		s.off = true
+	case s.stage == StageNone && s.m.Flash.Dirty && time.Since(s.lastSave) > 2*time.Minute:
+		s.saveAsync()
+	}
+}
+
+// Setup reports first-use storage preparation: the stage and how long it has run.
+func (s *Session) Setup() (stage int, elapsed time.Duration) {
+	if s.cs != nil {
+		return StageNone, 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stage, time.Since(s.stageAt)
+}
+
+// SetupPart reports which content piece is being installed (1-based) and how many there are.
+func (s *Session) SetupPart() (i, n int) {
+	if s.cs != nil {
+		return 0, 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.partN - len(s.parts) + 1, s.partN
+}
+
+// PoweredOff is true once the tablet has switched itself off.
+func (s *Session) PoweredOff() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.off }
+
+func (s *Session) loop() {
+	defer close(s.done)
+	const slice = 4 * time.Millisecond
+	next := time.Now()
+	winStart, winVirt := time.Now(), time.Duration(0)
+	for {
+		select {
+		case <-s.stop:
+			return
+		default:
+		}
+		s.mu.Lock()
+		paused, turbo := s.paused || s.off, s.turbo || s.stage != StageNone && s.stage != StageFailed
+		if !paused {
+			i0, v0, t0 := s.m.CPU.Insns, s.m.Vsyncs, time.Now()
+			s.m.Run(uint64(slice))
+			if s.stage == StageNone {
+				s.adapt(s.m.CPU.Insns-i0, time.Since(t0), slice)
+				if s.tilt != s.tiltWant {
+					// Ease toward the asked-for lean: a hand does not snap.
+					for i := range s.tilt {
+						d := s.tiltWant[i] - s.tilt[i]
+						if d > 0.04 {
+							d = 0.04
+						} else if d < -0.04 {
+							d = -0.04
+						}
+						s.tilt[i] += d
+					}
+					s.m.SetTilt(s.tilt[0], s.tilt[1])
+				}
+			}
+			if s.m.Vsyncs != v0 {
+				s.vsyncs.Add(1)
+				select {
+				case s.frameCh <- struct{}{}:
+				default:
+				}
+			}
+			s.runTaps()
+			s.housekeeping()
+		}
+		s.mu.Unlock()
+		if paused {
+			time.Sleep(20 * time.Millisecond)
+			next = time.Now()
+			winStart, winVirt = time.Now(), 0
+			continue
+		}
+		winVirt += slice
+		next = next.Add(slice)
+		now := time.Now()
+		if turbo {
+			next = now
+		} else if d := next.Sub(now); d > 0 {
+			time.Sleep(d)
+		} else if d < -200*time.Millisecond {
+			next = now // too slow to keep up; don't try to catch up
+		}
+		if el := time.Since(winStart); el >= time.Second {
+			s.mu.Lock()
+			s.speed = float64(winVirt) / float64(el)
+			s.mu.Unlock()
+			winStart, winVirt = time.Now(), 0
+		}
+	}
+}
+
+func (s *Session) Stop() {
+	if s.cs != nil {
+		close(s.stop)
+		<-s.done
+		s.cs.saveMem()
+		return
+	}
+	close(s.stop)
+	<-s.done
+	s.mu.Lock()
+	if s.m.Flash.Dirty || s.nor.Dirty {
+		s.save()
+	}
+	s.mu.Unlock()
+	s.saveMu.Lock() // let a background save finish before the program may exit
+	s.saveMu.Unlock()
+}
+
+func (s *Session) SetPaused(p bool) { s.mu.Lock(); s.paused = p; s.mu.Unlock() }
+func (s *Session) Paused() bool     { s.mu.Lock(); defer s.mu.Unlock(); return s.paused }
+func (s *Session) SetTurbo(t bool)  { s.mu.Lock(); s.turbo = t; s.mu.Unlock() }
+
+// Speed is emulated time divided by real time over the last second (1 = full speed).
+func (s *Session) Speed() float64 { s.mu.Lock(); defer s.mu.Unlock(); return s.speed }
+
+// Uptime is how long the emulated system has been running, in its own time.
+func (s *Session) Uptime() time.Duration {
+	if s.cs != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return time.Duration(s.cs.m.Frames) * time.Second / 60
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return time.Duration(s.m.NowNS)
+}
+
+// Frame returns the current screen as RGBA. The slice is reused between calls.
+// gen changes whenever the picture changes, so callers can skip rescaling.
+func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
+	if s.cs != nil {
+		return s.clickFrame()
+	}
+	s.fmu.Lock()
+	defer s.fmu.Unlock()
+	seq := s.vsyncs.Load() + 1
+	if seq == s.fseq && s.frame != nil {
+		return s.frame, s.fw2, s.fh2, s.fon, s.fgen
+	}
+	// Take the display registers while the machine is between slices, then
+	// compose without holding it up.
+	s.mu.Lock()
+	ds := s.m.DisplayState()
+	s.mu.Unlock()
+	s.nativeW, s.nativeH = ds.Size()
+	if pix, hw, hh, n, ok := ds.HD(); ok {
+		// The 3D renderer's full-size frame is the whole picture: show it
+		// as it is. Its frame counter says when it changes.
+		s.frame, s.frameOwn = pix, false
+		s.fseq, s.fw2, s.fh2, s.fon, s.fgen = seq, hw, hh, true, n<<8|0x81
+		return pix, hw, hh, true, s.fgen
+	}
+	w, h = s.nativeW, s.nativeH
+	if len(s.frame) != w*h*4 || !s.frameOwn {
+		s.frame, s.frameOwn = make([]byte, w*h*4), true
+	}
+	on = ds.Render(s.frame, w, h)
+	hsh := uint64(1469598103934665603)
+	for i := 0; i+8 <= len(s.frame); i += 8 {
+		hsh = (hsh ^ binary.LittleEndian.Uint64(s.frame[i:])) * 1099511628211
+	}
+	if on {
+		hsh |= 1
+	} else {
+		hsh &^= 1
+	}
+	s.fseq, s.fw2, s.fh2, s.fon, s.fgen = seq, w, h, on, hsh
+	return s.frame, w, h, on, hsh
+}
+
+// FrameTick blocks until the tablet starts a new display frame (60 per
+// second of tablet time) or the timeout passes, and reports which.
+func (s *Session) FrameTick(timeout time.Duration) bool {
+	select {
+	case <-s.frameCh:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+// Button presses or releases one of the tablet's buttons.
+func (s *Session) Button(b lf2000.Button, down bool) {
+	if s.cs != nil {
+		return
+	}
+	s.mu.Lock()
+	s.m.SetButton(b, down)
+	s.mu.Unlock()
+}
+
+// Shake shakes the tablet for most of a second.
+func (s *Session) Shake() {
+	if s.cs != nil {
+		return
+	}
+	s.mu.Lock()
+	s.m.Shake(800e6)
+	s.mu.Unlock()
+}
+
+// CPUSpeed is the emulated processor's current speed as a fraction of the
+// real tablet's (see FullMIPS).
+func (s *Session) CPUSpeed() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cs != nil {
+		return 1
+	}
+	return s.mips / FullMIPS
+}
+
+// FullMIPS is the instruction rate taken to match the real tablet's 550 MHz
+// Cortex-A8 on typical code. The emulated processor never runs faster than
+// this, and slows down, without losing real time, when this PC cannot keep up.
+const (
+	FullMIPS = 400
+	minMIPS  = 60
+)
+
+// ConsoleCount is the number of completed console lines (for change detection).
+func (s *Session) ConsoleCount() int {
+	s.conMu.Lock()
+	defer s.conMu.Unlock()
+	return len(s.lines)*4096 + s.cur.Len()
+}
+
+// Touch presses or releases the screen at panel pixel x, y.
+func (s *Session) Touch(x, y int, down bool) {
+	if s.cs != nil {
+		s.mu.Lock()
+		s.cs.wantX, s.cs.wantY, s.cs.button = x, y, down
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Lock()
+	col := -1
+	if s.stage == StageNone {
+		col = s.noteUserTouch(x, y, down)
+		s.m.SetTouch(x, y, down)
+	}
+	cb := s.opt.OnSignIn
+	if col >= 0 {
+		s.opt.SignInColumn = col
+	}
+	s.mu.Unlock()
+	if col >= 0 && cb != nil {
+		cb(col)
+	}
+}
+
+// Type sends keystrokes to the system's serial console.
+func (s *Session) Type(b []byte) {
+	if s.cs != nil {
+		return
+	}
+	s.mu.Lock()
+	s.m.ConsoleInput(b)
+	s.mu.Unlock()
+}
+
+// Console returns the last n lines of serial output plus the line in progress.
+func (s *Session) Console(n int) []string {
+	s.conMu.Lock()
+	defer s.conMu.Unlock()
+	start := len(s.lines) - n + 1
+	if start < 0 {
+		start = 0
+	}
+	out := append([]string{}, s.lines[start:]...)
+	return append(out, s.cur.String())
+}
+
+// audioIn receives sound from the emulated tablet (emulation thread).
+func (s *Session) audioIn(pcm []byte) {
+	s.amu.Lock()
+	s.abuf = append(s.abuf, pcm...)
+	// Never hold more than half a second: if the player is not keeping up
+	// (or nobody is listening), drop the oldest sound.
+	const maxBytes = lf2000.AudioRate * 4 / 2
+	if len(s.abuf) > maxBytes {
+		n := (len(s.abuf) - maxBytes/2) &^ 3
+		s.abuf = append(s.abuf[:0], s.abuf[n:]...)
+	}
+	s.amu.Unlock()
+}
+
+// AudioBuffered reports how many bytes of sound are waiting.
+func (s *Session) AudioBuffered() int { s.amu.Lock(); defer s.amu.Unlock(); return len(s.abuf) }
+
+// PullAudio moves up to len(dst) bytes of waiting sound into dst.
+func (s *Session) PullAudio(dst []byte) int {
+	s.amu.Lock()
+	n := copy(dst, s.abuf) &^ 3
+	s.abuf = append(s.abuf[:0], s.abuf[n:]...)
+	s.amu.Unlock()
+	return n
+}
+
+// AudioRate is the sample rate of PullAudio's 16-bit stereo data.
+const AudioRate = lf2000.AudioRate
+
+// InsertCart puts the cartridge file at path into the slot, replacing any
+// cartridge already there. The tablet notices within about a second.
+func (s *Session) InsertCart(path string) error {
+	if s.cs != nil {
+		return errors.New("turn the ClickStart off to change its cartridge")
+	}
+	img, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	chip, err := lf2000.NewCartNAND(img)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.cart, s.cartName = chip, filepath.Base(path)
+	if s.stage == StageNone {
+		s.m.InsertCart(chip)
+	}
+	// Inserted as the tablet is switched on: start the game by itself.
+	if s.opt.LaunchCart && (s.stage != StageNone || s.m.NowNS < 10e9) {
+		s.launchPending = true
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+// EjectCart empties the slot.
+func (s *Session) EjectCart() {
+	if s.cs != nil {
+		return
+	}
+	s.mu.Lock()
+	s.cart, s.cartName = nil, ""
+	s.m.InsertCart(nil)
+	s.mu.Unlock()
+}
+
+// CartName is the file name of the inserted cartridge, or "".
+func (s *Session) CartName() string { s.mu.Lock(); defer s.mu.Unlock(); return s.cartName }
+
+// adapt sets the emulated processor's speed from how fast this PC actually
+// executed the last slice: as close to the real tablet as possible while
+// leaving headroom, so tablet time keeps pace with real time and sound and
+// picture stay even.
+func (s *Session) adapt(insns uint64, host time.Duration, slice time.Duration) {
+	if insns < 20000 || host < 200*time.Microsecond {
+		return // mostly idle: nothing to learn from this slice
+	}
+	rate := float64(insns) / host.Seconds() / 1e6
+	if s.hostMIPS == 0 {
+		s.hostMIPS = rate
+	}
+	// Follow drops quickly and recoveries slowly.
+	k := 0.02
+	if rate < s.hostMIPS {
+		k = 0.15
+	}
+	s.hostMIPS += (rate - s.hostMIPS) * k
+	want := s.hostMIPS * 0.8
+	if want > FullMIPS {
+		want = FullMIPS
+	}
+	if want < minMIPS {
+		want = minMIPS
+	}
+	if d := want/s.mips - 1; d > 0.03 || d < -0.03 {
+		s.mips = want
+		s.m.SetSpeed(int(want))
+	}
+}
+
+// Button names one of the tablet's physical buttons.
+type Button = lf2000.Button
+
+const (
+	BtnUp      = lf2000.BtnUp
+	BtnDown    = lf2000.BtnDown
+	BtnLeft    = lf2000.BtnLeft
+	BtnRight   = lf2000.BtnRight
+	BtnHome    = lf2000.BtnHome
+	BtnVolUp   = lf2000.BtnVolUp
+	BtnVolDown = lf2000.BtnVolDown
+)
+
+// Stats is a snapshot of counters for measuring smoothness.
+type Stats struct {
+	Virtual  time.Duration // tablet time since power-on
+	Frames3D uint64        // finished 3D frames
+	MIPS     float64       // emulated processor speed in force
+	HostMIPS float64       // what this PC has been managing
+}
+
+func (s *Session) Stats() Stats {
+	if s.cs != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return Stats{time.Duration(s.cs.m.Frames) * time.Second / 60, 0, 0, s.hostMIPS}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Stats{time.Duration(s.m.NowNS), s.m.GL.Frames, s.mips, s.hostMIPS}
+}
+
+// StateInfo describes a save state file.
+type StateInfo struct {
+	Version string    `json:"version"`
+	Cart    string    `json:"cartridge"` // file name of the cartridge that was in the slot, or ""
+	Saved   time.Time `json:"saved"`
+	Uptime  float64   `json:"tabletSeconds"`
+	App     string    `json:"app,omitempty"` // program the tablet was running
+	ThumbW  int       `json:"-"`
+	ThumbH  int       `json:"-"`
+	Thumb   []byte    `json:"-"` // RGBA
+}
+
+// SaveState captures the tablet as it is this instant and writes it to path
+// in the background; done (if not nil) is called with the outcome. It
+// reports false if the tablet is not in a state that can be saved (still
+// being set up).
+func (s *Session) SaveState(path, version string, done func(error)) bool {
+	if s.cs != nil {
+		return s.clickSave(path, version, done)
+	}
+	s.mu.Lock()
+	if s.stage != StageNone || s.off {
+		s.mu.Unlock()
+		return false
+	}
+	st := s.m.CaptureState()
+	info := StateInfo{Version: version, Cart: s.cartName, Saved: time.Now(), Uptime: float64(s.m.NowNS) / 1e9, App: s.appPath}
+	s.mu.Unlock()
+	st.Meta, _ = json.Marshal(info)
+	go func() {
+		err := func() error {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				return err
+			}
+			f, err := os.Create(path + ".tmp")
+			if err != nil {
+				return err
+			}
+			if _, err := st.WriteTo(f); err != nil {
+				f.Close()
+				os.Remove(path + ".tmp")
+				return err
+			}
+			if err := f.Close(); err != nil {
+				return err
+			}
+			return os.Rename(path+".tmp", path)
+		}()
+		if done != nil {
+			done(err)
+		}
+	}()
+	return true
+}
+
+// ReadStateInfo reads a state file's description and picture (quick).
+func ReadStateInfo(path string) (*StateInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := lf2000.ReadState(f, true)
+	if err != nil {
+		// Not a LeapPad2 state: a ClickStart one?
+		if _, e := f.Seek(0, 0); e != nil {
+			return nil, err
+		}
+		cst, e := spg2xx.ReadState(f, true)
+		if e != nil {
+			return nil, err
+		}
+		info := &StateInfo{}
+		json.Unmarshal(cst.Meta, info)
+		info.ThumbW, info.ThumbH, info.Thumb = cst.ThumbW, cst.ThumbH, cst.Thumb
+		return info, nil
+	}
+	info := &StateInfo{}
+	json.Unmarshal(st.Meta, info)
+	info.ThumbW, info.ThumbH, info.Thumb = st.ThumbW, st.ThumbH, st.Thumb
+	return info, nil
+}
+
+// LoadState puts the tablet back exactly as it was when the state at path
+// was saved, including everything in its storage. cartDir is where the
+// cartridge named in the state is looked for. It returns the cartridge file
+// name now in the slot.
+func (s *Session) LoadState(path, version, cartDir string) (cart string, err error) {
+	if s.cs != nil {
+		return s.clickLoad(path, version)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	st, err := lf2000.ReadState(f, false)
+	f.Close()
+	if err != nil {
+		return "", err
+	}
+	var info StateInfo
+	json.Unmarshal(st.Meta, &info)
+	// A state loads in any version whose machine layout is the same; the
+	// machine checks that and says so if not.
+	_ = version
+	var chip *lf2000.NAND
+	if info.Cart != "" {
+		img, err := os.ReadFile(filepath.Join(cartDir, info.Cart))
+		if err != nil {
+			return "", fmt.Errorf("this state needs the cartridge file %q in the Cartridges folder", info.Cart)
+		}
+		if chip, err = lf2000.NewCartNAND(img); err != nil {
+			return "", err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stage != StageNone || s.off {
+		return "", errors.New("the tablet is not running")
+	}
+	s.m.Cart = chip
+	if err := s.m.RestoreState(st); err != nil {
+		// Nothing has been changed except the slot; put the cartridge back.
+		s.m.InsertCart(s.cart)
+		return "", err
+	}
+	s.cart, s.cartName = s.m.Cart, info.Cart
+	s.taps, s.tapUp, s.launchPending, s.inSignIn = nil, 0, false, false
+	s.appPath = info.App
+	s.m.SetSpeed(int(s.mips))
+	if s.hd < 1 {
+		s.hd = 1
+	}
+	s.m.GL.SetScale(s.hd)
+	s.tilt = [2]float64{}
+	s.m.SetTilt(0, 0)
+	s.amu.Lock()
+	s.abuf = s.abuf[:0]
+	s.amu.Unlock()
+	s.vsyncs.Add(1)
+	return info.Cart, nil
+}
+
+// SetHD sets the internal resolution multiplier for 3D drawing (1 = the
+// tablet's own 480 x 272, up to 4).
+func (s *Session) SetHD(n int) {
+	if s.cs != nil {
+		return
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > 4 {
+		n = 4
+	}
+	s.mu.Lock()
+	s.hd = n
+	if s.stage == StageNone {
+		s.m.GL.SetScale(n)
+	}
+	s.mu.Unlock()
+}
+
+// SetTilt leans the tablet: right and toward run from -1 to 1 (full lean
+// about 35 degrees) and are relative to the screen's own landscape edges.
+func (s *Session) SetTilt(right, toward float64) {
+	if s.cs != nil {
+		return
+	}
+	const full = 0.574 // sin 35 degrees
+	s.mu.Lock()
+	s.tiltWant = [2]float64{right * full, toward * full}
+	s.mu.Unlock()
+}
+
+// NativeSize is the tablet screen's own resolution (the picture returned by
+// Frame can be larger when HD rendering is on).
+func (s *Session) NativeSize() (w, h int) {
+	if s.cs != nil {
+		return 320, 240
+	}
+	s.fmu.Lock()
+	defer s.fmu.Unlock()
+	if s.nativeW == 0 {
+		return 480, 272
+	}
+	return s.nativeW, s.nativeH
+}
+
+func copyFileSynced(src, dst string) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return writeSynced(dst, b)
+}
+
+// Recovered reports, once, whether the tablet's storage had to be taken
+// from the backup copy because the newest one was damaged.
+func (s *Session) Recovered() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.recovered
+	s.recovered = false
+	return r
+}

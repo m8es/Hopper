@@ -1,0 +1,321 @@
+package arm
+
+import "encoding/binary"
+
+const (
+	accRead = iota
+	accWrite
+	accExec
+)
+
+func (c *CPU) FlushTLB() {
+	c.xTag = 0xffffffff
+	for p := 0; p < 2; p++ {
+		for i := range c.tlbR[p] {
+			c.tlbR[p][i].tag = 0
+			c.tlbW[p][i].tag = 0
+			c.tlbX[p][i].tag = 0
+		}
+	}
+}
+
+func (c *CPU) physRead32(pa uint32) uint32 {
+	o := pa - c.RamBase
+	if o < uint32(len(c.Ram))-3 {
+		return binary.LittleEndian.Uint32(c.Ram[o:])
+	}
+	return c.Bus.Read(pa, 4)
+}
+
+// translate returns physical address; on fault returns ok=false and fsr.
+func (c *CPU) translate(va uint32, acc int, priv bool) (pa uint32, fsr uint32, ok bool) {
+	if !c.mmuOn {
+		return va, 0, true
+	}
+	var ttb uint32
+	n := c.TTBCR & 7
+	if n != 0 && va>>(32-n) != 0 {
+		ttb = c.TTBR1&0xffffc000 | (va>>20)<<2
+	} else {
+		mask := uint32(0xffffffff) << (14 - n)
+		ttb = c.TTBR0&mask | ((va<<n)>>n>>20)<<2
+	}
+	d := c.physRead32(ttb)
+	var ap, dom uint32
+	var xn, page bool
+	switch d & 3 {
+	case 0, 3:
+		return 0, 0x5, false
+	case 1:
+		dom = (d >> 5) & 0xf
+		page = true
+		d2 := c.physRead32(d&0xfffffc00 | ((va>>12)&0xff)<<2)
+		switch d2 & 3 {
+		case 0:
+			return 0, 0x7 | dom<<4, false
+		case 1:
+			pa = d2&0xffff0000 | va&0xffff
+			xn = d2&0x8000 != 0
+		default:
+			pa = d2&0xfffff000 | va&0xfff
+			xn = d2&1 != 0
+		}
+		ap = (d2>>4)&3 | ((d2>>9)&1)<<2
+	case 2:
+		if d&(1<<18) != 0 {
+			pa = d&0xff000000 | va&0x00ffffff
+			dom = 0
+		} else {
+			pa = d&0xfff00000 | va&0x000fffff
+			dom = (d >> 5) & 0xf
+		}
+		ap = (d>>10)&3 | ((d>>15)&1)<<2
+		xn = d&0x10 != 0
+	}
+	dt := (c.DACR >> (dom * 2)) & 3
+	if dt == 3 {
+		return pa, 0, true
+	}
+	if dt != 1 {
+		if page {
+			return 0, 0xb | dom<<4, false
+		}
+		return 0, 0x9 | dom<<4, false
+	}
+	var r, w bool
+	if c.SCTLR&(1<<29) != 0 { // AFE
+		if ap&1 == 0 {
+			if page {
+				return 0, 0x6 | dom<<4, false
+			}
+			return 0, 0x3 | dom<<4, false
+		}
+		r = priv || ap&2 != 0
+		w = r && ap&4 == 0
+	} else {
+		switch ap {
+		case 0:
+		case 1:
+			r, w = priv, priv
+		case 2:
+			r, w = true, priv
+		case 3:
+			r, w = true, true
+		case 5:
+			r = priv
+		case 6, 7:
+			r = true
+		}
+	}
+	okk := false
+	switch acc {
+	case accRead:
+		okk = r
+	case accWrite:
+		okk = w
+	case accExec:
+		okk = r && !xn
+	}
+	if !okk {
+		if page {
+			return 0, 0xf | dom<<4, false
+		}
+		return 0, 0xd | dom<<4, false
+	}
+	return pa, 0, true
+}
+
+// fill looks up/creates a TLB entry. Returns nil on fault (fault raised unless probe).
+func (c *CPU) fill(tlb *[2][tlbSize]tlbEnt, va uint32, acc int) *tlbEnt {
+	pa, fsr, ok := c.translate(va, acc, c.priv != 0)
+	if !ok {
+		if acc == accExec {
+			c.IFAR = va
+			c.IFSR = fsr & 0xf
+			c.enterException(excPrefetch, c.R[15]+4)
+			c.branch = false
+		} else {
+			c.dataAbort(va, fsr, acc == accWrite)
+		}
+		return nil
+	}
+	e := &tlb[c.priv][(va>>12)&(tlbSize-1)]
+	e.tag = va>>12 + 1
+	ppage := pa &^ 0xfff
+	o := ppage - c.RamBase
+	if c.RamAlias != 0 && o >= c.RamAlias && o-c.RamAlias < uint32(len(c.Ram)) {
+		o -= c.RamAlias // second view of the same memory
+	}
+	if o < uint32(len(c.Ram)) {
+		e.ram = true
+		e.off = o
+	} else {
+		e.ram = false
+		e.off = ppage
+	}
+	return e
+}
+
+func (c *CPU) fetch32(va uint32) (uint32, bool) {
+	e := &c.tlbX[c.priv][(va>>12)&(tlbSize-1)]
+	if e.tag != va>>12+1 {
+		if e = c.fill(&c.tlbX, va, accExec); e == nil {
+			return 0, false
+		}
+	}
+	if e.ram {
+		if va&3 == 0 {
+			c.xTag, c.xOff = va>>12, e.off
+		}
+		return binary.LittleEndian.Uint32(c.Ram[e.off+va&0xfff:]), true
+	}
+	return c.Bus.Read(e.off|va&0xfff, 4), true
+}
+
+func (c *CPU) fetch16(va uint32) (uint32, bool) {
+	e := &c.tlbX[c.priv][(va>>12)&(tlbSize-1)]
+	if e.tag != va>>12+1 {
+		if e = c.fill(&c.tlbX, va, accExec); e == nil {
+			return 0, false
+		}
+	}
+	if e.ram {
+		c.xTag, c.xOff = va>>12, e.off
+		return uint32(binary.LittleEndian.Uint16(c.Ram[e.off+va&0xfff:])), true
+	}
+	return c.Bus.Read(e.off|va&0xfff, 2), true
+}
+
+func (c *CPU) Read8(va uint32) (uint32, bool) {
+	e := &c.tlbR[c.priv][(va>>12)&(tlbSize-1)]
+	if e.tag != va>>12+1 {
+		if e = c.fill(&c.tlbR, va, accRead); e == nil {
+			return 0, false
+		}
+	}
+	if e.ram {
+		return uint32(c.Ram[e.off+va&0xfff]), true
+	}
+	return c.Bus.Read(e.off|va&0xfff, 1) & 0xff, true
+}
+
+func (c *CPU) Read16(va uint32) (uint32, bool) {
+	if va&0xfff == 0xfff {
+		a, ok := c.Read8(va)
+		if !ok {
+			return 0, false
+		}
+		b, ok := c.Read8(va + 1)
+		return a | b<<8, ok
+	}
+	e := &c.tlbR[c.priv][(va>>12)&(tlbSize-1)]
+	if e.tag != va>>12+1 {
+		if e = c.fill(&c.tlbR, va, accRead); e == nil {
+			return 0, false
+		}
+	}
+	if e.ram {
+		return uint32(binary.LittleEndian.Uint16(c.Ram[e.off+va&0xfff:])), true
+	}
+	return c.Bus.Read(e.off|va&0xfff, 2) & 0xffff, true
+}
+
+func (c *CPU) Read32(va uint32) (uint32, bool) {
+	if va&0xfff > 0xffc {
+		var v uint32
+		for i := uint32(0); i < 4; i++ {
+			b, ok := c.Read8(va + i)
+			if !ok {
+				return 0, false
+			}
+			v |= b << (8 * i)
+		}
+		return v, true
+	}
+	e := &c.tlbR[c.priv][(va>>12)&(tlbSize-1)]
+	if e.tag != va>>12+1 {
+		if e = c.fill(&c.tlbR, va, accRead); e == nil {
+			return 0, false
+		}
+	}
+	if e.ram {
+		return binary.LittleEndian.Uint32(c.Ram[e.off+va&0xfff:]), true
+	}
+	return c.Bus.Read(e.off|va&0xfff, 4), true
+}
+
+func (c *CPU) Write8(va, v uint32) bool {
+	e := &c.tlbW[c.priv][(va>>12)&(tlbSize-1)]
+	if e.tag != va>>12+1 {
+		if e = c.fill(&c.tlbW, va, accWrite); e == nil {
+			return false
+		}
+	}
+	if e.ram {
+		c.Ram[e.off+va&0xfff] = byte(v)
+	} else {
+		c.Bus.Write(e.off|va&0xfff, 1, v&0xff)
+	}
+	return true
+}
+
+func (c *CPU) Write16(va, v uint32) bool {
+	if va&0xfff == 0xfff {
+		// probe second page first so a fault leaves nothing written
+		if _, _, ok := c.translate(va+1, accWrite, c.priv != 0); !ok {
+			return c.Write8(va+1, v>>8)
+		}
+		return c.Write8(va, v) && c.Write8(va+1, v>>8)
+	}
+	e := &c.tlbW[c.priv][(va>>12)&(tlbSize-1)]
+	if e.tag != va>>12+1 {
+		if e = c.fill(&c.tlbW, va, accWrite); e == nil {
+			return false
+		}
+	}
+	if e.ram {
+		binary.LittleEndian.PutUint16(c.Ram[e.off+va&0xfff:], uint16(v))
+	} else {
+		c.Bus.Write(e.off|va&0xfff, 2, v&0xffff)
+	}
+	return true
+}
+
+func (c *CPU) Write32(va, v uint32) bool {
+	if va&0xfff > 0xffc {
+		if _, _, ok := c.translate(va+3, accWrite, c.priv != 0); !ok {
+			return c.Write8(va+3, v>>24)
+		}
+		for i := uint32(0); i < 4; i++ {
+			if !c.Write8(va+i, v>>(8*i)) {
+				return false
+			}
+		}
+		return true
+	}
+	e := &c.tlbW[c.priv][(va>>12)&(tlbSize-1)]
+	if e.tag != va>>12+1 {
+		if e = c.fill(&c.tlbW, va, accWrite); e == nil {
+			return false
+		}
+	}
+	if e.ram {
+		binary.LittleEndian.PutUint32(c.Ram[e.off+va&0xfff:], v)
+	} else {
+		c.Bus.Write(e.off|va&0xfff, 4, v)
+	}
+	return true
+}
+
+// user-mode forced access (LDRT/STRT)
+func (c *CPU) asUser(f func() bool) bool {
+	p := c.priv
+	c.priv = 0
+	r := f()
+	if c.Mode != ModeUSR && c.Mode != ModeABT {
+		c.priv = p
+	} else if c.Mode == ModeABT {
+		c.priv = 1
+	}
+	return r
+}

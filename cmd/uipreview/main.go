@@ -1,0 +1,63 @@
+// uipreview renders each page of the interface to PNG files for review.
+//
+//	uipreview <appdir> <outdir> [scale] [on]
+//
+// With "on" it also turns the tablet on and renders the play window.
+package main
+
+import (
+	"fmt"
+	"os"
+	"time"
+
+	"leapemu/ui"
+)
+
+func main() {
+	dir := os.Args[1]
+	out := os.Args[2]
+	scale := 1.0
+	if len(os.Args) > 3 {
+		fmt.Sscanf(os.Args[3], "%g", &scale)
+	}
+	a := ui.NewApp(dir, scale)
+	a.OpenPlay = func(string) { a.PlayOpen = true }
+	a.ClosePlay = func() { a.PlayOpen = false }
+	c := ui.NewCanvas(int(1180*scale), int(740*scale))
+	a.MouseMove(int(520*scale), int(330*scale)) // hover a card
+	a.Draw(c)
+	if len(os.Args) > 4 && os.Args[4] == "clickstart" {
+		// Play window with a ClickStart: pointer onto the picture, a key, a click.
+		a.Launch("clickstart", "Learning Carnival (UK).zip", "Learning Carnival (UK)")
+		time.Sleep(16 * time.Second)
+		p := ui.NewCanvas(int(700*scale), int(600*scale))
+		a.DrawPlay(p)
+		x, y, w, h := a.ScreenRect()
+		mx, my := x+w*85/320, y+h*115/240
+		a.PlayMouseMove(mx, my)
+		time.Sleep(3 * time.Second)
+		a.PlayMouseDown(mx, my)
+		time.Sleep(200 * time.Millisecond)
+		a.PlayMouseUp(mx, my)
+		time.Sleep(6 * time.Second)
+		a.KeyEvent(0x74, true, false) // F5: quick save
+		a.KeyEvent(0x74, false, false)
+		time.Sleep(time.Second)
+		a.Tick()
+		a.DrawPlay(p)
+		os.WriteFile(out+"/play.png", p.PNG(), 0o644)
+	} else if len(os.Args) > 4 {
+		a.Launch("leappad2", "", "LeapPad2")
+		time.Sleep(22 * time.Second)
+		p := ui.NewCanvas(int(520*scale), int(820*scale))
+		a.DrawPlay(p)
+		os.WriteFile(out+"/play.png", p.PNG(), 0o644)
+	}
+	for p := 0; p < 7; p++ {
+		a.Click(int(60*scale), int((104+float64(p)*46+20)*scale))
+		a.Draw(c)
+		os.WriteFile(fmt.Sprintf("%s/page%d.png", out, p), c.PNG(), 0o644)
+	}
+	os.WriteFile(out+"/icon.png", ui.IconPNG(256), 0o644)
+	a.PowerOff()
+}

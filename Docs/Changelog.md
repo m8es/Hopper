@@ -1,0 +1,252 @@
+# Changelog
+
+## 0.14.0 (30 November 2026)
+**Installing and updating**
+- Hopper can be installed: `HopperSetup.exe` installs it for your Windows user (no administrator rights), with
+  Start menu and Desktop shortcuts and an entry in Windows' installed-apps list that uninstalls it. An installed
+  Hopper keeps firmware, games, saves and settings in Documents\Hopper. A Hopper folder that already holds them
+  (like the one on your Desktop) keeps using itself, exactly as before.
+- Updates: Hopper checks the m8es/Hopper releases on GitHub once a day (or on Check now, on the Set up page) and
+  offers a newer version. The new program is downloaded, checked against its published SHA-256 checksum (a
+  file that does not match is never used), swapped in, and Hopper restarts. Only the program changes. The
+  repository must be public for this to work.
+- New Set up page (it replaces Firmware, and opens by itself while nothing is set up):
+  - LeapPad2: "Find Connect's downloads" looks for LeapFrog Connect's package cache on the PC and builds the
+    whole firmware folder from LeapFrog's own packages: the kernel, the system software (read straight out of
+    LeapFrog's UBI/UBIFS system image; every one of its 1,609 files matches LeapFrog's own checksums) and the
+    built-in apps. A folder, a Firmware-Base package, or a firmware folder or zip from an earlier Hopper can be
+    chosen instead. Packages are checked against the SHA-1 in their names and damaged ones are skipped.
+    "Get LeapFrog Connect" opens LeapFrog's LeapPad2 page.
+  - ClickStart: choose the BIOS file; it is checked before it is used.
+  - Games: choose a folder; cartridge files are sorted by console and copied in, with their box art.
+
+**LeapPad2**
+- Games start from their card: Hopper signs in with the profile you chose last time on the sign-in screen,
+  closes the "Connect now" reminder and taps the cartridge icon. Ben 10 started by itself 32 seconds after
+  power-on. Both are switches in Settings.
+- The picture turns by itself: one rotation for the tablet's menus and one for games, each remembered; Rotate
+  (F9) changes whichever is showing.
+
+**ClickStart**
+- Picture effects: blending (on a page, a tile or a sprite, at the chip's four strengths), fading by register
+  and vertical compression (the chip's only scaling; it has no rotation). Scout's Puppy Pals now draws see-through
+  shadows under the pets instead of black ones.
+- The "empty panel after a key during a fade" fault could not be made to happen again in 18 tries on three
+  screens; the processor fixes in 0.12.1 most likely cured it.
+- ABC Tree's green band is the program's own: it writes those greens into the palette line by line for its top
+  48 lines (a header with the quit button). Not an emulation fault.
+
+**Stability**
+- The tablet's storage is flushed to the disk before it replaces the old copy, and the previous copy is kept
+  as internal-storage.nand.bak. If the newest is ever found damaged, Hopper uses the previous one and says so.
+- Settings are written through a temporary file.
+- Only one Hopper runs per data folder; starting it again brings the open one forward instead of letting two
+  write the same storage.
+
+## 0.13.0 (30 November 2026)
+- All 80 LeapPad2 cartridges now show their game. Before, 29 Leapster Explorer games (Ben 10, Cars 2, Toy
+  Story 3, Tangled, Star Wars Clone Wars and others) showed only an empty white panel. These games draw in a
+  320 x 240 window inside the on-screen controls, and Hopper's 3D renderer always made a 480 x 272 picture,
+  which could not be copied into that window. The 3D surface now takes the size of the window it is made
+  for, as on the real tablet.
+- Text and other overlays in those games: games read the blending and texture settings back before drawing
+  text and put them back afterwards. Hopper answered those questions with zeros, so "putting them back"
+  broke blending. The settings are now reported correctly.
+- Finding Dory starts. It asks the 3D driver whether its drawing context is valid (eglQueryContext), which
+  Hopper did not answer, so it tore the context down and made a new one forever, with a black screen.
+- Mini Game Greatest Hits and Paw Patrol Collection reach their game pickers, with music. The display unit
+  now clears its "settings applied" flags at the start of each frame, as the chip does; the pickers wait for
+  that before showing the next page.
+- Render-to-texture (framebuffer objects) and copying the screen into a texture are implemented (used by PJ
+  Masks, Rusty Rivets, Trolls, Cars 2 and Olivia).
+- Pet Pals 2's animals are drawn: the matrix palette used for animated characters is implemented, and
+  settings made for the second texture unit no longer land on the first.
+- Thin diagonal lines across the picture in SpongeBob Fists of Foam are gone: a pixel lying exactly on the
+  edge shared by two triangles could be drawn by neither. Both of the renderer's drawing paths now use one
+  exact test, so every such pixel is drawn exactly once.
+- Videos shown smaller than the screen are stretched to fill it again (the opening video of Get Ready for
+  Kindergarten showed at 368 pixels wide with a green strip beside it): the video layer's scale registers
+  also carry filter switches, which were mistaken for part of the scale.
+- Save states now load in any later version whose machine layout is unchanged, instead of only in the exact
+  version that made them; LeapPad2 and ClickStart states from 0.12.1 load in 0.13.0. A state that really
+  does not fit is still refused with a message, and the running game carries on.
+
+## 0.12.1 (30 November 2026)
+- All 13 ClickStart cartridges now start, play sound and get into their activities. Eight did not before:
+  - Processor: an instruction that jumps by writing PC no longer changes the flags; the memory-destination
+    form takes its operands in the right order; post-increment happens before the result is stored; MULS
+    (multiply-accumulate) is implemented; later-version opcodes are no-ops; no interrupt is taken straight
+    after RETI; each interrupt level keeps its own shift buffer.
+  - The memory copy unit could start itself again when a copy ran into its own registers, which crashed
+    Go Diego Go and hung Bob the Builder and Scout's Puppy Pals.
+  - The mouse pointer is now found by the picture of the sprite that follows the mouse, not by its slot, so
+    pointers made of several sprites (Bob the Builder, Kai-Lan) follow the mouse.
+- All 82 LeapPad2 cartridge files were launched from the home screen (results in Docs\Status and roadmap.md).
+
+## 0.12.0 (30 November 2026)
+- ClickStart sound works. The owner supplied the source of the Ribbit emulator, whose notes identify the second
+  sound chip's two formats as Sunplus's SACM-A1600 (a transform coder: jingles, effects, some speech) and
+  SACM-S720 (a CELP speech coder built on US Federal Standard 1016: most spoken lines), with their frame
+  layouts and tables. Hopper has its own decoders for both, written from that description. Against the owner's
+  recording of a real console the start-up jingle now has the same notes frame by frame.
+- The console's music plays. The sound unit's beat interrupt has to fire on every beat while its count is
+  zero; it never did, so the music player never ran. The sound unit was rewritten to run at the chip's own
+  step rate with its documented envelope behaviour. The Log-In music lines up with the recording in time and
+  pitch.
+- The picture unit's interrupt goes to the fast interrupt when the program routes it there, as on the chip.
+- Keyboard completed from the same notes: arrow pad, Enter, Aa, "?" and ".", Hint, and four picture keys. In
+  0.10.0 and 0.11.0 the key Hopper sent for Pause was really Hint; fixed.
+- A sound's length is in bytes, not words; the chip model now asks for data and reports "playing", "wants
+  more" and "finished" the way the chip does.
+- The "approximate voice" switch from 0.11.0 is gone; Mute sound covers everything.
+
+## 0.11.0 (30 November 2026)
+- First ClickStart sound, as an approximation. A recording of a real console (supplied by the owner) was
+  lined up against the clips in the BIOS: frames last 10.4 ms, the sixteen bands are about 385 Hz wide (so the
+  chip works near 12.3 kHz, eight samples per band per frame) and the scale factors are band loudness in 6 dB
+  steps. Hopper plays each band as noise at that loudness. Against the recording its start-up sounds match in
+  timing and in loudness per band (correlation 0.90), but they have no pitch: a jingle is shaped hiss.
+- A second sound format was found: clips started with chip command 0x7003 are 144-bit frames with fixed bit
+  positions, the shape of a 7.2 kbit/s speech coder. Nearly all spoken lines use it. It is not decoded and
+  stays silent; it is now consumed at the right pace.
+- The speech chip model now buffers and plays in real time and reports the end of a clip when the sound has
+  actually played out. Its volume command is honoured.
+- Settings: "ClickStart voice (approximate)" switch.
+
+## 0.10.0 (30 November 2026)
+- ClickStart cartridges now really run. In 0.9.0 a cartridge was only visible to the console when the BIOS
+  peeked at it, so every "cartridge game" was in fact the console's built-in software. A cartridge in the slot
+  now takes over the lower half of memory from reset, and the console starts from the cartridge's own vectors.
+  Learning Carnival was followed from its title screen through its menu into an activity.
+- The mouse pointer works in every program: each cartridge keeps its pointer in different memory, so Hopper
+  finds it by nudging the mouse and watching which pair of words follows, and searches again when a new
+  program takes over.
+- Player profiles are kept: the console's 24C08 memory chip (bit-banged I2C on port C pins 0 and 1) is
+  emulated and stored in Storage\ClickStart\profiles.bin. Start-up is also about eight seconds quicker,
+  because the BIOS no longer waits for a chip that never answered.
+- Save states for the ClickStart: quick save / load, the six slots, pictures on the Save states page. Verified
+  by running on from a restored state and from the original and comparing memory, picture and instruction
+  count. Each console has its own slots.
+- Three more keyboard keys (F2, F3, F4), found on the keyboard: each makes the console speak a prompt.
+- Processor fix: rotate-right returned the wrong bits (visible as wrong sound-clip lengths and a freeze after
+  some keys). Random number registers no longer start at zero, which froze the built-in ABC Tree activity.
+- Speech chip: still silent, but the format is now partly understood (20 ms frames of sixteen scale factors
+  plus 128 data bits, a 9.6 kbit/s sub-band format) and clips end when the chip would end them.
+- The Level 1 / Level 2 buttons were working all along: the name bar shows the level by its colour.
+
+## 0.9.0 (30 November 2026)
+- ClickStart support: a second machine alongside the LeapPad2. The ClickStart is a SunPlus SPG240 system, so
+  this is a new processor core (core/unsp, the 16-bit u'nSP) and a new machine (systems/spg2xx): memory map,
+  tile-and-sprite picture unit drawn line by line, interrupts and timebase, memory copy unit, serial port,
+  16-channel sound unit, BIOS/cartridge switching.
+- The console's own BIOS boots to the logo, Player Profile and Log-In screens and starts cartridges. Two of
+  the thirteen cartridge files were tried (Learning Carnival, Scout's Puppy Pals): both reach their own
+  screens; Scout's Puppy Pals was followed to its main menu.
+- Mouse and keyboard: the wireless keyboard/mouse packet format was worked out from the BIOS. The PC mouse
+  steers the console's pointer (Hopper reads where the pointer is and sends the movement that brings it under
+  the PC's); letters, digits, space, backspace and Pause are mapped.
+- No ClickStart sound: speech and music go to a separate decoder chip with an undocumented format. Its
+  command/data/status conversation is modelled so programs keep time; the audio is silent.
+- ClickStart ROMs load straight from .zip files. Firmware\ClickStart holds the BIOS, Cartridges\ClickStart
+  the games.
+- Not yet for the ClickStart: save states, a profile that survives closing the window, the keyboard's
+  remaining keys.
+- Developer tools: cmd/clickhead (headless ClickStart with input scripts, register and speech-chip logs),
+  cmd/clicktest (drives it through the session layer), tools/re/unspdis.py (u'nSP disassembler).
+
+## 0.8.0 (29 November 2026)
+- The emulator is now called Hopper, with its own frog mascot (window icon, Hopper.ico for shortcuts). The
+  program file is Hopper.exe.
+- New interface: a Games page organised by console, each cartridge shown as a card with the title and picture
+  read from the cartridge file (or box art placed next to it). Dusk-pond colour scheme throughout.
+- A game opens in its own window; closing it switches the tablet off. The main window stays on the library.
+- Consoles come from one list (emu/systems.go): the interface, folders and launch path are built from it, so
+  another console is an entry plus its machine. LeapsterGS and LeapPad Ultra are listed as planned.
+- Tilt: keys (W A S D) and controller (hold left trigger, left stick) lean the tablet up to 35 degrees with
+  easing; options to reverse either direction.
+- HD vectors: the 3D renderer can draw at 2x to 4x the tablet's resolution, large triangles on several cores;
+  the full-size frame goes straight to the screen and an averaged copy to the tablet's own frame buffer.
+- F1 (or Back on a controller) brings up the Controls page from anywhere. Controls page is two columns.
+- Cartridge titles and icons are read with a small built-in FAT reader.
+- "Power on at launch" is gone (nothing starts until you pick a game).
+
+## 0.7.0 (29 November 2026)
+- Save states: the whole machine (processor, memory, every device, flash contents, 3D renderer) captured and
+  restored. Quick save / quick load keys and a Save states page with six slots, pictures and times. Saving holds
+  the tablet for about a quarter of a second and writes the file in the background. A run continued from a
+  state matches the uninterrupted run exactly (instruction count, registers, memory, picture).
+- Controls page: every keyboard key and controller button, each one rebindable; bindings are kept in
+  settings.json.
+- Controller support (XInput): buttons mapped to tablet and emulator actions, left stick as direction pad, right
+  stick moves an on-screen pointer that the A button touches with.
+- New actions: pause key, fast-forward while held.
+
+## 0.6.0 (29 November 2026)
+- Speed. ARM-state instructions now run through a tight loop with a 4096-entry dispatch table and generated
+  handlers for the common forms: about 1.7 times faster on the boot benchmark (61 to 104 million instructions
+  per second on the build machine).
+- Even pacing. The emulated processor's speed is now set automatically, as close to the real tablet's as the PC
+  can execute while tablet time keeps up with real time (replaces the "Processor boost" switch). In a
+  three-minute real-time test on the build machine the tested game held 100% speed, 29 to 30 frames per second
+  (its own limit) and had no gaps in the sound.
+- 3D drawing: an integer fast path for the textured, blended 2D drawing games do most; checked against the
+  general rasteriser by a test.
+- Picture: composed outside the emulation lock and repainted on the tablet's own 60 Hz frame clock.
+- Storage is saved in the background during play (the periodic save used to stop the tablet for a second or so
+  every two minutes).
+- Buttons: direction pad, Home, volume up and down on the keyboard, through real pin-change interrupts. Home
+  leaves a game for the home screen.
+- Shake: F8 or the Shake button makes the motion sensor report a hard shake for 0.8 s.
+- Headphone switch now reads "nothing plugged in".
+
+## 0.5.0 (29 November 2026)
+- Sound. Audio DMA transfers now take as long as their samples last (they used to finish instantly, which lost
+  the interrupt and stalled playback after the first buffer). Samples go to a queue and out through Windows
+  (waveOut, 32 kHz 16-bit stereo). New "Mute sound" option.
+- Cartridge slot. A cartridge file is presented as a write-protected NAND chip on bank 1, with the spare-area
+  ECC the kernel expects generated on load, and the detect line driven. Insert and Remove buttons on the
+  Cartridges page; works while the tablet is running; the inserted cartridge is remembered.
+- 3D graphics switched on: the stand-in OpenGL libraries are installed into storage (automatic update at next
+  start) and finished frames are copied to the display layer the firmware assigns to OpenGL. ETC1 textures added.
+- First cartridge game starts from the home screen and runs into its first scene with music.
+- Status page brought up to date.
+- Developer tool: -cart and -wav options in the headless runner.
+
+## 0.4.0 (29 November 2026)
+- The first-run flow now runs to the home screen: language, date and time, Create Profile with the on-screen
+  keyboard, the "connect" movie, home. The profile is saved and later starts go through Sign In.
+- Display: RGB layer 0 is drawn in front of layer 1, as on the chip. The on-screen keyboard and other native
+  widgets draw on layer 0 and were hidden behind the Flash interface before.
+- Display: video (YUV 4:2:0) layer with scaling and the chip's layer priority; movies play.
+- Memory: RAM is also visible at +0x20000000, the second view the firmware uses for video buffers.
+- Touch: fixed panel calibration written to /flags/pointercal and a matching panel model. Taps land on the
+  exact pixel over the whole screen; the calibration screen is no longer needed. Before, taps could land one
+  keyboard row off and the top of the upright screen could not be reached.
+- Storage made by 0.3.0 is updated automatically on the next start (under a minute).
+- New, not yet in use: software OpenGL ES 1.1 renderer (core/gles) and guest stand-in libraries (guest/) for
+  titles that draw through the tablet's 3D chip.
+- Developer tool: OpenGL call trace, display register trace, per-layer hiding in the headless runner.
+
+## 0.3.0 (29 November 2026)
+- Factory content: /LF/Bulk rebuilt from the owner's LeapFrog Connect cache and checked against the firmware's
+  checksum list: 9,679 of 9,721 files identical, 43 present as a different version, 3 absent. Installed into the
+  storage partition on first start, in pieces, through a small installer boot.
+- Touch screen: electrical model of the 4-wire resistive panel (GPIO C15-C18, ADC channels 4-7, 12-bit ADC).
+  The firmware's calibration screen completes and writes /flags/pointercal.
+- The main interface (LPAD/main.swf, Flash) now runs and reaches language selection.
+- USB controller no longer reports a phantom cable (status registers are write-1-to-clear).
+- Mouse clicks and drags on the picture become touches, with rotation and scaling undone. Default rotation 270.
+
+## 0.2.0 (29 November 2026)
+- Internal storage: NAND flash chip model with the kernel's own partitions (Reserved, Kernel, RFS, Bulk).
+  First start formats it and installs the system with the firmware's UBI tools; later starts boot from flash
+  with the stock kernel command line and the tablet's real 70 MB of usable memory. Storage is saved to disk.
+- SPI NOR chip (PM25LD040) holding factory data; locale set to en-us with LeapFrog's `mfgdata` tool.
+- The home screen program (AppManager) now runs and draws its "connect to a computer" screen.
+- 60 Hz display frame interrupt, guest-requested restart and power-off, SPI through DMA, I2C read fix.
+- Picture: rotation (0/90/180/270), fill the window, full screen (F11), upscaling choice
+  (Sharp, Smooth, Enhanced up to 4K), multi-core scaling, repaint only when something changed.
+- Cartridges page and Cartridges\LeapPad2 folder for collecting cartridge files.
+
+## 0.1.0 (29 November 2026)
+First build: CPU core, basic board, boot to the LeapFrog logo, Windows program.
