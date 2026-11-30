@@ -46,6 +46,25 @@ func main() {
 		a.Tick()
 		a.DrawPlay(p)
 		os.WriteFile(out+"/play.png", p.PNG(), 0o644)
+	} else if len(os.Args) > 4 && os.Args[4] == "mobigo2" {
+		// Play window with a MobiGo 2: wait for the menu, tap an icon, save.
+		a.Launch("mobigo2", "", "MobiGo 2")
+		time.Sleep(20 * time.Second)
+		p := ui.NewCanvas(int(700*scale), int(600*scale))
+		a.DrawPlay(p)
+		os.WriteFile(out+"/menu.png", p.PNG(), 0o644)
+		x, y, w, h := a.ScreenRect()
+		mx, my := x+w*160/320, y+h*200/240 // the paint icon
+		a.PlayMouseDown(mx, my)
+		time.Sleep(200 * time.Millisecond)
+		a.PlayMouseUp(mx, my)
+		time.Sleep(8 * time.Second)
+		a.KeyEvent(0x74, true, false) // F5: quick save
+		a.KeyEvent(0x74, false, false)
+		time.Sleep(2 * time.Second)
+		a.Tick()
+		a.DrawPlay(p)
+		os.WriteFile(out+"/play.png", p.PNG(), 0o644)
 	} else if len(os.Args) > 4 {
 		a.Launch("leappad2", "", "LeapPad2")
 		time.Sleep(22 * time.Second)

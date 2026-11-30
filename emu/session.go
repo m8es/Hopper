@@ -16,6 +16,7 @@ import (
 
 	"leapemu/firmware"
 	"leapemu/guest"
+	"leapemu/systems/gpl16250"
 	"leapemu/systems/lf2000"
 	"leapemu/systems/spg2xx"
 )
@@ -49,7 +50,8 @@ const (
 
 type Session struct {
 	mu       sync.Mutex
-	cs       *clickCore // set when the session is a ClickStart rather than a LeapPad2
+	cs       *clickCore  // set when the session is a ClickStart rather than a LeapPad2
+	mg       *mobigoCore // set when the session is a MobiGo
 	m        *lf2000.Machine
 	fw       *firmware.Set
 	opt      Options
@@ -496,7 +498,7 @@ func (s *Session) housekeeping() {
 
 // Setup reports first-use storage preparation: the stage and how long it has run.
 func (s *Session) Setup() (stage int, elapsed time.Duration) {
-	if s.cs != nil {
+	if s.cs != nil || s.mg != nil {
 		return StageNone, 0
 	}
 	s.mu.Lock()
@@ -506,7 +508,7 @@ func (s *Session) Setup() (stage int, elapsed time.Duration) {
 
 // SetupPart reports which content piece is being installed (1-based) and how many there are.
 func (s *Session) SetupPart() (i, n int) {
-	if s.cs != nil {
+	if s.cs != nil || s.mg != nil {
 		return 0, 0
 	}
 	s.mu.Lock()
@@ -586,6 +588,10 @@ func (s *Session) loop() {
 }
 
 func (s *Session) Stop() {
+	if s.mg != nil {
+		s.mobigoStop()
+		return
+	}
 	if s.cs != nil {
 		close(s.stop)
 		<-s.done
@@ -612,6 +618,11 @@ func (s *Session) Speed() float64 { s.mu.Lock(); defer s.mu.Unlock(); return s.s
 
 // Uptime is how long the emulated system has been running, in its own time.
 func (s *Session) Uptime() time.Duration {
+	if s.mg != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return time.Duration(s.mg.frames) * time.Second / 60
+	}
 	if s.cs != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -627,6 +638,9 @@ func (s *Session) Uptime() time.Duration {
 func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	if s.cs != nil {
 		return s.clickFrame()
+	}
+	if s.mg != nil {
+		return s.mobigoFrame()
 	}
 	s.fmu.Lock()
 	defer s.fmu.Unlock()
@@ -681,7 +695,7 @@ func (s *Session) FrameTick(timeout time.Duration) bool {
 
 // Button presses or releases one of the tablet's buttons.
 func (s *Session) Button(b lf2000.Button, down bool) {
-	if s.cs != nil {
+	if s.cs != nil || s.mg != nil {
 		return
 	}
 	s.mu.Lock()
@@ -691,7 +705,7 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 
 // Shake shakes the tablet for most of a second.
 func (s *Session) Shake() {
-	if s.cs != nil {
+	if s.cs != nil || s.mg != nil {
 		return
 	}
 	s.mu.Lock()
@@ -704,7 +718,7 @@ func (s *Session) Shake() {
 func (s *Session) CPUSpeed() float64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cs != nil {
+	if s.cs != nil || s.mg != nil {
 		return 1
 	}
 	return s.mips / FullMIPS
@@ -727,6 +741,10 @@ func (s *Session) ConsoleCount() int {
 
 // Touch presses or releases the screen at panel pixel x, y.
 func (s *Session) Touch(x, y int, down bool) {
+	if s.mg != nil {
+		s.mobigoTouch(x, y, down)
+		return
+	}
 	if s.cs != nil {
 		s.mu.Lock()
 		s.cs.wantX, s.cs.wantY, s.cs.button = x, y, down
@@ -751,7 +769,7 @@ func (s *Session) Touch(x, y int, down bool) {
 
 // Type sends keystrokes to the system's serial console.
 func (s *Session) Type(b []byte) {
-	if s.cs != nil {
+	if s.cs != nil || s.mg != nil {
 		return
 	}
 	s.mu.Lock()
@@ -806,6 +824,9 @@ func (s *Session) InsertCart(path string) error {
 	if s.cs != nil {
 		return errors.New("turn the ClickStart off to change its cartridge")
 	}
+	if s.mg != nil {
+		return errors.New("turn the MobiGo off to change its cartridge")
+	}
 	img, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -829,7 +850,7 @@ func (s *Session) InsertCart(path string) error {
 
 // EjectCart empties the slot.
 func (s *Session) EjectCart() {
-	if s.cs != nil {
+	if s.cs != nil || s.mg != nil {
 		return
 	}
 	s.mu.Lock()
@@ -899,6 +920,11 @@ func (s *Session) Stats() Stats {
 		defer s.mu.Unlock()
 		return Stats{time.Duration(s.cs.m.Frames) * time.Second / 60, 0, 0, s.hostMIPS}
 	}
+	if s.mg != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return Stats{time.Duration(s.mg.frames) * time.Second / 60, 0, 0, s.hostMIPS}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Stats{time.Duration(s.m.NowNS), s.m.GL.Frames, s.mips, s.hostMIPS}
@@ -923,6 +949,9 @@ type StateInfo struct {
 func (s *Session) SaveState(path, version string, done func(error)) bool {
 	if s.cs != nil {
 		return s.clickSave(path, version, done)
+	}
+	if s.mg != nil {
+		return s.mobigoSave(path, version, done)
 	}
 	s.mu.Lock()
 	if s.stage != StageNone || s.off {
@@ -974,7 +1003,18 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 		}
 		cst, e := spg2xx.ReadState(f, true)
 		if e != nil {
-			return nil, err
+			// a MobiGo one?
+			if _, e := f.Seek(0, 0); e != nil {
+				return nil, err
+			}
+			mst, e := gpl16250.ReadState(f, true)
+			if e != nil {
+				return nil, err
+			}
+			info := &StateInfo{}
+			json.Unmarshal(mst.Meta, info)
+			info.ThumbW, info.ThumbH, info.Thumb = mst.ThumbW, mst.ThumbH, mst.Thumb
+			return info, nil
 		}
 		info := &StateInfo{}
 		json.Unmarshal(cst.Meta, info)
@@ -994,6 +1034,9 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 func (s *Session) LoadState(path, version, cartDir string) (cart string, err error) {
 	if s.cs != nil {
 		return s.clickLoad(path, version)
+	}
+	if s.mg != nil {
+		return s.mobigoLoad(path)
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -1050,7 +1093,7 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 // SetHD sets the internal resolution multiplier for 3D drawing (1 = the
 // tablet's own 480 x 272, up to 4).
 func (s *Session) SetHD(n int) {
-	if s.cs != nil {
+	if s.cs != nil || s.mg != nil {
 		return
 	}
 	if n < 1 {
@@ -1070,7 +1113,7 @@ func (s *Session) SetHD(n int) {
 // SetTilt leans the tablet: right and toward run from -1 to 1 (full lean
 // about 35 degrees) and are relative to the screen's own landscape edges.
 func (s *Session) SetTilt(right, toward float64) {
-	if s.cs != nil {
+	if s.cs != nil || s.mg != nil {
 		return
 	}
 	const full = 0.574 // sin 35 degrees
@@ -1082,7 +1125,7 @@ func (s *Session) SetTilt(right, toward float64) {
 // NativeSize is the tablet screen's own resolution (the picture returned by
 // Frame can be larger when HD rendering is on).
 func (s *Session) NativeSize() (w, h int) {
-	if s.cs != nil {
+	if s.cs != nil || s.mg != nil {
 		return 320, 240
 	}
 	s.fmu.Lock()

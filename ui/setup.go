@@ -151,7 +151,7 @@ func (a *App) chooseLeapPadFile() {
 // importLeapPad builds the LeapPad2 firmware folder from whatever the
 // person pointed at.
 func (a *App) importLeapPad(src string, say func(string)) (string, error) {
-	if a.Sess != nil && !a.Sess.IsClick() {
+	if a.Sess != nil && !a.Sess.Upright() {
 		return "", fmt.Errorf("turn the LeapPad2 off first")
 	}
 	st, err := os.Stat(src)
@@ -219,6 +219,64 @@ func (a *App) chooseClickBIOS() {
 	})
 }
 
+// mobigoBusy refuses firmware changes while a MobiGo runs.
+func (a *App) mobigoBusy() error {
+	if a.Sess != nil && a.Sess.IsMobiGo() {
+		return fmt.Errorf("turn the MobiGo off first")
+	}
+	return nil
+}
+
+func (a *App) chooseMobiGo2Folder() {
+	if a.PickFolder == nil {
+		return
+	}
+	if p := a.PickFolder("Choose the folder with your MobiGo 2 firmware"); p != "" {
+		a.importMobiGo2(p)
+	}
+}
+
+func (a *App) chooseMobiGo2Zip() {
+	if a.PickFile == nil {
+		return
+	}
+	if p := a.PickFile("Choose a zip with your MobiGo 2 firmware", []string{"Zip files", "*.zip", "All files", "*.*"}); p != "" {
+		a.importMobiGo2(p)
+	}
+}
+
+func (a *App) importMobiGo2(src string) {
+	a.run("Looking for the MobiGo 2 firmware…", func(say func(string)) (string, error) {
+		if err := a.mobigoBusy(); err != nil {
+			return "", err
+		}
+		dst := filepath.Join(a.Dir, "Firmware", "MobiGo2")
+		if err := firmware.ImportMobiGo2(src, dst, say); err != nil {
+			return "", err
+		}
+		return "MobiGo 2 firmware added.", nil
+	})
+}
+
+func (a *App) chooseMobiGo1() {
+	if a.PickFile == nil {
+		return
+	}
+	p := a.PickFile("Choose your MobiGo system ROM (an 8 MB .bin, or a .zip holding it)", []string{"MobiGo ROM", "*.bin;*.zip", "All files", "*.*"})
+	if p == "" {
+		return
+	}
+	a.run("Checking the ROM…", func(say func(string)) (string, error) {
+		if err := a.mobigoBusy(); err != nil {
+			return "", err
+		}
+		if err := firmware.ImportMobiGo1(p, filepath.Join(a.Dir, "Firmware", "MobiGo")); err != nil {
+			return "", err
+		}
+		return "MobiGo ROM added.", nil
+	})
+}
+
 func (a *App) chooseGames() {
 	if a.PickFolder == nil {
 		return
@@ -269,10 +327,10 @@ func (a *App) chooseGames() {
 		if err := walk(p, 0); err != nil {
 			return "", err
 		}
-		if n["LeapPad2"]+n["ClickStart"] == 0 {
+		if n["LeapPad2"]+n["ClickStart"]+n["MobiGo"] == 0 {
 			return "No new cartridge files were found there.", nil
 		}
-		return fmt.Sprintf("Added %d LeapPad2 and %d ClickStart cartridge files.", n["LeapPad2"], n["ClickStart"]), nil
+		return fmt.Sprintf("Added %d LeapPad2, %d ClickStart and %d MobiGo cartridge files.", n["LeapPad2"], n["ClickStart"], n["MobiGo"]), nil
 	})
 }
 
@@ -290,6 +348,12 @@ func cartSystem(p string) string {
 	st, err := os.Stat(p)
 	if err != nil || st.Size() > 16<<20 || st.Size() < 64<<10 {
 		return ""
+	}
+	if _, err := emu.ClickCartTitle(p); err == nil {
+		return "ClickStart"
+	}
+	if ext == ".bin" && emu.MobiGoCartOK(p) {
+		return "MobiGo"
 	}
 	return "ClickStart"
 }
@@ -322,13 +386,33 @@ func copyFile(src, dst string) error {
 
 // drawSetup is the Set up page.
 func (a *App) drawSetup(c *Canvas, x, y, w int) {
-	sub := "Hopper runs each console's own system software and your own cartridges. It comes with none of LeapFrog's software: you add it once."
+	sub := "Hopper runs each console's own system software and your own cartridges. It comes with none of LeapFrog's or VTech's software: you add it once."
 	if !a.fwOK && !a.systemReady(emu.Systems[1]) {
 		sub = "Welcome! " + sub
 	}
+	top := y
 	y = a.heading(c, x, y, w, "Set up", sub)
 	w = min(w, a.px(860))
 	running, what, result, failed := a.work.get()
+	// Games: two buttons at the top right, beside the title.
+	{
+		l1, l2 := "Add games from a folder…", "Open games folder"
+		w1, w2 := a.F.Strong.Width(l1)+a.px(36), a.F.Strong.Width(l2)+a.px(36)
+		bx := x + w - w1 - w2 - a.px(10)
+		add := a.chooseGames
+		if running {
+			add = func() {}
+		}
+		a.button(c, bx, top, w1, l1, false, add)
+		a.button(c, bx+w1+a.px(10), top, w2, l2, false, func() {
+			if a.OpenFolder != nil {
+				a.OpenFolder(filepath.Join(a.Dir, "Cartridges"))
+			}
+		})
+		if n := len(a.games); n > 0 {
+			c.Text(a.F.Small, bx, top+a.px(44), fmt.Sprintf("%d games in the library", n), cMuted)
+		}
+	}
 	type btn = struct {
 		label string
 		fn    func()
@@ -380,23 +464,25 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 				}
 			}}}) + a.px(14)
 
-	half := (w - a.px(14)) / 2
-	csOK := a.systemReady(emu.Systems[1])
-	csStatus := "not set up yet"
-	if csOK {
-		csStatus = "ready"
+	gap := a.px(14)
+	third := (w - 2*gap) / 3
+	st := func(ok bool) string {
+		if ok {
+			return "ready"
+		}
+		return "not set up yet"
 	}
+	csOK := a.systemReady(emu.Systems[1])
+	m2OK := a.systemReady(emu.Systems[2])
+	m1OK := a.systemReady(emu.Systems[3])
 	csBody := "Its built-in software (BIOS) comes from the console itself; LeapFrog offers no download. Choose your dump: an 8 MB .bin or a .zip holding it."
-	gBody := "Choose a folder of cartridge files. Hopper sorts them by console and copies in the ones it does not have yet."
-	hh := max(measureCard(half, csBody), measureCard(half, gBody))
-	card(x, half, hh, "ClickStart", csOK, csStatus, csBody, []btn{{"Choose BIOS file…", a.chooseClickBIOS}})
-	card(x+half+a.px(14), half, hh, "Games", true, fmt.Sprintf("%d in the library", len(a.games)), gBody,
-		[]btn{{"Add from a folder…", a.chooseGames}, {"Open folder", func() {
-			if a.OpenFolder != nil {
-				a.OpenFolder(filepath.Join(a.Dir, "Cartridges"))
-			}
-		}}})
-	y += hh + a.px(14)
+	m2Body := "Needs your MobiGo 2's 128 KB internal ROM, 2 MB SPI flash and 132 MB NAND flash. Choose a folder or zip holding them; Hopper finds each by its size."
+	m1Body := "Needs your MobiGo's 8 MB system ROM: a .bin, or a .zip holding it. Cartridges are shared with the MobiGo 2."
+	hh := max(measureCard(third, csBody), measureCard(third, m2Body), measureCard(third, m1Body))
+	card(x, third, hh, "ClickStart", csOK, st(csOK), csBody, []btn{{"Choose BIOS file…", a.chooseClickBIOS}})
+	card(x+third+gap, third, hh, "MobiGo 2", m2OK, st(m2OK), m2Body, []btn{{"Folder…", a.chooseMobiGo2Folder}, {"Zip…", a.chooseMobiGo2Zip}})
+	card(x+2*(third+gap), third, hh, "MobiGo", m1OK, st(m1OK), m1Body, []btn{{"Choose ROM file…", a.chooseMobiGo1}})
+	y += hh + gap
 
 	// what the last job did, between the cards and Updates
 	msg, col := "", Color(cInk)

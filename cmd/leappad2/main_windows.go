@@ -348,8 +348,8 @@ func openPlay(title string) {
 	}
 	// Sized for the picture as it is turned now, plus the control bar.
 	cw, ch := int32(720*scale), int32((408+62)*scale)
-	if app.Sess != nil && app.Sess.IsClick() {
-		cw, ch = int32(720*scale), int32((540+62)*scale) // a 4:3 television picture
+	if app.Sess != nil && app.Sess.Upright() {
+		cw, ch = int32(720*scale), int32((540+62)*scale) // a 4:3 picture
 	} else if app.Set.Rotate&1 != 0 {
 		cw, ch = int32(480*scale), int32((760+62)*scale)
 	}

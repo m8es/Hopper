@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.16.0 (30 November 2026)
+**New consoles: VTech MobiGo 2 and MobiGo**
+- Hopper runs the MobiGo 2 and the first MobiGo: the GPL16250 chip's unSP 2.0 processor, picture unit (tile pages,
+  sprites, blending, fades, the frame-base renderer), 32-voice sound unit and the two DAC channels, timers, the
+  real-time clock, DMA, the key matrix, the touch panel, the motion sensor, and the MobiGo 2's NAND and SPI flash.
+  The US and German MobiGo 2 firmware boot to their home menus; tapping an icon opens it (tested with the paint
+  studio). The MobiGo boots its system software.
+- This is a port to Go of the MobiGo2Emulator project's machine code (C++, GPL-2.0 or later). Before it was used,
+  the port was run side by side with that emulator: after 300 million instructions (start-up to the MobiGo 2
+  home menu) and 200 million on the MobiGo, every register, the cycle count and all of memory were identical.
+- Controls: click or drag on the picture to touch; letters, Space, Enter and Backspace type on its keyboard;
+  arrows are the direction pad, Ctrl is OK, Esc is Exit, Tab is Help, [ and ] are its keyboard arrows, / is ?;
+  Home, End, Page Up and Page Down tilt it. Save states work (about 1 MB each). The console's flash, with its
+  profiles and saved games, is kept in Storage\MobiGo2\nand.bin (with a .bak of the previous copy).
+- Set up has MobiGo 2 and MobiGo cards. The MobiGo 2 needs its 128 KB internal ROM, 2 MB SPI flash and 132 MB
+  NAND flash: choose a folder or zip holding them and Hopper finds each by size (a NAND split into .part files is
+  joined). The MobiGo needs its 8 MB system ROM. MobiGo cartridges go in Cartridges\MobiGo and appear under both
+  consoles. "Add games from a folder" sorts MobiGo cartridges there.
+- Speed: on the 2 GHz test machine the MobiGo 2 runs at about 80 % of real time in its menus; a typical desktop
+  processor is about twice as fast, so it should run at full speed on most PCs. No MobiGo cartridge has been
+  tried yet.
+
+**Licence**
+- Hopper is now free software under the GNU General Public License, version 2 or later (needed to use the
+  MobiGo2Emulator code). It still includes no LeapFrog or VTech software.
+
+**Set up page**
+- ClickStart, MobiGo 2 and MobiGo share one row; "Add games from a folder" and "Open games folder" moved next to
+  the title, so the page fits the window.
+
+**Releases**
+- GitHub now publishes a release by itself whenever a new version reaches the main branch.
+
+**V.Reader**
+- Its storage controller is identified: Nuvoton's FMI (flash and SD interface) at 0xFFF09000, with DMA at +0x400,
+  the SD card at +0x820 and NAND at +0x8A0, and VTech's flash uses Nuvoton's GNAND format. Plan: emulate that one
+  controller and let the V.Reader's own SD-card updater write a blank flash, as a real update card does, instead
+  of reverse-engineering GNAND. Not in the interface yet.
+
 ## 0.15.0 (30 November 2026)
 **LeapPad2**
 - The built-in apps are on the home screen: Pet Pad, Camera, My Stuff (the gallery), Music and Sneak Peeks next

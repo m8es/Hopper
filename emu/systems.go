@@ -14,6 +14,7 @@ type System struct {
 	Supported bool   // can be turned on today
 	Note      string // one line on where support stands
 	Rotate    int    // quarter turns that make its home screen upright
+	Carts     string // cartridge folder, when shared with another console (default Folder)
 }
 
 // Systems lists every console, supported ones first.
@@ -22,10 +23,22 @@ var Systems = []System{
 		Note: "Runs the tablet's own software: home screen, sound, cartridges.", Rotate: 3},
 	{ID: "clickstart", Name: "ClickStart", Folder: "ClickStart", Screen: "320 x 240", Chip: "SunPlus SPG240", Supported: true,
 		Note: "Runs the console's built-in software and cartridges with mouse, keyboard, profiles and save states. Speech and music are silent for now."},
+	{ID: "mobigo2", Name: "MobiGo 2", Folder: "MobiGo2", Screen: "320 x 240", Chip: "Generalplus GPL16250", Supported: true, Carts: "MobiGo",
+		Note: "VTech's handheld with touch screen and keyboard: home menu, built-in games, cartridges, sound, motion and save states."},
+	{ID: "mobigo", Name: "MobiGo", Folder: "MobiGo", Screen: "320 x 240", Chip: "Generalplus GPL16250", Supported: true,
+		Note: "The first MobiGo. Starts its system software; cartridges are shared with the MobiGo 2."},
 	{ID: "leapstergs", Name: "LeapsterGS", Folder: "LeapsterGS", Screen: "320 x 240", Chip: "Nexell NXP3200",
 		Note: "Same chip and firmware family as the LeapPad2. Planned next."},
 	{ID: "leappadultra", Name: "LeapPad Ultra", Folder: "LeapPadUltra", Screen: "1024 x 600", Chip: "Nexell NXP4330",
 		Note: "Newer chip family. Planned."},
+}
+
+// CartFolder is the sub-folder of Cartridges that holds this console's games.
+func (s System) CartFolder() string {
+	if s.Carts != "" {
+		return s.Carts
+	}
+	return s.Folder
 }
 
 // SystemByID finds a system; ok is false for an unknown ID.

@@ -1,0 +1,244 @@
+package gpl16250
+
+const (
+	nandDataBytes  = 2048
+	nandSpareBytes = 64
+	nandPageBytes  = nandDataBytes + nandSpareBytes
+)
+
+// NAND is the MobiGo 2's 2 KiB-page NAND flash (stored with its spare area).
+type NAND struct {
+	Bytes      []byte
+	Command    uint16
+	AddrLow    uint16
+	AddrHigh   uint16
+	Ctrl       uint16
+	Type       uint16
+	DMAIntCtrl uint16
+	Cursor     uint32
+	Effective  uint32
+	ColumnOK   bool
+	Status     uint8
+	Dirty      bool
+}
+
+func (n *NAND) init() {
+	n.DMAIntCtrl = 0x1600
+	n.ColumnOK = true
+	n.Status = 0x40
+}
+
+func (n *NAND) packedLargePage() bool { return n.Type&0x0f == 0x07 }
+
+func (n *NAND) selectedPage() uint32 {
+	if n.packedLargePage() {
+		return uint32(n.AddrLow) | uint32(n.AddrHigh)<<16
+	}
+	return uint32(n.AddrHigh)
+}
+
+func (n *NAND) pageProgrammed(p uint32) bool {
+	first := uint64(p) * nandPageBytes
+	if first >= uint64(len(n.Bytes)) {
+		return false
+	}
+	end := first + nandPageBytes
+	if end > uint64(len(n.Bytes)) {
+		end = uint64(len(n.Bytes))
+	}
+	for _, v := range n.Bytes[first:end] {
+		if v != 0xff {
+			return true
+		}
+	}
+	return false
+}
+
+func (n *NAND) recalc() {
+	page := n.selectedPage()
+	if n.packedLargePage() && page >= 0x1000 {
+		if sh := page >> 4; !n.pageProgrammed(page) && n.pageProgrammed(sh) {
+			page = sh
+		}
+	}
+	column := uint32(0)
+	if !n.packedLargePage() {
+		column = uint32(n.AddrLow)
+	}
+	if n.Ctrl&0x4000 != 0 {
+		column *= 2
+	}
+	base := page * nandPageBytes
+	switch {
+	case column < nandDataBytes:
+		n.Effective = base + column
+		n.ColumnOK = true
+	case column < nandPageBytes:
+		n.Effective = base + nandDataBytes + (column - nandDataBytes)
+		n.ColumnOK = true
+	default:
+		n.Effective = base
+		n.ColumnOK = false
+	}
+}
+
+func (n *NAND) eraseSelectedBlock() {
+	firstPage := n.selectedPage() &^ 63
+	first := uint64(firstPage) * nandPageBytes
+	if first >= uint64(len(n.Bytes)) {
+		n.Status = 0x41
+		return
+	}
+	end := first + 64*nandPageBytes
+	if end > uint64(len(n.Bytes)) {
+		end = uint64(len(n.Bytes))
+	}
+	for i := first; i < end; i++ {
+		if n.Bytes[i] != 0xff {
+			n.Dirty = true
+			n.Bytes[i] = 0xff
+		}
+	}
+	n.Status = 0x40
+}
+
+func (n *NAND) writeData(v uint16) {
+	if n.Command != 0x80 && n.Command != 0x85 {
+		return
+	}
+	p := n.Effective + n.Cursor
+	n.Cursor++
+	if n.ColumnOK && p < uint32(len(n.Bytes)) {
+		prog := n.Bytes[p] & uint8(v)
+		if prog != n.Bytes[p] {
+			n.Dirty = true
+		}
+		n.Bytes[p] = prog
+		n.Status = 0x40
+	} else {
+		n.Status = 0x41
+	}
+}
+
+func (n *NAND) readData() uint16 {
+	switch n.Command {
+	case 0x90:
+		id := [5]uint16{0x98, 0xf1, 0x80, 0x15, 0x40}
+		i := n.Cursor
+		n.Cursor++
+		if i > 4 {
+			i = 4
+		}
+		return id[i]
+	case 0x70:
+		return uint16(n.Status)
+	case 0x00, 0x01, 0x30, 0x50:
+		p := n.Effective + n.Cursor
+		n.Cursor++
+		inPage := n.ColumnOK && n.Cursor <= nandPageBytes-n.Effective%nandPageBytes
+		if inPage && p < uint32(len(n.Bytes)) {
+			return uint16(n.Bytes[p])
+		}
+		return 0xff
+	}
+	return 0xffff
+}
+
+// SPINor is the 2 MiB SPI NOR flash the MobiGo 2 boots from.
+type SPINor struct {
+	Bytes        []byte
+	RX           []uint8
+	Command      uint8
+	Address      uint32
+	AddrLeft     uint8
+	DummyLeft    uint8
+	IDIndex      uint8
+	ChipSelected bool
+}
+
+func (s *SPINor) init() {}
+
+func (s *SPINor) resetTransaction() {
+	s.Command, s.Address, s.AddrLeft, s.DummyLeft, s.IDIndex = 0, 0, 0, 0, 0
+	s.RX = s.RX[:0]
+}
+
+func (s *SPINor) setChipSelect(sel bool) {
+	if sel == s.ChipSelected {
+		return
+	}
+	s.ChipSelected = sel
+	s.resetTransaction()
+}
+
+func (s *SPINor) readFlash() uint8 {
+	if len(s.Bytes) == 0 {
+		return 0xff
+	}
+	v := s.Bytes[s.Address%uint32(len(s.Bytes))]
+	s.Address = (s.Address + 1) & 0xffffff
+	return v
+}
+
+func (s *SPINor) writeTX(v uint16) {
+	d := uint8(v)
+	if s.Command == 0 {
+		s.Command = d
+		s.Address, s.AddrLeft, s.DummyLeft, s.IDIndex = 0, 0, 0, 0
+		if d == 0x05 {
+			s.RX = append(s.RX, 0)
+		} else {
+			s.RX = append(s.RX, 0xff)
+		}
+		switch d {
+		case 0x03, 0x0b:
+			s.AddrLeft = 3
+		case 0xff, 0x00:
+			s.Command = 0
+		}
+		return
+	}
+	switch s.Command {
+	case 0x9f:
+		id := [3]uint8{0xc2, 0x20, 0x15}
+		i := s.IDIndex
+		s.IDIndex++
+		if i > 2 {
+			i = 2
+		}
+		s.RX = append(s.RX, id[i])
+	case 0x05:
+		s.RX = append(s.RX, 0)
+	case 0xab:
+		s.RX = append(s.RX, 0x15)
+	case 0x03, 0x0b:
+		switch {
+		case s.AddrLeft != 0:
+			s.Address = (s.Address<<8 | uint32(d)) & 0xffffff
+			s.AddrLeft--
+			if s.AddrLeft == 0 && s.Command == 0x0b {
+				s.DummyLeft = 1
+			}
+			s.RX = append(s.RX, 0xff)
+		case s.DummyLeft != 0:
+			s.DummyLeft--
+			s.RX = append(s.RX, 0xff)
+		default:
+			s.RX = append(s.RX, s.readFlash())
+		}
+	default:
+		s.RX = append(s.RX, 0xff)
+	}
+}
+
+func (s *SPINor) readRX() uint16 {
+	if len(s.RX) != 0 {
+		v := s.RX[0]
+		s.RX = s.RX[1:]
+		return uint16(v)
+	}
+	if (s.Command == 0x03 || s.Command == 0x0b) && s.AddrLeft == 0 && s.DummyLeft == 0 {
+		return uint16(s.readFlash())
+	}
+	return 0xff
+}

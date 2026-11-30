@@ -173,6 +173,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 		a.toggleFS()
 		return true
 	}
+	if a.mobigoKey(vk, down) {
+		return true
+	}
 	if a.clickKey(vk, down) {
 		return true
 	}
@@ -598,6 +601,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		a.toast("Controls are back to their defaults")
 	})
 	c.Text(a.F.Small, x+bw+a.px(16), y+a.px(11), "Esc always leaves full screen. Tablet keys act while the game window is open.", cMuted)
+	c.Text(a.F.Small, x, y+a.px(68), "MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc is Exit, Tab is Help, [ and ] are its arrow keys, / is ?, Home, End, Page Up and Page Down tilt it.", cMuted)
 	c.Text(a.F.Small, x, y+a.px(48), "ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.", cMuted)
 }
 
@@ -611,8 +615,10 @@ func (a *App) statePath(slot int) string {
 		name = fmt.Sprintf("slot%d.state", slot)
 	}
 	folder := "LeapPad2"
-	if a.Sess != nil && a.Sess.IsClick() {
-		folder = "ClickStart" // each console keeps its own slots
+	if a.Sess != nil && a.Sess.Upright() {
+		if sys, ok := emu.SystemByID(a.runSys); ok {
+			folder = sys.Folder // each console keeps its own slots
+		}
 	}
 	return filepath.Join(a.Dir, "Storage", folder, "States", name)
 }
@@ -760,6 +766,8 @@ func (a *App) drawStates(c *Canvas, x, y, w int) {
 	note := "Each state is a file of roughly 200 MB in Storage\\LeapPad2\\States. States from other emulator versions cannot be loaded."
 	if a.Sess != nil && a.Sess.IsClick() {
 		note = "ClickStart states are small files in Storage\\ClickStart\\States and belong to the game they were saved in. States from other emulator versions cannot be loaded."
+	} else if a.Sess != nil && a.Sess.IsMobiGo() {
+		note = "MobiGo states are files of about 1 MB in Storage\\" + a.stateFolderName() + "\\States and belong to the game they were saved in. States from other emulator versions cannot be loaded."
 	}
 	c.Text(a.F.Small, x, y+2*(chgt+gap), note, cMuted)
 }
@@ -790,6 +798,44 @@ func turnRGBA(src []byte, w, h, rot int) ([]byte, int, int) {
 		}
 	}
 	return dst, nw, nh
+}
+
+// stateFolderName is the Storage sub-folder of the running console.
+func (a *App) stateFolderName() string {
+	if sys, ok := emu.SystemByID(a.runSys); ok {
+		return sys.Folder
+	}
+	return "LeapPad2"
+}
+
+// mobigoKey passes the PC keyboard to a running MobiGo: its keyboard,
+// direction pad, OK/Exit/Help buttons and motion sensor.
+func (a *App) mobigoKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsMobiGo() || !a.PlayOpen {
+		return false
+	}
+	tilt := map[uint32]int{0x24: 0, 0x23: 1, 0x21: 2, 0x22: 3} // Home, End, Page Up, Page Down
+	if d, ok := tilt[vk]; ok {
+		a.Sess.MobiGoTilt(d, down)
+		return true
+	}
+	var name string
+	switch {
+	case vk >= 'A' && vk <= 'Z':
+		name = string(rune(vk - 'A' + 'a'))
+	default:
+		name = map[uint32]string{
+			0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+			0x11: "ok", 0xa2: "ok", 0xa3: "ok", 0x1b: "exit", 0x09: "help",
+			0x20: "space", 0x0d: "enter", 0x08: "delete", 0x2e: "delete", 0x14: "caps",
+			0xdb: "keyleft", 0xdd: "keyright", 0xbf: "question", 0x90: "num",
+		}[vk]
+	}
+	if name == "" {
+		return false
+	}
+	a.Sess.MobiGoKey(name, down)
+	return true
 }
 
 // clickKey passes the PC keyboard to a running ClickStart, which has a real

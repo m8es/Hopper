@@ -12,7 +12,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.15.0"
+const Version = "0.16.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -148,8 +148,10 @@ type App struct {
 	// there); InstallUpdate swaps a downloaded program in and restarts.
 	ProgramDir    string
 	InstallUpdate func(newProgram string) error
-	runSys        string // system the running session belongs to
-	runCart       string // cartridge file it was started with
+	runSys        string               // system the running session belongs to
+	mgFwOK        map[string]bool      // MobiGo firmware present, by system
+	mgFwAt        map[string]time.Time // when that was last looked up
+	runCart       string               // cartridge file it was started with
 	clickArrows   byte
 	clickHeld     []byte // ClickStart keyboard keys held, oldest first
 	touching      bool
@@ -171,7 +173,7 @@ func NewApp(dir string, scale float64) *App {
 		a.Set.HD = 1
 	}
 	for _, sys := range emu.Systems {
-		dir := filepath.Join(a.Dir, "Cartridges", sys.Folder)
+		dir := filepath.Join(a.Dir, "Cartridges", sys.CartFolder())
 		os.MkdirAll(dir, 0o755)
 		if note := filepath.Join(dir, "Put cartridge files here.txt"); sys.Supported {
 			os.WriteFile(note, []byte("Put "+sys.Name+" cartridge files in this folder; they appear in "+AppName+"'s Games list.\r\nBox art: put a picture with the same name next to a cartridge file (for example \"My Game.bin\" and \"My Game.png\").\r\n"), 0o644)
@@ -329,6 +331,20 @@ func (a *App) Launch(sysID, cart, title string) {
 			a.toast("ClickStart: " + err.Error())
 			return
 		}
+	case "mobigo2", "mobigo":
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartMobiGo(sysID == "mobigo2", filepath.Join(a.Dir, "Firmware", sys.Folder), path,
+			filepath.Join(a.Dir, "Storage", sys.Folder))
+		if err != nil {
+			a.toast(sys.Name + ": " + err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
 	default:
 		a.Set.Cart = cart
 		a.save()
@@ -626,7 +642,7 @@ func (a *App) tapHome() {
 // viewRot is the quarter turns applied to the picture: the setting for the
 // LeapPad2, none for consoles whose picture is always upright.
 func (a *App) viewRot() int {
-	if a.Sess != nil && a.Sess.IsClick() {
+	if a.Sess != nil && a.Sess.Upright() {
 		return 0
 	}
 	if a.gameView() {
@@ -874,7 +890,7 @@ func (a *App) drawScreen(c *Canvas, x, y, w, h int, immersive bool) {
 		rw, rh = sh, sw
 	}
 	fill := immersive || a.Set.Fill
-	shell := a.Set.Shell && !fill && !(a.Sess != nil && a.Sess.IsClick()) // the shell is a tablet: not for the ClickStart
+	shell := a.Set.Shell && !fill && !(a.Sess != nil && a.Sess.Upright()) // the shell is a LeapPad2: not for the other consoles
 	// shell padding: controls sit at the two ends of the tablet's long side
 	endPad, sidePad := 0, 0
 	if shell {
@@ -1005,7 +1021,7 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 	}
 	bar := []barButton{{"Home", a.tapHome}, {"Shake", a.Shake}, {"Rotate", a.rotate}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
 		{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
-	if a.Sess.IsClick() { // no tablet buttons, no accelerometer, picture always upright
+	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 	}
 	for _, b := range bar {

@@ -31,7 +31,17 @@ GitHub then tests, builds, tags and publishes the release (`.github/workflows/re
 copies of Hopper offer it within a day. A version that already has a release is skipped, so ordinary merges
 publish nothing.
 
+## Licence
+
+Hopper is free software under the GNU General Public License, version 2 or (at your option) any later
+version; see LICENSE. It includes no firmware, BIOS or game software from LeapFrog or VTech: you supply your
+own, and those files are not covered by this licence.
+
 ## Credits
 
+The MobiGo and MobiGo 2 support is a Go port of the MobiGo2Emulator project's machine code (C++, GPL-2.0 or
+later), whose processor core in turn draws on MAME's unSP core by Segher Boessenkool, Ryan Holtz and David
+Haywood. Its hardware notes (DISCOVERY.md) are the source for how the MobiGo works.
+
 The ClickStart's sound formats, keyboard layout and several hardware details were learned from the notes and
-source of the Ribbit emulator (github.com/MotifMixes/ribbit). No Ribbit code is used; Hopper's code is its own.
+source of the Ribbit emulator (github.com/MotifMixes/ribbit). No Ribbit code is used.
