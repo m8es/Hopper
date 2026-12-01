@@ -171,6 +171,7 @@ type App struct {
 	tiltLogged     [2]int
 	ixlName        nameEdit
 	tall           *Canvas // scrap canvas pages are drawn on before the part in view is shown
+	tallNeed       int     // how tall it must be for the longest page seen
 	sb             scrollBar
 	recs           map[string]*gameRec                   // per-game records (games.json)
 	recGen         uint64                                // changes when the records or what is running change
@@ -963,6 +964,7 @@ func (a *App) Stamp() uint64 {
 	a.Tick()
 	h := uint64(a.page)<<56 ^ uint64(a.mx)<<28 ^ uint64(a.my)<<8 ^ uint64(a.viewRot())<<4 ^ uint64(a.Set.Filter)
 	mix := func(v uint64) { h = (h ^ v) * 1099511628211 }
+	mix(uint64(a.tallNeed))
 	if a.Sess != nil {
 		sp, cpu := a.speeds()
 		mix(uint64(sp)<<8 | uint64(cpu))
