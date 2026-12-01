@@ -85,6 +85,7 @@ type Machine struct {
 	GL                *gles.GL
 	GLTrace           io.Writer
 	glShown           uint64
+	swapVsync         uint64
 	glAddr            uint32
 	ResetRequested    bool
 }

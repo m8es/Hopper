@@ -78,6 +78,15 @@ func (m *Machine) initGL() {
 		if m.GLTrace != nil {
 			fmt.Fprintf(m.GLTrace, "%s(%#x, %#x, %#x, %#x)\n", name, args[0], args[1], args[2], args[3])
 		}
+		if name == "eglSwapBuffers" {
+			// The real driver shows a frame at the next refresh, so a game
+			// draws at most one frame per refresh. Calls here take no
+			// emulated time, so without this a game would draw hundreds.
+			if m.Vsyncs == m.swapVsync && m.vsyncNext > m.NowNS {
+				m.NowNS = m.vsyncNext
+			}
+			m.swapVsync = m.Vsyncs + 1
+		}
 		if name == "eglCreateWindowSurface" {
 			m.GL.SetSize(320, 240)
 		}
@@ -186,49 +195,39 @@ func (m *Machine) glMult(mat [16]float64, call func(string, ...uint32) uint32) {
 	call("glMultMatrixx", sp)
 }
 
-// presentGL copies a finished 3D frame into the display layer the system
-// gave to 3D: the first RGB layer that is on and 16 bits per pixel (the
-// Didj's 3D layer is RGB565), else the first one that is on.
+// presentGL shows a finished 3D frame. The Didj has one 16-bit 3D layer:
+// MLC RGB layer 1, which LeapFrog's OpenGL library sets up itself (through
+// the display module's GLESOAL calls) to show the 3D engine's output. The
+// stand-in does the same: the frame goes, as RGB565, to the memory the
+// display driver gave layer 1, and the layer is switched on, behind the 2D
+// layer (0).
 func (m *Machine) presentGL() {
-	pick := -1
-	for l := uint32(0); l < 2 && pick < 0; l++ {
-		b := offMLC + l*0x34
-		if m.regs[b+0x24]&0x20 != 0 && m.regs[b+0x28] == 2 {
-			pick = int(l)
-		}
-	}
-	for l := uint32(0); l < 2 && pick < 0; l++ {
-		if m.regs[offMLC+l*0x34+0x24]&0x20 != 0 {
-			pick = int(l)
-		}
-	}
-	if pick < 0 {
-		return
-	}
-	b := offMLC + uint32(pick)*0x34
-	hs, vs := int(m.regs[b+0x28]), int(int32(m.regs[b+0x2c]))
+	const b = offMLC + 0x34
 	w, h := m.GL.LW, m.GL.LH
-	if hs != 2 && hs != 4 || vs < w*hs {
-		return
+	addr := m.regs[b+0x38]
+	if addr == 0 {
+		addr = 0x01300000
 	}
-	dst := m.ramAt(m.regs[b+0x38], (h-1)*vs+w*hs)
+	dst := m.ramAt(addr, w*h*2)
 	if dst == nil {
 		return
 	}
-	m.glAddr = m.regs[b+0x38]
+	m.regs[b+0x38] = addr
+	m.regs[b+0x0c] = uint32(w - 1)     // left 0, right w-1
+	m.regs[b+0x10] = uint32(h - 1)     // top 0, bottom h-1
+	m.regs[b+0x28] = 2                 // bytes per pixel
+	m.regs[b+0x2c] = uint32(w * 2)     // bytes per line
+	m.regs[b+0x24] = 0x4432<<16 | 1<<5 // RGB565, on
+	m.regs[offMLC] |= 2                // MLC on
+	m.glAddr = addr
 	src := m.GL.Front
 	n, sw := max(m.GL.Scale, 1), m.GL.W
 	for y := 0; y < h; y++ {
-		row := dst[y*vs:]
+		row := dst[y*w*2:]
 		for x := 0; x < w; x++ {
 			p := src[((y*n)*sw+x*n)*4:]
-			r, g, bl := p[0], p[1], p[2]
-			if hs == 2 {
-				v := uint16(r>>3)<<11 | uint16(g>>2)<<5 | uint16(bl>>3)
-				row[x*2], row[x*2+1] = byte(v), byte(v>>8)
-			} else {
-				row[x*4], row[x*4+1], row[x*4+2], row[x*4+3] = bl, g, r, 0xff
-			}
+			v := uint16(p[0]>>3)<<11 | uint16(p[1]>>2)<<5 | uint16(p[2]>>3)
+			row[x*2], row[x*2+1] = byte(v), byte(v>>8)
 		}
 	}
 }

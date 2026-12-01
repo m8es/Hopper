@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"runtime/pprof"
 	"strings"
 
 	"leapemu/systems/lf1000"
@@ -28,7 +29,13 @@ func main() {
 	trace := flag.String("trace", "", "log every access to this block (AUDIO, DMA, ...)")
 	gl := flag.Bool("gl", true, "replace the system's OpenGL library with Hopper's stand-in")
 	gltrace := flag.Bool("gltrace", false, "log OpenGL calls")
+	prof := flag.String("cpuprofile", "", "write a CPU profile here")
 	flag.Parse()
+	if *prof != "" {
+		f, _ := os.Create(*prof)
+		pprof.StartCPUProfile(f)
+		defer pprof.StopCPUProfile()
+	}
 	if *trace != "" {
 		lf1000.TraceRegs = func(off uint32) bool { return lf1000.BlockName(off) == *trace }
 	}
