@@ -112,7 +112,19 @@ func (c *Codec) Encode(buf []byte, ptr interface{}) []byte {
 }
 
 // Decode restores *ptr from data written by Encode and returns what is left.
+// If the data is damaged, *ptr is put back as it was before the call, so a
+// bad state file leaves a running machine untouched.
 func (c *Codec) Decode(data []byte, ptr interface{}) (rest []byte, err error) {
+	backup := c.Encode(nil, ptr)
+	if rest, err = c.decode(data, ptr); err != nil {
+		if _, e := c.decode(backup, ptr); e != nil {
+			panic(e) // what Encode just wrote always decodes
+		}
+	}
+	return rest, err
+}
+
+func (c *Codec) decode(data []byte, ptr interface{}) (rest []byte, err error) {
 	d := &dec{c: c, b: data}
 	defer func() {
 		if r := recover(); r != nil {
