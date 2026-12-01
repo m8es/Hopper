@@ -386,10 +386,11 @@ func setIXLMode(on bool, card []byte) {
 // IsIXL reports whether this session is an iXL.
 func (s *Session) IsIXL() bool { return s.vr != nil && s.vr.ixl }
 
-// IXLButtons are the iXL's buttons by name, with the port C pin each is on.
-// Which pin is which button is a best guess from the system software: the
-// home button returns to the menu.
-var IXLButtons = map[string]int{"home": w55va91.IXLKey3, "voldown": w55va91.IXLKey4, "volup": w55va91.IXLKey5, "power": w55va91.IXLKey14}
+// IXLButtons are the iXL's buttons by name, with the port C pin each is on,
+// as the system software answers them: pin 14 leaves a game for the menu,
+// 4 and 3 step the volume up and down. Pin 5 makes the menu play a sound;
+// what the button is called is not known.
+var IXLButtons = map[string]int{"home": w55va91.IXLKey14, "volup": w55va91.IXLKey4, "voldown": w55va91.IXLKey3, "pin5": w55va91.IXLKey5}
 
 // IXLButton presses or releases an iXL button named as in IXLButtons.
 func (s *Session) IXLButton(name string, down bool) {
