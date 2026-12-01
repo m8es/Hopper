@@ -3,6 +3,11 @@
 ## 0.22.0 (unreleased)
 - Didj: 3D games no longer make garbage on every drawing call (Sonic: from 157,000 allocations a minute to
   under 400), which keeps memory clean-up pauses out of play.
+- MobiGo 1 and 2: about 5% faster (finished frames are copied as one block).
+- The LCD grid screen effect is five times cheaper: 7 ms a frame at 4K instead of 36, so it keeps up at
+  60 frames a second.
+- If a console's progress cannot be saved to the Storage folder (a full or read-only disk), Hopper now
+  says so, once, and lists it on the Problems page, instead of failing silently.
 
 ## 0.21.0 (1 December 2026)
 - New Test page (under Help): every button and key lights while held, the controller box shows whether a
