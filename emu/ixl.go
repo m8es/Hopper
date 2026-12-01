@@ -248,7 +248,7 @@ func ReadIXLDisc(path string) (*IXLTitle, error) {
 		t.Name = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	}
 	if len(t.Files) < 3 {
-		return t, fmt.Errorf("the %s disc holds only the iXL's PC software: its games and stories came on an SD card, which this disc does not include", t.Name)
+		return t, fmt.Errorf("the %s disc is a download installer: it fetched its games and stories from Fisher-Price's website, which has closed. The full disc Fisher-Price mailed on request (version 2.0) has them", t.Name)
 	}
 	t.Dir = ixlDirName(t.Name)
 	return t, nil
