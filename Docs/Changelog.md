@@ -12,7 +12,8 @@
   before each instruction or looks up where its code is for each fetch. Pictures and sound are unchanged,
   and save states from 0.20.0 still load.
 - MobiGo 1: tested taps in ten cartridges (Sesame Street, SpongeBob, Chuggington, Brave, Mickey, Tangled,
-  Scooby-Doo and others).
+  Scooby-Doo and others). Known gap: its keyboard does not type yet (Shrek and Toy Story 3 ask for a name
+  first); the MobiGo 1 scans its keys differently from the MobiGo 2 and is still being worked out.
 
 ## 0.20.0 (1 December 2026)
 **New console: LeapFrog Didj**
