@@ -165,6 +165,10 @@ func (a *App) drawTest(c *Canvas, x, y, w int) {
 	w = min(w, a.px(900))
 	gap := a.px(16)
 	half := (w - gap) / 2
+	stacked := w < a.px(820) // narrow window: the paired boxes go one above the other
+	if stacked {
+		half = w
+	}
 
 	t := &a.test
 	t.mu.Lock()
@@ -204,6 +208,9 @@ func (a *App) drawTest(c *Canvas, x, y, w int) {
 	}
 	rh := a.px(26)
 	cols := 2
+	if stacked {
+		cols = 1
+	}
 	perCol := (rows + cols - 1) / cols
 	ch := a.px(56) + perCol*rh + a.px(10)
 	iy := card(x, y, w, ch, "Buttons and keys")
@@ -231,7 +238,7 @@ func (a *App) drawTest(c *Canvas, x, y, w int) {
 				bind += " / " + padName(p)
 			}
 		}
-		c.Text(a.F.Small, cx+a.px(230), cy+(rh-a.F.Small.Height())/2-a.px(2), bind, cMuted)
+		c.Text(a.F.Small, cx+min(a.px(230), colW*45/100), cy+(rh-a.F.Small.Height())/2-a.px(2), bind, cMuted)
 		i++
 	}
 	y += ch + gap
@@ -282,6 +289,10 @@ func (a *App) drawTest(c *Canvas, x, y, w int) {
 
 	// ---- tilt: what the keys, the stick and the on-screen pad add up to
 	tx := x + half + gap
+	if stacked {
+		tx = x
+		y += ch + gap
+	}
 	iy = card(tx, y, half, ch, "Tilt")
 	dx, dy := tiltStick[0]+padV[0], tiltStick[1]+padV[1]
 	if tiltKeys[1] {
@@ -369,6 +380,9 @@ func (a *App) drawTest(c *Canvas, x, y, w int) {
 	c.Text(a.F.Small, bx, by+bh+a.px(10), last, cInk)
 
 	// ---- sound
+	if stacked {
+		y += ch + gap
+	}
 	iy = card(tx, y, half, ch, "Sound")
 	iy = a.wrap(c, a.F.Small, tx+a.px(18), iy, half-a.px(36), "A short beep from the left speaker, the right one, or both. It plays even with no game running.", cMuted) + a.px(8)
 	bx = tx + a.px(18)

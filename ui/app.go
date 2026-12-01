@@ -1073,8 +1073,15 @@ func (a *App) Draw(c *Canvas) {
 	c.Text(a.F.Title, a.px(76), a.px(22), AppName, 0xFFFFFF)
 	c.Text(a.F.Small, a.px(78), a.px(56), "version "+Version, 0x7FA0A6)
 	y := a.px(92)
+	// the page list shrinks its rows when the window is short, so it never
+	// runs into the footer below it
+	footTop := c.H - a.px(44) - a.px(10)
+	if a.Sess != nil {
+		footTop -= a.px(102)
+	}
+	heads := 4 * (a.F.Small.Height() + a.px(14))
+	ih := min(a.px(40), max(a.px(26), (footTop-y-heads)/len(pages)-a.px(2)))
 	for i, name := range pages {
-		ih := a.px(40)
 		x := a.px(12)
 		w := rail - a.px(24)
 		// the pages come in three groups
