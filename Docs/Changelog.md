@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.0 (unreleased)
+- New Test page (under Help): every button and key lights while held, the controller box shows whether a
+  controller is connected and where its sticks and triggers are, the tilt box shows the lean the tilt
+  keys, stick and on-screen pad add up to, a touch box shows clicks and drags, and beeps check each
+  speaker. With a game running it lists what Hopper passed to the console: buttons, touches (in the
+  console's own pixels) and tilt.
+
 ## 0.20.0 (1 December 2026)
 **New console: LeapFrog Didj**
 - Runs LeapFrog's own Didj system from a dump of its 256 MB flash chip (Set up, Didj): profile menu, intro

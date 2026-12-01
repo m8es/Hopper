@@ -166,6 +166,9 @@ type App struct {
 	shared         *ownSet // the every-game settings, put aside while a game with its own runs
 	baseScale      float64 // the screen's own scale, before the text-size setting
 	pgScroll       [16]int // how far each page is scrolled
+	test           testState
+	touchSent      bool // the last touch passed on was a press
+	tiltLogged     [2]int
 	tall           *Canvas // scrap canvas pages are drawn on before the part in view is shown
 	sb             scrollBar
 	recs           map[string]*gameRec                   // per-game records (games.json)
@@ -205,7 +208,7 @@ type App struct {
 	touching      bool
 }
 
-var pages = []string{"Games", "Save states", "Controls", "Settings", "Set up", "Dump", "Console", "Status", "Problems"}
+var pages = []string{"Games", "Save states", "Controls", "Settings", "Set up", "Dump", "Console", "Status", "Test", "Problems"}
 
 func NewApp(dir string, scale float64) *App {
 	a := &App{Dir: dir, Scale: scale, F: Fonts(scale)}
@@ -272,6 +275,15 @@ func (a *App) checkFirmware() {
 // It returns 0 when there is nothing to play or sound is off.
 func (a *App) PullAudio(dst []byte) int {
 	s := a.Sess
+	if n, ok := a.pullTone(dst); ok { // the Test page's beep takes the speakers
+		if s != nil {
+			s.PullAudio(make([]byte, n)) // keep the console's sound in step
+		}
+		if a.Set.Mute {
+			return 0
+		}
+		return n
+	}
 	if s == nil {
 		return 0
 	}
@@ -284,6 +296,9 @@ func (a *App) PullAudio(dst []byte) int {
 
 // AudioBuffered reports how much sound is waiting, in bytes.
 func (a *App) AudioBuffered() int {
+	if n := a.toneLeft(); n > 0 {
+		return n
+	}
 	if s := a.Sess; s != nil {
 		return s.AudioBuffered()
 	}
@@ -558,7 +573,16 @@ func (a *App) sendTouch(x, y int, down bool) {
 	}
 	// The picture can be an HD frame; the touch panel is always native size.
 	nw, nh := a.Sess.NativeSize()
-	a.Sess.Touch(px*nw/a.scr.sw, py*nh/a.scr.sh, down)
+	tx, ty := px*nw/a.scr.sw, py*nh/a.scr.sh
+	if down != a.touchSent {
+		a.touchSent = down
+		if down {
+			a.testSent("Touch at %d, %d (of %d x %d)", tx, ty, nw, nh)
+		} else {
+			a.testSent("Touch released at %d, %d", tx, ty)
+		}
+	}
+	a.Sess.Touch(tx, ty, down)
 }
 
 // ScreenRect reports where the tablet screen was last drawn (for tests).
@@ -567,6 +591,10 @@ func (a *App) ScreenRect() (x, y, w, h int) { return a.scr.x, a.scr.y, a.scr.w, 
 // MouseDown starts a touch if the pointer is on the tablet's screen; otherwise it is a click.
 // Mouse in the library window.
 func (a *App) MouseDown(x, y int) {
+	if a.testMouse(x, y, true, false) {
+		a.mx, a.my = x, y
+		return
+	}
 	if a.scrollDown(x, y) {
 		a.mx, a.my = x, y
 		return
@@ -574,10 +602,14 @@ func (a *App) MouseDown(x, y int) {
 	a.Click(x, y)
 }
 
-func (a *App) MouseUp(x, y int) { a.sb.drag = false }
+func (a *App) MouseUp(x, y int) {
+	a.sb.drag = false
+	a.testMouse(x, y, false, false)
+}
 
 func (a *App) MouseMove(x, y int) {
 	a.mx, a.my = x, y
+	a.testMouse(x, y, false, true)
 	a.scrollMove(y)
 }
 
@@ -787,6 +819,7 @@ const (
 	pgDump
 	pgConsole
 	pgStatus
+	pgTest
 	pgProblems
 )
 
@@ -950,6 +983,7 @@ func (a *App) Stamp() uint64 {
 		}
 	}
 	mix(uint64(len(a.fwErr)))
+	mix(a.testStamp())
 	mix(a.workStamp())
 	mix(a.updStamp())
 	mix(uint64(len(a.games))<<8 | uint64(a.Set.HD))
@@ -1035,7 +1069,7 @@ func (a *App) Draw(c *Canvas) {
 		x := a.px(12)
 		w := rail - a.px(24)
 		// the pages come in three groups
-		if g := map[int]string{pgLibrary: "Play", pgFirmware: "Your consoles", pgConsole: "For the curious", pgProblems: "Help"}[i]; g != "" {
+		if g := map[int]string{pgLibrary: "Play", pgFirmware: "Your consoles", pgConsole: "For the curious", pgTest: "Help"}[i]; g != "" {
 			if i != 0 {
 				y += a.px(8)
 			}
@@ -1110,6 +1144,8 @@ func (a *App) Draw(c *Canvas) {
 		a.drawConsole(c, x0, y0, w0, h0)
 	case pgStatus:
 		a.drawScrolled(c, rail, &a.pgScroll[a.page], func(pc *Canvas) { a.drawStatus(pc, x0, y0, w0) })
+	case pgTest:
+		a.drawScrolled(c, rail, &a.pgScroll[a.page], func(pc *Canvas) { a.drawTest(pc, x0, y0, w0) })
 	case pgProblems:
 		a.sb.shown = false
 		a.drawProblems(c, x0, y0, w0, h0)
