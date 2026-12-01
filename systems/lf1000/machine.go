@@ -68,7 +68,7 @@ type Machine struct {
 	AudioOut func(pcm []byte)
 	GPIOIn   [3]uint32 // pad levels of ports A, B, C (buttons are active low)
 	Flash    *lf2000.NAND
-	Cart     *lf2000.NAND
+	Cart     *CartNAND
 	regs     map[uint32]uint32
 	seen     map[uint32]bool
 
@@ -445,9 +445,19 @@ func (m *Machine) gpioIRQ() {
 
 // ---- NAND (static bus bank 11: data +0x00, command +0x10, address +0x18) ----
 
-func (m *Machine) nandSel() *lf2000.NAND {
+type nandChip interface {
+	Command(byte)
+	Address(byte)
+	GetByte() byte
+	PutByte(byte)
+}
+
+func (m *Machine) nandSel() nandChip {
 	if m.regs[nfControl]&1 == 0 {
 		return m.Flash
+	}
+	if m.Cart == nil {
+		return nil
 	}
 	return m.Cart
 }

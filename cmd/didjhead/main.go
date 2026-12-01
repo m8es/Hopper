@@ -28,6 +28,7 @@ func main() {
 	shots := flag.Float64("shots", 0, "save the screen to didj-N.png every this many emulated seconds")
 	trace := flag.String("trace", "", "log every access to this block (AUDIO, DMA, ...)")
 	press := flag.String("press", "", "buttons, \"name@seconds;...\", each held for 0.2 s (A, B, Up, Home...)")
+	cart := flag.String("cart", "", "cartridge file to insert at power-on")
 	gl := flag.Bool("gl", true, "replace the system's OpenGL library with Hopper's stand-in")
 	gltrace := flag.Bool("gltrace", false, "log OpenGL calls")
 	prof := flag.String("cpuprofile", "", "write a CPU profile here")
@@ -76,6 +77,19 @@ func main() {
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
+	}
+	if *cart != "" {
+		b, err := os.ReadFile(*cart)
+		if err == nil {
+			var c *lf1000.CartNAND
+			if c, err = lf1000.NewCartNAND(b); err == nil {
+				m.InsertCart(c)
+			}
+		}
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
 	}
 	m.Boot()
 	hist := map[uint32]int{}

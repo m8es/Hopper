@@ -52,7 +52,7 @@ func OpenBrio(n *lf2000.NAND) (*BrioVolume, error) {
 			continue
 		}
 		lnum := int(binary.BigEndian.Uint32(vid[12:]))
-		sq := binary.BigEndian.Uint64(vid[24:])
+		sq := binary.BigEndian.Uint64(vid[40:])
 		if h, ok := lebs[lnum]; !ok || sq > h.sq {
 			lebs[lnum] = hit{peb, sq}
 		}
