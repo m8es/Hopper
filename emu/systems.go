@@ -34,7 +34,7 @@ var Systems = []System{
 		Dump: "As the MobiGo 2: not worked out yet."},
 	{ID: "vreader", Name: "V.Reader", Folder: "VReader", Screen: "480 x 272", Chip: "Nuvoton W55VA91", Supported: true,
 		Note: "VTech's e-reader: its own menu from your update card, touch, buttons, sound, book cartridges and save states.",
-		Dump: "Not possible over USB. Tried on a real V.Reader: plugged into a PC it offers only its own 32 MB memory, never the cartridge, whether the cartridge goes in before or after it is switched on. Copying a V.Reader cartridge needs a cartridge reader."},
+		Dump: "With Hopper's helper on the V.Reader, the console copies a book cartridge onto an SD card (over USB it offers only its own memory). Once: make the helper card and install it with VTech's update method. Then for each book: cartridge in, SD card in, wait a minute, bring the copy in. Read the note (i) first: installing erases the V.Reader's profile."},
 	{ID: "leapstergs", Name: "LeapsterGS", Folder: "LeapsterGS", Screen: "320 x 240", Chip: "Nexell NXP3200",
 		Note: "Same chip and firmware family as the LeapPad2. Planned next."},
 	{ID: "leappadultra", Name: "LeapPad Ultra", Folder: "LeapPadUltra", Screen: "1024 x 600", Chip: "Nexell NXP4330",

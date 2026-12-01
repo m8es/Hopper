@@ -1,6 +1,6 @@
 # Hopper (LeapPad2 and ClickStart emulator): status and roadmap
 
-Version 0.18.3, 30 November 2026. Hopper runs five systems: the LeapPad2, the ClickStart, the MobiGo 2, the
+Version 0.19.0, 30 November 2026. Hopper runs five systems: the LeapPad2, the ClickStart, the MobiGo 2, the
 MobiGo and the V.Reader. Hopper is free software under the GPL (version 2 or later). Versions up to
 0.5.0 are confirmed working on the owner's PC, including sound. The two-window interface (0.8.0) and everything
 about the ClickStart (0.9.0 to 0.12.0) have been run and tested on the build machine only, through the same

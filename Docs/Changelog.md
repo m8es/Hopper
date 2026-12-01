@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.19.0 (1 December 2026)
+**V.Reader: copying book cartridges with a helper on the console**
+- The V.Reader does not offer its cartridge over USB, so Hopper now puts a small helper on the console that
+  copies the cartridge onto an SD card. Dump page, V.Reader: "Make the helper card" makes a copy of VTech's
+  own update card (the one Hopper already uses) in which only the console's start-up script is changed: a few
+  lines added at its end, and that script's checksum in VERSION.TXT updated. Installed with VTech's normal
+  update method (SD card in, switch on); like any VTech update it erases the console's profile.
+- With the helper in place: book cartridge in, an SD card with a HOPPER folder in, wait a minute; the console
+  copies the cartridge to HOPPER\BOOK1.BIN (BOOK2... for the next ones). "Bring in copies from the SD card"
+  turns them into cartridge files in your games.
+- How it was checked: in Hopper's emulated V.Reader, booted from the helper card with the Dora cartridge, the
+  copy matched the cartridge byte for byte over the 128,128 sectors the console's driver offers (the last
+  2,944 of the chip's 131,072 are never used by the book's file system and come in blank), and the converted
+  copy opens and plays in Hopper. The card change was checked against VTech's card: only the start-up script
+  and one line of VERSION.TXT differ; the checksum formula reproduces VTech's own value. Not yet tried on a
+  real V.Reader.
+- The console's shell (busybox 1.15 hush, built without if, loops or case) shapes the helper: tiny scripts
+  that loop by restarting themselves, written into the console's RAM at start-up. See "Dumping notes".
+- Fixed: Hopper's check for a V.Reader cartridge looked for a folder named exactly BOOKS; cartridges keep it
+  as BOOKS~1 (with the long name "Books").
+
 ## 0.18.3 (30 November 2026)
 **V.Reader: stuttering picture and voice**
 - Measured on the build machine while a book plays: the console keeps up on average, but the window's

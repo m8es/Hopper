@@ -47,11 +47,38 @@ each console's instructions are its Dump text in emu/systems.go.
   cartridge is offered depends on that report reaching usbManager; on the owner's console it did not.
 - Settled the same evening on the owner's console: with the cartridge in from power-on, still one drive;
   Windows' Disk Management shows a single 48 MB removable disk, 32 MB FAT (the D: drive) and 16 MB
-  unallocated, and no second disk. The V.Reader does not offer its cartridge over USB. The Dump page no
-  longer offers a V.Reader button; dump.DumpVReaderCartridge and its tests are kept in case a way appears.
+  unallocated, and no second disk. The V.Reader does not offer its cartridge over USB (0.18.3 removed the
+  button; 0.19.0 copies through a helper on the console instead, below).
 - Tested: all four of the owner's dumps turned into the drive's sectors and read back give the identical
   dump. Not tested: that a real V.Reader offers the cartridge drive (read from its program, not seen), and that
   Windows lets Hopper read the drive without administrator rights.
+
+### V.Reader helper (Hopper 0.19.0)
+- The way in: VTech's update card (the GPL release's vreader_sd.bin, identical to the owner's) holds
+  SDBOOT\SDBOOT.BIN, VTech's "Internal NAND Writer": with the card in at power-on it erases the console's
+  flash, writes the loaders and copies NAND1-1 and NAND1-2 from the card. NAND1-1\exec_script is the
+  console's start-up script (it starts the menu player, systemManager and usbManager). Hopper adds lines at
+  its end; nothing else on the card changes except VERSION.TXT's exec_script checksum (and a HOPPER folder at
+  the card's top, so the same card can take copies afterwards).
+- VERSION.TXT checksums: the sum of the file's 32-bit little-endian words, the last padded with zeros
+  (checked on six files; exec_script's CD72CCC reproduced).
+- The console's shell: busybox 1.15.2 hush with HUSH_IF, HUSH_LOOPS, HUSH_CASE and HUSH_TICK all off (VTech's
+  .config), so only commands, && and ||, redirection and &. Tools: cat, cp, mv, rm, ls, mkdir, sleep, usleep,
+  stat, test, sync, mount (no dd). The helper: loop.sh (checks every 3 s, restarts itself with exec),
+  found.sh (stat lists /mnt/*/HOPPER through the shell's * into commands for dest.sh), dest.sh (skips the
+  console's own memory and the cartridge; stat writes the cartridge's device number into a command, dev810.sh
+  = /dev/sdb and so on), copy.sh (cat the whole device to BOOKn.PRT, rename to BOOKn.BIN, COPYING.TXT
+  meanwhile, once per insertion). All written into /tmp/hopper by echo at start-up, started detached from
+  the terminal.
+- Emulator findings on the way: the cartridge is SCSI host 2 on the nand_bus (card1), block device sdb in the
+  emulator (no internal flash there), mounted at /mnt/nand2-1; the driver offers 128,128 sectors of the
+  chip's 131,072 (the rest hold data the file system never uses). Reading results out of the emulated
+  console's RAM was unreliable; painting the frame buffer from a script and taking screenshots was the
+  reliable way to see whether a script runs.
+- Not known until tried on a real V.Reader: whether the updater copies a changed exec_script without
+  complaint (its checksum is kept right), where the console mounts an SD card (the helper looks in every
+  folder under /mnt), how long a 64 MB copy takes, and whether the console's sda/sdb/sdc numbering matches
+  the dev8xx scripts (sda to sde, whole disk or partition 1 or 5 are covered).
 
 ## MobiGo, MobiGo 2
 USB mass storage (the firmware identifies as "VTECH USB-MSDC DISK A", USB ID 0F88:2D40). Studied on
