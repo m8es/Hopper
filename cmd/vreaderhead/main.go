@@ -5,7 +5,6 @@
 package main
 
 import (
-	"runtime/pprof"
 	"bytes"
 	"encoding/binary"
 	"flag"
@@ -15,6 +14,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"strconv"
 	"strings"
 

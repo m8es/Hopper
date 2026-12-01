@@ -673,7 +673,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 	for _, note := range []string{
 		"Esc always leaves full screen. Tablet keys act while the game window is open.",
 		"ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.",
-		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc is Exit, F2 is Help, [ and ] are its arrow keys, / is ?, Home, End, Page Up and Page Down tilt it.",
+		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc is Exit, F2 is Help, [ and ] are its arrow keys, / is ?. The tilt keys above (W, A, S, D unless changed), Home, End, Page Up and Page Down tilt it; the tilt keys do not type.",
 		"V.Reader: click or drag to touch; letters, digits, Space and Backspace type; Enter is OK, the arrows are its arrows, Esc is Exit, F2 Help, = and - volume, F3 brightness, F4 music, Insert Backpack, Home Game; hold End for power.",
 		"Didj: the arrows are its direction pad, Z and X are A and B, Q and E its shoulder buttons, P Pause, H Hint, Home its Home.",
 		"iXL: click or drag to touch; Home is its Home button, Page Up and Page Down its volume. Stories are read with the iXL on its side: Rotate (F9) turns the picture.",
@@ -966,6 +966,15 @@ func (a *App) mobigoKey(vk uint32, down bool) bool {
 		a.mgTilt[d] = down
 		a.applyMobiGoTilt()
 		return true
+	}
+	// the Controls page's tilt keys tilt it too (by default W, A, S and D,
+	// which then do not type: set other tilt keys there to type them)
+	for i, id := range []string{"tiltup", "tiltright", "tiltdown", "tiltleft"} {
+		if a.keyFor(id) == vk {
+			a.tiltKeys[i] = down
+			a.applyMobiGoTilt()
+			return true
+		}
 	}
 	var name string
 	switch {
