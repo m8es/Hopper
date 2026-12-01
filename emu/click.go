@@ -504,7 +504,7 @@ func (s *Session) clickLoop() {
 					c.m.Render(c.pix)
 					c.frames++
 					s.fmu.Unlock()
-					s.vsyncs.Add(1)
+					s.frameDone()
 					select {
 					case s.frameCh <- struct{}{}:
 					default:
@@ -531,7 +531,7 @@ func (s *Session) clickLoop() {
 			if c.frames%120 == 0 {
 				c.saveMem() // 1 KB, and only when it changed
 			}
-			s.vsyncs.Add(1)
+			s.frameDone()
 			select {
 			case s.frameCh <- struct{}{}:
 			default:
@@ -545,7 +545,7 @@ func (s *Session) clickLoop() {
 			continue
 		}
 		winFrames++
-		next = next.Add(frame)
+		next = next.Add(frame * s.slowBy())
 		now := time.Now()
 		if turbo {
 			next = now

@@ -48,8 +48,11 @@ func TestRebinding(t *testing.T) {
 		t.Error("rotate ran on the controller thread")
 	}
 	b.Tick()
-	if b.Set.Rotate == rot {
-		t.Error("queued action did not run")
+	if b.Set.Rotate != rot {
+		t.Error("with nothing running the controller chooses games; it must not rotate the picture")
+	}
+	if b.page != pgLibrary {
+		t.Error("the controller did not bring up the Games page")
 	}
 	// Unbound keys are not swallowed.
 	if b.KeyEvent('Q', true, false) {

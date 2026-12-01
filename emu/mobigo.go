@@ -257,7 +257,7 @@ func (s *Session) mobigoLoop() {
 					s.mg.frames++
 					s.fmu.Unlock()
 					s.mg.m.Audio.Out = s.mg.m.Audio.Out[:0]
-					s.vsyncs.Add(1)
+					s.frameDone()
 					select {
 					case s.frameCh <- struct{}{}:
 					default:
@@ -302,7 +302,7 @@ func (s *Session) mobigoLoop() {
 			if time.Since(c.lastSave) > 2*time.Minute {
 				c.saveNAND(false)
 			}
-			s.vsyncs.Add(1)
+			s.frameDone()
 			select {
 			case s.frameCh <- struct{}{}:
 			default:
@@ -316,7 +316,7 @@ func (s *Session) mobigoLoop() {
 			continue
 		}
 		winFrames++
-		next = next.Add(frame)
+		next = next.Add(frame * s.slowBy())
 		now := time.Now()
 		if turbo {
 			next = now

@@ -224,6 +224,9 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	}
 	var over []hit // card targets, added after the header's so the header wins where they overlap
 	sy := top - a.libScroll
+	a.navCards, a.navView = a.navCards[:0], h-top
+	a.cardRects = a.cardRects[:0]
+	navRow := 0
 	for _, sc := range secs {
 		if sc.label != "" {
 			if sy+labelH > top && sy < h {
@@ -234,6 +237,33 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 		for i, cd := range sc.cards {
 			cx := x + (i%cols)*(cw+gap)
 			cy := sy + (i/cols)*(ch+gap)
+			nc := navCard{row: navRow + i/cols, col: i % cols, top: cy - top + a.libScroll, h: ch}
+			if cd.sys != nil {
+				sys := *cd.sys
+				nc.key = "sys:" + sys.ID
+				nc.act = func() {
+					if a.canContinue(sys.ID, "") {
+						a.Continue(sys.ID, "", sys.Name)
+					} else {
+						a.Launch(sys.ID, "", sys.Name)
+					}
+				}
+			} else {
+				g := cd.g
+				nc.key, nc.sel = g.path, g.path
+				nc.act = func() {
+					if a.canContinue(g.sys.ID, g.file) {
+						a.Continue(g.sys.ID, g.file, g.title)
+					} else {
+						a.Launch(g.sys.ID, g.file, g.title)
+					}
+				}
+				nc.fav = func() { a.toggleFav(g) }
+			}
+			if sc.label == "Recently played" {
+				nc.key = "recent:" + nc.key // the same game is further down as well
+			}
+			a.navCards = append(a.navCards, nc)
 			if cy+ch < top || cy > h {
 				continue
 			}
@@ -244,8 +274,10 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 			}
 		}
 		sy += (len(sc.cards) + cols - 1) / cols * (ch + gap)
+		navRow += (len(sc.cards) + cols - 1) / cols
 	}
 	a.hits = append(a.hits, over...)
+	a.scrollBarAt(c, x+w+a.px(12), top, h-top-a.px(8), &a.libScroll, a.libMax, h-top)
 
 	// header
 	c.Fill(x-a.px(32), 0, w+a.px(64), top-a.px(6), cPaper)
@@ -320,7 +352,7 @@ func (a *App) cardFrame(c *Canvas, x, y, w, h int, selected bool, top int) bool 
 }
 
 func (a *App) drawSystemCard(c *Canvas, x, y, w, h, artH int, sys emu.System, top int, over *[]hit) {
-	a.cardFrame(c, x, y, w, h, false, top)
+	a.cardFrame(c, x, y, w, h, a.navKey == "sys:"+sys.ID, top)
 	ax, ay, aw := x+a.px(12), y+a.px(12), w-a.px(24)
 	c.RoundRect(ax, ay, aw, artH, a.px(10), cDeep)
 	// a little picture of the console
@@ -379,6 +411,7 @@ func (a *App) drawSystemCard(c *Canvas, x, y, w, h, artH int, sys emu.System, to
 
 func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, over *[]hit) {
 	selected := a.sel == g.path
+	a.cardRects = append(a.cardRects, cardRect{x, max(y, top), w, y + h - max(y, top), g})
 	hov := a.cardFrame(c, x, y, w, h, selected, top)
 	ax, ay, aw := x+a.px(12), y+a.px(12), w-a.px(24)
 	c.RoundRect(ax, ay, aw, artH, a.px(10), cDeep)
@@ -572,4 +605,57 @@ func drawStar(c *Canvas, cx, cy, r int, col Color) {
 			}
 		}
 	}
+}
+
+type cardRect struct {
+	x, y, w, h int
+	g          *game
+}
+
+// DropFile is called when a file is dropped on the window at (x, y). A PNG
+// or JPG dropped on a game's tile becomes that game's picture: it is copied
+// next to the game's file under the game's name.
+func (a *App) DropFile(path string, x, y int) {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext != ".png" && ext != ".jpg" && ext != ".jpeg" {
+		a.toast("Drop a PNG or JPG picture onto a game to give it that picture")
+		return
+	}
+	if a.page != pgLibrary {
+		a.toast("Drop the picture onto a game on the Games page")
+		return
+	}
+	var g *game
+	for _, r := range a.cardRects {
+		if x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h {
+			g = r.g
+		}
+	}
+	if g == nil {
+		a.toast("Drop the picture onto a game's tile")
+		return
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		a.fail("setting a game's picture", "The picture could not be read: "+err.Error())
+		return
+	}
+	if pix, _, _ := decodeRGBA(b); pix == nil {
+		a.toast("That file is not a picture Hopper can read")
+		return
+	}
+	base := strings.TrimSuffix(g.path, filepath.Ext(g.path))
+	if strings.EqualFold(path, base+ext) {
+		return // it is already this game's picture
+	}
+	for _, e := range []string{".png", ".jpg", ".jpeg"} { // one picture a game
+		os.Remove(base + e)
+	}
+	if err := os.WriteFile(base+ext, b, 0o644); err != nil {
+		a.fail("setting a game's picture", "The picture could not be saved: "+err.Error())
+		return
+	}
+	a.scanGames(true)
+	a.recGen++
+	a.toast("Picture set for " + g.title)
 }

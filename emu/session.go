@@ -63,6 +63,8 @@ type Session struct {
 	done      chan struct{}
 	paused    bool
 	turbo     bool
+	slow      atomic.Int32 // 2 or 4: run at a half or a quarter of real speed
+	stepLeft  int          // frames to run before pausing again (frame by frame)
 	rw        rewinder
 	rwOn      bool // copies for rewinding are being kept
 	rewinding bool
@@ -92,7 +94,9 @@ type Session struct {
 	tilt      [2]float64 // lean in force, eased toward tiltWant
 	nativeW   int
 	nativeH   int
-	frameOwn  bool       // s.frame is our own buffer (not the 3D renderer's)
+	frameOwn  bool      // s.frame is our own buffer (not the 3D renderer's)
+	ring      [3][]byte // pictures composed at the tablet's vertical syncs
+	ringAt    int
 	hostMIPS  float64    // smoothed estimate of what this PC can execute
 	saveMu    sync.Mutex // one storage write at a time
 	fmu       sync.Mutex // guards the composed picture below
@@ -563,7 +567,8 @@ func (s *Session) loop() {
 				}
 			}
 			if s.m.Vsyncs != v0 {
-				s.vsyncs.Add(1)
+				s.frameDone()
+				s.composeFrame()
 				select {
 				case s.frameCh <- struct{}{}:
 				default:
@@ -580,7 +585,7 @@ func (s *Session) loop() {
 			continue
 		}
 		winVirt += slice
-		next = next.Add(slice)
+		next = next.Add(slice * s.slowBy())
 		now := time.Now()
 		if turbo {
 			next = now
@@ -666,16 +671,21 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 		return s.vreaderFrame()
 	}
 	s.fmu.Lock()
-	defer s.fmu.Unlock()
 	seq := s.vsyncs.Load() + 1
 	if seq == s.fseq && s.frame != nil {
+		defer s.fmu.Unlock()
 		return s.frame, s.fw2, s.fh2, s.fon, s.fgen
 	}
-	// Take the display registers while the machine is between slices, then
-	// compose without holding it up.
+	s.fmu.Unlock()
+	// No picture for this frame yet (the tablet's loop composes one at each
+	// vertical sync; this is for the moments it has not: just started,
+	// paused after a state was loaded). The tablet's lock is never taken
+	// while holding the picture's: the loop takes them the other way round.
 	s.mu.Lock()
 	ds := s.m.DisplayState()
 	s.mu.Unlock()
+	s.fmu.Lock()
+	defer s.fmu.Unlock()
 	s.nativeW, s.nativeH = ds.Size()
 	if pix, hw, hh, n, ok := ds.HD(); ok {
 		// The 3D renderer's full-size frame is the whole picture: show it
@@ -700,6 +710,47 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	}
 	s.fseq, s.fw2, s.fh2, s.fon, s.fgen = seq, w, h, on, hsh
 	return s.frame, w, h, on, hsh
+}
+
+// composeFrame builds the picture for the display frame that has just
+// begun. It is called by the tablet's own loop at each of the tablet's
+// vertical syncs, with the tablet stopped between two slices: that is the
+// moment the real display starts sending the frame buffer to the panel, and
+// games time their drawing by it. (Composing later, from the window's
+// thread while the tablet ran on, could catch a game in the middle of
+// clearing and redrawing its buffer: a black or half-drawn picture.)
+func (s *Session) composeFrame() {
+	ds := s.m.DisplayState()
+	s.fmu.Lock()
+	defer s.fmu.Unlock()
+	seq := s.vsyncs.Load() + 1
+	s.nativeW, s.nativeH = ds.Size()
+	if pix, hw, hh, n, ok := ds.HD(); ok {
+		s.frame, s.frameOwn = pix, false
+		s.fseq, s.fw2, s.fh2, s.fon, s.fgen = seq, hw, hh, true, n<<8|0x81
+		return
+	}
+	w, h := s.nativeW, s.nativeH
+	// three buffers in turn, so the window can still be reading the last
+	// picture (or the one before) while this one is drawn
+	s.ringAt = (s.ringAt + 1) % len(s.ring)
+	buf := s.ring[s.ringAt]
+	if len(buf) != w*h*4 {
+		buf = make([]byte, w*h*4)
+		s.ring[s.ringAt] = buf
+	}
+	on := ds.Render(buf, w, h)
+	hsh := uint64(1469598103934665603)
+	for i := 0; i+8 <= len(buf); i += 8 {
+		hsh = (hsh ^ binary.LittleEndian.Uint64(buf[i:])) * 1099511628211
+	}
+	if on {
+		hsh |= 1
+	} else {
+		hsh &^= 1
+	}
+	s.frame, s.frameOwn = buf, false
+	s.fseq, s.fw2, s.fh2, s.fon, s.fgen = seq, w, h, on, hsh
 }
 
 // FrameTick blocks until the tablet starts a new display frame (60 per
@@ -818,6 +869,9 @@ func (s *Session) Console(n int) []string {
 
 // audioIn receives sound from the emulated tablet (emulation thread).
 func (s *Session) audioIn(pcm []byte) {
+	if s.slow.Load() > 1 {
+		return // slowed sound would only stutter
+	}
 	s.amu.Lock()
 	s.abuf = append(s.abuf, pcm...)
 	// Never hold more than half a second: if the player is not keeping up
@@ -1266,7 +1320,7 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	s.amu.Lock()
 	s.abuf = s.abuf[:0]
 	s.amu.Unlock()
-	s.vsyncs.Add(1)
+	s.frameDone()
 	return info.Cart, nil
 }
 
@@ -1339,3 +1393,47 @@ func (s *Session) Recovered() bool {
 
 // small reports a console that does not run the LeapPad2 core.
 func (s *Session) small() bool { return s.cs != nil || s.mg != nil || s.vr != nil }
+
+// frameDone is called by the console loops, with the session locked, each
+// time a frame is finished.
+func (s *Session) frameDone() {
+	s.vsyncs.Add(1)
+	if s.stepLeft > 0 {
+		if s.stepLeft--; s.stepLeft == 0 {
+			s.paused = true
+		}
+	}
+}
+
+func (s *Session) slowBy() time.Duration {
+	if n := s.slow.Load(); n > 1 {
+		return time.Duration(n)
+	}
+	return 1
+}
+
+// SetSlow runs the console at 1/n of real speed (n = 1, 2 or 4). Sound is
+// off while it is slowed.
+func (s *Session) SetSlow(n int) {
+	if n != 2 && n != 4 {
+		n = 1
+	}
+	s.slow.Store(int32(n))
+	s.amu.Lock()
+	s.abuf = s.abuf[:0]
+	s.amu.Unlock()
+}
+
+// Slow is the current slow-motion divisor (1 when running normally).
+func (s *Session) Slow() int { return int(max(s.slow.Load(), 1)) }
+
+// StepFrame advances a paused console by one frame; a running one is paused.
+func (s *Session) StepFrame() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.paused {
+		s.paused = true
+		return
+	}
+	s.stepLeft, s.paused = 1, false
+}

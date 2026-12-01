@@ -1,16 +1,47 @@
 # Changelog
 
-## 0.18.0 (in progress)
+## 0.18.0 (30 November 2026)
+**Choppy pictures and black flashes (LeapPad2, V.Reader)**
+- The Games window was being redrawn whenever the Speed or Processor figure in its corner changed by a
+  percent, which is many times a second while a game runs, and it is drawn by the same thread that shows the
+  game's pictures. With a large library (82 games with pictures: about 10 ms a redraw on the build machine,
+  more on a large or high-DPI screen) the game's pictures arrived late and unevenly. The figures are now read
+  every two seconds and only move when they change by a couple of percent.
+- LeapPad2: the picture is now put together by the tablet's own loop at the moment its display starts a frame,
+  with the tablet stopped. Before, the window's thread read the tablet's frame buffer while the tablet ran on,
+  and could catch a game between clearing the buffer and drawing into it: a black or half-drawn picture.
+- Neither fault could be reproduced on the build machine (it is too slow to run a game at full processor
+  speed), so these are fixes for causes found by reading and measuring, not yet confirmed on the owner's PC.
+
 **Continue, play time, favourites**
 - Continue where you left off: closing a game (or Hopper) keeps the moment, and the game's tile then offers
   "Continue" next to "Restart". Double-clicking a tile continues if it can. Each console keeps one such moment,
   for the game closed last: going back also restores the console's own memory, so an older moment would undo
-  what a later game saved. Games closed within half a minute of starting are not kept.
+  what a later game saved. Games closed within half a minute of starting are not kept. "Keep my place" in
+  Settings turns it off.
 - Under each game: how long it has been played and when last. Counted while the game runs (not while paused).
 - Favourites: the star in the corner of a game's picture; favourites are listed first.
 - "Recently played": a row at the top of the Games page.
-- Checked: a MobiGo 2 closed at 29.9 s of console time and continued carries on from there; the records
-  survive closing Hopper. Not yet seen on Windows.
+
+**More optional extras**
+- Settings of a game's own: while a game runs, the Settings and Controls pages have a switch "Only for
+  <game>". On, the HD, screen effect, upscaling, rotation, keys and controller buttons chosen are kept for
+  that game alone and come back whenever it is played; everything else keeps the shared ones.
+- Slow motion: "[" steps through half speed, quarter speed and normal (sound is off while slowed). Frame by
+  frame: "]" pauses, and each further press moves one frame. Both keys can be changed on the Controls page.
+- A controller alone can choose a game: with nothing running, the direction pad or left stick moves a
+  highlight over the Games page, A starts (or continues) it, Y makes it a favourite, the bumpers change
+  console.
+- Your own picture for a game: drop a PNG or JPG onto its tile. (A picture with the game's name next to its
+  file still works.)
+- Colours (Pond, Midnight, Plum) and Size (Normal, Large, Largest) in Settings.
+- Scroll bars: Save states, Controls, Settings, Set up, Dump and Status now scroll when they are taller than
+  the window (mouse wheel, or drag the bar); the Games page has a bar too.
+- Checked on the build machine: a MobiGo 2 closed at 29.9 s and continued carries on from there; frame step
+  moves exactly one frame and half speed runs 1.00 s of console time in 2 s; scrolling, the controller walk,
+  a game's own settings and the play records have tests. Not seen on Windows: dropping a picture, and all of
+  the above in the real windows.
+- Not done yet: recording video and sound.
 
 ## 0.17.0 (30 November 2026)
 **Save states: far smaller, more of them, and rewind**
