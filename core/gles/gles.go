@@ -193,6 +193,17 @@ func (c *call) bytes(addr uint32, n int) []byte {
 	return out
 }
 
+func (c *call) u32(addr uint32) uint32 {
+	if c.bad {
+		return 0
+	}
+	v, ok := c.m.R32(addr)
+	if !ok {
+		c.bad = true
+	}
+	return v
+}
+
 func (c *call) put32(addr, v uint32) {
 	if addr != 0 && !c.bad && !c.m.W32(addr, v) {
 		c.bad = true
@@ -656,6 +667,65 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			case 0x2803:
 				t.clampT = v != 0x2901
 			}
+		}
+	case "glFogf", "glFogfv", "glFogx", "glFogxv":
+		// fog is not drawn yet; accepted so games that set it run on
+	case "glTexParameteriv", "glTexParameterxv", "glTexParameterfv":
+		conv := func(v uint32) float32 {
+			switch name {
+			case "glTexParameterxv":
+				return fx(v)
+			case "glTexParameterfv":
+				return fl(v)
+			}
+			return float32(int32(v))
+		}
+		t := g.tex[g.bound]
+		if t == nil {
+			return 0
+		}
+		if a1 == cropRectOES {
+			var r [4]float32
+			for i := range r {
+				r[i] = conv(c.u32(a2 + uint32(4*i)))
+			}
+			if !c.bad {
+				setCrop(t, r)
+			}
+			return 0
+		}
+		v := c.u32(a2)
+		if c.bad {
+			return 0
+		}
+		if name == "glTexParameterfv" {
+			v = uint32(fl(v))
+		}
+		switch a1 {
+		case 0x2800:
+			t.linear = v == 0x2601
+		case 0x2802:
+			t.clampS = v != 0x2901
+		case 0x2803:
+			t.clampT = v != 0x2901
+		}
+	case "glDrawTexiOES", "glDrawTexsOES", "glDrawTexxOES", "glDrawTexfOES":
+		var v [5]float32
+		for i := range v {
+			x := c.arg(i)
+			switch name {
+			case "glDrawTexxOES":
+				v[i] = fx(x)
+			case "glDrawTexfOES":
+				v[i] = fl(x)
+			case "glDrawTexsOES":
+				v[i] = float32(int16(x))
+			default:
+				v[i] = float32(int32(x))
+			}
+		}
+		if !c.bad {
+			g.drawTex(v[0], v[1], v[2], v[3], v[4])
 		}
 	case "glTexImage2D":
 		level, w, h, format, typ, ptr := c.arg(1), int(c.arg(3)), int(c.arg(4)), c.arg(6), c.arg(7), c.arg(8)
