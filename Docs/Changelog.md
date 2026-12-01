@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.22.0 (unreleased)
+- Didj: 3D games no longer make garbage on every drawing call (Sonic: from 157,000 allocations a minute to
+  under 400), which keeps memory clean-up pauses out of play.
+
 ## 0.21.0 (1 December 2026)
 - New Test page (under Help): every button and key lights while held, the controller box shows whether a
   controller is connected and where its sticks and triggers are, the tilt box shows the lean the tilt
