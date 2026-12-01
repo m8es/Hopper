@@ -99,6 +99,7 @@ type vert struct {
 	x, y, z, w float32 // clip space, then screen space (x, y) with w kept
 	r, g, b, a float32
 	s, t       float32
+	fog        float32 // how much of the fog colour (0 = none)
 }
 
 func New(w, h int) *GL {
@@ -669,7 +670,7 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			}
 		}
 	case "glFogf", "glFogfv", "glFogx", "glFogxv":
-		// fog is not drawn yet; accepted so games that set it run on
+		g.fogCall(name, c)
 	case "glTexParameteriv", "glTexParameterxv", "glTexParameterfv":
 		conv := func(v uint32) float32 {
 			switch name {

@@ -91,6 +91,7 @@ func (g *GL) draw(c *call, prim uint32, first, count int, itype, iptr uint32, in
 	skin := g.skinned(c)
 	bound0, tex0, ta0 := g.unit0()
 	lit := g.lighting()
+	fog := g.fogOn()
 	var nmat [9]float32
 	if lit != nil {
 		nmat = normalMatrix(mv)
@@ -156,6 +157,18 @@ func (g *GL) draw(c *call, prim uint32, first, count int, itype, iptr uint32, in
 			s, t = s/q, t/q
 		}
 		v.s, v.t = s, t
+		v.fog = 0
+		if fog != nil {
+			if lit == nil && skin == nil { // else eye is already worked out
+				x, y, z, w := mv.apply(p[0], p[1], p[2], p[3])
+				eye = [4]float32{x, y, z, w}
+			}
+			ez := eye[2]
+			if eye[3] != 0 && eye[3] != 1 {
+				ez /= eye[3]
+			}
+			v.fog = fog.amount(ez)
+		}
 	}
 	var tex *texture
 	if tex0 {
@@ -184,7 +197,7 @@ func (g *GL) draw(c *call, prim uint32, first, count int, itype, iptr uint32, in
 
 func lerpV(a, b vert, t float32) vert {
 	l := func(x, y float32) float32 { return x + (y-x)*t }
-	return vert{l(a.x, b.x), l(a.y, b.y), l(a.z, b.z), l(a.w, b.w), l(a.r, b.r), l(a.g, b.g), l(a.b, b.b), l(a.a, b.a), l(a.s, b.s), l(a.t, b.t)}
+	return vert{l(a.x, b.x), l(a.y, b.y), l(a.z, b.z), l(a.w, b.w), l(a.r, b.r), l(a.g, b.g), l(a.b, b.b), l(a.a, b.a), l(a.s, b.s), l(a.t, b.t), l(a.fog, b.fog)}
 }
 
 // clipTri clips against the near plane (w > eps) and rasterises the result.
@@ -397,7 +410,8 @@ func (g *GL) rast(a, b, c vert, tex *texture) {
 	}
 	dtest := g.caps[0x0B71]
 	persp := iw[0] != iw[1] || iw[1] != iw[2]
-	if (!dtest || a.z == b.z && b.z == c.z) && !persp && !g.NoFastPath && g.fastBands(&a, &b, &c, area, x0, x1, y0, y1, tex) {
+	fogC := g.fogColor()
+	if fogC == nil && (!dtest || a.z == b.z && b.z == c.z) && !persp && !g.NoFastPath && g.fastBands(&a, &b, &c, area, x0, x1, y0, y1, tex) {
 		return
 	}
 	inv := 1 / area
@@ -446,6 +460,13 @@ func (g *GL) rast(a, b, c vert, tex *texture) {
 				default: // modulate
 					for i := 0; i < 4; i++ {
 						src[i] *= tc[i]
+					}
+				}
+			}
+			if fogC != nil {
+				if f := q0*a.fog + q1*b.fog + q2*c.fog; f > 0 {
+					for i := 0; i < 3; i++ {
+						src[i] += (fogC[i] - src[i]) * f
 					}
 				}
 			}
