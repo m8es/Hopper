@@ -169,13 +169,15 @@ save states, its own copy of the card in Storage\VReader. Not emulated: micropho
 2. Dumping (see "Dumping notes"): LeapPad2 cartridges and system software and V.Reader cartridges are built
    and need trying on the owner's consoles; MobiGo and MobiGo 2 need their USB firmware read to find a way to the
    cartridge; the ClickStart has no USB link.
-3. MobiGo: re-dump mobigo_251100.bin to tell a bad dump from a missing feature; confirm full speed on the owner's PC; speed up the processor loop if needed.
-4. Play further into the cartridges; fill OpenGL gaps as they show up.
-5. Confirm tilt directions with a tilt game; camera for the Camera app.
-6. More processor speed (Thumb fast path, cheaper dispatch) so heavy loading runs nearer the real tablet.
-7. Smaller save states (store only flash pages that changed), more slots, rewind.
-8. ClickStart: confirm the speech rate against a recording of real speech.
-9. Other systems: LeapsterGS (same chip and firmware family as the LeapPad2), LeapPad Ultra, and the VTech
+3. Problem reports arrive as GitHub issues and need the person to press send (and a GitHub account). A way
+   without an account would need a small web service of the owner's; not built.
+4. MobiGo: re-dump mobigo_251100.bin to tell a bad dump from a missing feature; confirm full speed on the owner's PC; speed up the processor loop if needed.
+5. Play further into the cartridges; fill OpenGL gaps as they show up.
+6. Confirm tilt directions with a tilt game; camera for the Camera app.
+7. More processor speed (Thumb fast path, cheaper dispatch) so heavy loading runs nearer the real tablet.
+8. Smaller save states (store only flash pages that changed), more slots, rewind.
+9. ClickStart: confirm the speech rate against a recording of real speech.
+10. Other systems: LeapsterGS (same chip and firmware family as the LeapPad2), LeapPad Ultra, and the VTech
    InnoTab once its firmware is available.
 
 ## What would help

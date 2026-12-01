@@ -47,6 +47,7 @@ const (
 type Settings struct {
 	Fill   bool `json:"fillWindow"`
 	Filter int  `json:"filter"`
+	Effect int  `json:"effect"` // screen effect: off, LCD grid, scanlines
 	Rotate int  `json:"rotate"` // quarter turns clockwise for the tablet's menus
 	// Games are drawn the other way up from the tablet's menus; this is the
 	// turn used while one runs (see viewRot).
@@ -148,7 +149,16 @@ type App struct {
 	// there); InstallUpdate swaps a downloaded program in and restarts.
 	ProgramDir    string
 	InstallUpdate func(newProgram string) error
-	runSys        string               // system the running session belongs to
+	runSys        string                // system the running session belongs to
+	tiltPad       struct{ x, y, r int } // the tilt pad's place in the play window
+	tiltPadV      [2]float64            // where its dot is pulled: right, down the screen
+	tiltDrag      bool
+	mgTilt        [4]bool // MobiGo tilt keys held: left right up down
+	mgTiltSent    [4]bool
+	libQuery      string // what is typed on the Games page: only matching games show
+	probMu        sync.Mutex
+	probAt        time.Time
+	probList      []string
 	tip           tip                  // the note that is open
 	tipSeen       bool                 // its mark was drawn this frame
 	tipSet        bool                 // a mark was clicked in this click
@@ -160,7 +170,7 @@ type App struct {
 	touching      bool
 }
 
-var pages = []string{"Games", "Save states", "Controls", "Settings", "Set up", "Dump", "Console", "Status"}
+var pages = []string{"Games", "Save states", "Controls", "Settings", "Set up", "Dump", "Console", "Status", "Problems"}
 
 func NewApp(dir string, scale float64) *App {
 	a := &App{Dir: dir, Scale: scale, F: Fonts(scale)}
@@ -171,6 +181,9 @@ func NewApp(dir string, scale float64) *App {
 	a.Set.Rotate &= 3
 	if a.Set.Filter < 0 || a.Set.Filter > 3 {
 		a.Set.Filter = 0
+	}
+	if a.Set.Effect < 0 || a.Set.Effect > EffectScanlines {
+		a.Set.Effect = 0
 	}
 	if a.Set.HD < 1 || a.Set.HD > 4 {
 		a.Set.HD = 1
@@ -317,7 +330,7 @@ func (a *App) Launch(sysID, cart, title string) {
 			path = filepath.Join(a.cartDirOf(sys), cart)
 		}
 		if err := a.Sess.InsertCart(path); err != nil {
-			a.toast(sys.Name + ": " + err.Error())
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
 			return
 		}
 		a.runCart, a.playTitle = cart, title
@@ -331,6 +344,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		a.Sess = nil
 	}
 	a.clickHeld, a.clickArrows = nil, 0
+	a.mgTilt, a.mgTiltSent, a.tiltPadV, a.tiltDrag = [4]bool{}, [4]bool{}, [2]float64{}, false
 	switch sysID {
 	case "clickstart":
 		dir := filepath.Join(a.Dir, "Firmware", sys.Folder)
@@ -347,7 +361,7 @@ func (a *App) Launch(sysID, cart, title string) {
 			}
 		}
 		if err != nil {
-			a.toast("ClickStart: " + err.Error())
+			a.fail("starting the ClickStart", "ClickStart: "+err.Error())
 			return
 		}
 	case "mobigo2", "mobigo":
@@ -358,7 +372,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		s, err := emu.StartMobiGo(sysID == "mobigo2", filepath.Join(a.Dir, "Firmware", sys.Folder), path,
 			filepath.Join(a.Dir, "Storage", sys.Folder))
 		if err != nil {
-			a.toast(sys.Name + ": " + err.Error())
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
 			a.page = pgFirmware
 			return
 		}
@@ -371,7 +385,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s, err := emu.StartVReader(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path)
 		if err != nil {
-			a.toast(sys.Name + ": " + err.Error())
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
 			a.page = pgFirmware
 			return
 		}
@@ -415,7 +429,7 @@ func (a *App) Screenshot() {
 	os.MkdirAll(dir, 0o755)
 	name := time.Now().Format("LeapPad2 2006-01-02 15.04.05") + ".png"
 	if err := os.WriteFile(filepath.Join(dir, name), c.PNG(), 0o644); err != nil {
-		a.toast("Screenshot could not be saved: " + err.Error())
+		a.fail("saving a screenshot", "Screenshot could not be saved: "+err.Error())
 		return
 	}
 	a.toast("Screenshot saved to Screenshots\\" + name)
@@ -490,6 +504,11 @@ func (a *App) Wheel(delta int) {
 // Mouse in the play window: on the picture it is a finger on the screen.
 func (a *App) PlayMouseDown(x, y int) {
 	a.pmx, a.pmy = x, y
+	if r := a.tiltPad.r; r > 0 && a.canTilt() && !a.Fullscreen && (x-a.tiltPad.x)*(x-a.tiltPad.x)+(y-a.tiltPad.y)*(y-a.tiltPad.y) <= (r+a.px(4))*(r+a.px(4)) {
+		a.tiltDrag = true
+		a.tiltPadAt(x, y)
+		return
+	}
 	if a.Sess != nil && x >= a.scr.x && y >= a.scr.y && x < a.scr.x+a.scr.w && y < a.scr.y+a.scr.h {
 		a.touching = true
 		a.sendTouch(x, y, true)
@@ -505,6 +524,9 @@ func (a *App) PlayMouseDown(x, y int) {
 }
 
 func (a *App) PlayMouseUp(x, y int) {
+	if a.tiltDrag {
+		a.tiltPadRelease()
+	}
 	if a.touching {
 		a.touching = false
 		a.sendTouch(x, y, false)
@@ -513,6 +535,10 @@ func (a *App) PlayMouseUp(x, y int) {
 
 func (a *App) PlayMouseMove(x, y int) {
 	a.pmx, a.pmy = x, y
+	if a.tiltDrag {
+		a.tiltPadAt(x, y)
+		return
+	}
 	if a.touching {
 		a.sendTouch(x, y, true)
 	} else if a.Sess != nil && a.Sess.IsClick() && x >= a.scr.x && y >= a.scr.y && x < a.scr.x+a.scr.w && y < a.scr.y+a.scr.h {
@@ -539,6 +565,23 @@ func (a *App) Click(x, y int) {
 
 // Char receives typed characters (Console page forwards them to the system).
 func (a *App) Char(r rune) {
+	if a.page == pgLibrary {
+		switch {
+		case r == 8: // backspace
+			if q := []rune(a.libQuery); len(q) > 0 {
+				a.libQuery = string(q[:len(q)-1])
+			}
+		case r == 27:
+			a.libQuery = ""
+		case a.Sess != nil && a.libQuery == "":
+			// a game is running: the keys are its buttons
+			return
+		case r >= 32 && len(a.libQuery) < 40:
+			a.libQuery += string(r)
+		}
+		a.libScroll = 0
+		return
+	}
 	if a.page == pgConsole && a.Sess != nil && r < 128 {
 		if r == '\r' {
 			r = '\n'
@@ -648,6 +691,7 @@ const (
 	pgDump
 	pgConsole
 	pgStatus
+	pgProblems
 )
 
 func (a *App) toggleFS() {
@@ -801,6 +845,9 @@ func (a *App) Draw(c *Canvas) {
 				why = "The " + sys.Name + " switched itself off"
 			}
 		}
+		if a.Sess.OffReason() != "" {
+			a.logProblem("while running", why)
+		}
 		a.PowerOff()
 		a.toast(why)
 	}
@@ -816,7 +863,7 @@ func (a *App) Draw(c *Canvas) {
 		x := a.px(12)
 		w := rail - a.px(24)
 		// the pages come in three groups
-		if g := map[int]string{pgLibrary: "Play", pgFirmware: "Your consoles", pgConsole: "For the curious"}[i]; g != "" {
+		if g := map[int]string{pgLibrary: "Play", pgFirmware: "Your consoles", pgConsole: "For the curious", pgProblems: "Help"}[i]; g != "" {
 			if i != 0 {
 				y += a.px(8)
 			}
@@ -887,6 +934,8 @@ func (a *App) Draw(c *Canvas) {
 		a.drawConsole(c, x0, y0, w0, h0)
 	case pgStatus:
 		a.drawStatus(c, x0, y0, w0)
+	case pgProblems:
+		a.drawProblems(c, x0, y0, w0, h0)
 	}
 	a.drawTip(c, rail)
 	a.drawToast(c, rail)
@@ -1048,6 +1097,11 @@ func (a *App) drawScreen(c *Canvas, x, y, w, h int, immersive bool) {
 	} else if on {
 		img := a.sc.render(pix, sw, sh, gen, rot, a.Set.Filter, dw, dh)
 		c.blit32(img, dw, dh, sx, sy)
+		if rot&1 == 1 {
+			a.screenEffect(c, sx, sy, dw, dh, sh, sw)
+		} else {
+			a.screenEffect(c, sx, sy, dw, dh, sw, sh)
+		}
 	} else {
 		c.Fill(sx, sy, dw, dh, 0x0B0F0D)
 		msg := "Press Power on to start the LeapPad2"
@@ -1084,9 +1138,17 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 	}
+	barEnd := x + w - a.px(8)
+	a.tiltPad.r = 0
+	if a.canTilt() && w > a.px(420) { // the tilt pad, at the bar's right end
+		r := a.px(19)
+		a.drawTiltPad(c, x+w-a.px(16)-r, ty+a.px(19), r)
+		c.Text(a.F.Small, x+w-a.px(16)-2*r-a.px(8)-a.F.Small.Width("Tilt"), ty+a.px(19)-a.F.Small.Height()/2, "Tilt", cMuted)
+		barEnd = x + w - a.px(16) - 2*r - a.px(16) - a.F.Small.Width("Tilt")
+	}
 	for _, b := range bar {
 		bw := a.F.Strong.Width(b.label) + a.px(28)
-		if bxn+bw > x+w-a.px(8) {
+		if bxn+bw > barEnd {
 			break // narrow window: the rest are on the keyboard
 		}
 		bxn += a.button(c, bxn, ty, bw, b.label, false, b.fn) + a.px(8)
@@ -1141,13 +1203,14 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	y = a.heading(c, x, y, w, "Settings", "")
 	w = min(w, a.px(860))
 	y -= a.px(10)
-	y += a.choice(c, x, y, w, "HD vectors", "Draw games that use the 3D chip at a multiple of 480 x 272, for cleaner edges and scaling.", []string{"Off", "2x", "3x", "4x"}, a.Set.HD-1, func(i int) {
+	a.choice(c, x, y, (w-a.px(24))/2, "HD vectors", "Sharper 3D games.", []string{"Off", "2x", "3x", "4x"}, a.Set.HD-1, func(i int) {
 		a.Set.HD = i + 1
 		a.save()
 		if a.Sess != nil {
 			a.Sess.SetHD(a.Set.HD)
 		}
 	})
+	y += a.choice(c, x+(w-a.px(24))/2+a.px(24), y, (w-a.px(24))/2, "Screen effect", "A screen-like look.", []string{"Off", "LCD grid", "Scanlines"}, a.Set.Effect, func(i int) { a.Set.Effect = i; a.save() })
 	y += a.choice(c, x, y, w, "Upscaling", "How the picture is enlarged to fit the window.", []string{"Sharp", "Smooth", "Enhanced 4K", "Pixel perfect"}, a.Set.Filter, func(i int) { a.Set.Filter = i; a.save() })
 	half := (w - a.px(24)) / 2
 	x2 := x + half + a.px(24)

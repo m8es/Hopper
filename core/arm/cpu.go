@@ -41,14 +41,14 @@ type CPU struct {
 	// APX bits) and misaligned word loads rotate the aligned word. It sits in
 	// what was padding and is left out of save states, so the LeapPad2's
 	// state layout is unchanged.
-	V5 bool
-	GE            uint32 // 4 bits
-	IT            uint32 // 8 bits ITSTATE
-	T             bool
-	J             bool
-	E             bool
-	A, I, F       bool
-	Mode          uint32
+	V5      bool
+	GE      uint32 // 4 bits
+	IT      uint32 // 8 bits ITSTATE
+	T       bool
+	J       bool
+	E       bool
+	A, I, F bool
+	Mode    uint32
 
 	bankR8  [2][5]uint32 // 0: non-fiq r8-r12, 1: fiq r8-r12
 	bankSP  [7]uint32

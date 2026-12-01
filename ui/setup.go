@@ -50,6 +50,7 @@ func (a *App) run(title string, fn func(say func(string)) (string, error)) {
 			if r := recover(); r != nil {
 				a.work.set(func(j *job) {
 					j.running, j.result, j.failed = false, fmt.Sprint("Something went wrong: ", r), true
+					a.logProblem(title, fmt.Sprint("internal error: ", r))
 					j.gen++
 				})
 			}
@@ -60,6 +61,7 @@ func (a *App) run(title string, fn func(say func(string)) (string, error)) {
 			j.gen++
 			if err != nil {
 				j.result, j.failed = err.Error(), true
+				a.logProblem(title, err.Error())
 			} else {
 				j.result = res
 			}

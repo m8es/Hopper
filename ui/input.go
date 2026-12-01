@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -285,7 +286,11 @@ func (a *App) applyTilt() {
 	if s == nil {
 		return
 	}
-	dx, dy := a.tiltStick[0], a.tiltStick[1] // right, toward the viewer
+	if s.IsMobiGo() {
+		a.applyMobiGoTilt()
+		return
+	}
+	dx, dy := a.tiltStick[0]+a.tiltPadV[0], a.tiltStick[1]+a.tiltPadV[1] // right, toward the viewer
 	if a.tiltKeys[1] {
 		dx += 1
 	}
@@ -298,7 +303,9 @@ func (a *App) applyTilt() {
 	if a.tiltKeys[0] {
 		dy -= 1
 	}
-	dx, dy = clampF(dx, -1, 1), clampF(dy, -1, 1)
+	if l := math.Hypot(dx, dy); l > 1 { // the same strength in every direction
+		dx, dy = dx/l, dy/l
+	}
 	switch a.viewRot() {
 	case 1:
 		dx, dy = dy, -dx
@@ -329,7 +336,7 @@ func (a *App) Tick() {
 		a.saving = false
 		switch {
 		case r.load && r.err != nil:
-			a.toast("Could not load: " + r.err.Error())
+			a.fail("loading a save state", "Could not load: "+r.err.Error())
 		case r.load:
 			if a.Set.Cart != r.cart {
 				a.Set.Cart = r.cart
@@ -337,7 +344,7 @@ func (a *App) Tick() {
 			}
 			a.toast(slotName(r.slot) + " loaded")
 		case r.err != nil:
-			a.toast(slotName(r.slot) + " could not be saved: " + r.err.Error())
+			a.fail("saving a state", slotName(r.slot)+" could not be saved: "+r.err.Error())
 		default:
 			a.toast(slotName(r.slot) + " saved")
 		}
@@ -864,7 +871,8 @@ func (a *App) mobigoKey(vk uint32, down bool) bool {
 	}
 	tilt := map[uint32]int{0x24: 0, 0x23: 1, 0x21: 2, 0x22: 3} // Home, End, Page Up, Page Down
 	if d, ok := tilt[vk]; ok {
-		a.Sess.MobiGoTilt(d, down)
+		a.mgTilt[d] = down
+		a.applyMobiGoTilt()
 		return true
 	}
 	var name string
