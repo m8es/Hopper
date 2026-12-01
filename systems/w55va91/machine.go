@@ -195,8 +195,18 @@ func (m *Machine) note(kind string, addr, v uint32) {
 	fmt.Fprintf(m.Debug, "[io] %s %08x = %08x  pc=%08x\n", kind, addr, v, m.CPU.R[15])
 }
 
+// GPUTrace, when set, gets every access to the registers in the 4 KB page
+// TracePage (an address >> 12), for tools.
+var (
+	GPUTrace  io.Writer
+	TracePage uint32 = 0xfff04
+)
+
 // Read is the processor's view of everything outside RAM.
 func (m *Machine) Read(addr uint32, size int) uint32 {
+	if GPUTrace != nil && addr>>12 == TracePage {
+		fmt.Fprintf(GPUTrace, "R %03x pc=%08x t=%.3f\n", addr&0xfff, m.CPU.R[15], float64(m.NowNS)/1e9)
+	}
 	switch {
 	case addr == ioBase:
 		return ChipID
@@ -230,6 +240,9 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 
 // Write is the processor's view of everything outside RAM.
 func (m *Machine) Write(addr uint32, size int, v uint32) {
+	if GPUTrace != nil && addr>>12 == TracePage {
+		fmt.Fprintf(GPUTrace, "W %03x = %08x pc=%08x t=%.3f\n", addr&0xfff, v, m.CPU.R[15], float64(m.NowNS)/1e9)
+	}
 	switch {
 	case addr>>12 == uartReg>>12:
 		m.uart.write(m, addr&0xfff, v)
@@ -251,6 +264,10 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 		return
 	case addr == lcdInt:
 		m.lcdWrite(v)
+		return
+	case addr == gpuClearReg:
+		m.regs[gpuFlagReg] &^= v
+		m.aic.update()
 		return
 	case addr == dmaReg:
 		m.dmaWrite(0, v)

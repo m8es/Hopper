@@ -1,6 +1,10 @@
 package w55va91
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
 
 // The ADC at 0xFFF85000 serves the touch panel and the battery (driver
 // "w55va91-ts", interrupt 9, shared). Found from the kernel's driver:
@@ -28,6 +32,9 @@ const (
 
 	// BatteryLevel is what the battery channel reads: fresh batteries.
 	BatteryLevel = 0x3a0
+	// IXLLevel is what the iXL's battery and light channels read: fresh
+	// batteries in a bright room.
+	IXLLevel = 0x1a0
 )
 
 type adc struct {
@@ -89,6 +96,11 @@ func (a *adc) convert() {
 			a.x, a.y = a.px, a.py
 		} else if a.ctl>>9&7 == 7 {
 			a.x = BatteryLevel
+		} else if IXL {
+			// channels 2 and 3: the iXL's battery and its light sensor
+			// (the System Manager shuts down below 372, and turns the
+			// backlight fully up above 415)
+			a.x = IXLLevel
 		} else {
 			a.x = 0
 		}
@@ -117,9 +129,58 @@ func (m *Machine) Touch(x, y int, down bool) {
 		a.px = 1023
 	}
 	a.py = uint32((2*y + 1) * 1024 / (2 * h))
+	if Panel.TouchFlipY {
+		ex, ey := float64(x)+0.5, float64(y)+0.5
+		if c := TouchCalib; c[6] != 0 {
+			// undo the calibration the menu program applies:
+			// screen = (c2 + c0*ex + c1*ey)/c6, (c5 + c3*ex + c4*ey)/c6
+			bx := (float64(x)+0.5)*float64(c[6]) - float64(c[2])
+			by := (float64(y)+0.5)*float64(c[6]) - float64(c[5])
+			det := float64(c[0])*float64(c[4]) - float64(c[1])*float64(c[3])
+			if det != 0 {
+				ex = (bx*float64(c[4]) - by*float64(c[1])) / det
+				ey = (by*float64(c[0]) - bx*float64(c[3])) / det
+			}
+		}
+		a.px = rawTouch(float64(w)-ex, w)
+		a.py = rawTouch(float64(h)-ey, h)
+	}
 	a.pen = down
 	if down {
 		a.convert()
 	}
 	a.m.aic.update()
+}
+
+// TouchCalib is the touch calibration the console's software applies (tslib's
+// pointercal: seven numbers), which Hopper undoes so a touch lands where it
+// was made; all zero for none. Only the iXL's menu program uses its own.
+var TouchCalib [7]int64
+
+// rawTouch is the 10-bit reading whose driver value (v*n/1024) is v.
+func rawTouch(v float64, n int) uint32 {
+	r := int(v*1024/float64(n) + 0.5)
+	if r < 0 {
+		r = 0
+	} else if r > 1023 {
+		r = 1023
+	}
+	return uint32(r)
+}
+
+// ParseCalib reads a tslib pointercal file; all zero if it is not one.
+func ParseCalib(s string) [7]int64 {
+	var c [7]int64
+	f := strings.Fields(s)
+	if len(f) < 7 {
+		return c
+	}
+	for i := range c {
+		v, err := strconv.ParseInt(f[i], 10, 64)
+		if err != nil {
+			return [7]int64{}
+		}
+		c[i] = v
+	}
+	return c
 }

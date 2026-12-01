@@ -172,13 +172,17 @@ func (a *aic) raw() uint32 {
 	if m.uart.pending() {
 		r |= 1 << IRQUART0
 	}
-	if m.gpio.isr&^(keyIntBits|cartIntBit) != 0 {
+	keyBits := uint32(keyIntBits)
+	if IXL {
+		keyBits = ixlKeyPins << 16
+	}
+	if m.gpio.isr&^(keyBits|cartIntBit) != 0 {
 		r |= 1 << IRQGPIO
 	}
 	if m.gpio.isr&cartIntBit != 0 {
 		r |= 1 << IRQCartridge
 	}
-	if m.gpio.isr&keyIntBits != 0 {
+	if m.gpio.isr&keyBits != 0 {
 		r |= 1 << IRQKeypad
 	}
 	if m.apu.pending() {
@@ -192,6 +196,9 @@ func (a *aic) raw() uint32 {
 	}
 	if m.fmi.pending() {
 		r |= 1 << IRQFMI
+	}
+	if m.gpuIRQ() {
+		r |= 1 << IRQGPU
 	}
 	return r
 }

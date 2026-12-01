@@ -15,13 +15,18 @@ const (
 
 // PanelSize is a console's screen: its size in pixels and the length of a
 // frame buffer row in bytes.
-type PanelSize struct{ W, H, Stride int }
+type PanelSize struct {
+	W, H, Stride int
+	// TouchFlipY: the touch panel's Y runs from the bottom (the iXL's
+	// driver reports 240 - Y*240/1024).
+	TouchFlipY bool
+}
 
 // VReaderPanel is the V.Reader's 4.3-inch panel; IXLPanel the iXL's 2.4-inch
 // one, a plain 320x240 frame buffer.
 var (
-	VReaderPanel = PanelSize{ScreenW, ScreenH, 1280}
-	IXLPanel     = PanelSize{320, 240, 640}
+	VReaderPanel = PanelSize{ScreenW, ScreenH, 1280, false}
+	IXLPanel     = PanelSize{320, 240, 640, true}
 )
 
 // Panel is the screen of the console being run (one at a time).
@@ -30,6 +35,10 @@ var Panel = VReaderPanel
 // Screen draws the current picture into dst as 0xRRGGBB pixels, Panel.W x
 // Panel.H. It reports false while the screen has not been set up.
 func (m *Machine) Screen(dst []uint32) bool {
+	if m.gpuOn() {
+		m.gpuScreen(dst)
+		return true
+	}
 	fb := m.regs[lcdFB]
 	p := Panel
 	if fb == 0 || int(fb)+p.Stride*p.H > len(m.RAM) {
@@ -73,7 +82,10 @@ func (m *Machine) lcdTick() {
 	}
 	m.lcd.next = m.NowNS - m.NowNS%frameNS + frameNS
 	m.lcd.flags |= 2
-	if m.lcdIRQ() {
+	if IXL {
+		m.regs[gpuFlagReg] |= gpuFrameBit
+	}
+	if m.lcdIRQ() || m.gpuIRQ() {
 		m.aic.update()
 	}
 }

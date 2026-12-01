@@ -28,6 +28,10 @@ const (
 	pllBoot = 280<<7 | 26
 )
 
+// ramMask drops bit 31 of an address: the iXL's driver gives the ring
+// buffer's addresses in the uncached view of RAM (0x80000000 up).
+const ramMask = 0x7fffffff
+
 type apu struct {
 	m                  *Machine
 	con, par, vol, irq uint32
@@ -107,7 +111,7 @@ func (a *apu) rate() int {
 }
 
 func (a *apu) running() bool {
-	return a.con&1 != 0 && a.th2 > a.base && a.th1 > a.base && a.th1 < a.th2 && int(a.th2) <= len(a.m.RAM)
+	return a.con&1 != 0 && a.th2 > a.base && a.th1 > a.base && a.th1 < a.th2 && int(a.th2&ramMask) <= len(a.m.RAM)
 }
 
 // advance plays the samples due since the last move.
@@ -143,10 +147,11 @@ func (a *apu) advance() {
 		if a.cur < a.base || a.cur+step > a.th2 {
 			a.cur = a.base
 		}
-		l := int32(int16(uint16(ram[a.cur]) | uint16(ram[a.cur+1])<<8))
+		p := a.cur & ramMask
+		l := int32(int16(uint16(ram[p]) | uint16(ram[p+1])<<8))
 		r := l
 		if !mono {
-			r = int32(int16(uint16(ram[a.cur+2]) | uint16(ram[a.cur+3])<<8))
+			r = int32(int16(uint16(ram[p+2]) | uint16(ram[p+3])<<8))
 		}
 		if single {
 			r, rv = l, lv

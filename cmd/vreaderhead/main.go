@@ -42,6 +42,12 @@ func main() {
 	flag.Parse()
 	if *ixl {
 		w55va91.Panel = w55va91.IXLPanel
+		w55va91.IXL = true
+		if *cardDir != "" {
+			if b, err := os.ReadFile(filepath.Join(*cardDir, "NAND1-1", "pointercal")); err == nil {
+				w55va91.TouchCalib = w55va91.ParseCalib(string(b))
+			}
+		}
 	}
 	img, err := os.ReadFile(*kernel)
 	if err != nil {
@@ -110,6 +116,17 @@ func main() {
 			tapList = append(tapList, tp)
 		}
 	}
+	type drag struct {
+		x0, y0, x1, y1 int
+		at             float64
+	}
+	var dragList []drag
+	for _, t := range strings.Split(os.Getenv("DRAGS"), ";") {
+		var d drag
+		if _, err := fmt.Sscanf(t, "%d,%d,%d,%d@%g", &d.x0, &d.y0, &d.x1, &d.y1, &d.at); err == nil {
+			dragList = append(dragList, d)
+		}
+	}
 	var keyList []tap
 	for _, t := range strings.Split(*keys, ";") {
 		var tp tap
@@ -127,16 +144,99 @@ func main() {
 			m.InsertCartridge(cartDump)
 		}
 	}
+	if t := os.Getenv("GPUTRACE"); t != "" {
+		w55va91.GPUTrace = os.Stderr
+		if v, err := strconv.ParseUint(t, 16, 32); err == nil && v > 1 {
+			w55va91.TracePage = uint32(v)
+		}
+	}
 	if t := os.Getenv("TRACEPCS"); t != "" {
 		want := map[uint32]bool{}
 		for _, f := range strings.Split(t, ",") {
 			v, _ := strconv.ParseUint(f, 16, 32)
 			want[uint32(v)] = true
 		}
+		after, _ := strconv.ParseFloat(os.Getenv("SYSCALLS"), 64)
+		str := func(a uint32) string {
+			var b []byte
+			for i := uint32(0); i < 64; i++ {
+				v, ok := m.CPU.PeekVirt(a + i)
+				if !ok || v == 0 {
+					break
+				}
+				b = append(b, v)
+			}
+			return string(b)
+		}
+		type pend struct{ n, pc uint32 }
+		pending := map[uint32]pend{}
 		m.CPU.Trace = func(c *arm.CPU, pc, insn uint32, thumb bool) {
+			if after > 0 && pc < 0xc0000000 {
+				if p, ok := pending[c.R[13]]; ok && p.pc+4 == pc {
+					delete(pending, c.R[13])
+					fmt.Fprintf(os.Stderr, "[ret %d] = %x sp=%x t=%.3f\n", p.n, c.R[0], c.R[13], float64(m.NowNS)/1e9)
+				}
+			}
+			if after > 0 && !thumb && insn&0x0f000000 == 0x0f000000 && pc < 0xc0000000 && float64(m.NowNS)/1e9 > after {
+				pending[c.R[13]] = pend{c.R[7], pc}
+			}
+			if after > 0 && !thumb && insn&0x0f000000 == 0x0f000000 && pc < 0xc0000000 && float64(m.NowNS)/1e9 > after {
+				n := c.R[7]
+				extra := ""
+				switch n {
+				case 5, 11, 39, 40, 10, 106, 195:
+					extra = str(c.R[0])
+				case 4:
+					extra = fmt.Sprintf("%q", str(c.R[1]))
+				}
+				fmt.Fprintf(os.Stderr, "[sys %d] r0=%x r1=%x r2=%x sp=%x %s t=%.3f\n", n, c.R[0], c.R[1], c.R[2], c.R[13], extra, float64(m.NowNS)/1e9)
+			}
+			if want[pc] && os.Getenv("COMM") != "" {
+				ti := c.R[13] &^ 0x1fff
+				var tp uint32
+				for i := uint32(0); i < 4; i++ {
+					b, _ := c.PeekVirt(ti + 12 + i)
+					tp |= uint32(b) << (8 * i)
+				}
+				// the task's name: the first run of letters in its struct after +0x100
+				name := ""
+				for o := uint32(0x100); o < 0x400 && name == ""; o += 4 {
+					var b []byte
+					for i := uint32(0); i < 16; i++ {
+						v, _ := c.PeekVirt(tp + o + i)
+						if v == 0 {
+							break
+						}
+						if v < 32 || v > 126 {
+							b = nil
+							break
+						}
+						b = append(b, v)
+					}
+					if len(b) >= 2 && len(b) < 16 {
+						name = fmt.Sprintf("%s@%x", b, o)
+					}
+				}
+				regs := ti + 0x2000 - 80
+				rd := func(a uint32) uint32 {
+					var v uint32
+					for i := uint32(0); i < 4; i++ {
+						b, _ := c.PeekVirt(a + i)
+						v |= uint32(b) << (8 * i)
+					}
+					return v
+				}
+				fmt.Fprintf(os.Stderr, "[task %08x %s] user pc=%08x lr=%08x sp=%08x r0=%x r1=%x r2=%x r3=%x\n", tp, name, rd(regs+60), rd(regs+56), rd(regs+52), rd(regs), rd(regs+4), rd(regs+8), rd(regs+12))
+			}
 			if want[pc] {
 				fmt.Fprintf(os.Stderr, "[pc %08x] r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x t=%.3f\n", pc, c.R[0], c.R[1], c.R[2], c.R[3], c.R[14], float64(m.NowNS)/1e9)
 			}
+		}
+	}
+	if h := os.Getenv("IXLHOLD"); h != "" {
+		for _, f := range strings.Split(h, ",") {
+			n, _ := strconv.Atoi(f)
+			m.IXLButton(n, true)
 		}
 	}
 	var pcm []int16
@@ -154,6 +254,14 @@ func main() {
 				rate = r
 			}
 		}
+		for _, d := range dragList {
+			// 0.5 s from start to end, then lifted
+			if f := (t - d.at) / 0.5; f >= 0 && f <= 1 {
+				m.Touch(d.x0+int(f*float64(d.x1-d.x0)), d.y0+int(f*float64(d.y1-d.y0)), true)
+			} else if f > 1 && f <= 1.03 {
+				m.Touch(d.x1, d.y1, false)
+			}
+		}
 		for _, tp := range tapList {
 			if t >= tp.at && t < tp.at+0.01 {
 				m.Touch(tp.x, tp.y, true)
@@ -164,10 +272,18 @@ func main() {
 		}
 		for _, k := range keyList {
 			if t >= k.at && t < k.at+0.01 {
-				m.Key(k.x, k.y, true)
+				if *ixl {
+					m.IXLButton(k.x, true)
+				} else {
+					m.Key(k.x, k.y, true)
+				}
 			}
 			if t >= k.at+0.2 && t < k.at+0.21 {
-				m.Key(k.x, k.y, false)
+				if *ixl {
+					m.IXLButton(k.x, false)
+				} else {
+					m.Key(k.x, k.y, false)
+				}
 			}
 		}
 		if *shots > 0 && t >= next {

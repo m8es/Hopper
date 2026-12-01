@@ -355,3 +355,17 @@ func (c *CPU) ramSpan(tlb *[2][tlbSize]tlbEnt, va, n uint32) []byte {
 	o := e.off + va&0xfff
 	return c.Ram[o : o+4*n]
 }
+
+// PeekVirt reads a byte of RAM at a virtual address without side effects
+// (for debugging tools): false if it is not mapped or not RAM.
+func (c *CPU) PeekVirt(va uint32) (byte, bool) {
+	pa, _, ok := c.translate(va, accRead, true)
+	if !ok {
+		return 0, false
+	}
+	pa -= c.RamBase
+	if int64(pa) >= int64(len(c.Ram)) {
+		return 0, false
+	}
+	return c.Ram[pa], true
+}
