@@ -19,6 +19,9 @@
 - MobiGo 1: the keyboard types. It reads three of its nine key columns on different pins from the
   MobiGo 2, and those read as always pressed, so no key registered. Shrek and Toy Story 3, which start by
   asking for a name, now get past it.
+- A very small or narrow window no longer crashes Hopper, and a long page in a narrow window scrolls all
+  the way to its end.
+- Loading a damaged save state leaves the running console as it was, instead of half restored.
 
 ## 0.20.0 (1 December 2026)
 **New console: LeapFrog Didj**
