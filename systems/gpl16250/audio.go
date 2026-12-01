@@ -91,6 +91,8 @@ type Audio struct {
 
 	// Out collects interleaved stereo samples at AudioRate.
 	Out []int16
+
+	mix mixCache // not saved: the mixer's working values, set up for each run
 }
 
 func newAudio() *Audio {
@@ -101,6 +103,10 @@ func newAudio() *Audio {
 	return a
 }
 
+// spuCtrlR reads an SPU control register.
+func spuCtrlR(b *Bus, bank, off uint32) uint16 { return b.MMIO[0x7b80+bank*0x20+off-mmioBase] }
+
+// spuCtrl is an SPU control register, for changing it.
 func spuCtrl(b *Bus, bank, off uint32) *uint16 {
 	b.irq.ok, b.irq.csOK, b.irq.codeOK = false, false, false // the caller may change it
 	return &b.MMIO[0x7b80+bank*0x20+off-mmioBase]
@@ -108,7 +114,7 @@ func spuCtrl(b *Bus, bank, off uint32) *uint16 {
 func chReg(b *Bus, ch, off uint32) *uint16    { return &b.SoundRAM[ch*0x10+off] }
 func phaseReg(b *Bus, ch, off uint32) *uint16 { return &b.SoundRAM[0x200+ch*0x10+off] }
 func chMask(ch uint32) uint16                 { return 1 << (ch & 15) }
-func chBit(b *Bus, ch, off uint32) bool       { return *spuCtrl(b, ch>>4, off)&chMask(ch) != 0 }
+func chBit(b *Bus, ch, off uint32) bool       { return spuCtrlR(b, ch>>4, off)&chMask(ch) != 0 }
 
 func waveAddress(b *Bus, ch uint32) uint32 {
 	return uint32(*chReg(b, ch, 0)) | uint32(*chReg(b, ch, 1)&0x3f)<<16
@@ -123,7 +129,7 @@ func pitch(b *Bus, ch uint32) uint32 {
 }
 
 func readSPUWord(b *Bus, addr uint32) uint16 {
-	bank := uint32(*spuCtrl(b, 0, 0x1f)) << 22
+	bank := uint32(spuCtrlR(b, 0, 0x1f)) << 22
 	return b.dmaRead(bank | addr&addrMask)
 }
 
@@ -182,7 +188,7 @@ func (a *Audio) stopChannel(b *Bus, i uint32, natural bool) {
 }
 
 func (a *Audio) syncChannels(b *Bus) {
-	enabled := uint32(*spuCtrl(b, 0, 0)) | uint32(*spuCtrl(b, 1, 0))<<16
+	enabled := uint32(spuCtrlR(b, 0, 0)) | uint32(spuCtrlR(b, 1, 0))<<16
 	rem := enabled | a.ActiveChannels
 	for rem != 0 {
 		i := uint32(bits.TrailingZeros32(rem))
@@ -313,7 +319,7 @@ var envCounts = [16]uint32{4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 81
 var rampCounts = [8]uint32{13 * 4, 13 * 16, 13 * 64, 13 * 256, 13 * 1024, 13 * 4096, 13 * 8192, 13 * 8192}
 
 func envelopeFrameCount(b *Bus, i uint32) uint32 {
-	sel := *spuCtrl(b, i>>4, 0x06+(i&15)/4)
+	sel := spuCtrlR(b, i>>4, 0x06+(i&15)/4)
 	return envCounts[(sel>>((i&3)*4))&0x0f]
 }
 
@@ -432,12 +438,13 @@ type mixCache struct {
 }
 
 func (a *Audio) prepareMix(b *Bus) *mixCache {
-	c := &mixCache{active: a.ActiveChannels, rateDen: uint64(AudioRate) * phaseScale}
-	ctl := *spuCtrl(b, 0, 0x0d)
+	c := &a.mix
+	*c = mixCache{active: a.ActiveChannels, rateDen: uint64(AudioRate) * phaseScale}
+	ctl := spuCtrlR(b, 0, 0x0d)
 	c.interpolate = ctl&0x0200 == 0
 	c.volShift = [4]int{4, 2, 0, -1}[(ctl>>6)&3]
 	c.saturate = ctl&0x8000 != 0
-	c.mainVolume = int32(*spuCtrl(b, 0, 1) & 0x7f)
+	c.mainVolume = int32(spuCtrlR(b, 0, 1) & 0x7f)
 	rem := c.active
 	for rem != 0 {
 		i := uint32(bits.TrailingZeros32(rem))
@@ -500,10 +507,10 @@ func (a *Audio) mixSPU(b *Bus, c *mixCache) (int32, int32) {
 		right += (smp * c.rightGain[i]) >> 14
 		a.serviceEnvelope(b, i)
 	}
-	if wl := *spuCtrl(b, 0, 0x10); wl != 0 {
+	if wl := spuCtrlR(b, 0, 0x10); wl != 0 {
 		left += int32(int16(wl ^ 0x8000))
 	}
-	if wr := *spuCtrl(b, 0, 0x11); wr != 0 {
+	if wr := spuCtrlR(b, 0, 0x11); wr != 0 {
 		right += int32(int16(wr ^ 0x8000))
 	}
 	if c.volShift >= 0 {
@@ -520,8 +527,9 @@ func (a *Audio) mixSPU(b *Bus, c *mixCache) (int32, int32) {
 	}
 	left = int32(int16(uint16(left)))
 	right = int32(int16(uint16(right)))
-	*spuCtrl(b, 0, 0x12) = uint16(left)
-	*spuCtrl(b, 0, 0x13) = uint16(right)
+	// the output latches: no interrupt or memory window depends on them
+	b.MMIO[0x7b92-mmioBase] = uint16(left)
+	b.MMIO[0x7b93-mmioBase] = uint16(right)
 	return left, right
 }
 
