@@ -73,6 +73,27 @@ func TestIXLSession(t *testing.T) {
 	if w != 320 || h != 240 {
 		t.Fatalf("screen %dx%d", w, h)
 	}
+	if os.Getenv("IXL_STATE") != "" {
+		state := filepath.Join(store, "s.state")
+		done := make(chan error, 1)
+		if !s.SaveState(state, "test", func(err error) { done <- err }) {
+			t.Fatal("save refused")
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		fi, _ := os.Stat(state)
+		t.Logf("state %d bytes", fi.Size())
+		up := s.Uptime()
+		wait(up + 3*time.Second)
+		if _, err := s.LoadState(state, "test", ""); err != nil {
+			t.Fatal(err)
+		}
+		if d := s.Uptime() - up; d > time.Second || d < -time.Second {
+			t.Fatalf("uptime after load %v, saved at %v", s.Uptime(), up)
+		}
+		wait(up + 2*time.Second)
+	}
 	titles := IXLTitles(store)
 	t.Logf("titles on the card: %v", titles)
 	if os.Getenv("IXL_DISC") != "" && len(titles) < 2 {

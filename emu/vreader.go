@@ -464,6 +464,9 @@ func (s *Session) vreaderSave(path, version string, done func(error)) bool {
 	}
 	st := s.vr.m.CaptureState(pristine)
 	info := StateInfo{Version: version, Cart: s.cartName, Saved: time.Now(), Uptime: float64(s.vr.m.NowNS) / 1e9}
+	if s.vr.ixl {
+		info.Base = ixlBaseID(s.vr.fwCard)
+	}
 	s.mu.Unlock()
 	st.Meta, _ = json.Marshal(info)
 	go func() {
@@ -504,6 +507,9 @@ func (s *Session) vreaderLoad(path string) (string, error) {
 	}
 	var info StateInfo
 	json.Unmarshal(st.Meta, &info)
+	if s.vr.ixl && info.Base != ixlBaseID(s.vr.fwCard) {
+		return "", errors.New("this state was saved before a title was added to the iXL; it no longer fits")
+	}
 	pristine, err := os.ReadFile(s.vr.fwCard)
 	if err != nil {
 		return "", err

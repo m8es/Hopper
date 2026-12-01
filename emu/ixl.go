@@ -361,9 +361,7 @@ func StartIXL(fwDir, storageDir, disc string) (*Session, error) {
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: p.W, nativeH: p.H}
 	s.vr = c
-	if title != nil {
-		s.cartName = filepath.Base(disc)
-	}
+	// a disc only puts its title on the card, so states do not depend on it
 	go s.vreaderLoop()
 	return s, nil
 }
@@ -423,4 +421,14 @@ func IXLTitles(storageDir string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ixlBaseID names the card a state is a difference from: states saved
+// before a title was added cannot be loaded on the new card.
+func ixlBaseID(path string) string {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d-%d", fi.Size(), fi.ModTime().Unix())
 }
