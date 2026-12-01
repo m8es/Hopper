@@ -21,6 +21,8 @@ type mobigoCore struct {
 	m           *gpl16250.Machine
 	pix         []byte // last finished frame, RGBA
 	frames      uint64
+	picGen      uint64 // changes only when the picture does
+	picHash     uint64
 	model       gpl16250.Model
 	fwNAND      string // the firmware's NAND file (the pristine image for states)
 	liveNAND    string // the console's own NAND, kept in Storage
@@ -240,6 +242,9 @@ func (s *Session) mobigoLoop() {
 				}
 			}
 			s.mg.frames++
+			if picChange(s.mg.pix, &s.mg.picHash) {
+				s.mg.picGen++
+			}
 			s.fmu.Unlock()
 			s.mg.saveNAND(false)
 			s.mu.Unlock()
@@ -255,6 +260,9 @@ func (s *Session) mobigoLoop() {
 						s.mg.pix[4*i], s.mg.pix[4*i+1], s.mg.pix[4*i+2], s.mg.pix[4*i+3] = byte(v>>16), byte(v>>8), byte(v), 255
 					}
 					s.mg.frames++
+					if picChange(s.mg.pix, &s.mg.picHash) {
+						s.mg.picGen++
+					}
 					s.fmu.Unlock()
 					s.mg.m.Audio.Out = s.mg.m.Audio.Out[:0]
 					s.frameDone()
@@ -289,6 +297,9 @@ func (s *Session) mobigoLoop() {
 				}
 			}
 			c.frames++
+			if picChange(c.pix, &c.picHash) {
+				c.picGen++
+			}
 			s.fmu.Unlock()
 			if m.Bus.NAND.Dirty {
 				// The flash was written (a game saved): going back before
@@ -341,10 +352,10 @@ func (s *Session) mobigoFrame() (pix []byte, w, h int, on bool, gen uint64) {
 	if len(s.frame) != len(c.pix) {
 		s.frame = make([]byte, len(c.pix))
 	}
-	if s.fseq != c.frames || s.fgen == 0 {
+	if s.fseq != c.picGen || s.fgen == 0 {
 		copy(s.frame, c.pix)
-		s.fseq = c.frames
-		s.fgen = c.frames<<1 | 1
+		s.fseq = c.picGen
+		s.fgen = c.picGen<<1 | 1
 	}
 	return s.frame, gpl16250.W, gpl16250.H, true, s.fgen
 }

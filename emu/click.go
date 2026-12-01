@@ -25,6 +25,8 @@ type clickCore struct {
 	pix     []byte // copy of the last finished frame
 	gen     uint64
 	frames  uint64
+	picGen  uint64 // changes only when the picture does
+	picHash uint64
 	wantX   int // where the pointer should be, screen pixels; -1 = leave it
 	wantY   int
 	button  bool
@@ -503,6 +505,9 @@ func (s *Session) clickLoop() {
 					s.fmu.Lock()
 					c.m.Render(c.pix)
 					c.frames++
+					if picChange(c.pix, &c.picHash) {
+						c.picGen++
+					}
 					s.fmu.Unlock()
 					s.frameDone()
 					select {
@@ -524,6 +529,9 @@ func (s *Session) clickLoop() {
 			s.fmu.Lock()
 			c.m.Render(c.pix)
 			c.frames++
+			if picChange(c.pix, &c.picHash) {
+				c.picGen++
+			}
 			s.fmu.Unlock()
 			if s.rwOn {
 				s.rw.tick(c.m.CaptureCore)
@@ -570,10 +578,10 @@ func (s *Session) clickFrame() (pix []byte, w, h int, on bool, gen uint64) {
 	if len(s.frame) != len(c.pix) {
 		s.frame = make([]byte, len(c.pix))
 	}
-	if s.fseq != c.frames || s.fgen == 0 {
+	if s.fseq != c.picGen || s.fgen == 0 {
 		copy(s.frame, c.pix)
-		s.fseq = c.frames
-		s.fgen = c.frames<<1 | 1
+		s.fseq = c.picGen
+		s.fgen = c.picGen<<1 | 1
 	}
 	return s.frame, spg2xx.ScreenW, spg2xx.ScreenH, true, s.fgen
 }

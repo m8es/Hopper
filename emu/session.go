@@ -1437,3 +1437,19 @@ func (s *Session) StepFrame() {
 	}
 	s.stepLeft, s.paused = 1, false
 }
+
+// picChange tells whether pix differs from the picture last seen (whose
+// fingerprint is *last), and remembers this one. The windows redraw, and
+// enlarge, only pictures that changed: a console's screen often stands
+// still while the console runs on at 60 frames a second.
+func picChange(pix []byte, last *uint64) bool {
+	h := uint64(1469598103934665603)
+	for i := 0; i+8 <= len(pix); i += 8 {
+		h = (h ^ binary.LittleEndian.Uint64(pix[i:])) * 1099511628211
+	}
+	if h == *last {
+		return false
+	}
+	*last = h
+	return true
+}
