@@ -1,5 +1,7 @@
 package gles
 
+import "sync"
+
 func (g *GL) fetch(c *call, arr *array, idx int, n int, def [4]float32) [4]float32 {
 	out := def
 	if !arr.on {
@@ -49,7 +51,7 @@ func (g *GL) draw(c *call, prim uint32, first, count int, itype, iptr uint32, in
 	if count <= 0 || count > 1<<20 || !g.va.on {
 		return
 	}
-	idx := make([]int, count)
+	idx := drawIndexBuf(g, count)
 	if indexed {
 		isz := 2
 		if itype == 0x1401 {
@@ -194,6 +196,24 @@ func (g *GL) draw(c *call, prim uint32, first, count int, itype, iptr uint32, in
 		g.warn("primitive type " + hex(prim))
 	}
 }
+
+// drawIndexBuf is a reused buffer of n indices for g's draws (kept beside
+// the GL, out of its saved layout).
+func drawIndexBuf(g *GL, n int) []int {
+	idxMu.Lock()
+	b := idxBufs[g]
+	if cap(b) < n {
+		b = make([]int, n)
+		idxBufs[g] = b
+	}
+	idxMu.Unlock()
+	return b[:n]
+}
+
+var (
+	idxMu   sync.Mutex
+	idxBufs = map[*GL][]int{}
+)
 
 func lerpV(a, b vert, t float32) vert {
 	l := func(x, y float32) float32 { return x + (y-x)*t }

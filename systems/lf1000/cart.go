@@ -179,6 +179,8 @@ func (c *CartNAND) Command(b byte) {
 	c.cmd = b
 }
 
+var blankPage = bytes.Repeat([]byte{0xff}, cartPage+cartOOB)
+
 func (c *CartNAND) Address(a byte) {
 	c.addr = append(c.addr, a)
 	switch c.cmd {
@@ -188,22 +190,17 @@ func (c *CartNAND) Address(a byte) {
 		if len(c.addr) == 4 {
 			row := uint32(c.addr[1]) | uint32(c.addr[2])<<8 | uint32(c.addr[3])<<16
 			row %= uint32(len(c.pages))
-			c.out = make([]byte, cartPage+cartOOB)
-			if d := c.pages[row]; d != nil {
-				copy(c.out, d)
-			} else {
-				for i := range c.out {
-					c.out[i] = 0xff
+			// this page, and the next (reading continues into it, as on a
+			// real chip); the last buffer is reused
+			out := c.out[:0]
+			for r := row; r <= row+1 && int(r) < len(c.pages); r++ {
+				n := len(out)
+				out = append(out, blankPage...)
+				if d := c.pages[r]; d != nil {
+					copy(out[n:], d)
 				}
 			}
-			// reading continues into the next page, as on a real chip
-			if int(row)+1 < len(c.pages) {
-				if d := c.pages[row+1]; d != nil {
-					c.out = append(c.out, d...)
-				} else {
-					c.out = append(c.out, bytes.Repeat([]byte{0xff}, cartPage+cartOOB)...)
-				}
-			}
+			c.out = out
 			c.outPos = c.area + int(c.addr[0])
 		}
 	}
