@@ -1,57 +1,6 @@
 # Changelog
 
-## 0.16.0 (30 November 2026)
-**New consoles: VTech MobiGo 2 and MobiGo**
-- Hopper runs the MobiGo 2 and the first MobiGo: the GPL16250 chip's unSP 2.0 processor, picture unit (tile pages,
-  sprites, blending, fades, the frame-base renderer), 32-voice sound unit and the two DAC channels, timers, the
-  real-time clock, DMA, the key matrix, the touch panel, the motion sensor, and the MobiGo 2's NAND and SPI flash.
-  The US MobiGo 2 firmware boots to its home menu; tapping an icon opens it (tested with the paint studio).
-- Cartridges, tested on the MobiGo 2 with the owner's 14 dumps (start from the home menu's Cartridge icon, choose
-  the player, run to the game's menu): 13 reach their title and main menu with picture and sound: Shrek Forever
-  After, Elmo and Abby, SpongeBob, Scooby-Doo, Chuggington, Brave, Penguins of Madagascar, La Casa de Mickey
-  Mouse, Thomas and Friends, Jake and the Never Land Pirates, Mickey Mouse Clubhouse, Tangled and Toy Story 3.
-  mobigo_251100.bin stops just after it starts (a return to a wrong address inside the cartridge's code); the
-  emulator this is ported from stops at the same instruction, so the cause is something neither models yet.
-  On the first MobiGo the same 13 reach their game menus (three first ask "What's your name?", the console's
-  normal first-run question). Its cartridge slot turned out to be on chip select 2, where its system looks for
-  the cartridge, not chip select 3 as on the MobiGo 2 (the emulator this is ported from had it on 3, so its
-  MobiGo 1 never saw a cartridge). mobigo_251100.bin fails on both consoles, on the first MobiGo by running into
-  blank memory, which points to a damaged or incomplete dump.
-- When a MobiGo switches itself off (its power key, or its own idle time-out) the screen goes dark as on the real
-  console, and the next touch or key turns it back on, instead of closing the game window. If a MobiGo program
-  stops, Hopper says why instead of "The tablet switched itself off".
-- This is a port to Go of the MobiGo2Emulator project's machine code (C++, GPL-2.0 or later). Before it was used,
-  the port was run side by side with that emulator: after 300 million instructions (start-up to the MobiGo 2
-  home menu) and 200 million on the MobiGo, every register, the cycle count and all of memory were identical.
-- Controls: click or drag on the picture to touch; letters, Space, Enter and Backspace type on its keyboard;
-  arrows are the direction pad, Ctrl is OK, Esc is Exit, F2 is Help (Tab stays Hopper's fast-forward), [ and ] are its keyboard arrows, / is ?;
-  Home, End, Page Up and Page Down tilt it. Save states work (about 1 MB each). The console's flash, with its
-  profiles and saved games, is kept in Storage\MobiGo2\nand.bin (with a .bak of the previous copy).
-- V.Reader cartridges (the owner's four dumps) are 64 MB NAND chips with spare bytes, holding a plain FAT16 file
-  system with the book in a VTFlip container; they sit on the same flash controller as the built-in memory.
-- Set up has MobiGo 2 and MobiGo cards. The MobiGo 2 needs its 128 KB internal ROM, 2 MB SPI flash and 132 MB
-  NAND flash: choose a folder or zip holding them and Hopper finds each by size (a NAND split into .part files is
-  joined). The MobiGo needs its 8 MB system ROM. MobiGo cartridges go in Cartridges\MobiGo and appear under both
-  consoles. "Add games from a folder" sorts MobiGo cartridges there.
-- Speed: on the 2 GHz test machine the MobiGo 2 runs at about 80 % of real time in its menus; a typical desktop
-  processor is about twice as fast, so it should run at full speed on most PCs; not yet measured on the owner's PC.
-
-**Licence**
-- Hopper is now free software under the GNU General Public License, version 2 or later (needed to use the
-  MobiGo2Emulator code). It still includes no LeapFrog or VTech software.
-
-**Pixel perfect (all consoles)**
-- Settings, Upscaling: a fourth choice, Pixel perfect. The picture is always enlarged by a whole number (also in
-  full screen and with "Fill the window"), each console pixel an exact square block, with plain borders for the
-  space left over.
-
-**Set up page**
-- ClickStart, MobiGo 2 and MobiGo share one row; "Add games from a folder" and "Open games folder" moved next to
-  the title, so the page fits the window.
-
-**Releases**
-- GitHub now publishes a release by itself whenever a new version reaches the main branch.
-
+## 0.17.0 (30 November 2026)
 **Save states: far smaller, more of them, and rewind**
 - LeapPad2 states were about 180 MB each because each held the tablet's whole storage chip. Now the chip is
   written once, as a "base" file next to the states, and each state holds only what differs: 10 to 13 MB in the
@@ -107,6 +56,58 @@
   it has not been worked out. ClickStart: no USB link on the console.
 - Every console now carries its own dumping notes (emu.Systems), so new consoles add theirs in one place.
 - The firmware reader copes with a used tablet's flash (blank first blocks, several copies of a block).
+
+## 0.16.0 (30 November 2026)
+**New consoles: VTech MobiGo 2 and MobiGo**
+- Hopper runs the MobiGo 2 and the first MobiGo: the GPL16250 chip's unSP 2.0 processor, picture unit (tile pages,
+  sprites, blending, fades, the frame-base renderer), 32-voice sound unit and the two DAC channels, timers, the
+  real-time clock, DMA, the key matrix, the touch panel, the motion sensor, and the MobiGo 2's NAND and SPI flash.
+  The US MobiGo 2 firmware boots to its home menu; tapping an icon opens it (tested with the paint studio).
+- Cartridges, tested on the MobiGo 2 with the owner's 14 dumps (start from the home menu's Cartridge icon, choose
+  the player, run to the game's menu): 13 reach their title and main menu with picture and sound: Shrek Forever
+  After, Elmo and Abby, SpongeBob, Scooby-Doo, Chuggington, Brave, Penguins of Madagascar, La Casa de Mickey
+  Mouse, Thomas and Friends, Jake and the Never Land Pirates, Mickey Mouse Clubhouse, Tangled and Toy Story 3.
+  mobigo_251100.bin stops just after it starts (a return to a wrong address inside the cartridge's code); the
+  emulator this is ported from stops at the same instruction, so the cause is something neither models yet.
+  On the first MobiGo the same 13 reach their game menus (three first ask "What's your name?", the console's
+  normal first-run question). Its cartridge slot turned out to be on chip select 2, where its system looks for
+  the cartridge, not chip select 3 as on the MobiGo 2 (the emulator this is ported from had it on 3, so its
+  MobiGo 1 never saw a cartridge). mobigo_251100.bin fails on both consoles, on the first MobiGo by running into
+  blank memory, which points to a damaged or incomplete dump.
+- When a MobiGo switches itself off (its power key, or its own idle time-out) the screen goes dark as on the real
+  console, and the next touch or key turns it back on, instead of closing the game window. If a MobiGo program
+  stops, Hopper says why instead of "The tablet switched itself off".
+- This is a port to Go of the MobiGo2Emulator project's machine code (C++, GPL-2.0 or later). Before it was used,
+  the port was run side by side with that emulator: after 300 million instructions (start-up to the MobiGo 2
+  home menu) and 200 million on the MobiGo, every register, the cycle count and all of memory were identical.
+- Controls: click or drag on the picture to touch; letters, Space, Enter and Backspace type on its keyboard;
+  arrows are the direction pad, Ctrl is OK, Esc is Exit, F2 is Help (Tab stays Hopper's fast-forward), [ and ] are its keyboard arrows, / is ?;
+  Home, End, Page Up and Page Down tilt it. Save states work (about 1 MB each). The console's flash, with its
+  profiles and saved games, is kept in Storage\MobiGo2\nand.bin (with a .bak of the previous copy).
+- V.Reader cartridges (the owner's four dumps) are 64 MB NAND chips with spare bytes, holding a plain FAT16 file
+  system with the book in a VTFlip container; they sit on the same flash controller as the built-in memory.
+- Set up has MobiGo 2 and MobiGo cards. The MobiGo 2 needs its 128 KB internal ROM, 2 MB SPI flash and 132 MB
+  NAND flash: choose a folder or zip holding them and Hopper finds each by size (a NAND split into .part files is
+  joined). The MobiGo needs its 8 MB system ROM. MobiGo cartridges go in Cartridges\MobiGo and appear under both
+  consoles. "Add games from a folder" sorts MobiGo cartridges there.
+- Speed: on the 2 GHz test machine the MobiGo 2 runs at about 80 % of real time in its menus; a typical desktop
+  processor is about twice as fast, so it should run at full speed on most PCs; not yet measured on the owner's PC.
+
+**Licence**
+- Hopper is now free software under the GNU General Public License, version 2 or later (needed to use the
+  MobiGo2Emulator code). It still includes no LeapFrog or VTech software.
+
+**Pixel perfect (all consoles)**
+- Settings, Upscaling: a fourth choice, Pixel perfect. The picture is always enlarged by a whole number (also in
+  full screen and with "Fill the window"), each console pixel an exact square block, with plain borders for the
+  space left over.
+
+**Set up page**
+- ClickStart, MobiGo 2 and MobiGo share one row; "Add games from a folder" and "Open games folder" moved next to
+  the title, so the page fits the window.
+
+**Releases**
+- GitHub now publishes a release by itself whenever a new version reaches the main branch.
 
 **V.Reader (new)**
 - The V.Reader is in the library and works as a whole console: its own menu, touch, buttons, sound, cartridges
