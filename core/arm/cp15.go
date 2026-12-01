@@ -179,7 +179,12 @@ func (c *CPU) cp15Write(crn, op1, crm, op2, v uint32) bool {
 			c.Halted = true // legacy WFI
 		}
 	case 8:
-		c.FlushTLB()
+		if op2 == 1 || op2 == 3 {
+			// one page, by address (any address space): only its entries
+			c.FlushTLBPage(v)
+		} else {
+			c.FlushTLB()
+		}
 	case 12:
 		c.VBAR = v
 	case 13:

@@ -19,6 +19,17 @@ func (c *CPU) FlushTLB() {
 	}
 }
 
+// FlushTLBPage forgets the translations of the 4 KB page holding va.
+func (c *CPU) FlushTLBPage(va uint32) {
+	c.xTag = 0xffffffff
+	i := (va >> 12) & (tlbSize - 1)
+	for p := 0; p < 2; p++ {
+		c.tlbR[p][i].tag = 0
+		c.tlbW[p][i].tag = 0
+		c.tlbX[p][i].tag = 0
+	}
+}
+
 func (c *CPU) physRead32(pa uint32) uint32 {
 	o := pa - c.RamBase
 	if o < uint32(len(c.Ram))-3 {
