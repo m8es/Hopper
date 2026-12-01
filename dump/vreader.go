@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -31,9 +32,19 @@ type Volume struct {
 // IsVReaderCart checks a drive's first sectors: a FAT16 volume of at most
 // 128 MB whose root folder holds a Books folder.
 func IsVReaderCart(r io.ReaderAt) (sectors int64, ok bool) {
+	sectors, ok, _ = lookAtVolume(r)
+	return
+}
+
+// lookAtVolume is IsVReaderCart with a description of what the drive holds,
+// for the message when no cartridge is found.
+func lookAtVolume(r io.ReaderAt) (sectors int64, ok bool, what string) {
 	b := make([]byte, 512)
-	if _, err := r.ReadAt(b, 0); err != nil || b[510] != 0x55 || b[511] != 0xaa {
-		return 0, false
+	if _, err := r.ReadAt(b, 0); err != nil {
+		return 0, false, "its first sector could not be read (" + err.Error() + ")"
+	}
+	if b[510] != 0x55 || b[511] != 0xaa {
+		return 0, false, fmt.Sprintf("no file system Hopper knows (first bytes %x)", b[:8])
 	}
 	bps := int(binary.LittleEndian.Uint16(b[11:]))
 	res := int64(binary.LittleEndian.Uint16(b[14:]))
@@ -44,19 +55,52 @@ func IsVReaderCart(r io.ReaderAt) (sectors int64, ok bool) {
 	if total == 0 {
 		total = int64(binary.LittleEndian.Uint32(b[32:]))
 	}
-	if bps != 512 || rootN == 0 || spf == 0 || total < 2048 || total > 128<<11 {
-		return 0, false
+	if bps != 512 || rootN == 0 || spf == 0 || nfat == 0 || nfat > 2 || rootN > 4096 {
+		kind := "not a FAT12 or FAT16 volume"
+		if string(b[82:87]) == "FAT32" {
+			kind = "a FAT32 volume"
+		} else if string(b[3:7]) == "NTFS" {
+			kind = "an NTFS volume"
+		} else if string(b[3:8]) == "EXFAT" {
+			kind = "an exFAT volume"
+		}
+		return 0, false, kind
 	}
 	root := make([]byte, (rootN*32+511)/512*512)
 	if _, err := r.ReadAt(root, (res+nfat*spf)*512); err != nil {
-		return 0, false
+		return 0, false, "its folder list could not be read (" + err.Error() + ")"
 	}
+	var names []string
+	books := false
 	for e := 0; e+32 <= len(root) && root[e] != 0; e += 32 {
-		if root[e] != 0xe5 && root[e+11]&0x18 == 0x10 && string(root[e:e+5]) == "BOOKS" {
-			return total, true
+		if root[e] == 0xe5 || root[e+11]&0x0f == 0x0f || root[e+11]&0x08 != 0 {
+			continue
+		}
+		name := strings.TrimSpace(string(root[e : e+8]))
+		if ext := strings.TrimSpace(string(root[e+8 : e+11])); ext != "" {
+			name += "." + ext
+		}
+		if root[e+11]&0x10 != 0 {
+			if strings.EqualFold(name, "BOOKS") {
+				books = true
+			}
+			name += "\\"
+		}
+		if len(names) < 12 {
+			names = append(names, name)
 		}
 	}
-	return 0, false
+	what = fmt.Sprintf("a FAT volume of %d MB holding %s", total>>11, strings.Join(names, ", "))
+	if len(names) == 0 {
+		what = fmt.Sprintf("an empty FAT volume of %d MB", total>>11)
+	}
+	if !books {
+		return 0, false, what + " (no Books folder)"
+	}
+	if total < 2048 || total > 512<<11 {
+		return 0, false, what + " (not the size of a cartridge)"
+	}
+	return total, true, what
 }
 
 // VReaderImage reads a cartridge drive (sectors of 512 bytes) and writes it
@@ -105,17 +149,20 @@ func DumpVReaderCartridge(dir string, say func(string)) (string, error) {
 		return "", err
 	}
 	var denied bool
+	var seen []string
 	for _, v := range vols {
 		f, err := os.Open(v.Path)
 		if err != nil {
 			if os.IsPermission(err) {
 				denied = true
 			}
+			seen = append(seen, v.Name+" could not be opened ("+err.Error()+")")
 			continue
 		}
-		sectors, ok := IsVReaderCart(f)
+		sectors, ok, what := lookAtVolume(f)
 		if !ok {
 			f.Close()
+			seen = append(seen, v.Name+" is "+what)
 			continue
 		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -145,8 +192,12 @@ func DumpVReaderCartridge(dir string, say func(string)) (string, error) {
 		}
 		return path, os.Rename(path+".tmp", path)
 	}
-	if denied {
-		return "", errors.New("Windows did not let Hopper read a removable drive directly. Close any window showing that drive, or start Hopper with \"Run as administrator\", and try again")
+	found := "Windows shows no removable drives at all."
+	if len(seen) > 0 {
+		found = "What Hopper found: " + strings.Join(seen, "; ") + "."
 	}
-	return "", errors.New("no V.Reader cartridge drive found. Put the cartridge in, connect the V.Reader with its USB cable and turn it on; when Windows shows its drives, try again")
+	if denied {
+		return "", errors.New("Windows did not let Hopper read a removable drive directly. Close any window showing that drive, or start Hopper with \"Run as administrator\", and try again. " + found)
+	}
+	return "", errors.New("no V.Reader cartridge drive found. Put the cartridge in, connect the V.Reader with its USB cable and turn it on; when Windows shows its drives, try again. " + found)
 }
