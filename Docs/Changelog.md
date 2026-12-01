@@ -24,6 +24,8 @@
   came on SD cards), and Hopper says so.
 - The iXL needs a child on its name list: Hopper adds one, "Player". The name list takes touches once its
   song has finished (about a minute), as on the real console.
+- The play window has Home and Rotate buttons for the iXL. Its name list and stories are drawn for the iXL
+  held on its side; Rotate turns the picture (remembered separately from the LeapPad2's).
 - Played without a window: every game of the built-in title, Imaginext, Kai-lan and Scooby-Doo, leaving each
   with Home; a 13-minute session of random touches ran without a hang.
 - Found and fixed on the way (V.Reader core): the serial port's interrupt is 10, not 9; the idle loop is now

@@ -53,6 +53,7 @@ type Settings struct {
 	// Games are drawn the other way up from the tablet's menus; this is the
 	// turn used while one runs (see viewRot).
 	GameRotate int    `json:"rotateGames"`
+	IXLRotate  int    `json:"rotateIXL"` // the iXL's picture: stories are drawn sideways
 	OneRotate  bool   `json:"sameRotationForGames"`
 	Shell      bool   `json:"deviceShell"`
 	Turbo      bool   `json:"fastForward"`
@@ -811,6 +812,9 @@ func (a *App) tapHome() {
 // viewRot is the quarter turns applied to the picture: the setting for the
 // LeapPad2, none for consoles whose picture is always upright.
 func (a *App) viewRot() int {
+	if a.Sess != nil && a.Sess.IsIXL() {
+		return a.Set.IXLRotate & 3
+	}
 	if a.Sess != nil && a.Sess.Upright() {
 		return 0
 	}
@@ -829,7 +833,9 @@ func (a *App) gameView() bool {
 // rotate turns whichever picture is showing, the menus or a game; each is
 // remembered.
 func (a *App) rotate() {
-	if a.gameView() {
+	if a.Sess != nil && a.Sess.IsIXL() {
+		a.Set.IXLRotate = (a.Set.IXLRotate + 1) & 3
+	} else if a.gameView() {
 		a.Set.GameRotate = (a.Set.GameRotate + 1) & 3
 	} else {
 		a.Set.Rotate = (a.Set.Rotate + 1) & 3
@@ -1300,6 +1306,9 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+		if a.Sess.IsIXL() { // Home, and stories are read with the iXL turned on its side
+			bar = append([]barButton{{"Home", a.tapHome}, {"Rotate", a.rotate}}, bar...)
+		}
 	}
 	barEnd := x + w - a.px(8)
 	a.tiltPad.r = 0
