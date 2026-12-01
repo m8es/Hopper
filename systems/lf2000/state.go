@@ -27,6 +27,7 @@ var stateCodec = &snap.Codec{
 		"CPU.V5":        true,
 	},
 	SkipTypes: map[string]bool{"lf2000.Machine": true},
+	Transient: map[string]bool{"GL.scratch": true, "GL.nrm": true},
 }
 
 // State is a captured machine. Capturing is quick; writing it out can be
