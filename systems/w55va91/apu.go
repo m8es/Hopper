@@ -42,6 +42,8 @@ type apu struct {
 	// Out collects the samples played, stereo, at Rate.
 	Out  []int16
 	Rate int
+
+	spare []int16 // not saved: the buffer TakeAudio handed out last time
 }
 
 func (a *apu) read(r uint32) uint32 {
@@ -209,7 +211,9 @@ func (a *apu) next() uint64 {
 // returned rate) and empties the buffer.
 func (m *Machine) TakeAudio() ([]int16, int) {
 	m.apu.advance()
-	out := m.apu.Out
-	m.apu.Out = m.apu.Out[:0:0]
-	return out, m.apu.Rate
+	// two buffers in turn: the samples returned stay valid until the next call
+	a := &m.apu
+	out := a.Out
+	a.Out, a.spare = a.spare[:0], out
+	return out, a.Rate
 }

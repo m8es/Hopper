@@ -104,3 +104,33 @@ type (
 	u64 struct{ V uint64 }
 	i64 struct{ V int64 }
 )
+
+type transOld struct {
+	A uint64
+	B [2]transInnerOld
+}
+type transInnerOld struct{ X int }
+type transNew struct {
+	A uint64
+	B [2]transInnerNew
+	c []int
+}
+type transInnerNew struct {
+	X     int
+	cache [3]uint64
+}
+
+// Transient fields leave the signature as it was before they were added,
+// also through structs held by value.
+func TestTransient(t *testing.T) {
+	c := &Codec{Transient: map[string]bool{"transNew.c": true, "transInnerNew.cache": true}}
+	if c.transientBytes(reflect.TypeOf(transNew{})) != reflect.TypeOf(transNew{}).Size()-reflect.TypeOf(transOld{}).Size() {
+		t.Fatalf("transient bytes %d, size difference %d", c.transientBytes(reflect.TypeOf(transNew{})), reflect.TypeOf(transNew{}).Size()-reflect.TypeOf(transOld{}).Size())
+	}
+	v := transNew{A: 5, c: []int{1}}
+	v.B[1].cache[0] = 9
+	var w transNew
+	if _, err := c.Decode(c.Encode(nil, &v), &w); err != nil || w.A != 5 || w.c != nil || w.B[1].cache[0] != 0 {
+		t.Fatalf("round trip %+v %v", w, err)
+	}
+}

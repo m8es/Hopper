@@ -47,6 +47,27 @@ func (c *Codec) skipField(t reflect.Type, f reflect.StructField) bool {
 	return false
 }
 
+// transientBytes is how much of t's size is Transient fields, its own or
+// those of structs it holds by value.
+func (c *Codec) transientBytes(t reflect.Type) uintptr {
+	switch t.Kind() {
+	case reflect.Array:
+		return uintptr(t.Len()) * c.transientBytes(t.Elem())
+	case reflect.Struct:
+		var n uintptr
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			if c.Transient[t.Name()+"."+f.Name] {
+				n += f.Type.Size()
+			} else {
+				n += c.transientBytes(f.Type)
+			}
+		}
+		return n
+	}
+	return 0
+}
+
 // Signature identifies the layout of v's type tree. States are only valid
 // for the exact layout they were saved from.
 func (c *Codec) Signature(v interface{}) uint64 {
@@ -54,15 +75,7 @@ func (c *Codec) Signature(v interface{}) uint64 {
 	seen := map[reflect.Type]bool{}
 	var walk func(t reflect.Type)
 	walk = func(t reflect.Type) {
-		size := t.Size()
-		if t.Kind() == reflect.Struct {
-			for i := 0; i < t.NumField(); i++ {
-				if f := t.Field(i); c.Transient[t.Name()+"."+f.Name] {
-					size -= f.Type.Size()
-				}
-			}
-		}
-		fmt.Fprintf(h, "%s:%d;", t.Kind(), size)
+		fmt.Fprintf(h, "%s:%d;", t.Kind(), t.Size()-c.transientBytes(t))
 		switch t.Kind() {
 		case reflect.Ptr, reflect.Slice, reflect.Array:
 			if t.Kind() == reflect.Array {
