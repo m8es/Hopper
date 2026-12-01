@@ -169,6 +169,7 @@ type App struct {
 	test           testState
 	touchSent      bool // the last touch passed on was a press
 	tiltLogged     [2]int
+	ixlName        nameEdit
 	tall           *Canvas // scrap canvas pages are drawn on before the part in view is shown
 	sb             scrollBar
 	recs           map[string]*gameRec                   // per-game records (games.json)
@@ -693,6 +694,9 @@ func (a *App) Click(x, y int) {
 
 // Char receives typed characters (Console page forwards them to the system).
 func (a *App) Char(r rune) {
+	if a.ixlNameKey(r) {
+		return
+	}
 	if a.page == pgLibrary {
 		switch {
 		case r == 8: // backspace
@@ -984,6 +988,11 @@ func (a *App) Stamp() uint64 {
 	}
 	mix(uint64(len(a.fwErr)))
 	mix(a.testStamp())
+	if a.ixlName.on {
+		for _, r := range "\x01" + a.ixlName.draft {
+			mix(uint64(r))
+		}
+	}
 	mix(a.workStamp())
 	mix(a.updStamp())
 	mix(uint64(len(a.games))<<8 | uint64(a.Set.HD))

@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"leapemu/fatfs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,5 +73,28 @@ func TestIXLMedia(t *testing.T) {
 	ixlAddMedia(files, dir)
 	if string(files["NAND1-2/XML/photoPlayList.xml"]) != before {
 		t.Error("added twice")
+	}
+}
+
+func TestIXLChildName(t *testing.T) {
+	files := map[string][]byte{"NAND1-2/XML/userProfiles.xml": []byte("<Contents>\n" + ixlFirstProfile + "</Contents>")}
+	card, err := ixlBuildCard(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ixlRename(card, "Ava Rose") || ixlRename(card, "Ava Rose") {
+		t.Fatal("rename did not report the change once")
+	}
+	f, _ := fatfs.Open(card)
+	x, _ := f.ReadFile("NAND1-2/XML/userProfiles.xml")
+	if !strings.Contains(string(x), "<name>Ava Rose</name>") || strings.Contains(string(x), "Player") {
+		t.Fatalf("profiles:\n%s", x)
+	}
+	if got := CleanIXLName("  Zoë <b>&Max-O'Neil long  "); got != "Zo bMax-O'Ne" {
+		t.Errorf("cleaned %q", got)
+	}
+	dir := t.TempDir()
+	if err := SetIXLChildName(dir, "Sam"); err != nil || IXLChildName(dir) != "Sam" {
+		t.Errorf("stored name %q, %v", IXLChildName(dir), err)
 	}
 }

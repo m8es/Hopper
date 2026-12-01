@@ -167,6 +167,9 @@ func (a *App) setPad(id string, b int) {
 // auto-repeat. It reports whether the key was used.
 func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	a.testKey(vk, down)
+	if a.ixlName.on && a.page == pgFirmware {
+		return false // typing a name: the keys are characters, not actions
+	}
 	if a.capKey != "" {
 		if !down {
 			return true

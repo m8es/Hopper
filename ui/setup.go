@@ -619,7 +619,10 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	ixOK := a.systemReady(ixSys)
 	y += card(x, w, 0, "iXL", ixOK, st(ixOK),
 		"Needs Fisher-Price's iXL DeviceFiles package (the folder with InitFirmware, InitNand1 and InitNand2). Hopper keeps the console's memory in Storage\\iXL. Titles install from the iXL PC discs in Cartridges\\iXL the first time you start one; pictures and MP3s in its Photos and Music folders join the photo album and music player.",
-		[]btn{{"Choose DeviceFiles folder…", a.chooseIXLFolder}}) + gap
+		[]btn{{"Choose DeviceFiles folder…", a.chooseIXLFolder}, {"Child's name…", a.editIXLName}}) + gap
+	if a.ixlName.on {
+		y += a.drawIXLName(c, x, y, w) + gap
+	}
 
 	// what the last job did, between the cards and Updates
 	msg, col := "", Color(cInk)

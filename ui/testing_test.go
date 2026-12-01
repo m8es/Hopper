@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"leapemu/emu"
 	"os"
 	"testing"
 )
@@ -49,3 +50,32 @@ func TestTestPage(t *testing.T) {
 		os.WriteFile(p, c.PNG(), 0o644)
 	}
 }
+
+// Typing the iXL child's name on the Set up page.
+func TestIXLNameEdit(t *testing.T) {
+	a := NewApp(t.TempDir(), 1)
+	a.SetPage(pgFirmware)
+	a.editIXLName()
+	if a.ixlName.draft != "Player" {
+		t.Fatalf("draft %q", a.ixlName.draft)
+	}
+	for _, r := range "\b\b\b\b\b\bMia Lu!\r" {
+		a.Char(r)
+	}
+	if a.ixlName.on || emuChild(a) != "Mia Lu" {
+		t.Fatalf("saved %q, still editing %v", emuChild(a), a.ixlName.on)
+	}
+	c := NewCanvas(1180, 740)
+	a.editIXLName()
+	a.Draw(c)
+	if s0 := a.Stamp(); func() uint64 { a.Char('x'); return a.Stamp() }() == s0 {
+		t.Error("typing does not change the picture")
+	}
+	if p := os.Getenv("IXLNAME_PNG"); p != "" {
+		a.pgScroll[pgFirmware] = 900
+		a.Draw(c)
+		os.WriteFile(p, c.PNG(), 0o644)
+	}
+}
+
+func emuChild(a *App) string { return emu.IXLChildName(a.ixlStorage()) }
