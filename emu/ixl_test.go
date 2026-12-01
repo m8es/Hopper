@@ -71,10 +71,17 @@ func TestIXLSession(t *testing.T) {
 		s.Touch(285, 205, false)
 		wait(84 * time.Second)
 	}
-	// IXL_TAPS: more touches, "x,y@seconds;..."
+	// IXL_TAPS: more touches, "x,y@seconds;...", or "home@seconds" for Home
 	for _, tp := range strings.Split(os.Getenv("IXL_TAPS"), ";") {
 		var x, y int
 		var at float64
+		if _, err := fmt.Sscanf(tp, "home@%g", &at); err == nil {
+			wait(time.Duration(at * 1e9))
+			s.IXLButton("home", true)
+			wait(time.Duration(at*1e9) + 200*time.Millisecond)
+			s.IXLButton("home", false)
+			continue
+		}
 		if _, err := fmt.Sscanf(tp, "%d,%d@%g", &x, &y, &at); err != nil {
 			continue
 		}
