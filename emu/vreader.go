@@ -64,8 +64,8 @@ func (c *vreaderCore) resample(in []int16, rate int) []byte {
 }
 
 // vrFastStart is how much of start-up runs unpaced: the menu's first picture
-// comes about 31 s after power-on.
-const vrFastStart = 29e9
+// comes about 8 s after power-on (the loading circle runs until then).
+const vrFastStart = 7e9
 
 const vrMinCard = 32 << 20
 

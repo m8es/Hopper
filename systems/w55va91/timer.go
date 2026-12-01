@@ -15,10 +15,12 @@ import "fmt"
 // ISNR (its number), IMR mask, OISR output status, MECR/MDCR enable/disable,
 // SSCR/SCCR software set/clear, EOSCR end of service.
 
-// TimerHz is the timers' input clock. The kernel programs 540 x 100 counts
-// per tick; at 5.4 MHz that is Linux's usual 100 ticks a second. (Whether the
-// chip really runs its timers at 5.4 MHz is not known yet.)
-var TimerHz uint64 = 5400000
+// TimerHz is the timers' input clock: the 27 MHz crystal. The kernel
+// programs 540 x 100 counts per tick, which at 27 MHz is a tick every 2 ms
+// (the kernel's HZ is 500). Counting at 5.4 MHz instead, as Hopper did until
+// 0.19.0, ran the console's clock at a fifth of its speed: start-up took
+// half a minute and books played in jerks, with the sound in bursts.
+var TimerHz uint64 = 27000000
 
 // Interrupt numbers, as far as known.
 var (
@@ -42,6 +44,11 @@ type timers struct {
 
 func (t *timer) load(now uint64) {
 	t.start = now
+	t.rate()
+}
+
+// rate works out the period from the timer's settings.
+func (t *timer) rate() {
 	t.period = 0
 	if t.tcr&(1<<30) == 0 || t.ticr == 0 {
 		return

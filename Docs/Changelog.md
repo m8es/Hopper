@@ -1,6 +1,15 @@
 # Changelog
 
 ## 0.19.0 (1 December 2026)
+**V.Reader: runs at its real speed (smooth pictures and sound)**
+- The V.Reader's clock ran at a fifth of its real speed. Its timers count the 27 MHz crystal, and Hopper
+  counted them at 5.4 MHz, so the console's 2 ms tick came every 10 ms. Every wait in the console's programs
+  took five times as long: books animated at about 2 pictures a second, the sound program refilled its buffer
+  late so speech and music came in bursts, and start-up took about 30 seconds. Found by reading the time the
+  book itself sees: 78 seconds after power-on, it believed 15.7 seconds had passed.
+- Now the menu comes up about 8 seconds after power-on, animations run at 12 to 15 pictures a second, and the
+  sound plays without gaps. Save states made with earlier versions still load; they pick up the right timer speed as they load.
+
 **V.Reader: copying book cartridges with a helper on the console**
 - The V.Reader does not offer its cartridge over USB, so Hopper now puts a small helper on the console that
   copies the cartridge onto an SD card. Dump page, V.Reader: "Make the helper card" makes a copy of VTech's
