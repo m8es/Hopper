@@ -118,6 +118,8 @@ type Bus struct {
 
 	// Efuse values written at power-on (board settings).
 	Efuse [3]uint16
+
+	irq irqCache // not saved: see irqCache
 }
 
 // NewBus returns a bus in its power-on state with the MobiGo board's
@@ -167,12 +169,22 @@ func (b *Bus) applyBoardSettings() {
 }
 
 func (b *Bus) mm(a uint32) uint16       { return b.MMIO[a-mmioBase] }
-func (b *Bus) setMM(a uint32, v uint16) { b.MMIO[a-mmioBase] = v }
-func (b *Bus) orMM(a uint32, v uint16)  { b.MMIO[a-mmioBase] |= v }
-func (b *Bus) clrMM(a uint32, v uint16) { b.MMIO[a-mmioBase] &^= v }
+func (b *Bus) setMM(a uint32, v uint16) { b.MMIO[a-mmioBase] = v; b.irq.ok = false }
+func (b *Bus) orMM(a uint32, v uint16)  { b.MMIO[a-mmioBase] |= v; b.irq.ok = false }
+func (b *Bus) clrMM(a uint32, v uint16) { b.MMIO[a-mmioBase] &^= v; b.irq.ok = false }
+
+// irqCache holds the interrupt lines as last worked out from the
+// registers; any register change clears ok, and the processor works them
+// out again before its next instruction.
+type irqCache struct {
+	ok   bool
+	fiq  bool
+	line int
+}
 
 func (b *Bus) applyResetDefaults() {
 	b.MMIO = [0x1000]uint16{}
+	b.irq.ok = false
 	for _, kv := range [][2]uint32{
 		{0x703c, 0x0020}, {0x7042, 0x0001}, {0x707f, 0x0001}, {0x7800, 0x8688},
 		{0x7804, 0xffff}, {0x7805, 0xffff}, {0x780f, 0x0001}, {0x7817, 0x0010},

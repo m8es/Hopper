@@ -23,13 +23,19 @@ import (
 type Codec struct {
 	// Skip lists fields to leave out, as "StructType.field".
 	Skip map[string]bool
+	// Transient lists fields, as "StructType.field", that are left out and
+	// also not counted in their struct's size for the signature: caches
+	// added at the end of a struct without changing what states it can
+	// load. Such a field must be the struct's last, and the struct's size
+	// must already be a multiple of the field's alignment.
+	Transient map[string]bool
 	// SkipTypes lists pointer target type names (as "pkg.Type") that are
 	// back-references and must not be followed.
 	SkipTypes map[string]bool
 }
 
 func (c *Codec) skipField(t reflect.Type, f reflect.StructField) bool {
-	if c.Skip[t.Name()+"."+f.Name] {
+	if c.Skip[t.Name()+"."+f.Name] || c.Transient[t.Name()+"."+f.Name] {
 		return true
 	}
 	switch f.Type.Kind() {
@@ -48,7 +54,15 @@ func (c *Codec) Signature(v interface{}) uint64 {
 	seen := map[reflect.Type]bool{}
 	var walk func(t reflect.Type)
 	walk = func(t reflect.Type) {
-		fmt.Fprintf(h, "%s:%d;", t.Kind(), t.Size())
+		size := t.Size()
+		if t.Kind() == reflect.Struct {
+			for i := 0; i < t.NumField(); i++ {
+				if f := t.Field(i); c.Transient[t.Name()+"."+f.Name] {
+					size -= f.Type.Size()
+				}
+			}
+		}
+		fmt.Fprintf(h, "%s:%d;", t.Kind(), size)
 		switch t.Kind() {
 		case reflect.Ptr, reflect.Slice, reflect.Array:
 			if t.Kind() == reflect.Array {

@@ -101,11 +101,14 @@ func newAudio() *Audio {
 	return a
 }
 
-func spuCtrl(b *Bus, bank, off uint32) *uint16 { return &b.MMIO[0x7b80+bank*0x20+off-mmioBase] }
-func chReg(b *Bus, ch, off uint32) *uint16     { return &b.SoundRAM[ch*0x10+off] }
-func phaseReg(b *Bus, ch, off uint32) *uint16  { return &b.SoundRAM[0x200+ch*0x10+off] }
-func chMask(ch uint32) uint16                  { return 1 << (ch & 15) }
-func chBit(b *Bus, ch, off uint32) bool        { return *spuCtrl(b, ch>>4, off)&chMask(ch) != 0 }
+func spuCtrl(b *Bus, bank, off uint32) *uint16 {
+	b.irq.ok = false // the caller may change it
+	return &b.MMIO[0x7b80+bank*0x20+off-mmioBase]
+}
+func chReg(b *Bus, ch, off uint32) *uint16    { return &b.SoundRAM[ch*0x10+off] }
+func phaseReg(b *Bus, ch, off uint32) *uint16 { return &b.SoundRAM[0x200+ch*0x10+off] }
+func chMask(ch uint32) uint16                 { return 1 << (ch & 15) }
+func chBit(b *Bus, ch, off uint32) bool       { return *spuCtrl(b, ch>>4, off)&chMask(ch) != 0 }
 
 func waveAddress(b *Bus, ch uint32) uint32 {
 	return uint32(*chReg(b, ch, 0)) | uint32(*chReg(b, ch, 1)&0x3f)<<16
