@@ -169,11 +169,32 @@ func FindClickBIOS(dir string) (string, error) {
 // cartridge's header is abbreviated and laid out for the console's own menu,
 // so the file's name makes the better title and "" is returned.
 func ClickCartTitle(path string) (string, error) {
+	const at = 0x1fffa1
+	if !strings.EqualFold(filepath.Ext(path), ".zip") {
+		// A plain file: read just the header word, not the whole ROM (the
+		// Games page checks every cartridge each time Hopper starts).
+		f, err := os.Open(path)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			return "", err
+		}
+		var h [2]byte
+		if fi.Size() < 1<<20 || fi.Size() < (at+0x40)*2 {
+			return "", errors.New("not a ClickStart cartridge")
+		}
+		if _, err := f.ReadAt(h[:], at*2); err != nil || uint16(h[0])|uint16(h[1])<<8 != 0x5057 {
+			return "", errors.New("not a ClickStart cartridge")
+		}
+		return "", nil
+	}
 	w, err := loadWords(path)
 	if err != nil {
 		return "", err
 	}
-	const at = 0x1fffa1
 	if len(w) < at+0x40 || w[at] != 0x5057 {
 		return "", errors.New("not a ClickStart cartridge")
 	}
