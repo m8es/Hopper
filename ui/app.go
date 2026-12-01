@@ -149,6 +149,9 @@ type App struct {
 	ProgramDir    string
 	InstallUpdate func(newProgram string) error
 	runSys        string               // system the running session belongs to
+	tip           tip                  // the note that is open
+	tipSeen       bool                 // its mark was drawn this frame
+	tipSet        bool                 // a mark was clicked in this click
 	mgFwOK        map[string]bool      // MobiGo firmware present, by system
 	mgFwAt        map[string]time.Time // when that was last looked up
 	runCart       string               // cartridge file it was started with
@@ -519,6 +522,12 @@ func (a *App) PlayMouseMove(x, y int) {
 
 func (a *App) Click(x, y int) {
 	a.mx, a.my = x, y
+	a.tipSet = false
+	defer func() {
+		if !a.tipSet { // any click that is not on a note's mark closes the note
+			a.tip.id = ""
+		}
+	}()
 	for i := len(a.hits) - 1; i >= 0; i-- {
 		h := a.hits[i]
 		if x >= h.x && y >= h.y && x < h.x+h.w && y < h.y+h.h {
@@ -591,6 +600,7 @@ func (a *App) toggle(c *Canvas, x, y, w int, title, desc string, on bool, fn fun
 	}
 	c.RoundRect(kx, ty+a.px(3), k, k, k/2, 0xFFFFFF)
 	a.hits = append(a.hits, hit{x, y, w, h, fn})
+	a.info(c, x+a.px(20)+a.F.Strong.Width(title)+a.px(10), y+a.px(14), "set:"+title)
 	return h + a.px(12)
 }
 
@@ -777,6 +787,7 @@ func (a *App) PlayStamp() uint64 {
 // Draw renders the whole window.
 func (a *App) Draw(c *Canvas) {
 	a.hits = a.hits[:0]
+	a.tipSeen = false
 	a.syncWork()
 	if !a.autoChecked {
 		a.autoChecked = true
@@ -799,11 +810,19 @@ func (a *App) Draw(c *Canvas) {
 	drawFrog(c, a.px(20), a.px(18), a.px(46))
 	c.Text(a.F.Title, a.px(76), a.px(22), AppName, 0xFFFFFF)
 	c.Text(a.F.Small, a.px(78), a.px(56), "version "+Version, 0x7FA0A6)
-	y := a.px(104)
+	y := a.px(92)
 	for i, name := range pages {
-		ih := a.px(42)
+		ih := a.px(40)
 		x := a.px(12)
 		w := rail - a.px(24)
+		// the pages come in three groups
+		if g := map[int]string{pgLibrary: "Play", pgFirmware: "Your consoles", pgConsole: "For the curious"}[i]; g != "" {
+			if i != 0 {
+				y += a.px(8)
+			}
+			c.Text(a.F.Small, x+a.px(18), y, g, 0x5E7C84)
+			y += a.F.Small.Height() + a.px(6)
+		}
 		if i == a.page {
 			c.RoundRect(x, y, w, ih, a.px(10), cPine2)
 			c.RoundRect(x, y+a.px(10), a.px(4), ih-a.px(20), a.px(2), cSun)
@@ -817,7 +836,7 @@ func (a *App) Draw(c *Canvas) {
 		}
 		idx := i
 		a.hits = append(a.hits, hit{x, y, w, ih, func() { a.page = idx }})
-		y += ih + a.px(4)
+		y += ih + a.px(2)
 	}
 	// What is running, in the rail footer. Clicking it brings the game forward.
 	state, dot := "Nothing running", Color(0x5E7C84)
@@ -869,6 +888,7 @@ func (a *App) Draw(c *Canvas) {
 	case pgStatus:
 		a.drawStatus(c, x0, y0, w0)
 	}
+	a.drawTip(c, rail)
 	a.drawToast(c, rail)
 }
 
@@ -905,6 +925,7 @@ func (a *App) DrawPlay(c *Canvas) {
 
 func (a *App) heading(c *Canvas, x, y, w int, title, sub string) int {
 	c.Text(a.F.Title, x, y, title, cInk)
+	a.info(c, x+a.F.Title.Width(title)+a.px(12), y+(a.F.Title.Height()-a.px(18))/2+a.px(2), "page:"+title)
 	y += a.F.Title.Height() + a.px(4)
 	if sub != "" {
 		y = a.wrap(c, a.F.Body, x, y, min(w, a.px(640)), sub, cMuted)
@@ -1093,6 +1114,7 @@ func (a *App) choice(c *Canvas, x, y, w int, title, desc string, opts []string, 
 	h := a.px(72)
 	c.Outline(x, y, w, h, a.px(12), 1, cLine, cCard)
 	c.Text(a.F.Strong, x+a.px(20), y+a.px(14), title, cInk)
+	a.info(c, x+a.px(20)+a.F.Strong.Width(title)+a.px(10), y+a.px(14), "set:"+title)
 	c.Text(a.F.Small, x+a.px(20), y+a.px(40), desc, cMuted)
 	sw := 0
 	for _, o := range opts {
@@ -1126,7 +1148,7 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 			a.Sess.SetHD(a.Set.HD)
 		}
 	})
-	y += a.choice(c, x, y, w, "Upscaling", "How the picture is enlarged. Enhanced smooths edges, up to 4K. Pixel perfect keeps every pixel an exact square at a whole-number size, for every console, also in full screen.", []string{"Sharp", "Smooth", "Enhanced 4K", "Pixel perfect"}, a.Set.Filter, func(i int) { a.Set.Filter = i; a.save() })
+	y += a.choice(c, x, y, w, "Upscaling", "How the picture is enlarged to fit the window.", []string{"Sharp", "Smooth", "Enhanced 4K", "Pixel perfect"}, a.Set.Filter, func(i int) { a.Set.Filter = i; a.save() })
 	half := (w - a.px(24)) / 2
 	x2 := x + half + a.px(24)
 	a.choice(c, x, y, half, "Menus", "Sign-in and home screens.", []string{"0", "90", "180", "270"}, a.Set.Rotate, func(i int) { a.Set.Rotate = i; a.save() })
@@ -1264,4 +1286,11 @@ func (a *App) FrameTick(timeout time.Duration) bool {
 	}
 	a.tickGen = gen
 	return true
+}
+
+// SetPage shows a page by its place in the rail (previews and tests).
+func (a *App) SetPage(i int) {
+	if i >= 0 && i < len(pages) {
+		a.page = i
+	}
 }

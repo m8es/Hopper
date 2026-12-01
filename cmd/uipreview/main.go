@@ -105,9 +105,21 @@ func main() {
 		os.WriteFile(out+"/play.png", p.PNG(), 0o644)
 	}
 	for p := 0; p < 8; p++ {
-		a.Click(int(60*scale), int((104+float64(p)*46+20)*scale))
+		a.SetPage(p)
 		a.Draw(c)
 		os.WriteFile(fmt.Sprintf("%s/page%d.png", out, p), c.PNG(), 0o644)
+	}
+	// notes: open the first "i" mark of a few pages
+	for _, t := range []struct {
+		page, x, y int
+		name       string
+	}{{4, 0, 0, "note-setup"}, {5, 0, 0, "note-dump"}, {3, 0, 0, "note-settings"}} {
+		a.SetPage(t.page)
+		a.Draw(c)
+		if a.ClickNote(t.name[5:]) {
+			a.Draw(c)
+			os.WriteFile(fmt.Sprintf("%s/%s.png", out, t.name), c.PNG(), 0o644)
+		}
 	}
 	os.WriteFile(out+"/icon.png", ui.IconPNG(256), 0o644)
 	a.PowerOff()

@@ -52,6 +52,14 @@
 **Releases**
 - GitHub now publishes a release by itself whenever a new version reaches the main branch.
 
+**Easier to find your way**
+- Notes: small "i" marks next to page titles, every Set up and Dump card, the settings and "needs firmware".
+  Click one for a short explanation in plain words (what the thing is, what to do, what to try if it does not
+  work); click anywhere to close it.
+- The page list is in three groups: Play (Games, Save states, Controls, Settings), Your consoles (Set up, Dump)
+  and For the curious (Console, Status).
+- Fixed text running under the Upscaling choices and over the Set up page's introduction.
+
 **Dump (new page): copying your own cartridges and consoles over USB**
 - Nothing is opened or taken apart: the console reads its own cartridge and Hopper fetches it over the
   console's USB link. Not yet tried on real consoles; everything below was tested against the consoles' own

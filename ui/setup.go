@@ -450,9 +450,6 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 				a.OpenFolder(filepath.Join(a.Dir, "Cartridges"))
 			}
 		})
-		if n := len(a.games); n > 0 {
-			c.Text(a.F.Small, bx, top+a.px(44), fmt.Sprintf("%d games in the library", n), cMuted)
-		}
 	}
 	type btn = struct {
 		label string
@@ -471,7 +468,9 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 		}
 		c.RoundRect(cx+a.px(20), y+a.px(22), a.px(10), a.px(10), a.px(5), dot)
 		c.Text(a.F.Strong, cx+a.px(40), y+a.px(16), title, cInk)
-		c.Text(a.F.Small, cx+a.px(40)+a.F.Strong.Width(title)+a.px(14), y+a.px(19), status, cMuted)
+		sx := cx + a.px(40) + a.F.Strong.Width(title) + a.px(14)
+		c.Text(a.F.Small, sx, y+a.px(19), status, cMuted)
+		a.info(c, sx+a.F.Small.Width(status)+a.px(10), y+a.px(16), "setup:"+title)
 		a.wrap(c, a.F.Small, cx+a.px(20), y+a.px(48), textW, body, cMuted)
 		bx, by := cx+a.px(20), y+h-a.px(38)-a.px(18)
 		for i, b := range buttons {

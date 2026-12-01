@@ -204,6 +204,7 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	// header
 	c.Fill(x-a.px(32), 0, w+a.px(64), top-a.px(6), cPaper)
 	c.Text(a.F.Title, x, y, "Games", cInk)
+	a.info(c, x+a.F.Title.Width("Games")+a.px(12), y+(a.F.Title.Height()-a.px(18))/2+a.px(2), "page:Games")
 	bx := x + w
 	rw := a.F.Strong.Width("Refresh") + a.px(36)
 	bx -= rw
@@ -307,6 +308,10 @@ func (a *App) drawSystemCard(c *Canvas, x, y, w, h, artH int, sys emu.System, to
 	}
 	if !a.systemReady(sys) {
 		c.Text(a.F.Small, ax+a.px(96), by+a.px(11), "needs firmware", cWarnFg)
+		n := len(a.hits)
+		a.info(c, ax+a.px(96)+a.F.Small.Width("needs firmware")+a.px(6), by+a.px(9), "lib:firmware")
+		*over = append(*over, a.hits[n:]...)
+		a.hits = a.hits[:n]
 	}
 }
 
