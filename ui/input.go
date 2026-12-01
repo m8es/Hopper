@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"leapemu/emu"
@@ -68,6 +69,8 @@ var actions = []action{
 	{"pause", "Pause / resume", "Emulator", 0x75, -1, false},
 	{"fast", "Fast-forward (hold)", "Emulator", 0x09, padRT, true},
 	{"rewind", "Rewind (hold)", "Emulator", 0x79, -1, true},
+	{"slow", "Slow motion (half, quarter, off)", "Emulator", 0xDB, -1, false},
+	{"framestep", "Pause, then one frame at a time", "Emulator", 0xDD, -1, false},
 	{"rotate", "Rotate the picture", "Emulator", 0x78, padY, false},
 	{"fullscreen", "Full screen", "Emulator", 0x7A, -1, false},
 	{"screenshot", "Screenshot", "Emulator", 0x7B, -1, false},
@@ -289,6 +292,20 @@ func (a *App) runEmuAction(id string) {
 		if a.Sess != nil {
 			a.Sess.SetPaused(!a.Sess.Paused())
 		}
+	case "slow":
+		if a.Sess != nil {
+			n := map[int]int{1: 2, 2: 4, 4: 1}[a.Sess.Slow()]
+			a.Sess.SetSlow(n)
+			a.toast(map[int]string{1: "Normal speed", 2: "Slow motion: half speed", 4: "Slow motion: quarter speed"}[n])
+		}
+	case "framestep":
+		if a.Sess != nil {
+			was := a.Sess.Paused()
+			a.Sess.StepFrame()
+			if !was {
+				a.toast("Paused. " + keyName(a.keyFor("framestep")) + " again moves one frame; " + keyName(a.keyFor("pause")) + " carries on.")
+			}
+		}
 	case "rotate":
 		a.rotate()
 	case "fullscreen":
@@ -379,6 +396,10 @@ func (a *App) Tick() {
 		}
 	}
 	for _, id := range q {
+		if strings.HasPrefix(id, "nav:") {
+			a.navigate(id[4:])
+			continue
+		}
 		a.runEmuAction(id)
 	}
 }
@@ -428,6 +449,11 @@ func (a *App) PadState(in PadInput) {
 		a.padBits = bits
 		return
 	}
+	if a.Sess == nil && a.capPad == "" {
+		a.padNav(in, now) // nothing running: the controller chooses a game
+	} else {
+		a.navBits = 0
+	}
 	// The left stick doubles as the direction pad.
 	const dead = 12000
 	stick := [4]bool{in.LY > dead, in.LX > dead, in.LY < -dead, in.LX < -dead} // up right down left
@@ -454,7 +480,7 @@ func (a *App) PadState(in PadInput) {
 			down = down || stick[i]
 			was = was || a.padStick[i]
 		}
-		if down != was {
+		if down != was && (a.Sess != nil || !down || ac.id == "controls") {
 			a.doAction(ac, down, true)
 		}
 	}
@@ -561,6 +587,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 	y = a.heading(c, x, y, w, "Controls", sub)
 	// Two columns: the tablet's controls on the left, the emulator's on the right.
 	w = min(w, a.px(940))
+	y += a.ownBanner(c, x, y, w, "keys and controller buttons")
 	x0, yTop, yEnd := x, y, y
 	colW := (w - a.px(28)) / 2
 	cw := a.px(128)

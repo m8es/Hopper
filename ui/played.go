@@ -21,6 +21,7 @@ type gameRec struct {
 	Seconds int64     `json:"secondsPlayed"`
 	Last    time.Time `json:"lastPlayed"`
 	Fav     bool      `json:"favourite,omitempty"`
+	Own     *ownSet   `json:"own,omitempty"` // picture and control settings of its own
 }
 
 func recKey(sysID, file string) string { return sysID + "/" + file }
@@ -173,6 +174,7 @@ func (a *App) endSessionFor(nextSys string) {
 		return
 	}
 	a.notePlay()
+	a.ownEnd()
 	if !a.Set.NoResume && time.Since(a.playBegan) > 30*time.Second && !sameStorage(a.runSys, nextSys) {
 		path := a.resumePath(a.runSys, a.runCart)
 		a.bg.add(1)

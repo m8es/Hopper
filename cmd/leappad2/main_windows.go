@@ -21,6 +21,12 @@ var (
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	comdlg32 = syscall.NewLazyDLL("comdlg32.dll")
+	shell32x = syscall.NewLazyDLL("shell32.dll")
+
+	pDragAcceptFiles = shell32x.NewProc("DragAcceptFiles")
+	pDragQueryFileW  = shell32x.NewProc("DragQueryFileW")
+	pDragQueryPoint  = shell32x.NewProc("DragQueryPoint")
+	pDragFinish      = shell32x.NewProc("DragFinish")
 
 	pRegisterClassExW   = user32.NewProc("RegisterClassExW")
 	pCreateWindowExW    = user32.NewProc("CreateWindowExW")
@@ -457,6 +463,18 @@ func wndProc(hwnd, m, wp, lp uintptr) (ret uintptr) {
 		if keyMsg(m, wp, lp) {
 			return 0
 		}
+	case 0x0233: // WM_DROPFILES: a file dropped on the window (a picture for a game)
+		var pt struct{ X, Y int32 }
+		pDragQueryPoint.Call(wp, uintptr(unsafe.Pointer(&pt)))
+		buf := make([]uint16, 1024)
+		n, _, _ := pDragQueryFileW.Call(wp, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		pDragFinish.Call(wp)
+		if n > 0 {
+			app.DropFile(syscall.UTF16ToString(buf[:n]), int(pt.X), int(pt.Y))
+			mainSurf.forceDraw = true
+			pInvalidateRect.Call(hwnd, 0, 0)
+		}
+		return 0
 	case wmLButtonDown:
 		pSetFocus.Call(hwnd)
 		app.MouseDown(x, y)
@@ -668,6 +686,7 @@ func main() {
 		panic(fmt.Sprintf("could not create the window: %v", err))
 	}
 	hwndMain = hwnd
+	pDragAcceptFiles.Call(hwnd, 1) // pictures can be dropped onto game tiles
 	var cr rect
 	pGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&cr)))
 	if mainSurf.canvas == nil && cr.right > 0 && cr.bottom > 0 {

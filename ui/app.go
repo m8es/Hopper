@@ -12,14 +12,15 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.17.0"
+const Version = "0.18.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
 
 // Colours: a pond at dusk. Deep blue-green water, lily-pad green for the
-// things you press, a low sun for highlights.
-const (
+// things you press, a low sun for highlights. They are variables so that a
+// theme can change them (ui/theme.go); these are the "Pond" values.
+var (
 	cPine   Color = 0x0A1C25 // side rail
 	cPine2  Color = 0x163645 // selected rail item
 	cLeaf   Color = 0x4FB85C
@@ -56,6 +57,8 @@ type Settings struct {
 	Shell      bool   `json:"deviceShell"`
 	Turbo      bool   `json:"fastForward"`
 	NoRewind   bool   `json:"rewindOff"`
+	Theme      int    `json:"theme"`       // 0 Pond, 1 Midnight, 2 Plum
+	TextSize   int    `json:"textSize"`    // 0 normal, 1 large, 2 largest
 	NoResume   bool   `json:"continueOff"` // do not save where a game was left when it is closed
 	AutoStart  bool   `json:"powerOnAtLaunch"`
 	Mute       bool   `json:"mute"`
@@ -141,6 +144,20 @@ type App struct {
 	saveDone       *saveResult
 	slots          [stateSlots]*slotInfo
 	slotPage       int
+	speedAt        time.Time
+	speedPct       int
+	cpuPct         int
+	navCards       []navCard // the Games page's cards, for the controller
+	navKey         string    // the card the controller has highlighted
+	navView        int
+	cardRects      []cardRect // where the game tiles were drawn
+	navBits        uint16
+	navRepeat      time.Time
+	shared         *ownSet // the every-game settings, put aside while a game with its own runs
+	baseScale      float64 // the screen's own scale, before the text-size setting
+	pgScroll       [16]int // how far each page is scrolled
+	tall           *Canvas // scrap canvas pages are drawn on before the part in view is shown
+	sb             scrollBar
 	recs           map[string]*gameRec                   // per-game records (games.json)
 	recGen         uint64                                // changes when the records or what is running change
 	playSince      time.Time                             // play time is counted from here
@@ -196,6 +213,8 @@ func NewApp(dir string, scale float64) *App {
 	if a.Set.HD < 1 || a.Set.HD > 4 {
 		a.Set.HD = 1
 	}
+	a.baseScale = scale
+	a.applyLook()
 	for _, sys := range emu.Systems {
 		dir := filepath.Join(a.Dir, "Cartridges", sys.CartFolder())
 		os.MkdirAll(dir, 0o755)
@@ -211,7 +230,12 @@ func NewApp(dir string, scale float64) *App {
 }
 
 func (a *App) save() {
-	b, _ := json.MarshalIndent(a.Set, "", "  ")
+	set := a.Set
+	if sh := a.shared; sh != nil {
+		// a game's own settings are in force: the file keeps everyone else's
+		set.Filter, set.Effect, set.Rotate, set.GameRotate, set.HD, set.Keys, set.Pad = sh.Filter, sh.Effect, sh.Rotate, sh.GameRotate, sh.HD, sh.Keys, sh.Pad
+	}
+	b, _ := json.MarshalIndent(set, "", "  ")
 	// through a temporary file, so a crash never leaves settings half-written
 	name := filepath.Join(a.Dir, "settings.json")
 	if os.WriteFile(name+".tmp", b, 0o644) == nil {
@@ -413,6 +437,7 @@ func (a *App) Launch(sysID, cart, title string) {
 	a.playSince, a.playBegan = time.Now(), time.Now()
 	a.recFor(sysID, cart).Last = time.Now()
 	a.saveRecs()
+	a.ownBegin()
 	if a.OpenPlay != nil {
 		a.OpenPlay(title)
 	}
@@ -492,16 +517,25 @@ func (a *App) ScreenRect() (x, y, w, h int) { return a.scr.x, a.scr.y, a.scr.w, 
 // MouseDown starts a touch if the pointer is on the tablet's screen; otherwise it is a click.
 // Mouse in the library window.
 func (a *App) MouseDown(x, y int) {
+	if a.scrollDown(x, y) {
+		a.mx, a.my = x, y
+		return
+	}
 	a.Click(x, y)
 }
 
-func (a *App) MouseUp(x, y int) {}
+func (a *App) MouseUp(x, y int) { a.sb.drag = false }
 
-func (a *App) MouseMove(x, y int) { a.mx, a.my = x, y }
+func (a *App) MouseMove(x, y int) {
+	a.mx, a.my = x, y
+	a.scrollMove(y)
+}
 
 // Wheel scrolls the games list; delta is positive when rolled away.
 func (a *App) Wheel(delta int) {
 	if a.page != pgLibrary {
+		// the other pages: drawScrolled keeps the position within the page
+		a.pgScroll[a.page] = max(0, a.pgScroll[a.page]-delta*a.px(90)/120)
 		return
 	}
 	a.libScroll -= delta * a.px(90) / 120
@@ -764,6 +798,27 @@ func (a *App) rotate() {
 	a.save()
 }
 
+// speeds are the running console's speed and processor percentages as shown
+// in the rail. They are read at most every two seconds: the figures flicker
+// by a percent all the time, and each change repaints this whole window on
+// the thread that also has to show the game's pictures.
+func (a *App) speeds() (speed, cpu int) {
+	if a.Sess == nil {
+		return 0, 0
+	}
+	if time.Since(a.speedAt) > 2*time.Second {
+		a.speedAt = time.Now()
+		sp, cpu := int(a.Sess.Speed()*100+0.5), int(a.Sess.CPUSpeed()*100+0.5)
+		if d := sp - a.speedPct; d >= 2 || d <= -2 || sp == 100 {
+			a.speedPct = sp
+		}
+		if d := cpu - a.cpuPct; d >= 3 || d <= -3 || cpu == 100 {
+			a.cpuPct = cpu
+		}
+	}
+	return a.speedPct, a.cpuPct
+}
+
 // Stamp summarises everything that affects the library window; when it is
 // unchanged the window does not need repainting.
 func (a *App) Stamp() uint64 {
@@ -771,8 +826,8 @@ func (a *App) Stamp() uint64 {
 	h := uint64(a.page)<<56 ^ uint64(a.mx)<<28 ^ uint64(a.my)<<8 ^ uint64(a.viewRot())<<4 ^ uint64(a.Set.Filter)
 	mix := func(v uint64) { h = (h ^ v) * 1099511628211 }
 	if a.Sess != nil {
-		mix(uint64(a.Sess.Speed() * 100))
-		mix(uint64(a.Sess.CPUSpeed() * 100))
+		sp, cpu := a.speeds()
+		mix(uint64(sp)<<8 | uint64(cpu))
 		if a.page == pgConsole {
 			mix(uint64(a.Sess.ConsoleCount()))
 		}
@@ -797,9 +852,11 @@ func (a *App) Stamp() uint64 {
 	mix(a.updStamp())
 	mix(uint64(len(a.games))<<8 | uint64(a.Set.HD))
 	mix(uint64(a.libScroll)<<16 | uint64(len(a.sysTab)))
+	mix(uint64(a.pgScroll[a.page])<<1 | uint64(b2i(a.sb.drag)))
 	mix(uint64(len(a.sel)) ^ uint64(a.gamesAt.UnixNano()))
 	mix(uint64(len(a.Set.Cart)))
 	mix(a.recGen)
+	mix(uint64(a.Set.Theme)<<4 | uint64(a.Set.TextSize))
 	mix(uint64(len(a.capKey))<<8 | uint64(len(a.capPad)))
 	a.padMu.Lock()
 	if a.padOn {
@@ -917,8 +974,9 @@ func (a *App) Draw(c *Canvas) {
 			title += "…"
 		}
 		c.Text(a.F.Small, a.px(46), fy+a.px(26), title, 0xDCE8E0)
-		c.Text(a.F.Small, a.px(46), fy+a.px(48), fmt.Sprintf("Speed %d%%", int(a.Sess.Speed()*100+0.5)), 0x8FAAB0)
-		c.Text(a.F.Small, a.px(46), fy+a.px(68), fmt.Sprintf("Processor %d%%", int(a.Sess.CPUSpeed()*100+0.5)), 0x8FAAB0)
+		sp, cpu := a.speeds()
+		c.Text(a.F.Small, a.px(46), fy+a.px(48), fmt.Sprintf("Speed %d%%", sp), 0x8FAAB0)
+		c.Text(a.F.Small, a.px(46), fy+a.px(68), fmt.Sprintf("Processor %d%%", cpu), 0x8FAAB0)
 		a.hits = append(a.hits, hit{0, fy, rail, a.px(90), func() {
 			if a.OpenPlay != nil {
 				a.OpenPlay(a.playTitle)
@@ -934,20 +992,22 @@ func (a *App) Draw(c *Canvas) {
 	case pgLibrary:
 		a.drawLibrary(c, x0, y0, w0, c.H)
 	case pgStates:
-		a.drawStates(c, x0, y0, w0)
+		a.drawScrolled(c, rail, &a.pgScroll[a.page], func(pc *Canvas) { a.drawStates(pc, x0, y0, w0) })
 	case pgControls:
-		a.drawControls(c, x0, y0, w0)
+		a.drawScrolled(c, rail, &a.pgScroll[a.page], func(pc *Canvas) { a.drawControls(pc, x0, y0, w0) })
 	case pgEnh:
-		a.drawEnh(c, x0, y0, w0)
+		a.drawScrolled(c, rail, &a.pgScroll[a.page], func(pc *Canvas) { a.drawEnh(pc, x0, y0, w0) })
 	case pgFirmware:
-		a.drawSetup(c, x0, y0, w0)
+		a.drawScrolled(c, rail, &a.pgScroll[a.page], func(pc *Canvas) { a.drawSetup(pc, x0, y0, w0) })
 	case pgDump:
-		a.drawDump(c, x0, y0, w0)
+		a.drawScrolled(c, rail, &a.pgScroll[a.page], func(pc *Canvas) { a.drawDump(pc, x0, y0, w0) })
 	case pgConsole:
+		a.sb.shown = false
 		a.drawConsole(c, x0, y0, w0, h0)
 	case pgStatus:
-		a.drawStatus(c, x0, y0, w0)
+		a.drawScrolled(c, rail, &a.pgScroll[a.page], func(pc *Canvas) { a.drawStatus(pc, x0, y0, w0) })
 	case pgProblems:
+		a.sb.shown = false
 		a.drawProblems(c, x0, y0, w0, h0)
 	}
 	a.drawTip(c, rail)
@@ -1216,6 +1276,9 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	y = a.heading(c, x, y, w, "Settings", "")
 	w = min(w, a.px(860))
 	y -= a.px(10)
+	if bh := a.ownBanner(c, x, y, w, "HD, screen effect, upscaling and rotation"); bh > 0 {
+		y += bh
+	}
 	a.choice(c, x, y, (w-a.px(24))/2, "HD vectors", "Sharper 3D games.", []string{"Off", "2x", "3x", "4x"}, a.Set.HD-1, func(i int) {
 		a.Set.HD = i + 1
 		a.save()
@@ -1246,7 +1309,10 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	y = max(y, y0)
 	y0 = y
 	a.toggle(c, x, y, half, "Start games from their card", "Signs in and opens the game by itself.", !a.Set.NoAutoGame, func() { a.Set.NoAutoGame = !a.Set.NoAutoGame; a.save() })
-	a.toggle(c, x2, y0, half, "Close \"Connect now\" reminders", "The tablet's reminder to plug into a PC.", !a.Set.KeepNag, func() { a.Set.KeepNag = !a.Set.KeepNag; a.save() })
+	y = y0 + a.toggle(c, x2, y0, half, "Close \"Connect now\" reminders", "The tablet's reminder to plug into a PC.", !a.Set.KeepNag, func() { a.Set.KeepNag = !a.Set.KeepNag; a.save() })
+	a.choice(c, x, y, half, "Colours", "Hopper's own look.", themeNames, a.Set.Theme, func(i int) { a.Set.Theme = i; a.save(); a.applyLook() })
+	y += a.choice(c, x2, y, half, "Size", "Text and buttons.", []string{"Normal", "Large", "Largest"}, a.Set.TextSize, func(i int) { a.Set.TextSize = i; a.save(); a.applyLook() })
+	a.toggle(c, x, y, half, "Keep my place", "Closing a game saves the moment for \"Continue\".", !a.Set.NoResume, func() { a.Set.NoResume = !a.Set.NoResume; a.save() })
 }
 
 func (a *App) drawConsole(c *Canvas, x, y, w, h int) {

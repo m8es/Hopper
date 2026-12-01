@@ -131,3 +131,132 @@ func TestGameRecords(t *testing.T) {
 		t.Fatal("sameStorage")
 	}
 }
+
+// A page taller than the window scrolls, its click targets move with it and
+// the scroll bar can be dragged to the end.
+func TestPageScroll(t *testing.T) {
+	a := NewApp(t.TempDir(), 1)
+	a.SetPage(pgEnh)
+	c := NewCanvas(1180, 420)
+	a.Draw(c)
+	if !a.sb.shown || a.sb.max <= 0 {
+		t.Fatalf("the Settings page does not scroll in a 420-pixel window: %+v", a.sb)
+	}
+	n := len(a.hits)
+	a.Wheel(-100000)
+	a.Draw(c)
+	if a.pgScroll[pgEnh] != a.sb.max {
+		t.Fatalf("scrolled to %d of %d", a.pgScroll[pgEnh], a.sb.max)
+	}
+	for _, h := range a.hits {
+		if h.x >= 208 && (h.y >= c.H || h.y+h.h <= 0) {
+			t.Fatalf("a click target is outside the window: %+v", h)
+		}
+	}
+	if len(a.hits) == 0 || len(a.hits) == n+100 {
+		t.Fatal("no click targets")
+	}
+	if os.Getenv("UI_SHOTS") != "" {
+		os.WriteFile(filepath.Join(os.Getenv("UI_SHOTS"), "scroll.png"), c.PNG(), 0o644)
+	}
+	// drag the thumb back to the top
+	a.MouseDown(a.sb.x+2, a.sb.thumbY+2)
+	a.MouseMove(a.sb.x+2, -500)
+	a.MouseUp(0, 0)
+	a.Draw(c)
+	if a.pgScroll[pgEnh] != 0 {
+		t.Fatalf("dragged to the top, at %d", a.pgScroll[pgEnh])
+	}
+	// a page that fits has no bar
+	big := NewCanvas(1180, 1400)
+	a.Draw(big)
+	if a.sb.shown {
+		t.Fatal("a scroll bar on a page that fits")
+	}
+}
+
+// A game with settings of its own gets them while it runs; the others' come
+// back afterwards, and the settings file never holds the game's.
+func TestOwnSettings(t *testing.T) {
+	dir := t.TempDir()
+	a := NewApp(dir, 1)
+	a.Set.Effect, a.Set.Filter = EffectOff, 0
+	a.runSys, a.runCart = "mobigo2", "x.bin"
+	a.recFor("mobigo2", "x.bin").Own = &ownSet{Effect: EffectScanlines, Filter: 2, HD: 1, Keys: map[string]uint32{"pause": 'P'}}
+	a.ownBegin()
+	if a.Set.Effect != EffectScanlines || a.Set.Filter != 2 || a.keyFor("pause") != 'P' {
+		t.Fatal("the game's settings did not take over")
+	}
+	a.Set.Effect = EffectLCD // changed while playing
+	a.save()
+	if b, _ := os.ReadFile(filepath.Join(dir, "settings.json")); !strings.Contains(string(b), `"effect": 0`) {
+		t.Fatalf("the settings file holds the game's values: %s", b)
+	}
+	a.ownEnd()
+	if a.Set.Effect != EffectOff || a.Set.Filter != 0 || a.keyFor("pause") == 'P' {
+		t.Fatal("the shared settings did not come back")
+	}
+	if o := a.rec("mobigo2", "x.bin").Own; o == nil || o.Effect != EffectLCD {
+		t.Fatal("the game's changed setting was not kept")
+	}
+	// another game is untouched
+	a.runCart = "y.bin"
+	a.ownBegin()
+	if a.shared != nil || a.Set.Effect != EffectOff {
+		t.Fatal("a game without settings of its own got some")
+	}
+}
+
+// With nothing running, a controller walks the Games page.
+func TestPadNavigation(t *testing.T) {
+	a := NewApp(t.TempDir(), 1)
+	c := NewCanvas(1180, 740)
+	a.SetPage(pgLibrary)
+	a.Draw(c)
+	if len(a.navCards) < 4 {
+		t.Fatalf("%d cards to walk", len(a.navCards))
+	}
+	press := func(b uint16) {
+		a.PadState(PadInput{Connected: true, Buttons: b})
+		a.PadState(PadInput{Connected: true})
+		a.Tick()
+		a.Draw(c)
+	}
+	press(xRight) // shows the highlight on the first card
+	first := a.navKey
+	press(xRight)
+	second := a.navKey
+	press(xLeft)
+	if first == "" || second == first || a.navKey != first {
+		t.Fatalf("left and right: %q %q %q", first, second, a.navKey)
+	}
+	press(xRB)
+	if a.sysTab == "" {
+		t.Fatal("the right bumper did not change console")
+	}
+	press(xLB)
+	if a.sysTab != "" {
+		t.Fatal("the left bumper did not go back")
+	}
+	a.SetPage(pgEnh)
+	press(xDown)
+	if a.page != pgLibrary {
+		t.Fatal("the controller did not go to the Games page")
+	}
+}
+
+func TestDrawCost(t *testing.T) {
+	src := os.Getenv("HOPPER_DATA")
+	if src == "" {
+		t.Skip("HOPPER_DATA not set")
+	}
+	a := NewApp(src, 1)
+	a.SetPage(pgLibrary)
+	c := NewCanvas(1600, 900)
+	a.Draw(c)
+	t0 := time.Now()
+	for i := 0; i < 20; i++ {
+		a.Draw(c)
+	}
+	t.Logf("%d games; one draw of the Games page takes %v", len(a.games), time.Since(t0)/20)
+}

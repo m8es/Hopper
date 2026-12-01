@@ -266,7 +266,7 @@ func (s *Session) vreaderLoop() {
 			if time.Since(c.last) > 30*time.Second {
 				c.save()
 			}
-			s.vsyncs.Add(1)
+			s.frameDone()
 			select {
 			case s.frameCh <- struct{}{}:
 			default:
@@ -280,7 +280,7 @@ func (s *Session) vreaderLoop() {
 			continue
 		}
 		winFrames++
-		next = next.Add(frame)
+		next = next.Add(frame * s.slowBy())
 		now := time.Now()
 		if turbo {
 			next = now
