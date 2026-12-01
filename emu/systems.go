@@ -15,20 +15,26 @@ type System struct {
 	Note      string // one line on where support stands
 	Rotate    int    // quarter turns that make its home screen upright
 	Carts     string // cartridge folder, when shared with another console (default Folder)
+	Dump      string // how its games and system software are copied from a real console (the Dump page)
 }
 
 // Systems lists every console, supported ones first.
 var Systems = []System{
 	{ID: "leappad2", Name: "LeapPad2", Folder: "LeapPad2", Screen: "480 x 272", Chip: "Nexell NXP3200", Supported: true,
-		Note: "Runs the tablet's own software: home screen, sound, cartridges.", Rotate: 3},
+		Note: "Runs the tablet's own software: home screen, sound, cartridges.", Rotate: 3,
+		Dump: "Over the tablet's USB cable, through the same link LeapFrog Connect uses (its driver must be installed; close LeapFrog Connect first). Turn the tablet on, plug it in and wait for its \"connected\" screen. A cartridge takes a minute or two; the system software, with the tablet's apps, up to fifteen minutes."},
 	{ID: "clickstart", Name: "ClickStart", Folder: "ClickStart", Screen: "320 x 240", Chip: "SunPlus SPG240", Supported: true,
-		Note: "Runs the console's built-in software and cartridges with mouse, keyboard, profiles and save states. Speech and music are silent for now."},
+		Note: "Runs the console's built-in software and cartridges with mouse, keyboard, profiles and save states. Speech and music are silent for now.",
+		Dump: "The ClickStart only plugs into a television: it has no USB link, so its cartridges and BIOS cannot be copied through the console."},
 	{ID: "mobigo2", Name: "MobiGo 2", Folder: "MobiGo2", Screen: "320 x 240", Chip: "Generalplus GPL16250", Supported: true, Carts: "MobiGo",
-		Note: "VTech's handheld with touch screen and keyboard: home menu, built-in games, cartridges, sound, motion and save states."},
+		Note: "VTech's handheld with touch screen and keyboard: home menu, built-in games, cartridges, sound, motion and save states.",
+		Dump: "Not ready. Over USB a PC can read the MobiGo 2's own files, but the console does not offer the cartridge. Copying one will need a small helper program run on the MobiGo itself; that is being worked on."},
 	{ID: "mobigo", Name: "MobiGo", Folder: "MobiGo", Screen: "320 x 240", Chip: "Generalplus GPL16250", Supported: true,
-		Note: "The first MobiGo: system software and cartridges, with the same controls and save states as the MobiGo 2."},
+		Note: "The first MobiGo: system software and cartridges, with the same controls and save states as the MobiGo 2.",
+		Dump: "As the MobiGo 2: not worked out yet."},
 	{ID: "vreader", Name: "V.Reader", Folder: "VReader", Screen: "480 x 272", Chip: "Nuvoton W55VA91", Supported: true,
-		Note: "VTech's e-reader: its own menu from your update card, touch, buttons, sound, book cartridges and save states."},
+		Note: "VTech's e-reader: its own menu from your update card, touch, buttons, sound, book cartridges and save states.",
+		Dump: "Over the V.Reader's USB cable: with a cartridge in, the V.Reader shows it to Windows as a small removable drive (a Books folder inside). Put the cartridge in, plug the V.Reader in and turn it on. Its system software is not offered over USB; Hopper uses VTech's update card for that."},
 	{ID: "leapstergs", Name: "LeapsterGS", Folder: "LeapsterGS", Screen: "320 x 240", Chip: "Nexell NXP3200",
 		Note: "Same chip and firmware family as the LeapPad2. Planned next."},
 	{ID: "leappadultra", Name: "LeapPad Ultra", Folder: "LeapPadUltra", Screen: "1024 x 600", Chip: "Nexell NXP4330",

@@ -159,6 +159,8 @@ save states, its own copy of the card in Storage\VReader. Not emulated: micropho
   Tests (statelayout_test.go in each system) fail if a change alters the layout.
 - Memory is stored as its non-empty 4K pages, the flash chip as all its pages (this is most of the roughly
   180 MB), the 3D renderer's textures and buffers with the rest of the machine. Translation caches are rebuilt.
+- LeapPad2 state files hold the flash as its difference from a base image kept beside them (emu/session.go,
+  writeLeapPadState). ClickStart and MobiGo sessions also keep copies for rewinding (emu/rewind.go).
 - Capture takes about a quarter of a second with the tablet held; compression and writing happen on another
   thread from a copy-on-write snapshot. Loading reads the file first, then swaps the state in.
 - A state records the cartridge file name; loading re-inserts that file. Buttons and touch are released on load.
@@ -166,14 +168,16 @@ save states, its own copy of the card in Storage\VReader. Not emulated: micropho
 ## Roadmap
 
 1. V.Reader: confirm the key mapping against a real console; try it on the owner's PC.
-2. Dumping tool (the next big project, planned for after the V.Reader and MobiGo work): for every console, copy
-   the games and system software from the owner's own console and cartridges over USB, with the cartridge
-   inserted, into files Hopper can use.
-3. MobiGo: re-dump mobigo_251100.bin to tell a bad dump from a missing feature; confirm full speed on the owner's PC; speed up the processor loop if needed.
-4. Play further into the cartridges; fill OpenGL gaps as they show up.
-5. Confirm tilt directions with a tilt game; camera for the Camera app.
-6. More processor speed (Thumb fast path, cheaper dispatch) so heavy loading runs nearer the real tablet.
-7. Smaller save states (store only flash pages that changed), more slots, rewind.
+2. Dumping (see "Dumping notes"): LeapPad2 cartridges and system software and V.Reader cartridges are built
+   and need trying on the owner's consoles. MobiGo 2: the PC can read and write the console's files over USB
+   (protocol known, seen working against the real firmware in emulation) but the cartridge is not offered; it
+   needs a small program run on the console that copies the cartridge to a file. The ClickStart has no USB link.
+3. Problem reports arrive as GitHub issues and need the person to press send (and a GitHub account). A way
+   without an account would need a small web service of the owner's; not built.
+4. MobiGo: re-dump mobigo_251100.bin to tell a bad dump from a missing feature; confirm full speed on the owner's PC; speed up the processor loop if needed.
+5. Play further into the cartridges; fill OpenGL gaps as they show up.
+6. Confirm tilt directions with a tilt game; camera for the Camera app.
+7. More processor speed (Thumb fast path, cheaper dispatch) so heavy loading runs nearer the real tablet.
 8. ClickStart: confirm the speech rate against a recording of real speech.
 9. Other systems: LeapsterGS (same chip and firmware family as the LeapPad2), LeapPad Ultra, and the VTech
    InnoTab once its firmware is available.

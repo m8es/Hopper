@@ -73,14 +73,11 @@ func (m *Machine) RestoreState(st *State, pristine []byte) error {
 	if st.blob == nil {
 		return errors.New("the state file holds no machine")
 	}
-	b := m.Bus
-	cart, board, rom, nand, spi := b.CartMem, b.BoardROM, b.InternalROM, b.NAND.Bytes, b.SPI.Bytes
-	if _, err := stateCodec.Decode(st.blob, m); err != nil {
+	if err := m.RestoreCore(st.blob); err != nil {
 		return err
 	}
-	b = m.Bus
-	b.CartMem, b.BoardROM, b.InternalROM, b.NAND.Bytes, b.SPI.Bytes = cart, board, rom, nand, spi
-	m.CPU.bus = b
+	b := m.Bus
+	nand := b.NAND.Bytes
 	if len(nand) != 0 {
 		copy(nand, pristine)
 		for r := st.nand; len(r) >= 4+nandPageBytes; r = r[4+nandPageBytes:] {
@@ -91,6 +88,24 @@ func (m *Machine) RestoreState(st *State, pristine []byte) error {
 		}
 		b.NAND.Dirty = true
 	}
+	return nil
+}
+
+// CaptureCore appends the machine without its flash contents to dst: enough
+// to return to this moment as long as the flash has not been written since.
+func (m *Machine) CaptureCore(dst []byte) []byte { return stateCodec.Encode(dst, m) }
+
+// RestoreCore puts back what CaptureCore captured. The flash, the ROMs and
+// the cartridge stay as they are; nothing is held or touched afterwards.
+func (m *Machine) RestoreCore(blob []byte) error {
+	b := m.Bus
+	cart, board, rom, nand, spi := b.CartMem, b.BoardROM, b.InternalROM, b.NAND.Bytes, b.SPI.Bytes
+	if _, err := stateCodec.Decode(blob, m); err != nil {
+		return err
+	}
+	b = m.Bus
+	b.CartMem, b.BoardROM, b.InternalROM, b.NAND.Bytes, b.SPI.Bytes = cart, board, rom, nand, spi
+	m.CPU.bus = b
 	b.MatrixPressed = [6]uint16{}
 	b.TouchPressed = false
 	b.Accel.SetDirection(-1, false)

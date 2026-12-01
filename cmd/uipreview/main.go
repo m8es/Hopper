@@ -52,7 +52,11 @@ func main() {
 		time.Sleep(20 * time.Second)
 		p := ui.NewCanvas(int(700*scale), int(600*scale))
 		a.DrawPlay(p)
+		a.PlayMouseDown(int(700*scale)-int(20*scale), int(600*scale)-int(22*scale)) // pull the tilt pad down and right
+		a.PlayMouseMove(int(700*scale), int(600*scale))
+		a.DrawPlay(p)
 		os.WriteFile(out+"/menu.png", p.PNG(), 0o644)
+		a.PlayMouseUp(0, 0)
 		x, y, w, h := a.ScreenRect()
 		mx, my := x+w*160/320, y+h*200/240 // the paint icon
 		a.PlayMouseDown(mx, my)
@@ -104,10 +108,29 @@ func main() {
 		a.DrawPlay(p)
 		os.WriteFile(out+"/play.png", p.PNG(), 0o644)
 	}
-	for p := 0; p < 7; p++ {
-		a.Click(int(60*scale), int((104+float64(p)*46+20)*scale))
+	for p := 0; p < 9; p++ {
+		a.SetPage(p)
 		a.Draw(c)
 		os.WriteFile(fmt.Sprintf("%s/page%d.png", out, p), c.PNG(), 0o644)
+	}
+	a.SetPage(0)
+	for _, r := range "dora" {
+		a.Char(r)
+	}
+	a.Draw(c)
+	os.WriteFile(out+"/search.png", c.PNG(), 0o644)
+	a.Char(27)
+	// notes: open the first "i" mark of a few pages
+	for _, t := range []struct {
+		page, x, y int
+		name       string
+	}{{4, 0, 0, "note-setup"}, {5, 0, 0, "note-dump"}, {3, 0, 0, "note-settings"}} {
+		a.SetPage(t.page)
+		a.Draw(c)
+		if a.ClickNote(t.name[5:]) {
+			a.Draw(c)
+			os.WriteFile(fmt.Sprintf("%s/%s.png", out, t.name), c.PNG(), 0o644)
+		}
 	}
 	os.WriteFile(out+"/icon.png", ui.IconPNG(256), 0o644)
 	a.PowerOff()

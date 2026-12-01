@@ -1,0 +1,176 @@
+package ui
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"leapemu/dump"
+	"leapemu/emu"
+)
+
+// The Dump page: copying games and system software from the owner's own
+// consoles over USB. Each console says how in emu.Systems (Dump); the
+// consoles that can be read have their buttons here.
+
+func (a *App) dumpActions(sys emu.System) []struct {
+	label string
+	fn    func()
+} {
+	type act = struct {
+		label string
+		fn    func()
+	}
+	switch sys.ID {
+	case "leappad2":
+		return []act{{"Copy the cartridge", a.dumpLeapPadCart}, {"Copy the system software", a.dumpLeapPadFirmware}}
+	case "vreader":
+		return []act{{"Copy the cartridge", a.dumpVReaderCart}}
+	}
+	return nil
+}
+
+func (a *App) dumpLeapPadCart() {
+	sys, _ := emu.SystemByID("leappad2")
+	dir := a.cartDirOf(sys)
+	a.run("Looking for the tablet…", func(say func(string)) (string, error) {
+		path, err := dump.DumpTabletCartridge(dir, say)
+		if err != nil {
+			return "", err
+		}
+		name := filepath.Base(path)
+		if info, err := emu.ReadCartInfo(path); err == nil && info.Title != "" {
+			if p := uniquePath(dir, safeFileName(info.Title), ".bin"); os.Rename(path, p) == nil {
+				name = filepath.Base(p)
+			}
+		}
+		return "Cartridge copied: " + name + " is in your games.", nil
+	})
+}
+
+func (a *App) dumpLeapPadFirmware() {
+	if a.Sess != nil && a.runSys == "leappad2" {
+		a.toast("Turn the emulated LeapPad2 off first")
+		return
+	}
+	dir := a.fwDir()
+	a.run("Looking for the tablet…", func(say func(string)) (string, error) {
+		// into a folder of its own first, so a failed copy leaves the
+		// firmware in use untouched
+		tmp := dir + ".dump"
+		os.RemoveAll(tmp)
+		res, err := dump.DumpTabletFirmware(tmp, say)
+		if err != nil {
+			os.RemoveAll(tmp)
+			return "", err
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
+		for _, n := range []string{"kernel.uImage", "rootfs.tar.gz", "bulk-content.tar.gz"} {
+			if _, err := os.Stat(filepath.Join(tmp, n)); err == nil {
+				os.Remove(filepath.Join(dir, n))
+				if err := os.Rename(filepath.Join(tmp, n), filepath.Join(dir, n)); err != nil {
+					return "", err
+				}
+			}
+		}
+		os.RemoveAll(tmp)
+		return res, nil
+	})
+}
+
+func (a *App) dumpVReaderCart() {
+	sys, _ := emu.SystemByID("vreader")
+	dir := a.cartDirOf(sys)
+	a.run("Looking for the V.Reader's cartridge drive…", func(say func(string)) (string, error) {
+		path, err := dump.DumpVReaderCartridge(dir, say)
+		if err != nil {
+			return "", err
+		}
+		return "Cartridge copied: " + filepath.Base(path) + " is in your games. Rename the file to the book's title if you like.", nil
+	})
+}
+
+// safeFileName drops the characters Windows does not allow in file names.
+func safeFileName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`<>:"/\|?*`, r) || r < 32 {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.TrimRight(strings.TrimSpace(s), ". ")
+	if s == "" {
+		s = "Cartridge"
+	}
+	return s
+}
+
+// uniquePath is dir\name.ext, or with (2), (3)... if that exists.
+func uniquePath(dir, name, ext string) string {
+	p := filepath.Join(dir, name+ext)
+	for i := 2; ; i++ {
+		if _, err := os.Stat(p); err != nil {
+			return p
+		}
+		p = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", name, i, ext))
+	}
+}
+
+func (a *App) drawDump(c *Canvas, x, y, w int) {
+	y = a.heading(c, x, y, w, "Dump", "Copy your own cartridges and consoles' software into Hopper over USB. Nothing is taken apart: the console itself reads the cartridge.")
+	w = min(w, a.px(860))
+	running, what, result, failed := a.work.get()
+	msg, col := "", Color(cInk)
+	switch {
+	case running:
+		msg = what
+	case result != "":
+		msg = result
+		if failed {
+			col = cClay
+		}
+	}
+	if msg != "" {
+		y = a.wrap(c, a.F.Body, x, y, w, msg, col) + a.px(10)
+	}
+	// consoles that can be copied from first
+	var order []emu.System
+	for _, ready := range []bool{true, false} {
+		for _, sys := range emu.Systems {
+			if sys.Dump != "" && (len(a.dumpActions(sys)) != 0) == ready {
+				order = append(order, sys)
+			}
+		}
+	}
+	for _, sys := range order {
+		acts := a.dumpActions(sys)
+		pad := a.px(20)
+		lines := a.measure(a.F.Small, w-2*pad, sys.Dump)
+		h := a.px(46) + lines*(a.F.Small.Height()+a.px(3)) + a.px(14)
+		if len(acts) != 0 {
+			h += a.px(46)
+		}
+		c.Outline(x, y, w, h, a.px(12), 1, cLine, cCard)
+		c.Text(a.F.Strong, x+pad, y+a.px(16), sys.Name, cInk)
+		state := "ready to try"
+		if len(acts) == 0 {
+			state = "not possible yet"
+		}
+		sx := x + pad + a.F.Strong.Width(sys.Name) + a.px(14)
+		c.Text(a.F.Small, sx, y+a.px(19), state, cMuted)
+		a.info(c, sx+a.F.Small.Width(state)+a.px(10), y+a.px(16), "dump:"+sys.ID)
+		ty := a.wrap(c, a.F.Small, x+pad, y+a.px(46), w-2*pad, sys.Dump, cMuted)
+		bx := x + pad
+		for i, b := range acts {
+			fn := b.fn
+			if running {
+				fn = func() {}
+			}
+			bx += a.button(c, bx, ty+a.px(8), 0, b.label, i == 0, fn) + a.px(10)
+		}
+		y += h + a.px(14)
+	}
+}

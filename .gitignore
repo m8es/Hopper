@@ -1,3 +1,9 @@
 dist/
 cmd/setup/payload/*.exe
 *.test
+# firmware, cartridges and console storage never belong in the repository
+*.bin
+*.bak
+*.nand
+*.img
+*.state

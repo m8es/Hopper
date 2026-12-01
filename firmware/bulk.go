@@ -173,7 +173,7 @@ func readPackage(p string) ([]pkgFile, error) {
 
 // BulkReport says how complete the built content is.
 type BulkReport struct {
-	Packages, Used, Skipped int
+	Packages, Used, Skipped   int
 	Needed, Exact, Substitute int
 }
 

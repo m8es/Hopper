@@ -133,6 +133,9 @@ func (e *enc) value(v reflect.Value) {
 			e.b = append(e.b, unsafe.Slice((*byte)(unsafe.Pointer(v.UnsafeAddr())), v.Len())...)
 			return
 		}
+		if v.Len() > 0 && e.nums(v.Type().Elem().Kind(), unsafe.Pointer(v.UnsafeAddr()), v.Len()) {
+			return
+		}
 		for i := 0; i < v.Len(); i++ {
 			e.value(v.Index(i))
 		}
@@ -144,6 +147,9 @@ func (e *enc) value(v reflect.Value) {
 		e.u64(uint64(v.Len()))
 		if v.Type().Elem().Kind() == reflect.Uint8 {
 			e.b = append(e.b, v.Bytes()...)
+			return
+		}
+		if v.Len() > 0 && e.nums(v.Type().Elem().Kind(), v.UnsafePointer(), v.Len()) {
 			return
 		}
 		for i := 0; i < v.Len(); i++ {
@@ -180,6 +186,90 @@ func (e *enc) value(v reflect.Value) {
 			e.value(open(v.Field(i)))
 		}
 	}
+}
+
+// nums writes n numbers starting at p exactly as value would one by one
+// (eight bytes each), without going through reflection for each: machine
+// memories are millions of them. It reports false for kinds it leaves to
+// value.
+func (e *enc) nums(k reflect.Kind, p unsafe.Pointer, n int) bool {
+	at := len(e.b)
+	grow := func() []byte {
+		e.b = append(e.b, make([]byte, 8*n)...)
+		return e.b[at:]
+	}
+	switch k {
+	case reflect.Uint16:
+		o := grow()
+		for i, x := range unsafe.Slice((*uint16)(p), n) {
+			binary.LittleEndian.PutUint64(o[8*i:], uint64(x))
+		}
+	case reflect.Int16:
+		o := grow()
+		for i, x := range unsafe.Slice((*int16)(p), n) {
+			binary.LittleEndian.PutUint64(o[8*i:], uint64(int64(x)))
+		}
+	case reflect.Uint32:
+		o := grow()
+		for i, x := range unsafe.Slice((*uint32)(p), n) {
+			binary.LittleEndian.PutUint64(o[8*i:], uint64(x))
+		}
+	case reflect.Int32:
+		o := grow()
+		for i, x := range unsafe.Slice((*int32)(p), n) {
+			binary.LittleEndian.PutUint64(o[8*i:], uint64(int64(x)))
+		}
+	case reflect.Uint64:
+		o := grow()
+		for i, x := range unsafe.Slice((*uint64)(p), n) {
+			binary.LittleEndian.PutUint64(o[8*i:], x)
+		}
+	case reflect.Int64:
+		o := grow()
+		for i, x := range unsafe.Slice((*int64)(p), n) {
+			binary.LittleEndian.PutUint64(o[8*i:], uint64(x))
+		}
+	default:
+		return false
+	}
+	return true
+}
+
+func (d *dec) nums(k reflect.Kind, p unsafe.Pointer, n int) bool {
+	switch k {
+	case reflect.Uint16, reflect.Int16, reflect.Uint32, reflect.Int32, reflect.Uint64, reflect.Int64:
+	default:
+		return false
+	}
+	in := d.b[:8*n] // panics, as value would, if the data runs out
+	switch k {
+	case reflect.Uint16:
+		for i := range unsafe.Slice((*uint16)(p), n) {
+			unsafe.Slice((*uint16)(p), n)[i] = uint16(binary.LittleEndian.Uint64(in[8*i:]))
+		}
+	case reflect.Int16:
+		for i := range unsafe.Slice((*int16)(p), n) {
+			unsafe.Slice((*int16)(p), n)[i] = int16(binary.LittleEndian.Uint64(in[8*i:]))
+		}
+	case reflect.Uint32:
+		for i := range unsafe.Slice((*uint32)(p), n) {
+			unsafe.Slice((*uint32)(p), n)[i] = uint32(binary.LittleEndian.Uint64(in[8*i:]))
+		}
+	case reflect.Int32:
+		for i := range unsafe.Slice((*int32)(p), n) {
+			unsafe.Slice((*int32)(p), n)[i] = int32(binary.LittleEndian.Uint64(in[8*i:]))
+		}
+	case reflect.Uint64:
+		for i := range unsafe.Slice((*uint64)(p), n) {
+			unsafe.Slice((*uint64)(p), n)[i] = binary.LittleEndian.Uint64(in[8*i:])
+		}
+	case reflect.Int64:
+		for i := range unsafe.Slice((*int64)(p), n) {
+			unsafe.Slice((*int64)(p), n)[i] = int64(binary.LittleEndian.Uint64(in[8*i:]))
+		}
+	}
+	d.b = d.b[8*n:]
+	return true
 }
 
 type dec struct {
@@ -225,6 +315,9 @@ func (d *dec) value(v reflect.Value) {
 			d.b = d.b[v.Len():]
 			return
 		}
+		if v.Len() > 0 && d.nums(v.Type().Elem().Kind(), unsafe.Pointer(v.UnsafeAddr()), v.Len()) {
+			return
+		}
 		for i := 0; i < v.Len(); i++ {
 			d.value(v.Index(i))
 		}
@@ -238,7 +331,7 @@ func (d *dec) value(v reflect.Value) {
 		if v.Type().Elem().Kind() == reflect.Uint8 {
 			copy(s.Bytes(), d.b[:n])
 			d.b = d.b[n:]
-		} else {
+		} else if n == 0 || !d.nums(v.Type().Elem().Kind(), s.UnsafePointer(), n) {
 			for i := 0; i < n; i++ {
 				d.value(s.Index(i))
 			}

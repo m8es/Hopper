@@ -51,9 +51,18 @@ func (m *Machine) RestoreState(st *State) error {
 	if st.blob == nil {
 		return errors.New("the state file holds no machine")
 	}
+	return m.RestoreCore(st.blob)
+}
+
+// CaptureCore appends the machine to dst (for rewinding).
+func (m *Machine) CaptureCore(dst []byte) []byte { return stateCodec.Encode(dst, m) }
+
+// RestoreCore puts back what CaptureCore captured; the machine keeps its
+// ROMs and its wiring, and nothing is held afterwards.
+func (m *Machine) RestoreCore(blob []byte) error {
 	bios, cart, seen, dbg, trap := m.BIOS, m.Cart, m.seen, m.Debug, m.Trap
 	out, vlog, plog, bus, unk := m.AudioOut, m.VoiceLog, m.PortLog, m.CPU.Bus, m.CPU.Unknown
-	if _, err := stateCodec.Decode(st.blob, m); err != nil {
+	if _, err := stateCodec.Decode(blob, m); err != nil {
 		return err
 	}
 	m.BIOS, m.Cart, m.seen, m.Debug, m.Trap = bios, cart, seen, dbg, trap

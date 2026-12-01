@@ -1,0 +1,92 @@
+package ui
+
+import (
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestScreenEffect(t *testing.T) {
+	a := NewApp(t.TempDir(), 1)
+	for _, e := range []int{EffectLCD, EffectScanlines} {
+		a.Set.Effect = e
+		c := NewCanvas(400, 300)
+		c.Fill(0, 0, 400, 300, 0xFFFFFF)
+		a.screenEffect(c, 40, 30, 320, 240, 80, 60) // 4x
+		px := c.u32()
+		dark, out := 0, 0
+		for y := 0; y < 300; y++ {
+			for x := 0; x < 400; x++ {
+				if px[y*400+x]&0xffffff != 0xffffff {
+					if x < 40 || y < 30 || x >= 360 || y >= 270 {
+						out++
+					}
+					dark++
+				}
+			}
+		}
+		if out != 0 || dark == 0 || dark > 320*240*6/10 {
+			t.Fatalf("effect %d: %d darkened, %d outside the picture", e, dark, out)
+		}
+		// too small a picture is left alone
+		c.Fill(0, 0, 400, 300, 0xFFFFFF)
+		a.screenEffect(c, 0, 0, 100, 75, 80, 60)
+		if c.u32()[10*400+10]&0xffffff != 0xffffff || c.u32()[3*400+3]&0xffffff != 0xffffff {
+			t.Fatal("an effect was drawn on a picture too small for it")
+		}
+	}
+}
+
+func TestProblemReport(t *testing.T) {
+	a := NewApp(t.TempDir(), 1)
+	if len(a.problems()) != 0 {
+		t.Fatal("a new folder has problems")
+	}
+	for i := 0; i < 40; i++ {
+		a.logProblem("starting the V.Reader", "V.Reader: no V.Reader update card image\nwas found "+strings.Repeat("x", 300))
+	}
+	a.logProblem("starting a game", "open "+a.Dir+"/Cartridges/x.bin: not found")
+	a.logProblem("copying a cartridge", "no tablet found")
+	ps := a.problems()
+	if len(ps) != 42 || !strings.Contains(ps[0], "copying a cartridge | no tablet found") || !strings.Contains(ps[1], "open (Hopper folder)/Cartridges/x.bin") {
+		t.Fatalf("problems: %d, first %q", len(ps), ps[0])
+	}
+	link := a.reportLink()
+	u, err := url.Parse(link)
+	if err != nil || !strings.HasPrefix(link, ReportURL+"/new?") || len(link) > 7000 {
+		t.Fatalf("link: %v, %d long", err, len(link))
+	}
+	if q := u.Query(); q.Get("title") != "copying a cartridge: no tablet found" || !strings.Contains(q.Get("body"), Version) {
+		t.Fatalf("title %q", q.Get("title"))
+	}
+	if b, _ := os.ReadFile(a.problemsPath()); strings.Contains(string(b), a.Dir) {
+		t.Fatal("the notes hold the data folder's path")
+	}
+}
+
+func TestTiltPad(t *testing.T) {
+	a := NewApp(t.TempDir(), 1)
+	a.tiltPad.x, a.tiltPad.y, a.tiltPad.r = 100, 100, 20
+	// pulled far up and left: full strength, towards the corner
+	a.tiltPadAt(60, 60)
+	if x, y := a.tiltPadV[0], a.tiltPadV[1]; x > -0.70 || y > -0.70 || x*x+y*y > 1.0001 {
+		t.Fatalf("pad %v", a.tiltPadV)
+	}
+	// the MobiGo's eight directions, clockwise from the right
+	want := [8][4]bool{ // left right up down
+		{false, true, false, false}, {false, true, false, true}, {false, false, false, true}, {true, false, false, true},
+		{true, false, false, false}, {true, false, true, false}, {false, false, true, false}, {false, true, true, false},
+	}
+	dirs := [8][2]int{{20, 0}, {14, 14}, {0, 20}, {-14, 14}, {-20, 0}, {-14, -14}, {0, -20}, {14, -14}}
+	for i, d := range dirs {
+		a.tiltPadV = [2]float64{float64(d[0]) / 20, float64(d[1]) / 20}
+		got := mobiGoTiltOf(a.tiltPadV, [4]bool{})
+		if got != want[i] {
+			t.Fatalf("direction %d: %v, want %v", i, got, want[i])
+		}
+	}
+	if mobiGoTiltOf([2]float64{0.1, 0.1}, [4]bool{}) != ([4]bool{}) {
+		t.Fatal("a small pull tilts the MobiGo")
+	}
+}

@@ -18,14 +18,15 @@ import (
 // consoles: a Session with mg set runs the GPL16250 core.
 
 type mobigoCore struct {
-	m        *gpl16250.Machine
-	pix      []byte // last finished frame, RGBA
-	frames   uint64
-	model    gpl16250.Model
-	fwNAND   string // the firmware's NAND file (the pristine image for states)
-	liveNAND string // the console's own NAND, kept in Storage
-	saveMu   sync.Mutex
-	lastSave time.Time
+	m           *gpl16250.Machine
+	pix         []byte // last finished frame, RGBA
+	frames      uint64
+	model       gpl16250.Model
+	fwNAND      string // the firmware's NAND file (the pristine image for states)
+	liveNAND    string // the console's own NAND, kept in Storage
+	saveMu      sync.Mutex
+	nandChanged bool // the flash has changes not yet written to Storage
+	lastSave    time.Time
 	// 48 kHz to 32 kHz
 	rsPos  float64
 	rsPrev [2]int16
@@ -123,10 +124,12 @@ func StartMobiGo(model2 bool, fwDir, cart, storageDir string) (*Session, error) 
 			return nil, err
 		}
 		c.fwNAND = nand
-		c.liveNAND = filepath.Join(storageDir, "nand.bin")
-		if b, err := os.ReadFile(c.liveNAND); err == nil && len(b) == mgNAND {
+		if storageDir != "" { // none: nothing is kept (tests)
+			c.liveNAND = filepath.Join(storageDir, "nand.bin")
+		}
+		if b, err := os.ReadFile(c.liveNAND); c.liveNAND != "" && err == nil && len(b) == mgNAND {
 			fw.NAND = b
-		} else if b, err := os.ReadFile(c.liveNAND + ".bak"); err == nil && len(b) == mgNAND {
+		} else if b, err := os.ReadFile(c.liveNAND + ".bak"); c.liveNAND != "" && err == nil && len(b) == mgNAND {
 			fw.NAND = b
 		} else if fw.NAND, err = os.ReadFile(nand); err != nil {
 			return nil, err
@@ -158,6 +161,7 @@ func StartMobiGo(model2 bool, fwDir, cart, storageDir string) (*Session, error) 
 	c.m = m
 	c.lastSave = time.Now()
 	s.mg = c
+	s.rw.every = 60
 	go s.mobigoLoop()
 	return s, nil
 }
@@ -166,11 +170,11 @@ func StartMobiGo(model2 bool, fwDir, cart, storageDir string) (*Session, error) 
 // the previous copy as .bak. Called with the session lock held (it copies
 // the flash and writes in the background) or after the loop has stopped.
 func (c *mobigoCore) saveNAND(wait bool) {
-	if c.liveNAND == "" || !c.m.Bus.NAND.Dirty {
+	if c.liveNAND == "" || !(c.m.Bus.NAND.Dirty || c.nandChanged) {
 		return
 	}
 	data := append([]byte(nil), c.m.Bus.NAND.Bytes...)
-	c.m.Bus.NAND.Dirty = false
+	c.m.Bus.NAND.Dirty, c.nandChanged = false, false
 	c.lastSave = time.Now()
 	write := func() {
 		c.saveMu.Lock()
@@ -243,7 +247,25 @@ func (s *Session) mobigoLoop() {
 			next = time.Now()
 			continue
 		}
-		if !paused {
+		if !paused && s.rewinding {
+			if s.rwPhase%s.rw.step() == 0 {
+				if raw := s.rw.back(); raw != nil && s.mg.m.RestoreCore(raw) == nil {
+					s.fmu.Lock()
+					for i, v := range s.mg.m.Video.Pixels {
+						s.mg.pix[4*i], s.mg.pix[4*i+1], s.mg.pix[4*i+2], s.mg.pix[4*i+3] = byte(v>>16), byte(v>>8), byte(v), 255
+					}
+					s.mg.frames++
+					s.fmu.Unlock()
+					s.mg.m.Audio.Out = s.mg.m.Audio.Out[:0]
+					s.vsyncs.Add(1)
+					select {
+					case s.frameCh <- struct{}{}:
+					default:
+					}
+				}
+			}
+			s.rwPhase++
+		} else if !paused {
 			c := s.mg
 			m := c.m
 			i0 := m.CPU.Insns
@@ -268,6 +290,15 @@ func (s *Session) mobigoLoop() {
 			}
 			c.frames++
 			s.fmu.Unlock()
+			if m.Bus.NAND.Dirty {
+				// The flash was written (a game saved): going back before
+				// this would leave the machine and its flash disagreeing.
+				m.Bus.NAND.Dirty, c.nandChanged = false, true
+				s.rw.reset()
+			}
+			if s.rwOn {
+				s.rw.tick(m.CaptureCore)
+			}
 			if time.Since(c.lastSave) > 2*time.Minute {
 				c.saveNAND(false)
 			}
@@ -470,6 +501,7 @@ func (s *Session) mobigoLoad(path string) (string, error) {
 		return "", err
 	}
 	s.mg.frames = uint64(info.Uptime * 60)
+	s.rw.reset()
 	s.amu.Lock()
 	s.abuf = s.abuf[:0]
 	s.amu.Unlock()

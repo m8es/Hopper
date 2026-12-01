@@ -197,7 +197,11 @@ func (n *NAND) Save(w io.Writer) error {
 }
 
 // Load replaces the chip contents from a stream written by Save.
-func (n *NAND) Load(r io.Reader) error {
+func (n *NAND) Load(r io.Reader) error { return n.load(r, false) }
+
+// load reads an image; strict also reads to the end of the stream, which
+// makes the decompressor verify its checksum.
+func (n *NAND) load(r io.Reader, strict bool) error {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
 		return err
@@ -221,6 +225,12 @@ func (n *NAND) Load(r io.Reader) error {
 			return err
 		}
 		data[binary.LittleEndian.Uint32(pn[:])] = d
+	}
+	if strict {
+		var one [1]byte
+		if _, err := io.ReadFull(zr, one[:]); err != io.EOF {
+			return errors.New("the storage image is damaged")
+		}
 	}
 	n.data = data
 	n.Dirty = false

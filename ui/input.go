@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -66,6 +67,7 @@ var actions = []action{
 	{"quickload", "Quick load", "Emulator", 0x76, -1, false},
 	{"pause", "Pause / resume", "Emulator", 0x75, -1, false},
 	{"fast", "Fast-forward (hold)", "Emulator", 0x09, padRT, true},
+	{"rewind", "Rewind (hold)", "Emulator", 0x79, -1, true},
 	{"rotate", "Rotate the picture", "Emulator", 0x78, padY, false},
 	{"fullscreen", "Full screen", "Emulator", 0x7A, -1, false},
 	{"screenshot", "Screenshot", "Emulator", 0x7B, -1, false},
@@ -245,6 +247,27 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 			s.SetTurbo(down || a.Set.Turbo)
 		}
 		return
+	case "rewind":
+		if s == nil {
+			return
+		}
+		if down {
+			switch {
+			case !s.CanRewind():
+				a.toast("Rewind works on the ClickStart and the MobiGos")
+				return
+			case a.Set.NoRewind:
+				a.toast("Rewind is switched off (Save states page)")
+				return
+			}
+			if left, _ := s.RewindLeft(); left < 1 {
+				a.toast("Nothing to rewind yet")
+			} else {
+				a.toast("Rewinding…")
+			}
+		}
+		s.SetRewind(down)
+		return
 	}
 	if !down {
 		return
@@ -285,7 +308,11 @@ func (a *App) applyTilt() {
 	if s == nil {
 		return
 	}
-	dx, dy := a.tiltStick[0], a.tiltStick[1] // right, toward the viewer
+	if s.IsMobiGo() {
+		a.applyMobiGoTilt()
+		return
+	}
+	dx, dy := a.tiltStick[0]+a.tiltPadV[0], a.tiltStick[1]+a.tiltPadV[1] // right, toward the viewer
 	if a.tiltKeys[1] {
 		dx += 1
 	}
@@ -298,7 +325,9 @@ func (a *App) applyTilt() {
 	if a.tiltKeys[0] {
 		dy -= 1
 	}
-	dx, dy = clampF(dx, -1, 1), clampF(dy, -1, 1)
+	if l := math.Hypot(dx, dy); l > 1 { // the same strength in every direction
+		dx, dy = dx/l, dy/l
+	}
 	switch a.viewRot() {
 	case 1:
 		dx, dy = dy, -dx
@@ -329,7 +358,7 @@ func (a *App) Tick() {
 		a.saving = false
 		switch {
 		case r.load && r.err != nil:
-			a.toast("Could not load: " + r.err.Error())
+			a.fail("loading a save state", "Could not load: "+r.err.Error())
 		case r.load:
 			if a.Set.Cart != r.cart {
 				a.Set.Cart = r.cart
@@ -337,7 +366,7 @@ func (a *App) Tick() {
 			}
 			a.toast(slotName(r.slot) + " loaded")
 		case r.err != nil:
-			a.toast(slotName(r.slot) + " could not be saved: " + r.err.Error())
+			a.fail("saving a state", slotName(r.slot)+" could not be saved: "+r.err.Error())
 		default:
 			a.toast(slotName(r.slot) + " saved")
 		}
@@ -618,7 +647,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 
 // ---- save states ----
 
-const stateSlots = 6
+const stateSlots = 12 // the quick save and eleven numbered slots, shown six to a page
 
 func (a *App) statePath(slot int) string {
 	name := "quick.state"
@@ -722,14 +751,34 @@ func (a *App) slot(i int) *slotInfo {
 }
 
 func (a *App) drawStates(c *Canvas, x, y, w int) {
-	y = a.heading(c, x, y, w, "Save states", "Freeze the console exactly as it is and come back to that moment later. Loading also puts its storage back to how it was then. Each console has its own slots; these are the running one's (the LeapPad2's when nothing is running).")
-	w = min(w, a.px(900))
+	ytitle := y
+	y = a.heading(c, x, y, w, "Save states", "Freeze the console exactly as it is and come back to that moment later. Each console has its own slots.")
+	w = min(w, a.px(820))
 	gap := a.px(16)
 	cwid := (w - 2*gap) / 3
 	tw, th := cwid-a.px(24), (cwid-a.px(24))*272/480
 	chgt := th + a.px(104)
-	for i := 0; i < stateSlots; i++ {
-		cx, cy := x+(i%3)*(cwid+gap), y+(i/3)*(chgt+gap)
+	// which six: a switch at the right of the title
+	{
+		labels := []string{"Quick save and 1 to 5", "Slots 6 to 11"}
+		bx := x + w
+		for k := len(labels) - 1; k >= 0; k-- {
+			bw := a.F.Small.Width(labels[k]) + a.px(28)
+			bx -= bw
+			k := k
+			col, ink := Color(cCard), Color(cMuted)
+			if a.slotPage == k {
+				col, ink = cLeaf, cInk
+			}
+			c.Outline(bx, ytitle+a.px(4), bw, a.px(30), a.px(15), 1, cLine, col)
+			c.Text(a.F.Small, bx+a.px(14), ytitle+a.px(4)+(a.px(30)-a.F.Small.Height())/2, labels[k], ink)
+			a.hits = append(a.hits, hit{bx, ytitle + a.px(4), bw, a.px(30), func() { a.slotPage = k }})
+			bx -= a.px(8)
+		}
+	}
+	for n := 0; n < 6; n++ {
+		i := a.slotPage*6 + n
+		cx, cy := x+(n%3)*(cwid+gap), y+(n/3)*(chgt+gap)
 		c.Outline(cx, cy, cwid, chgt, a.px(12), 1, cLine, cCard)
 		tx, ty := cx+a.px(12), cy+a.px(12)
 		c.Fill(tx, ty, tw, th, cDeep)
@@ -774,15 +823,15 @@ func (a *App) drawStates(c *Canvas, x, y, w int) {
 			a.button(c, bx, ty+th+a.px(54), 0, "Load", true, func() { a.LoadSlot(slot) })
 		}
 	}
-	note := "Each state is a file of roughly 200 MB in Storage\\LeapPad2\\States. States from other emulator versions cannot be loaded."
-	if a.Sess != nil && a.Sess.IsClick() {
-		note = "ClickStart states are small files in Storage\\ClickStart\\States and belong to the game they were saved in. States from other emulator versions cannot be loaded."
-	} else if a.Sess != nil && a.Sess.IsVReader() {
-		note = "V.Reader states are files of about 10 MB in Storage\\" + a.stateFolderName() + "\\States and belong to the book that was in. States from other Hopper versions cannot be loaded."
-	} else if a.Sess != nil && a.Sess.IsMobiGo() {
-		note = "MobiGo states are files of about 1 MB in Storage\\" + a.stateFolderName() + "\\States and belong to the game they were saved in. States from other emulator versions cannot be loaded."
-	}
-	c.Text(a.F.Small, x, y+2*(chgt+gap), note, cMuted)
+	ry := y + 2*(chgt+gap)
+	ry += a.toggle(c, x, ry, w, "Rewind", "Hold "+keyName(a.keyFor("rewind"))+" to run a ClickStart or MobiGo game backwards, up to two minutes.", !a.Set.NoRewind, func() {
+		a.Set.NoRewind = !a.Set.NoRewind
+		a.save()
+		if a.Sess != nil {
+			a.Sess.SetRewindEnabled(!a.Set.NoRewind)
+		}
+	})
+	_ = ry
 }
 
 // turnRGBA rotates a picture by quarter turns clockwise.
@@ -864,7 +913,8 @@ func (a *App) mobigoKey(vk uint32, down bool) bool {
 	}
 	tilt := map[uint32]int{0x24: 0, 0x23: 1, 0x21: 2, 0x22: 3} // Home, End, Page Up, Page Down
 	if d, ok := tilt[vk]; ok {
-		a.Sess.MobiGoTilt(d, down)
+		a.mgTilt[d] = down
+		a.applyMobiGoTilt()
 		return true
 	}
 	var name string

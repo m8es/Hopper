@@ -168,12 +168,12 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	}
 	var cards []card
 	for i := range emu.Systems {
-		if s := &emu.Systems[i]; a.sysTab == "" && s.Supported || a.sysTab == s.ID {
+		if s := &emu.Systems[i]; a.libQuery == "" && (a.sysTab == "" && s.Supported || a.sysTab == s.ID) {
 			cards = append(cards, card{sys: s})
 		}
 	}
 	for _, g := range a.games {
-		if a.sysTab == "" || g.sys.ID == a.sysTab {
+		if (a.sysTab == "" || g.sys.ID == a.sysTab) && (a.libQuery == "" || strings.Contains(strings.ToLower(g.title), strings.ToLower(a.libQuery))) {
 			cards = append(cards, card{g: g})
 		}
 	}
@@ -204,6 +204,18 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	// header
 	c.Fill(x-a.px(32), 0, w+a.px(64), top-a.px(6), cPaper)
 	c.Text(a.F.Title, x, y, "Games", cInk)
+	a.info(c, x+a.F.Title.Width("Games")+a.px(12), y+(a.F.Title.Height()-a.px(18))/2+a.px(2), "page:Games")
+	// search: typing on this page filters the games
+	{
+		sx := x + a.F.Title.Width("Games") + a.px(48)
+		txt, col := "Type to search your games", Color(cMuted)
+		if a.libQuery != "" {
+			txt, col = "Search: "+a.libQuery+"   (Esc clears)", cInk
+		} else if a.Sess != nil {
+			txt = "" // the keys are the running game's buttons
+		}
+		c.Text(a.F.Small, sx, y+(a.F.Title.Height()-a.F.Small.Height())/2+a.px(2), txt, col)
+	}
 	bx := x + w
 	rw := a.F.Strong.Width("Refresh") + a.px(36)
 	bx -= rw
@@ -307,6 +319,10 @@ func (a *App) drawSystemCard(c *Canvas, x, y, w, h, artH int, sys emu.System, to
 	}
 	if !a.systemReady(sys) {
 		c.Text(a.F.Small, ax+a.px(96), by+a.px(11), "needs firmware", cWarnFg)
+		n := len(a.hits)
+		a.info(c, ax+a.px(96)+a.F.Small.Width("needs firmware")+a.px(6), by+a.px(9), "lib:firmware")
+		*over = append(*over, a.hits[n:]...)
+		a.hits = a.hits[:n]
 	}
 }
 

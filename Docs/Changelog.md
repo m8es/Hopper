@@ -52,6 +52,62 @@
 **Releases**
 - GitHub now publishes a release by itself whenever a new version reaches the main branch.
 
+**Save states: far smaller, more of them, and rewind**
+- LeapPad2 states were about 180 MB each because each held the tablet's whole storage chip. Now the chip is
+  written once, as a "base" file next to the states, and each state holds only what differs: 10 to 13 MB in the
+  tests (more in the middle of a big game). A base nobody leans on any more is removed by itself; a new one is
+  started if the storage drifts far from it. States saved by earlier builds still load.
+- Twelve places per console instead of six (quick save and slots 1 to 11), six to a page.
+- Rewind (ClickStart, MobiGo, MobiGo 2): hold F10 and the game runs backwards at five times speed, up to two
+  minutes. Switch on the Save states page; the key can be changed on the Controls page. On the MobiGo it stops
+  at the last moment the game saved its progress, and it costs about 4 % of speed on the build machine. The
+  LeapPad2 and V.Reader are too large for it.
+- Saving and loading states of every console is quicker inside (number arrays no longer go through one
+  reflection call per number; the files are byte for byte what they were).
+- Checked: a LeapPad2 state saved, run on and loaded returns to the saved moment with the saved picture; a
+  MobiGo 2 rewound six seconds shows the very picture it showed six seconds before, then runs on.
+
+**Screen effects, game search, tilt pad, problem reports**
+- Settings has a new "Screen effect": Off, LCD grid (the fine dot pattern of a handheld's screen) or Scanlines.
+  It only shows when the picture is at least twice the console's own size, so small windows stay clean.
+- Games: just start typing to find a game by name; Backspace corrects, Esc clears. (Off while a game is
+  running, because the keys are then the game's buttons.)
+- Tilt pad: a small round pad at the right end of the bar under a LeapPad2 or MobiGo game. Drag inside it to
+  lean the console any way round, corners included; let go and it is level again. The LeapPad2 feels how far
+  you pull; the MobiGo, whose tilt switch only knows eight directions, gets the nearest one. The tilt keys
+  still work and add to the pad.
+- Problems (new page, under Help): Hopper now keeps a note of every error it meets (a game that would not
+  start, a save state that failed, a copy that stopped, a crash) in "problems.log" in its folder. "Report on
+  GitHub" opens a ready-filled report at github.com/m8es/Hopper/issues with the Hopper version and the latest
+  notes; nothing is sent until the person presses GitHub's own button, and nothing is ever sent on its own.
+  The notes name the console and game that were running; the places of folders on the PC are taken out.
+- Tidying: the V.Reader's picture size is reported correctly to the window, the tilt state is cleared when a
+  game is closed, and an unknown screen-effect value in an old settings file falls back to Off.
+
+**Easier to find your way**
+- Notes: small "i" marks next to page titles, every Set up and Dump card, the settings and "needs firmware".
+  Click one for a short explanation in plain words (what the thing is, what to do, what to try if it does not
+  work); click anywhere to close it.
+- The page list is in three groups: Play (Games, Save states, Controls, Settings), Your consoles (Set up, Dump)
+  and For the curious (Console, Status).
+- Fixed text running under the Upscaling choices and over the Set up page's introduction.
+
+**Dump (new page): copying your own cartridges and consoles over USB**
+- Nothing is opened or taken apart: the console reads its own cartridge and Hopper fetches it over the
+  console's USB link. Not yet tried on real consoles; everything below was tested against the consoles' own
+  software or stand-ins for it (see "Dumping notes").
+- LeapPad2 (and, by design, LeapFrog's other Linux tablets): "Copy the cartridge" and "Copy the system
+  software". Hopper talks to the tablet's own file service (the one LeapFrog Connect uses) over the USB network
+  link, reads the cartridge's flash partition into Cartridges\LeapPad2 (named after the game), or the kernel,
+  system and content partitions into Firmware\LeapPad2 as kernel.uImage, rootfs.tar.gz and
+  bulk-content.tar.gz. Needs LeapFrog's USB driver (installed by LeapFrog Connect).
+- V.Reader: "Copy the cartridge". The V.Reader shows an inserted cartridge to Windows as a removable drive;
+  Hopper finds it, reads it whole and writes the dump Hopper's V.Reader uses.
+- MobiGo, MobiGo 2: not yet. Their USB link is a drive for VTech's download program; reading a cartridge through
+  it has not been worked out. ClickStart: no USB link on the console.
+- Every console now carries its own dumping notes (emu.Systems), so new consoles add theirs in one place.
+- The firmware reader copes with a used tablet's flash (blank first blocks, several copies of a block).
+
 **V.Reader (new)**
 - The V.Reader is in the library and works as a whole console: its own menu, touch, buttons, sound, cartridges
   and save states. It starts from the owner's update card image (Set up > V.Reader > Choose card image…, kept in
