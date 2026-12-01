@@ -432,6 +432,22 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
+	case "ixl":
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartIXL(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path)
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			if cart == "" {
+				a.page = pgFirmware
+			}
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		s.SetRewindEnabled(!a.Set.NoRewind)
+		a.Sess = s
 	case "vreader":
 		path := ""
 		if cart != "" {

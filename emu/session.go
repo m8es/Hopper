@@ -800,6 +800,10 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 		}
 		return
 	}
+	if s.IsIXL() {
+		s.IXLButton(map[lf2000.Button]string{lf2000.BtnHome: "home", lf2000.BtnVolUp: "volup", lf2000.BtnVolDown: "voldown"}[b], down)
+		return
+	}
 	if s.small() {
 		return
 	}
@@ -938,6 +942,9 @@ func (s *Session) InsertCart(path string) error {
 	}
 	if s.mg != nil {
 		return errors.New("turn the MobiGo off to change its cartridge")
+	}
+	if s.IsIXL() {
+		return errors.New("turn the iXL off to put a different disc's title on it")
 	}
 	if s.vr != nil {
 		return s.vreaderInsert(path)

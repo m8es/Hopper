@@ -92,6 +92,14 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.title = emu.DidjCartTitle(p)
+			} else if sys.ID == "ixl" {
+				if ext != ".iso" && ext != ".bin" {
+					continue
+				}
+				g.readable = emu.IXLDiscOK(p)
+				if t := emu.IXLDiscTitle(p); t != "" {
+					g.title = t
+				}
 			} else if sys.ID == "vreader" {
 				if ext != ".bin" {
 					continue
@@ -570,6 +578,15 @@ func (a *App) systemReady(sys emu.System) bool {
 	case "didj":
 		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
 			_, err := emu.DidjFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
+			if a.mgFwAt == nil {
+				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
+			}
+			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
+		}
+		return a.mgFwOK[sys.ID]
+	case "ixl":
+		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
+			_, err := emu.IXLFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
 			if a.mgFwAt == nil {
 				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
 			}

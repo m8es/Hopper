@@ -1,0 +1,63 @@
+package emu
+
+import (
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// TestIXLSession boots the iXL from its DeviceFiles package (IXL_FW) with a
+// title disc (IXL_DISC, optional), picks the first child at the name list
+// and checks the menu shows; IXL_SHOT saves the last picture.
+func TestIXLSession(t *testing.T) {
+	fw := os.Getenv("IXL_FW")
+	if fw == "" {
+		t.Skip("IXL_FW not set")
+	}
+	store := t.TempDir()
+	s, err := StartIXL(fw, store, os.Getenv("IXL_DISC"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	s.SetTurbo(true)
+	wait := func(d time.Duration) {
+		for s.Uptime() < d {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	wait(66 * time.Second) // the name list takes touches once its song ends
+	s.Touch(35, 150, true)
+	wait(66*time.Second + 200*time.Millisecond)
+	s.Touch(35, 150, false)
+	wait(76 * time.Second)
+	if os.Getenv("IXL_NEXT") != "" {
+		// the arrow under the title's picture: the next title
+		s.Touch(285, 205, true)
+		wait(76*time.Second + 200*time.Millisecond)
+		s.Touch(285, 205, false)
+		wait(84 * time.Second)
+	}
+	pix, w, h, _, _ := s.Frame()
+	if p := os.Getenv("IXL_SHOT"); p != "" {
+		im := image.NewRGBA(image.Rect(0, 0, w, h))
+		copy(im.Pix, pix)
+		f, _ := os.Create(p)
+		png.Encode(f, im)
+		f.Close()
+	}
+	if w != 320 || h != 240 {
+		t.Fatalf("screen %dx%d", w, h)
+	}
+	titles := IXLTitles(store)
+	t.Logf("titles on the card: %v", titles)
+	if os.Getenv("IXL_DISC") != "" && len(titles) < 2 {
+		t.Error("the disc's title was not added")
+	}
+	if _, err := os.Stat(filepath.Join(store, "card.bin")); err != nil {
+		t.Error(err)
+	}
+}

@@ -379,3 +379,64 @@ func (f *Image) MkDir(dirPath, name string) error {
 	binary.LittleEndian.PutUint16(c[58:], uint16(parent))
 	return nil
 }
+
+// Files returns every file on the volume by path ("NAND1-2/XML/Index.xml"),
+// with long names where the card has them. Folders are implied by paths;
+// empty folders are left out.
+func (f *Image) Files() map[string][]byte {
+	out := map[string][]byte{}
+	var walk func(dir int, prefix string, depth int)
+	walk = func(dir int, prefix string, depth int) {
+		if depth > 32 {
+			return
+		}
+		long := ""
+		for _, e := range f.dirSlots(dir) {
+			if e[0] == 0 {
+				break
+			}
+			if e[0] == 0xe5 {
+				long = ""
+				continue
+			}
+			if e[11] == 0x0f {
+				long = lfnPart(e) + long
+				continue
+			}
+			name := long
+			long = ""
+			if e[11]&8 != 0 {
+				continue
+			}
+			if name == "" {
+				name = shortName(e)
+			}
+			if name == "." || name == ".." {
+				continue
+			}
+			first := int(binary.LittleEndian.Uint16(e[26:]))
+			if e[11]&0x10 != 0 {
+				if first != 0 {
+					walk(first, prefix+name+"/", depth+1)
+				}
+				continue
+			}
+			size := int(binary.LittleEndian.Uint32(e[28:]))
+			data := make([]byte, 0, size)
+			if first != 0 {
+				for _, c := range f.chain(first) {
+					data = append(data, f.clusterAt(c)...)
+					if len(data) >= size {
+						break
+					}
+				}
+			}
+			if len(data) > size {
+				data = data[:size]
+			}
+			out[prefix+name] = data
+		}
+	}
+	walk(0, "", 0)
+	return out
+}

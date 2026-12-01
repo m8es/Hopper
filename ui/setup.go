@@ -305,6 +305,48 @@ func (a *App) chooseDidjDump() {
 	})
 }
 
+// chooseIXLFolder imports the iXL's DeviceFiles package (the folder with
+// InitFirmware, InitNand1 and InitNand2), copying it to Firmware\iXL.
+func (a *App) chooseIXLFolder() {
+	if a.PickFolder == nil {
+		return
+	}
+	p := a.PickFolder("Choose your iXL DeviceFiles folder (with InitFirmware, InitNand1 and InitNand2)")
+	if p == "" {
+		return
+	}
+	a.run("Checking the iXL files…", func(say func(string)) (string, error) {
+		if a.Sess != nil && a.Sess.IsIXL() {
+			return "", fmt.Errorf("turn the iXL off first")
+		}
+		src, err := emu.IXLFirmware(p)
+		if err != nil {
+			return "", err
+		}
+		dst := filepath.Join(a.Dir, "Firmware", "iXL", "DeviceFiles")
+		say("Copying the iXL files…")
+		err = filepath.Walk(src, func(f string, fi os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(src, f)
+			out := filepath.Join(dst, rel)
+			if fi.IsDir() {
+				return os.MkdirAll(out, 0o755)
+			}
+			b, err := os.ReadFile(f)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(out, b, 0o644)
+		})
+		if err != nil {
+			return "", err
+		}
+		return "iXL files added. Its titles come from the iXL PC discs: put their .iso or .bin images in Cartridges\\iXL.", nil
+	})
+}
+
 func (a *App) chooseMobiGo2Folder() {
 	if a.PickFolder == nil {
 		return
@@ -573,6 +615,11 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	y += card(x, w, 0, "Didj", djOK, st(djOK),
 		"Needs a dump of your Didj's flash chip (256 MB with spare bytes: 276,824,064 bytes). Hopper starts LeapFrog's own system from it and keeps its own copy in Storage\\Didj, so profiles and progress stay.",
 		[]btn{{"Choose flash dump…", a.chooseDidjDump}}) + gap
+	ixSys, _ := emu.SystemByID("ixl")
+	ixOK := a.systemReady(ixSys)
+	y += card(x, w, 0, "iXL", ixOK, st(ixOK),
+		"Needs Fisher-Price's iXL DeviceFiles package (the folder with InitFirmware, InitNand1 and InitNand2). Hopper keeps the console's memory in Storage\\iXL. Titles install from the iXL PC discs in Cartridges\\iXL the first time you start one.",
+		[]btn{{"Choose DeviceFiles folder…", a.chooseIXLFolder}}) + gap
 
 	// what the last job did, between the cards and Updates
 	msg, col := "", Color(cInk)

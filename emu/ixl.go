@@ -1,0 +1,426 @@
+package emu
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"leapemu/discfs"
+	"leapemu/fatfs"
+	"leapemu/systems/w55va91"
+)
+
+// The Fisher-Price iXL is the V.Reader's chip (W55VA91) with a 320x240
+// screen, a four-layer display engine and four buttons. Hopper runs it on the
+// V.Reader's core: a Session with vr set and vr.ixl true.
+//
+// Its firmware is Fisher-Price's DeviceFiles package: InitFirmware\Conprog.bin
+// (the kernel with its start-up files) and InitNand1/InitNand2 (what the
+// console's two flash partitions hold). Hopper lays those out on an SD card
+// image kept in Storage\iXL (card.bin) and binds its two folders where the
+// system expects its flash. Titles come from the iXL PC discs: the files under
+// "Program Files\Fisher-Price\iXL\Titles" are copied onto the card (as the
+// desktop software would copy them to an SD card) and listed in the menu's
+// XML\Index.xml.
+
+// IXLBootProfile replaces the start-up script in the kernel's own files: as
+// Fisher-Price's, but loading the SD driver instead of the NAND ones and
+// binding the card's NAND1-1 and NAND1-2 folders as the flash partitions.
+// It must not end: when the login shell exits, init starts it (and the whole
+// system) again.
+const IXLBootProfile = `export QWS_MOUSE_PROTO="Tslib:/dev/input/event0"
+export TSLIB_CONFFILE="/usr/gui/tslib/ts.conf"
+export TSLIB_PLUGINDIR="/usr/gui/tslib"
+export TSLIB_TSDEVICE="/dev/input/event0"
+export QWS_KEYBOARD="kpd:/dev/keypad"
+export LGUI_HOME="/usr/local/lgui"
+export TSLIB_FBDEVICE=/dev/fb0
+export TSLIB_CALIBFILE=/mnt/nand1-1/pointercal
+/sbin/insmod /usr/nuc930_sdio.ko
+usleep 1500000
+mkdir /mnt/card
+/bin/mount -t vfat -o shortname=mixed,noatime /dev/sda1 /mnt/card
+/bin/mount -o bind /mnt/card/NAND1-1 /mnt/nand1-1
+/bin/mount -o bind /mnt/card/NAND1-2 /mnt/nand1-2
+cd /mnt/nand1-1
+/mnt/nand1-1/SystemManager &
+usleep 1500
+/mnt/nand1-1/TVP &
+while true; do sleep 3600; done
+`
+
+// IXLFirmware finds the DeviceFiles package in dir (or a folder inside it):
+// the folder holding InitFirmware\Conprog.bin, InitNand1 and InitNand2.
+func IXLFirmware(dir string) (string, error) {
+	ok := func(d string) bool {
+		for _, p := range []string{"InitFirmware/Conprog.bin", "InitNand1/SystemManager", "InitNand1/TVP", "InitNand2/XML/Index.xml"} {
+			if _, err := os.Stat(filepath.Join(d, p)); err != nil {
+				return false
+			}
+		}
+		return true
+	}
+	if ok(dir) {
+		return dir, nil
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return "", fmt.Errorf("the folder %s does not exist yet", dir)
+	}
+	for _, e := range ents {
+		if e.IsDir() && ok(filepath.Join(dir, e.Name())) {
+			return filepath.Join(dir, e.Name()), nil
+		}
+	}
+	return "", errors.New("no iXL DeviceFiles package (InitFirmware, InitNand1, InitNand2) was found")
+}
+
+// readTree reads every file under dir, by slash path relative to it.
+func readTree(dir, prefix string, into map[string][]byte) error {
+	return filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if fi.IsDir() || strings.EqualFold(fi.Name(), "Thumbs.db") {
+			return nil
+		}
+		rel, _ := filepath.Rel(dir, p)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		into[prefix+filepath.ToSlash(rel)] = b
+		return nil
+	})
+}
+
+// ixlFirstProfile is the child the console starts with, so its menu can
+// be reached: the iXL normally gets its children from the PC software.
+const ixlFirstProfile = `  <Profile1>
+    <name>Player</name>
+    <background>1</background>
+    <image>Profile1.jpg</image>
+    <gender>boy</gender>
+    <color>blue</color>
+    <snack>apple</snack>
+    <drink>milk</drink>
+    <animal>dog</animal>
+    <story>Read Me</story>
+  </Profile1>
+`
+
+// ixlCardSize is the card for files totalling n bytes: room for them and
+// for the console's own pictures and drawings, in steps of 64 MB.
+func ixlCardSize(n int) int {
+	size := n + n/4 + 96<<20
+	size = (size + 64<<20 - 1) &^ (64<<20 - 1)
+	return max(size, 128<<20)
+}
+
+func ixlBuildCard(files map[string][]byte) ([]byte, error) {
+	n := 0
+	for _, d := range files {
+		n += len(d) + 32<<10
+	}
+	return fatfs.Build(ixlCardSize(n), files)
+}
+
+// IXLTitle is a title read from a disc.
+type IXLTitle struct {
+	Name  string            // as its title.xml says ("Dinosaurs")
+	Dir   string            // the folder Hopper gives it on the card
+	Files map[string][]byte // by path under the title's folder
+}
+
+var xmlField = regexp.MustCompile(`<name>([^<]*)</name>`)
+
+// ReadIXLDisc reads the title on an iXL PC disc (.iso or .bin).
+func ReadIXLDisc(path string) (*IXLTitle, error) {
+	d, err := discfs.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	list, err := d.Files()
+	if err != nil {
+		return nil, err
+	}
+	const marker = "/fisher-price/ixl/titles/"
+	t := &IXLTitle{Files: map[string][]byte{}}
+	for _, f := range list {
+		low := strings.ToLower(f.Path)
+		i := strings.Index(low, marker)
+		if i < 0 {
+			continue
+		}
+		rel := f.Path[i+len(marker):]
+		if strings.EqualFold(rel, "Uninstall.exe") || strings.EqualFold(filepath.Base(rel), "Thumbs.db") {
+			continue
+		}
+		b, err := d.Read(f)
+		if err != nil {
+			return nil, err
+		}
+		t.Files[rel] = b
+	}
+	xml, ok := t.Files["title.xml"]
+	if !ok {
+		return nil, errors.New("this is not an iXL disc (it has no iXL title)")
+	}
+	if m := xmlField.FindSubmatch(xml); m != nil {
+		t.Name = strings.TrimSpace(string(m[1]))
+	}
+	if t.Name == "" {
+		t.Name = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	}
+	if len(t.Files) < 3 {
+		return t, fmt.Errorf("the %s disc holds only the iXL's PC software: its games and stories came on an SD card, which this disc does not include", t.Name)
+	}
+	t.Dir = ixlDirName(t.Name)
+	return t, nil
+}
+
+func ixlDirName(name string) string {
+	var b []rune
+	for _, r := range name {
+		if r < 32 || strings.ContainsRune(`\/:*?"<>|`, r) {
+			continue
+		}
+		b = append(b, r)
+	}
+	s := strings.TrimSpace(string(b))
+	if s == "" || strings.EqualFold(s, "Base") {
+		s = "Title"
+	}
+	return s
+}
+
+// IXLDiscTitle is a disc's title name for the library, or "" if it has none.
+func IXLDiscTitle(path string) string {
+	d, err := discfs.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer d.Close()
+	list, err := d.Files()
+	if err != nil {
+		return ""
+	}
+	for _, f := range list {
+		if strings.HasSuffix(strings.ToLower(f.Path), "/fisher-price/ixl/titles/title.xml") {
+			b, err := d.Read(f)
+			if err == nil {
+				if m := xmlField.FindSubmatch(b); m != nil {
+					return strings.TrimSpace(string(m[1]))
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// IXLDiscOK reports whether a file looks like a CD image.
+func IXLDiscOK(path string) bool {
+	d, err := discfs.Open(path)
+	if err != nil {
+		return false
+	}
+	d.Close()
+	return true
+}
+
+// ixlAddTitle puts a title on the card's files and lists it in Index.xml.
+func ixlAddTitle(files map[string][]byte, t *IXLTitle) {
+	prefix := "Titles/" + t.Dir + "/"
+	for p := range files {
+		if strings.HasPrefix(strings.ToLower(p), strings.ToLower(prefix)) {
+			delete(files, p)
+		}
+	}
+	for p, b := range t.Files {
+		files[prefix+p] = b
+	}
+	idx := "NAND1-2/XML/Index.xml"
+	xml := string(files[idx])
+	entry := "\t<Software>\n\t\t<name>" + t.Name + "</name>\n\t\t<description>" + t.Name +
+		"</description>\n\t\t<directory>" + t.Dir + "</directory>\n\t\t<nand>false</nand>\n\t</Software>\n"
+	if !strings.Contains(xml, "<directory>"+t.Dir+"</directory>") {
+		if i := strings.LastIndex(xml, "</Contents>"); i >= 0 {
+			xml = xml[:i] + entry + xml[i:]
+			files[idx] = []byte(xml)
+		}
+	}
+}
+
+// ixlHasTitle reports whether the card's Index.xml lists the folder dir.
+func ixlHasTitle(card []byte, dir string) bool {
+	f, err := fatfs.Open(card)
+	if err != nil {
+		return false
+	}
+	b, err := f.ReadFile("NAND1-2/XML/Index.xml")
+	return err == nil && bytes.Contains(b, []byte("<directory>"+dir+"</directory>"))
+}
+
+// StartIXL starts an iXL from the DeviceFiles package in fwDir, keeping its
+// card in storageDir. disc, if given, is a title disc whose title is put on
+// the card first (once).
+func StartIXL(fwDir, storageDir, disc string) (*Session, error) {
+	pkg, err := IXLFirmware(fwDir)
+	if err != nil {
+		return nil, err
+	}
+	var title *IXLTitle
+	if disc != "" {
+		if title, err = ReadIXLDisc(disc); err != nil {
+			return nil, err
+		}
+	}
+	kernel, err := os.ReadFile(filepath.Join(pkg, "InitFirmware", "Conprog.bin"))
+	if err != nil {
+		return nil, err
+	}
+	livePath := filepath.Join(storageDir, "card.bin")
+	basePath := filepath.Join(storageDir, "base.bin")
+	img, err := os.ReadFile(livePath)
+	fresh := err != nil
+	if fresh {
+		files := map[string][]byte{}
+		if err := readTree(filepath.Join(pkg, "InitNand1"), "NAND1-1/", files); err != nil {
+			return nil, err
+		}
+		if err := readTree(filepath.Join(pkg, "InitNand2"), "NAND1-2/", files); err != nil {
+			return nil, err
+		}
+		up := "NAND1-2/XML/userProfiles.xml"
+		if x := string(files[up]); x != "" && !strings.Contains(x, "<Profile1>") {
+			if i := strings.LastIndex(x, "</Contents>"); i >= 0 {
+				files[up] = []byte(x[:i] + ixlFirstProfile + x[i:])
+			}
+		}
+		if title != nil {
+			ixlAddTitle(files, title)
+		}
+		if img, err = ixlBuildCard(files); err != nil {
+			return nil, err
+		}
+	} else if title != nil && !ixlHasTitle(img, title.Dir) {
+		// rebuild the card with everything already on it and the title
+		f, err := fatfs.Open(img)
+		if err != nil {
+			return nil, err
+		}
+		files := f.Files()
+		ixlAddTitle(files, title)
+		if img, err = ixlBuildCard(files); err != nil {
+			return nil, err
+		}
+		fresh = true
+	}
+	if fresh {
+		if err := os.MkdirAll(storageDir, 0o755); err != nil {
+			return nil, err
+		}
+		for _, p := range []string{livePath, basePath} {
+			if err := writeSynced(p+".tmp", img); err != nil {
+				return nil, err
+			}
+			if err := os.Rename(p+".tmp", p); err != nil {
+				return nil, err
+			}
+		}
+	} else if _, err := os.Stat(basePath); err != nil {
+		if err := writeSynced(basePath, img); err != nil {
+			return nil, err
+		}
+	}
+	live, err := os.OpenFile(livePath, os.O_RDWR, 0)
+	if err != nil {
+		return nil, err
+	}
+	setIXLMode(true, img)
+	m := w55va91.New()
+	m.InsertSD(img)
+	initrd := w55va91.Overlay(map[string]string{"etc/profile": IXLBootProfile})
+	if err := m.LoadKernelInitrd(kernel, "", initrd); err != nil {
+		live.Close()
+		return nil, err
+	}
+	p := w55va91.Panel
+	c := &vreaderCore{m: m, live: live, last: time.Now(), fwCard: basePath, ixl: true,
+		pix: make([]byte, p.W*p.H*4), px: make([]uint32, p.W*p.H)}
+	for i := 3; i < len(c.pix); i += 4 {
+		c.pix[i] = 255
+	}
+	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
+		frameCh: make(chan struct{}, 1), nativeW: p.W, nativeH: p.H}
+	s.vr = c
+	if title != nil {
+		s.cartName = filepath.Base(disc)
+	}
+	go s.vreaderLoop()
+	return s, nil
+}
+
+// setIXLMode switches the W55VA91 core between the V.Reader and the iXL
+// (it runs one console at a time).
+func setIXLMode(on bool, card []byte) {
+	w55va91.IXL = on
+	w55va91.TouchCalib = [7]int64{}
+	if !on {
+		w55va91.Panel = w55va91.VReaderPanel
+		return
+	}
+	w55va91.Panel = w55va91.IXLPanel
+	if f, err := fatfs.Open(card); err == nil {
+		if b, err := f.ReadFile("NAND1-1/pointercal"); err == nil {
+			w55va91.TouchCalib = w55va91.ParseCalib(string(b))
+		}
+	}
+}
+
+// IsIXL reports whether this session is an iXL.
+func (s *Session) IsIXL() bool { return s.vr != nil && s.vr.ixl }
+
+// IXLButtons are the iXL's buttons by name, with the port C pin each is on.
+// Which pin is which button is a best guess from the system software: the
+// home button returns to the menu.
+var IXLButtons = map[string]int{"home": w55va91.IXLKey3, "voldown": w55va91.IXLKey4, "volup": w55va91.IXLKey5, "power": w55va91.IXLKey14}
+
+// IXLButton presses or releases an iXL button named as in IXLButtons.
+func (s *Session) IXLButton(name string, down bool) {
+	pin, ok := IXLButtons[name]
+	if !s.IsIXL() || !ok {
+		return
+	}
+	s.mu.Lock()
+	s.vr.touched = true
+	s.vr.m.IXLButton(pin, down)
+	s.mu.Unlock()
+}
+
+// IXLTitles lists the titles on the iXL's card in storageDir.
+func IXLTitles(storageDir string) []string {
+	img, err := os.ReadFile(filepath.Join(storageDir, "card.bin"))
+	if err != nil {
+		return nil
+	}
+	f, err := fatfs.Open(img)
+	if err != nil {
+		return nil
+	}
+	b, _ := f.ReadFile("NAND1-2/XML/Index.xml")
+	b = regexp.MustCompile(`(?s)<!--.*?-->`).ReplaceAll(b, nil)
+	var out []string
+	for _, m := range regexp.MustCompile(`(?s)<Software>.*?<name>([^<]*)</name>`).FindAllSubmatch(b, -1) {
+		out = append(out, string(m[1]))
+	}
+	sort.Strings(out)
+	return out
+}

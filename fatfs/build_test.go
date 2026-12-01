@@ -32,3 +32,21 @@ func TestBuild(t *testing.T) {
 		}
 	}
 }
+
+func TestFilesRoundTrip(t *testing.T) {
+	files := map[string][]byte{"A/Long File Name.txt": []byte("x"), "B.TXT": bytes.Repeat([]byte("y"), 9000), "Deep/er/Path/z.bin": nil}
+	img, err := Build(32<<20, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, _ := Open(img)
+	got := f.Files()
+	for p, d := range files {
+		if !bytes.Equal(got[p], d) {
+			t.Fatalf("%s: %q", p, got[p])
+		}
+	}
+	if len(got) != len(files) {
+		t.Fatal(got)
+	}
+}
