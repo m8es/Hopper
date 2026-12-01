@@ -504,7 +504,11 @@ func (a *App) Screenshot() {
 	c.blit32(img, rw*k, rh*k, 0, 0)
 	dir := filepath.Join(a.Dir, "Screenshots")
 	os.MkdirAll(dir, 0o755)
-	name := time.Now().Format("LeapPad2 2006-01-02 15.04.05") + ".png"
+	console := "LeapPad2"
+	if sys, ok := emu.SystemByID(a.runSys); ok && a.Sess.Upright() {
+		console = sys.Name
+	}
+	name := console + time.Now().Format(" 2006-01-02 15.04.05") + ".png"
 	if err := os.WriteFile(filepath.Join(dir, name), c.PNG(), 0o644); err != nil {
 		a.fail("saving a screenshot", "Screenshot could not be saved: "+err.Error())
 		return
