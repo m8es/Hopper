@@ -32,8 +32,10 @@ Peripheral windows (the kernel's static map, physical -> virtual):
 | 0xFFF84000, 0xFFF85000 | | read during boot; not identified |
 
 Timers: TCR bit 30 count enable, bit 29 interrupt enable, bits 28-27 mode, bits 7-0 prescale. The kernel
-programs TICR 540, prescale 99 (54,000 counts per tick); the system tick is interrupt 11. 5.4 MHz gives 100 Hz;
-the real clock is not confirmed.
+programs TICR 540, prescale 99 (54,000 counts per tick); the system tick is interrupt 11. The timers count the
+27 MHz crystal, so the tick is every 2 ms (HZ 500). (Until 0.19.0 Hopper assumed 5.4 MHz and 100 Hz, which ran
+the console's clock at a fifth of its speed: a book's own clock read 15.7 s at 78 s after power-on, animations
+stepped about twice a second and the sound came in bursts.)
 
 Drivers named in the kernel: w55va91-clk, -wdt, -ohci (USB host), -i2c, -usbdevice, -ts (touch screen),
 -lcd, -uart, -adc, -dac; modules /usr/gnand.ko and /usr/nanddrv.ko (NAND with Nuvoton's GNAND flash
@@ -136,8 +138,8 @@ The V.Reader's own menu (saplayer with SystemMenu.swf) now starts and answers to
 - Start-up script: bind mounts (not links) put the card's NAND1-1 and NAND1-2 at /mnt/nand1-1 and
   /mnt/nand1-2, and an identity calibration is written to /mnt/nand1-2/touch_cali_data if there is none.
 - Idle: default_idle is empty on this kernel, so the processor spins between tasks. Hopper puts the ARM926
-  wait-for-interrupt in it; 90 s of the console's time then takes about 4 s. The menu shows about 31 s after
-  power-on; Hopper runs that start-up at full speed (about 6 s on a PC).
+  wait-for-interrupt in it; 90 s of the console's time then takes about 4 s. The menu shows about 8 s after
+  power-on; Hopper runs the first 7 s at full speed.
 
 ## Buttons, sound, cartridges, states (0.16.0)
 VTech's GPL source release for the V.Reader (vreader_src.tar.gz: Linux 2.6.17.14 with the W55VA91 drivers;
