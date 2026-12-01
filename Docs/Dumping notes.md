@@ -37,6 +37,16 @@ each console's instructions are its Dump text in emu/systems.go.
   (nand1-1) is not offered, so the system software cannot be copied this way; VTech's update card covers it.
 - The cartridge drive is a FAT16 volume of 131,072 sectors with a Books folder. Its sectors are the chip's
   512-byte pages; Hopper's cartridge dumps are those pages each followed by 16 spare bytes of 0xFF.
+- First try on the owner's real V.Reader (30 November 2026), cartridge in and shown in the menu: Windows
+  showed one removable drive, an empty FAT volume of 32 MB (the console's own memory, not the cartridge).
+- Read since from usbManager's code: it serves up to three drives (inquiry names "nand1-2" for the first,
+  "sd" or "nand2-1" for the second, "nand2-1" for the third) but offers only those listed in a table that
+  starts empty except for the console's memory (/dev/sda5); the others (/dev/sdb1 to sde1) are added when
+  the system manager passes on a mount reported by hotplugManager, which watches for
+  add@/devices/sd_bus/card0 (the SD slot) and add@/devices/nand_bus/card1 (the cartridge). So whether the
+  cartridge is offered depends on that report reaching usbManager; on the owner's console it did not. Not
+  yet known: whether it ever does (for example with the cartridge in from power-on), or whether a second
+  drive exists without a drive letter.
 - Tested: all four of the owner's dumps turned into the drive's sectors and read back give the identical
   dump. Not tested: that a real V.Reader offers the cartridge drive (read from its program, not seen), and that
   Windows lets Hopper read the drive without administrator rights.
