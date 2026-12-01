@@ -52,6 +52,7 @@ func (c *CPU) translate(va uint32, acc int, priv bool) (pa uint32, fsr uint32, o
 		ttb = c.TTBR0&mask | ((va<<n)>>n>>20)<<2
 	}
 	d := c.physRead32(ttb)
+	v5 := c.V5 || c.V6 && c.SCTLR&(1<<23) == 0
 	var ap, dom uint32
 	var xn, page bool
 	switch d & 3 {
@@ -72,13 +73,16 @@ func (c *CPU) translate(va uint32, acc int, priv bool) (pa uint32, fsr uint32, o
 			xn = d2&1 != 0
 		}
 		ap = (d2>>4)&3 | ((d2>>9)&1)<<2
-		if c.V5 {
+		if v5 && d2&3 != 3 {
 			// ARMv5: one AP field per quarter of the page, no XN or APX
+			// (an ARMv6 "extended small page", type 3, has one AP field)
 			sub := (va >> 10) & 3
 			if d2&3 == 1 {
 				sub = (va >> 14) & 3
 			}
 			ap, xn = (d2>>(4+2*sub))&3, false
+		} else if v5 {
+			xn = false // type 3: bit 0 is part of the type, not XN
 		}
 	case 2:
 		if d&(1<<18) != 0 {
@@ -90,7 +94,7 @@ func (c *CPU) translate(va uint32, acc int, priv bool) (pa uint32, fsr uint32, o
 		}
 		ap = (d>>10)&3 | ((d>>15)&1)<<2
 		xn = d&0x10 != 0
-		if c.V5 { // bit 4 must be set on ARMv5 and means nothing
+		if v5 { // bit 4 must be set on ARMv5 and means nothing
 			ap, xn = (d>>10)&3, false
 			pa = d&0xfff00000 | va&0x000fffff
 			dom = (d >> 5) & 0xf

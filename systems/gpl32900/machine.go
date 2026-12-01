@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
+	"time"
 
 	"leapemu/core/arm"
 )
@@ -38,9 +40,19 @@ type Machine struct {
 	uarts  [2]uart // UART2 (ttyS0, the console) and UART0
 	disp   disp
 	sd     [2]sdc
-	apb    apbdma
-	regs   map[uint32]uint32 // registers with no model: kept as written
-	seen   map[uint32]bool
+	apbC   apbdma // SD
+	apbA   apbdma // sound
+	// AudioOut receives 16-bit stereo samples at SoundRate as they play.
+	AudioOut  func(pcm []byte)
+	SoundRate int
+	adc       adc
+	gpio      gpio
+	i2c       i2c
+	mcu       mcu
+	rtc       rtc
+	ppu       ppu
+	regs      map[uint32]uint32 // registers with no model: kept as written
+	seen      map[uint32]bool
 
 	Disk *Disk
 
@@ -53,11 +65,13 @@ type Machine struct {
 	kernelEntry uint32
 	vsyncNext   uint64
 	Vsyncs      uint64
+	audioAt     uint64
 }
 
 func New() *Machine {
 	m := &Machine{RAM: make([]byte, RAMSize), SRAM: make([]byte, sramSize), regs: map[uint32]uint32{}, seen: map[uint32]bool{}}
 	m.CPU = arm.New(m.RAM, 0, m)
+	m.CPU.V6 = true
 	m.CPU.MIDR = 0x410FB767 // ARM1176JZF-S (the kernel is built for ARMv6)
 	m.SetSpeed(400)
 	for i := range m.timers {
@@ -70,6 +84,16 @@ func New() *Machine {
 		m.uarts[i].irq = []int{58, 56}[i]
 	}
 	m.initSCU()
+	m.apbC.irqBase, m.apbA.irqBase = 60, 24
+	m.SetClock(uint64(time.Now().Unix()))
+	m.i2c.devs = map[byte]i2cDevice{0x3e: &m.mcu}
+	for i := range m.gpio.In {
+		m.gpio.In[i] = 0xffffffff // pulled up
+	}
+	m.gpio.In[2] &^= 1 << 1 // GPC1: USB power (no cable)
+	for i := range m.adc.Aux {
+		m.adc.Aux[i] = 600 // a charged battery, by the start-up's measure (it stops below 291)
+	}
 	return m
 }
 
@@ -150,6 +174,11 @@ func (m *Machine) loadSPMF(b []byte) error {
 					c = c[:j]
 				}
 				m.Cmdline = string(bytes.ReplaceAll(c, []byte("\n"), []byte(" ")))
+				// A release start saves a fast-boot snapshot of memory first,
+				// through a VTech driver that needs the CEVA DSP. Any other
+				// value than "rel" skips that (the start-up keeps its
+				// development folder, which only waits briefly for an SD card).
+				m.Cmdline = strings.Replace(m.Cmdline, "vtechBootRel=rel", "vtechBootRel=emu", 1)
 			}
 		}
 	}
@@ -227,6 +256,11 @@ func (m *Machine) Run(ns uint64) {
 		if len(m.conQ) != 0 {
 			m.pumpConsole()
 		}
+		m.adcTick()
+		if m.NowNS > m.audioAt {
+			m.audioTick(m.NowNS - m.audioAt)
+		}
+		m.audioAt = m.NowNS
 		if m.NowNS >= m.vsyncNext {
 			m.vsyncNext = m.NowNS + 16666667
 			m.Vsyncs++
@@ -253,10 +287,22 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 		return m.timers[(addr&0xff)>>5].read(addr & 0x1f)
 	case addr-dispBase < 0x1000:
 		return m.disp.read(addr - dispBase)
+	case addr-ppuBase < ppuSize:
+		return m.ppuRead(addr - ppuBase)
+	case addr-adcBase < 0x20:
+		return m.adcRead(addr - adcBase)
+	case addr-gpioBase < 0x100:
+		return m.gpioRead(addr - gpioBase)
+	case addr-i2cBase < 0x20:
+		return m.i2cRead(addr - i2cBase)
+	case addr-rtcBase < 0x20:
+		return m.rtcRead(addr - rtcBase)
 	case addr-0x92B0B000 < 0x2000 && addr&0xfff < 0x20:
 		return m.sd[(addr>>12)&1^1].read(m, addr&0xff)
 	case addr-0x92B00000 < 0x80:
-		return m.apbRead(addr & 0xff)
+		return m.dmaRead(&m.apbC, addr&0xff)
+	case addr-0x93010000 < 0x80:
+		return m.dmaRead(&m.apbA, addr&0xff)
 	case addr-0x92B06000 < 0x100:
 		return m.uarts[0].read(addr & 0xff)
 	case addr-0x92B04000 < 0x100:
@@ -290,6 +336,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 	case addr-0x90000000 < 0xa0:
 		m.timers[(addr&0xff)>>5].write(addr&0x1f, v)
 		return
+	case addr-ppuBase < ppuSize:
+		m.ppuWrite(addr-ppuBase, v)
+		return
 	case addr-dispBase < 0x1000:
 		if m.Debug != nil && !m.seen[addr|1] {
 			m.seen[addr|1] = true
@@ -300,8 +349,23 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 	case addr-0x92B0B000 < 0x2000 && addr&0xfff < 0x20:
 		m.sd[(addr>>12)&1^1].write(m, addr&0xff, v)
 		return
+	case addr-adcBase < 0x20:
+		m.adcWrite(addr-adcBase, v)
+		return
+	case addr-gpioBase < 0x100:
+		m.gpioWrite(addr-gpioBase, v)
+		return
+	case addr-i2cBase < 0x20:
+		m.i2cWrite(addr-i2cBase, v)
+		return
+	case addr-rtcBase < 0x20:
+		m.rtcWrite(addr-rtcBase, v)
+		return
 	case addr-0x92B00000 < 0x80:
-		m.apbWrite(addr&0xff, v)
+		m.dmaWrite(&m.apbC, addr&0xff, v)
+		return
+	case addr-0x93010000 < 0x80:
+		m.dmaWrite(&m.apbA, addr&0xff, v)
 		return
 	case addr-0x92B06000 < 0x100:
 		m.uarts[0].write(addr&0xff, v)

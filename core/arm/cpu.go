@@ -41,7 +41,11 @@ type CPU struct {
 	// APX bits) and misaligned word loads rotate the aligned word. It sits in
 	// what was padding and is left out of save states, so the LeapPad2's
 	// state layout is unchanged.
-	V5      bool
+	V5 bool
+	// V6 marks an ARMv6 core (ARM1176): when software clears SCTLR.XP its
+	// page tables are read the ARMv5 way too. Like V5 it sits in padding
+	// and is left out of save states.
+	V6      bool
 	GE      uint32 // 4 bits
 	IT      uint32 // 8 bits ITSTATE
 	T       bool

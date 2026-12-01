@@ -264,8 +264,10 @@ func (s *sdc) dataFlags() uint32 {
 	switch {
 	case c.rd && !c.done():
 		return sdStBufFull
-	case c.wr && !c.done():
-		return sdStBufEmpty
+	case c.wr && len(c.buf) != 0 && c.left != 0:
+		return sdStBufEmpty // part of a block still to come
+	case c.wr:
+		return sdStDataDone | sdStBufEmpty // all handed over is written
 	case c.rd || c.wr:
 		return sdStDataDone | sdStBufEmpty
 	}
@@ -334,95 +336,5 @@ func (s *sdc) run(v uint32) {
 	s.status |= sdStCmdDone
 	if v&0x100 != 0 && s.card != nil {
 		s.dataStatus()
-	}
-}
-
-// ---- APB DMA (0x92B00000): four channels between memory and a peripheral ----
-
-type apbdma struct {
-	r    [0x20]uint32 // registers by word
-	intf uint32       // finished channels
-	busy uint32
-}
-
-func (m *Machine) apbRead(off uint32) uint32 {
-	a := &m.apb
-	switch off {
-	case 0x00:
-		return a.busy
-	case 0x04:
-		return a.intf
-	case 0x7c:
-		return 0
-	}
-	if off < 0x80 {
-		return a.r[off>>2]
-	}
-	return 0
-}
-
-func (m *Machine) apbWrite(off, v uint32) {
-	a := &m.apb
-	switch {
-	case off == 0x04:
-		a.intf &^= v
-		for ch := 0; ch < 4; ch++ {
-			m.SetIRQ(60+ch, a.intf>>ch&1 != 0)
-		}
-		return
-	case off == 0x7c:
-		a.busy &^= v
-		return
-	case off >= 0x6c && off < 0x7c:
-		a.r[off>>2] = v
-		if v&0x80 != 0 {
-			m.apbStart(int(off-0x6c) >> 2)
-		}
-		return
-	}
-	if off < 0x80 {
-		a.r[off>>2] = v
-	}
-}
-
-// apbStart runs a channel's transfer at once: buffer A (then B) to or
-// from the peripheral named by its address.
-func (m *Machine) apbStart(ch int) {
-	a := &m.apb
-	ctrl := a.r[(0x6c>>2)+ch]
-	periph := a.r[(0x28>>2)+ch] & 0xffffff // the low bits of its (virtual) address
-	var s *sdc
-	switch periph &^ 0xfff {
-	case 0xb0b000:
-		s = &m.sd[0]
-	case 0xb0c000:
-		s = &m.sd[1]
-	}
-	bufs := [][2]uint32{{a.r[(0x08>>2)+ch], a.r[(0x18>>2)+ch]}}
-	if ctrl&8 != 0 {
-		bufs = append(bufs, [2]uint32{a.r[(0x4c>>2)+ch], a.r[(0x5c>>2)+ch]})
-	}
-	width := uint32(1) << (ctrl >> 4 & 3)
-	if width > 4 {
-		width = 4
-	}
-	for _, b := range bufs {
-		start, end := b[0], b[1]+width
-		if end <= start || end > RAMSize || s == nil || s.card == nil {
-			continue
-		}
-		mem := m.RAM[start:end]
-		m.note("[dma] ch%d %s %x..%x (%d bytes) card addr %x\n", ch, map[bool]string{true: "read", false: "write"}[ctrl&1 != 0], start, end, end-start, s.card.addr)
-		if ctrl&1 != 0 { // peripheral to memory
-			s.card.read(mem)
-		} else {
-			s.card.write(mem)
-		}
-		s.dataStatus()
-	}
-	a.r[(0x6c>>2)+ch] &^= 0x80
-	if ctrl&0x40 != 0 {
-		a.intf |= 1 << ch
-		m.SetIRQ(60+ch, true)
 	}
 }
