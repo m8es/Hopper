@@ -354,9 +354,16 @@ func (a *App) Tick() {
 	r := a.saveDone
 	a.saveDone = nil
 	a.padMu.Unlock()
+	if a.Sess != nil && time.Since(a.playSince) > time.Minute {
+		a.notePlay()
+	}
 	if r != nil {
 		a.saving = false
 		switch {
+		case r.slot < 0 && r.err != nil:
+			a.fail("continuing a game", "Could not continue where you left off ("+r.err.Error()+"). The game has been started from the beginning.")
+		case r.slot < 0:
+			a.toast("Continued where you left off")
 		case r.load && r.err != nil:
 			a.fail("loading a save state", "Could not load: "+r.err.Error())
 		case r.load:

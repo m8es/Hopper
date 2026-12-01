@@ -81,5 +81,40 @@ emulator (cartridge in, run the program, fetch the file over the emulated USB, c
 file). Open questions: whether it can be started from the stock Downloads menu, so that the system menu need
 not be replaced; and the first MobiGo, which has not been looked at.
 
+### MobiGo 2 helper program: what is known so far (30 November 2026, evening)
+Learned by running the owner's firmware in the reference emulator with an emulated PC and logging what the
+firmware does (probe programs mbprobe, wfprobe, tapprobe in /home/claude/mg/probe). Not on a real console.
+
+- The console's files, as the mailbox lists them: A:\DEFAULT and A:\DEGER (MM.MBA the main menu, UB.MBA the USB
+  screen, EBOOK.MBA, the downloaded games 04000005.MBA "Hangman" and 04000048.MBA "Food Fun", MBASORT.LST,
+  BOKSORT.LST, MM_RPLAY.DAT), A:\BUNDLE\SY, LD, TM, G1 to G4 (the built-in system and games, named
+  135804xx.MBA), A:\PHO (photos), A:\ETC\PROFILE.DAT. Reading whole files through the mailbox works (seven
+  files up to 1.5 MB fetched, sizes right, MBA headers intact).
+- Downloads are listed by <language folder>\MBASORT.LST: text, "0002" (count) then one line per game,
+  "04000005.MBA 1", lines ending CR LF. The stock Downloads screen shows each with the icon and name from its
+  file.
+- MBA header: "bM_gbMQa"; +0x08 length in 16-bit words; +0x0C unknown (differs per file; maybe a checksum);
+  +0x10 a number (the product number for downloads: 4000005); +0x14 entry address; +0x18 load address
+  (0x224800 for menu, USB screen and downloads; 0xC8800 for the system, loader and e-book reader); +0x3C
+  unknown 16-bit value; +0x80 name; +0xA0 icon data.
+- Programs reach the system through a table of jumps at 0x223C00 to 0x223DFF, the same addresses in every
+  program looked at. File functions, with arguments on the stack in order (32-bit values low word first) and
+  the result in R1 (R2 the high word):
+  0x223DA2 open(path, mode: 1 read, 2 write) gives a handle; 0x223DA4 close(handle); 0x223DA6 read(buffer,
+  length in bytes (32-bit), handle); 0x223DA8 write(buffer, length (32-bit), handle) gives bytes written;
+  0x223DAC seek(handle, offset (32-bit), 0); 0x223DAA truncate(handle); 0x223DB4 kind of path (1 file);
+  0x223DC0 size(path); 0x223DDA set time. Paths and buffers are 32-bit word addresses; text is two characters
+  a word.
+- The cartridge is at physical word 0xC00000 (chip select 3). The processor sees memory above 0x200000
+  through a window chosen by register 0x7810 in 2M-word steps, so the cartridge's 8M words are windows 6 to 9.
+  Programs themselves run inside that window (window 1), so the helper must switch windows from code placed
+  in low memory.
+- Blocker: choosing "Hangman" on the Downloads screen in the emulator restarts the console into "System error
+  found, connect to the computer" (in German; the owner's downloads are in the German folder of a console
+  whose menus are English). Whether that is the emulator or this console's own state is not known, and until
+  a downloaded game starts in the emulator the helper cannot be proven there. Next: find out why (the
+  firmware's last calls before the restart are logged), or test the helper through the emulator's own way of
+  starting an MBA.
+
 ## ClickStart
 Television console with a wireless keyboard: no USB link known. Its cartridges and BIOS need a cartridge reader.

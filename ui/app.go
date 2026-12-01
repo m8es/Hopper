@@ -56,6 +56,7 @@ type Settings struct {
 	Shell      bool   `json:"deviceShell"`
 	Turbo      bool   `json:"fastForward"`
 	NoRewind   bool   `json:"rewindOff"`
+	NoResume   bool   `json:"continueOff"` // do not save where a game was left when it is closed
 	AutoStart  bool   `json:"powerOnAtLaunch"`
 	Mute       bool   `json:"mute"`
 	HD         int    `json:"hdScale"` // internal 3D resolution multiplier, 1-4
@@ -140,6 +141,11 @@ type App struct {
 	saveDone       *saveResult
 	slots          [stateSlots]*slotInfo
 	slotPage       int
+	recs           map[string]*gameRec                   // per-game records (games.json)
+	recGen         uint64                                // changes when the records or what is running change
+	playSince      time.Time                             // play time is counted from here
+	playBegan      time.Time                             // when the running game was started
+	bg             pending                               // writes that must finish before Hopper exits
 	scr            struct{ x, y, w, h, rot, sw, sh int } // where the tablet screen was last drawn
 	clickFwOK      bool
 	clickFwAt      time.Time
@@ -293,23 +299,18 @@ func (a *App) PowerOn() {
 }
 
 func (a *App) PowerOff() {
-	if a.Sess != nil {
-		a.Sess.Stop()
-		a.Sess = nil
-	}
+	a.endSession()
 	if a.PlayOpen && a.ClosePlay != nil {
 		a.ClosePlay()
 	}
+	a.bg.wait() // the "continue" state is on disk before Hopper may exit
 }
 
 // PlayClosed is called by the platform when the person closes the play
 // window: the tablet is switched off and its storage saved.
 func (a *App) PlayClosed() {
 	a.PlayOpen = false
-	if a.Sess != nil {
-		a.Sess.Stop()
-		a.Sess = nil
-	}
+	a.endSession()
 }
 
 // Launch turns a system on in the play window, with the named cartridge
@@ -336,16 +337,18 @@ func (a *App) Launch(sysID, cart, title string) {
 			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
 			return
 		}
+		a.notePlay() // the book that was in
 		a.runCart, a.playTitle = cart, title
+		a.playSince, a.playBegan = time.Now(), time.Now()
+		a.recFor(sysID, cart).Last = time.Now()
+		a.saveRecs()
 		if a.OpenPlay != nil {
 			a.OpenPlay(title)
 		}
 		return
 	}
-	if a.Sess != nil {
-		a.Sess.Stop()
-		a.Sess = nil
-	}
+	a.endSessionFor(sysID)
+	a.dropOtherResumes(sysID, cart)
 	a.clickHeld, a.clickArrows = nil, 0
 	a.mgTilt, a.mgTiltSent, a.tiltPadV, a.tiltDrag = [4]bool{}, [4]bool{}, [2]float64{}, false
 	switch sysID {
@@ -407,6 +410,9 @@ func (a *App) Launch(sysID, cart, title string) {
 	}
 	a.runSys, a.runCart = sysID, cart
 	a.playTitle = title
+	a.playSince, a.playBegan = time.Now(), time.Now()
+	a.recFor(sysID, cart).Last = time.Now()
+	a.saveRecs()
 	if a.OpenPlay != nil {
 		a.OpenPlay(title)
 	}
@@ -793,6 +799,7 @@ func (a *App) Stamp() uint64 {
 	mix(uint64(a.libScroll)<<16 | uint64(len(a.sysTab)))
 	mix(uint64(len(a.sel)) ^ uint64(a.gamesAt.UnixNano()))
 	mix(uint64(len(a.Set.Cart)))
+	mix(a.recGen)
 	mix(uint64(len(a.capKey))<<8 | uint64(len(a.capPad)))
 	a.padMu.Lock()
 	if a.padOn {
