@@ -18,6 +18,7 @@ import (
 // consoles: a Session with mg set runs the GPL16250 core.
 
 type mobigoCore struct {
+	store       *storeStatus
 	m           *gpl16250.Machine
 	pix         []byte // last finished frame, RGBA
 	frames      uint64
@@ -162,6 +163,7 @@ func StartMobiGo(model2 bool, fwDir, cart, storageDir string) (*Session, error) 
 	}
 	c.m = m
 	c.lastSave = time.Now()
+	c.store = &s.store
 	s.mg = c
 	s.rw.every = 60
 	go s.mobigoLoop()
@@ -186,8 +188,12 @@ func (c *mobigoCore) saveNAND(wait bool) {
 			os.Remove(c.liveNAND + ".bak")
 			os.Rename(c.liveNAND, c.liveNAND+".bak")
 		}
-		if err := writeSynced(c.liveNAND+".tmp", data); err == nil {
-			os.Rename(c.liveNAND+".tmp", c.liveNAND)
+		err := writeSynced(c.liveNAND+".tmp", data)
+		if err == nil {
+			err = os.Rename(c.liveNAND+".tmp", c.liveNAND)
+		}
+		if c.store != nil {
+			c.store.note(err)
 		}
 	}
 	if wait {

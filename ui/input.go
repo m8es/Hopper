@@ -403,6 +403,16 @@ func (a *App) Tick() {
 	if a.Sess != nil && time.Since(a.playSince) > time.Minute {
 		a.notePlay()
 	}
+	if a.Sess != nil {
+		// A failed save of the console's storage is said once, when it
+		// starts failing; a later successful save clears it.
+		if p := a.Sess.StorageProblem(); p != a.storeProblem {
+			a.storeProblem = p
+			if p != "" {
+				a.fail("saving the console's storage", "Progress could not be saved to the Storage folder ("+p+"). Check that the disk has room and the folder can be written to.")
+			}
+		}
+	}
 	if r != nil {
 		a.saving = false
 		switch {

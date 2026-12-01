@@ -445,6 +445,7 @@ func StartIXL(fwDir, storageDir, disc, mediaDir string) (*Session, error) {
 	}
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: p.W, nativeH: p.H}
+	c.store = &s.store
 	s.vr = c
 	// a disc only puts its title on the card, so states do not depend on it
 	go s.vreaderLoop()

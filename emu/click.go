@@ -38,6 +38,7 @@ type clickCore struct {
 	insns   uint64
 	started time.Time
 	memFile string // where the profile memory is kept
+	store   *storeStatus
 }
 
 // saveMem writes the profile memory if the console changed it. Called with
@@ -48,9 +49,9 @@ func (c *clickCore) saveMem() {
 	}
 	if b, dirty := c.m.EEPROM(true); dirty {
 		os.MkdirAll(filepath.Dir(c.memFile), 0o755)
-		tmp := c.memFile + ".tmp"
-		if os.WriteFile(tmp, b, 0o644) == nil {
-			os.Rename(tmp, c.memFile)
+		err := writeSynced(c.memFile, b)
+		if c.store != nil {
+			c.store.note(err)
 		}
 	}
 }
@@ -190,7 +191,7 @@ func StartClick(bios, cart, memFile string) (*Session, error) {
 	m := spg2xx.New(bw)
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: spg2xx.ScreenW, nativeH: spg2xx.ScreenH}
-	s.cs = &clickCore{m: m, pix: make([]byte, spg2xx.ScreenW*spg2xx.ScreenH*4), wantX: -1, started: time.Now(), memFile: memFile}
+	s.cs = &clickCore{m: m, pix: make([]byte, spg2xx.ScreenW*spg2xx.ScreenH*4), wantX: -1, started: time.Now(), memFile: memFile, store: &s.store}
 	if memFile != "" {
 		if b, err := os.ReadFile(memFile); err == nil && len(b) == 1024 {
 			m.SetEEPROM(b)
