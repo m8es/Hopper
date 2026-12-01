@@ -1,0 +1,109 @@
+// didjhead runs the LeapFrog Didj (systems/lf1000) headlessly and prints its
+// serial console, for bringing up the emulation.
+//
+//	didjhead -nand didj_nand.bin -secs 20 [-io]
+package main
+
+import (
+	"flag"
+	"fmt"
+	"image"
+	"image/png"
+	"os"
+	"strings"
+
+	"leapemu/systems/lf1000"
+	"leapemu/systems/lf2000"
+)
+
+func main() {
+	nand := flag.String("nand", "", "raw dump of the Didj's flash (2048-byte pages + 64 spare bytes)")
+	kernel := flag.String("kernel", "", "kernel.bin (default: the one in the flash dump's Kernel0)")
+	secs := flag.Float64("secs", 10, "emulated seconds to run")
+	io := flag.Bool("io", false, "log the first use of each register")
+	cmd := flag.String("append", "", "kernel command line (default: the boot loader's)")
+	typeIn := flag.String("type", "", "text typed on the serial console")
+	typeAt := flag.Float64("typeat", 8, "when to type it (emulated seconds)")
+	shots := flag.Float64("shots", 0, "save the screen to didj-N.png every this many emulated seconds")
+	trace := flag.String("trace", "", "log every access to this block (AUDIO, DMA, ...)")
+	gl := flag.Bool("gl", true, "replace the system's OpenGL library with Hopper's stand-in")
+	gltrace := flag.Bool("gltrace", false, "log OpenGL calls")
+	flag.Parse()
+	if *trace != "" {
+		lf1000.TraceRegs = func(off uint32) bool { return lf1000.BlockName(off) == *trace }
+	}
+	m := lf1000.New()
+	m.Console = os.Stdout
+	if *io {
+		m.Debug = os.Stderr
+	}
+	if *cmd != "" {
+		m.Cmdline = *cmd
+	}
+	img, err := os.ReadFile(*nand)
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	m.Flash = lf2000.NewNANDImage([]byte{0x2C, 0xDA, 0x80, 0x15, 0x50}, 2048, 64, 64, img)
+	if *gl {
+		if ch, err := lf1000.InstallGL(m.Flash); err != nil {
+			fmt.Println("installing the OpenGL stand-in:", err)
+		} else if ch {
+			fmt.Fprintln(os.Stderr, "OpenGL stand-in installed")
+		}
+	}
+	if *gltrace {
+		m.GLTrace = os.Stderr
+	}
+	var k []byte
+	if *kernel != "" {
+		k, err = os.ReadFile(*kernel)
+	} else {
+		k = m.FlashData(0x200000, 0x200000)
+	}
+	if err == nil {
+		err = m.LoadKernel(k)
+	}
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	m.Boot()
+	hist := map[uint32]int{}
+	next := *shots
+	for t := 0.0; t < *secs; t += 0.01 {
+		m.Run(10e6)
+		if *typeIn != "" && t >= *typeAt {
+			m.ConsoleInput([]byte(strings.ReplaceAll(*typeIn, `\n`, "\n")))
+			*typeIn = ""
+		}
+		if *shots > 0 && t >= next {
+			next += *shots
+			saveShot(m, fmt.Sprintf("didj-%03d.png", int(t+0.5)))
+		}
+		if t > *secs*0.8 {
+			hist[m.CPU.R[15]&^0xff]++
+		}
+	}
+	for pc, n := range hist {
+		if n > 3 {
+			fmt.Fprintf(os.Stderr, "PC %08x %d\n", pc, n)
+		}
+	}
+	m.DumpDisplayRegs(os.Stderr)
+	c := m.CPU
+	fmt.Fprintf(os.Stderr, "\n--- %.2fs, %d instructions, pc=%08x lr=%08x mode=%x halted=%v irq=%v\n", float64(m.NowNS)/1e9, c.Insns, c.R[15], c.R[14], c.Mode, c.Halted, c.IRQLine)
+}
+
+func saveShot(m *lf1000.Machine, name string) {
+	w, h := m.ScreenSize()
+	im := image.NewRGBA(image.Rect(0, 0, w, h))
+	m.Render(im.Pix, w, h)
+	f, err := os.Create(name)
+	if err != nil {
+		return
+	}
+	png.Encode(f, im)
+	f.Close()
+}

@@ -10,6 +10,12 @@ var libEGL []byte
 //go:embed libGLESv1_CM.so
 var libGLES []byte
 
+// DidjGL is the Didj's OpenGL ES stand-in (Base/Brio/lib/libopengles_lite.so
+// on its /Didj file system); see didj_gen.py.
+//
+//go:embed libopengles_lite.so
+var DidjGL []byte
+
 // GLFiles are the OpenGL ES stand-ins that forward drawing calls to the
 // emulator's software renderer (core/gles).
 var GLFiles = map[string][]byte{

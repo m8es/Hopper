@@ -281,3 +281,43 @@ func (m *Machine) nandWrite(off uint32, size int, v uint32) {
 		n.Address(byte(v))
 	}
 }
+
+// NewNANDImage makes a chip from a raw dump: every page followed by its
+// spare area, as a flash programmer reads it. Blank pages are not stored.
+func NewNANDImage(id []byte, pageSize, oobSize, blockPgs int, img []byte) *NAND {
+	n := &NAND{ID: id, PageSize: pageSize, OOBSize: oobSize, BlockPgs: blockPgs,
+		data: map[uint32][]byte{}, status: 0xE0}
+	full := n.full()
+	n.Pages = len(img) / full
+	for p := 0; p < n.Pages; p++ {
+		src := img[p*full : (p+1)*full]
+		blank := true
+		for _, b := range src {
+			if b != 0xff {
+				blank = false
+				break
+			}
+		}
+		if !blank {
+			n.data[uint32(p)] = append([]byte(nil), src...)
+		}
+	}
+	return n
+}
+
+// PageData returns a page with its spare area (nil when erased). The slice
+// must not be changed.
+func (n *NAND) PageData(p uint32) []byte { return n.page(p) }
+
+// SetPage replaces a page with its spare area (nil erases it).
+func (n *NAND) SetPage(p uint32, d []byte) {
+	if d == nil {
+		delete(n.data, p)
+	} else {
+		n.data[p] = d
+	}
+	n.Dirty = true
+}
+
+// SetStatus sets the status byte the chip reports (0xE0 ready, not protected).
+func (n *NAND) SetStatus(s byte) { n.status = s }
