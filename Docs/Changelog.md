@@ -6,6 +6,11 @@
   keys, stick and on-screen pad add up to, a touch box shows clicks and drags, and beeps check each
   speaker. With a game running it lists what Hopper passed to the console: buttons, touches (in the
   console's own pixels) and tilt.
+- MobiGo 1 and 2 run about 1.6 to 1.8 times faster: the processor no longer re-reads every interrupt source
+  before each instruction or looks up where its code is for each fetch. Pictures and sound are unchanged,
+  and save states from 0.20.0 still load.
+- MobiGo 1: tested taps in ten cartridges (Sesame Street, SpongeBob, Chuggington, Brave, Mickey, Tangled,
+  Scooby-Doo and others).
 
 ## 0.20.0 (1 December 2026)
 **New console: LeapFrog Didj**
