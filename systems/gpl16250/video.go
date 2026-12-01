@@ -493,16 +493,35 @@ func (v *Video) renderPPUToFramebuffer(b *Bus) bool {
 	if !pfbo && !pfbi {
 		return false
 	}
-	for i := uint32(0); i < W*H; i++ {
-		v.Pixels[i] = rgb565ToARGB(b.dmaRead(src + i))
+	if in := b.dmaSpan(src, W*H); in != nil {
+		for i, w := range in {
+			v.Pixels[i] = rgb565ToARGB(w)
+		}
+	} else {
+		for i := uint32(0); i < W*H; i++ {
+			v.Pixels[i] = rgb565ToARGB(b.dmaRead(src + i))
+		}
 	}
 	rendered := v.renderPPU(b, true)
 	rgb565 := b.mm(0x707f)&0x0100 == 0
-	for i := uint32(0); i < W*H; i++ {
+	if out := b.dmaSpan(dst, W*H); out != nil {
+		px := v.Pixels[:len(out)]
 		if rgb565 {
-			b.dmaWrite(dst+i, argbToRGB565(v.Pixels[i]))
+			for i, p := range px {
+				out[i] = argbToRGB565(p)
+			}
 		} else {
-			b.dmaWrite(dst+i, argbToRGB555(v.Pixels[i]))
+			for i, p := range px {
+				out[i] = argbToRGB555(p)
+			}
+		}
+	} else {
+		for i := uint32(0); i < W*H; i++ {
+			if rgb565 {
+				b.dmaWrite(dst+i, argbToRGB565(v.Pixels[i]))
+			} else {
+				b.dmaWrite(dst+i, argbToRGB555(v.Pixels[i]))
+			}
 		}
 	}
 	b.lastPPUFramebufferBase = dst
