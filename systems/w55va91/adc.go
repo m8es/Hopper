@@ -171,7 +171,7 @@ func rawTouch(v float64, n int) uint32 {
 // ParseCalib reads a tslib pointercal file; all zero if it is not one.
 func ParseCalib(s string) [7]int64 {
 	var c [7]int64
-	f := strings.Fields(s)
+	f := strings.FieldsFunc(s, func(r rune) bool { return !(r == '-' || r >= '0' && r <= '9') })
 	if len(f) < 7 {
 		return c
 	}

@@ -121,6 +121,10 @@ func main() {
 		at             float64
 	}
 	var dragList []drag
+	dragDur := 0.5
+	if v, err := strconv.ParseFloat(os.Getenv("DRAGDUR"), 64); err == nil {
+		dragDur = v
+	}
 	for _, t := range strings.Split(os.Getenv("DRAGS"), ";") {
 		var d drag
 		if _, err := fmt.Sscanf(t, "%d,%d,%d,%d@%g", &d.x0, &d.y0, &d.x1, &d.y1, &d.at); err == nil {
@@ -256,7 +260,7 @@ func main() {
 		}
 		for _, d := range dragList {
 			// 0.5 s from start to end, then lifted
-			if f := (t - d.at) / 0.5; f >= 0 && f <= 1 {
+			if f := (t - d.at) / dragDur; f >= 0 && f <= 1 {
 				m.Touch(d.x0+int(f*float64(d.x1-d.x0)), d.y0+int(f*float64(d.y1-d.y0)), true)
 			} else if f > 1 && f <= 1.03 {
 				m.Touch(d.x1, d.y1, false)
