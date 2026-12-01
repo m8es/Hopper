@@ -15,6 +15,11 @@
   Under 17 ms is smooth; above that the console itself is falling behind for a moment.
 - Not yet seen on the owner's PC.
 
+**Dump page: no V.Reader cartridge copy**
+- Tried on the owner's V.Reader: over USB it offers Windows only its own memory (one 48 MB disk: 32 MB FAT
+  and 16 MB unallocated), never the cartridge, whether the cartridge goes in before or after switching on.
+  The button is gone and the page says so; copying a V.Reader cartridge needs a cartridge reader.
+
 ## 0.18.2 (30 November 2026)
 **Smoother pictures on large windows**
 - V.Reader, MobiGo and ClickStart: the play window treated every one of the console's 60 frames a second as

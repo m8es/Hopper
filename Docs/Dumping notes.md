@@ -44,9 +44,11 @@ each console's instructions are its Dump text in emu/systems.go.
   starts empty except for the console's memory (/dev/sda5); the others (/dev/sdb1 to sde1) are added when
   the system manager passes on a mount reported by hotplugManager, which watches for
   add@/devices/sd_bus/card0 (the SD slot) and add@/devices/nand_bus/card1 (the cartridge). So whether the
-  cartridge is offered depends on that report reaching usbManager; on the owner's console it did not. Not
-  yet known: whether it ever does (for example with the cartridge in from power-on), or whether a second
-  drive exists without a drive letter.
+  cartridge is offered depends on that report reaching usbManager; on the owner's console it did not.
+- Settled the same evening on the owner's console: with the cartridge in from power-on, still one drive;
+  Windows' Disk Management shows a single 48 MB removable disk, 32 MB FAT (the D: drive) and 16 MB
+  unallocated, and no second disk. The V.Reader does not offer its cartridge over USB. The Dump page no
+  longer offers a V.Reader button; dump.DumpVReaderCartridge and its tests are kept in case a way appears.
 - Tested: all four of the owner's dumps turned into the drive's sectors and read back give the identical
   dump. Not tested: that a real V.Reader offers the cartridge drive (read from its program, not seen), and that
   Windows lets Hopper read the drive without administrator rights.

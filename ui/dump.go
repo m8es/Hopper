@@ -26,7 +26,9 @@ func (a *App) dumpActions(sys emu.System) []struct {
 	case "leappad2":
 		return []act{{"Copy the cartridge", a.dumpLeapPadCart}, {"Copy the system software", a.dumpLeapPadFirmware}}
 	case "vreader":
-		return []act{{"Copy the cartridge", a.dumpVReaderCart}}
+		// Tried on a real V.Reader: over USB it offers only its own memory,
+		// never the cartridge (see Dumping notes).
+		return nil
 	}
 	return nil
 }
