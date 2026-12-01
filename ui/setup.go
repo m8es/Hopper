@@ -267,6 +267,44 @@ func (a *App) chooseVReaderCard() {
 	})
 }
 
+// chooseDidjDump imports the Didj's flash dump: the whole 256 MB chip with
+// its spare bytes, as a NAND programmer reads it.
+func (a *App) chooseDidjDump() {
+	p := a.PickFile("Choose your Didj flash dump", []string{"Flash dumps", "*.bin;*.img;*.raw;*.nand", "All files", "*.*"})
+	if p == "" {
+		return
+	}
+	a.run("Checking the Didj flash dump…", func(say func(string)) (string, error) {
+		if a.Sess != nil && a.Sess.IsDidj() {
+			return "", fmt.Errorf("turn the Didj off first")
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			return "", err
+		}
+		if fi.Size() != 131072*2112 {
+			return "", fmt.Errorf("that file is %d bytes; a Didj flash dump is 276,824,064 bytes (256 MB with the spare bytes)", fi.Size())
+		}
+		dst := filepath.Join(a.Dir, "Firmware", "Didj")
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			return "", err
+		}
+		say("Copying the dump…")
+		img, err := os.ReadFile(p)
+		if err != nil {
+			return "", err
+		}
+		out := filepath.Join(dst, filepath.Base(p))
+		if err := os.WriteFile(out+".tmp", img, 0o644); err != nil {
+			return "", err
+		}
+		if err := os.Rename(out+".tmp", out); err != nil {
+			return "", err
+		}
+		return "Didj flash dump added.", nil
+	})
+}
+
 func (a *App) chooseMobiGo2Folder() {
 	if a.PickFolder == nil {
 		return
@@ -530,6 +568,11 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	y += card(x, w, 0, "V.Reader", vrOK, st(vrOK),
 		"Needs an image of your V.Reader update card (the SD card VTech's updater writes). Hopper starts the console from it and keeps its own copy in Storage\\VReader, so your names and settings stay.",
 		[]btn{{"Choose card image…", a.chooseVReaderCard}}) + gap
+	djSys, _ := emu.SystemByID("didj")
+	djOK := a.systemReady(djSys)
+	y += card(x, w, 0, "Didj", djOK, st(djOK),
+		"Needs a dump of your Didj's flash chip (256 MB with spare bytes: 276,824,064 bytes). Hopper starts LeapFrog's own system from it and keeps its own copy in Storage\\Didj, so profiles and progress stay.",
+		[]btn{{"Choose flash dump…", a.chooseDidjDump}}) + gap
 
 	// what the last job did, between the cards and Updates
 	msg, col := "", Color(cInk)

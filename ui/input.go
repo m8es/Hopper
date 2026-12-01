@@ -64,6 +64,12 @@ var actions = []action{
 	{"tiltup", "Tilt away from you", "Tablet", 'W', -1, true},
 	{"tiltdown", "Tilt toward you", "Tablet", 'S', -1, true},
 	{"tiltmod", "Left stick tilts (hold)", "Tablet", 0, padLT, true},
+	{"btn_a", "A button (Didj)", "Handheld", 'Z', padA, true},
+	{"btn_b", "B button (Didj)", "Handheld", 'X', padB, true},
+	{"btn_l", "Left shoulder (Didj)", "Handheld", 'Q', padLB, true},
+	{"btn_r", "Right shoulder (Didj)", "Handheld", 'E', padRB, true},
+	{"btn_hint", "Hint (Didj)", "Handheld", 'H', -1, true},
+	{"btn_pause", "Pause button (Didj)", "Handheld", 'P', padStart, true},
 	{"quicksave", "Quick save", "Emulator", 0x74, -1, false},
 	{"quickload", "Quick load", "Emulator", 0x76, -1, false},
 	{"pause", "Pause / resume", "Emulator", 0x75, -1, false},
@@ -218,7 +224,15 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 		return
 	}
 	switch ac.id {
+	case "btn_a", "btn_b", "btn_l", "btn_r", "btn_hint", "btn_pause":
+		if s != nil && s.IsDidj() && (playing || !down) {
+			s.DidjButton(map[string]string{"btn_a": "A", "btn_b": "B", "btn_l": "L", "btn_r": "R", "btn_hint": "Hint", "btn_pause": "Pause"}[ac.id], down)
+		}
+		return
 	case "home", "volup", "voldown":
+		if s != nil && s.IsDidj() && fromPad && ac.id != "home" {
+			return // on the Didj the bumpers are its shoulder buttons
+		}
 		if s != nil && (playing || !down) {
 			s.Button(map[string]emu.Button{"home": emu.BtnHome, "volup": emu.BtnVolUp, "voldown": emu.BtnVolDown}[ac.id], down)
 		}

@@ -83,7 +83,16 @@ func (a *App) scanGames(force bool) {
 			}
 			g := &game{sys: sys, file: e.Name(), path: p, title: base, mod: stamp}
 			var icon []byte
-			if sys.ID == "vreader" {
+			if sys.ID == "didj" {
+				if strings.HasPrefix(e.Name(), ".") || ext == ".png" || ext == ".jpg" || ext == ".txt" || ext == ".json" {
+					continue
+				}
+				g.readable = emu.DidjCartOK(p)
+				if !g.readable {
+					continue
+				}
+				g.title = emu.DidjCartTitle(p)
+			} else if sys.ID == "vreader" {
 				if ext != ".bin" {
 					continue
 				}
@@ -552,6 +561,15 @@ func (a *App) systemReady(sys emu.System) bool {
 			} else {
 				_, err = emu.MobiGo1Firmware(dir)
 			}
+			if a.mgFwAt == nil {
+				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
+			}
+			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
+		}
+		return a.mgFwOK[sys.ID]
+	case "didj":
+		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
+			_, err := emu.DidjFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
 			if a.mgFwAt == nil {
 				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
 			}
