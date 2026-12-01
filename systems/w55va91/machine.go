@@ -265,6 +265,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 	case addr == lcdInt:
 		m.lcdWrite(v)
 		return
+	case addr == gpuStartReg:
+		m.gpuStart(v)
+		return
 	case addr == gpuClearReg:
 		m.regs[gpuFlagReg] &^= v
 		m.aic.update()

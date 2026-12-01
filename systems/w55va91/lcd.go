@@ -35,10 +35,6 @@ var Panel = VReaderPanel
 // Screen draws the current picture into dst as 0xRRGGBB pixels, Panel.W x
 // Panel.H. It reports false while the screen has not been set up.
 func (m *Machine) Screen(dst []uint32) bool {
-	if m.gpuOn() {
-		m.gpuScreen(dst)
-		return true
-	}
 	fb := m.regs[lcdFB]
 	p := Panel
 	if fb == 0 || int(fb)+p.Stride*p.H > len(m.RAM) {
@@ -82,9 +78,6 @@ func (m *Machine) lcdTick() {
 	}
 	m.lcd.next = m.NowNS - m.NowNS%frameNS + frameNS
 	m.lcd.flags |= 2
-	if IXL {
-		m.regs[gpuFlagReg] |= gpuFrameBit
-	}
 	if m.lcdIRQ() || m.gpuIRQ() {
 		m.aic.update()
 	}

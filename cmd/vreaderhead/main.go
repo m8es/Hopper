@@ -250,8 +250,22 @@ func main() {
 				}
 				fmt.Fprintf(os.Stderr, "[task %08x %s] user pc=%08x lr=%08x sp=%08x r0=%x r1=%x r2=%x r3=%x\n", tp, name, rd(regs+60), rd(regs+56), rd(regs+52), rd(regs), rd(regs+4), rd(regs+8), rd(regs+12))
 			}
+			if want[pc] && os.Getenv("DEREF") != "" {
+				for _, r := range []int{0, 1, 2, 3, 12} {
+					var w []string
+					for i := uint32(0); i < 4; i++ {
+						var v uint32
+						for j := uint32(0); j < 4; j++ {
+							b, _ := c.PeekVirt(c.R[r] + i*4 + j)
+							v |= uint32(b) << (8 * j)
+						}
+						w = append(w, fmt.Sprintf("%x", v))
+					}
+					fmt.Fprintf(os.Stderr, "  [r%d] %s\n", r, strings.Join(w, " "))
+				}
+			}
 			if want[pc] {
-				fmt.Fprintf(os.Stderr, "[pc %08x] r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x t=%.3f\n", pc, c.R[0], c.R[1], c.R[2], c.R[3], c.R[14], float64(m.NowNS)/1e9)
+				fmt.Fprintf(os.Stderr, "[pc %08x] r0=%08x r1=%08x r2=%08x r3=%08x r12=%08x lr=%08x t=%.3f\n", pc, c.R[0], c.R[1], c.R[2], c.R[3], c.R[12], c.R[14], float64(m.NowNS)/1e9)
 			}
 		}
 	}
@@ -261,10 +275,51 @@ func main() {
 			m.IXLButton(n, true)
 		}
 	}
+	// STATESAVE=file@seconds saves a state then; STATELOAD=file starts from one
+	// (both against the -sd card as it was at power-on)
+	var pristine []byte
+	if *sd != "" {
+		pristine, _ = os.ReadFile(*sd)
+	}
+	saveAt := -1.0
+	savePath := ""
+	if v := os.Getenv("STATESAVE"); v != "" {
+		if i := strings.LastIndex(v, "@"); i > 0 {
+			savePath = v[:i]
+			saveAt, _ = strconv.ParseFloat(v[i+1:], 64)
+		}
+	}
+	tStart := 0.0
+	if p := os.Getenv("STATELOAD"); p != "" {
+		f, err := os.Open(p)
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		st, err := w55va91.ReadState(f, false)
+		f.Close()
+		if err == nil {
+			err = m.RestoreState(st, pristine)
+		}
+		if err != nil {
+			fmt.Println("state:", err)
+			os.Exit(1)
+		}
+		tStart = float64(m.NowNS) / 1e9
+	}
+	peekAfter, _ := strconv.ParseFloat(os.Getenv("PEEKAFTER"), 64)
 	var pcm []int16
 	rate := 0
-	next := *shots
-	for t := 0.0; t < *secs; t += 0.01 {
+	next := tStart + *shots
+	for t := tStart; t < *secs; t += 0.01 {
+		if saveAt >= 0 && t >= saveAt {
+			saveAt = -1
+			st := m.CaptureState(pristine)
+			f, _ := os.Create(savePath)
+			st.WriteTo(f)
+			f.Close()
+			fmt.Fprintf(os.Stderr, "state saved at %.2f\n", t)
+		}
 		m.Run(10e6)
 		if cartDump != nil && *cartAt > 0 && t >= *cartAt && !m.CartridgeIn() {
 			m.InsertCartridge(cartDump)
@@ -311,6 +366,14 @@ func main() {
 		if *shots > 0 && t >= next {
 			next += *shots
 			saveShot(m, fmt.Sprintf("screen-%03d.png", int(t)))
+		}
+		if pk := os.Getenv("PEEK"); pk != "" && t > peekAfter {
+			var vals []string
+			for _, f := range strings.Split(pk, ",") {
+				a, _ := strconv.ParseUint(f, 16, 32)
+				vals = append(vals, fmt.Sprintf("%x=%x", a, int32(binary.LittleEndian.Uint32(m.RAM[a:]))))
+			}
+			fmt.Fprintf(os.Stderr, "peek %.2f %s\n", t, strings.Join(vals, " "))
 		}
 		if os.Getenv("IRQS") != "" && int(t*100)%50 == 0 {
 			fmt.Fprintf(os.Stderr, "irq %.2f %08x\n", t, m.PendingIRQ())
