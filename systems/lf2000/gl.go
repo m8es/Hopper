@@ -27,6 +27,7 @@ func (m *Machine) initGL() {
 			fmt.Fprintf(m.Console, "[emu] %s\n", s)
 		}
 	}
+	var args [4]uint32 // one for all calls: the processor makes them one at a time
 	m.CPU.OnUndef = func(c *arm.CPU, pc, insn uint32) bool {
 		if c.T || insn&0xfff000f0 != 0xe7f000f0 {
 			return false
@@ -35,7 +36,7 @@ func (m *Machine) initGL() {
 		if imm < 0x4000 || int(imm-0x4000) >= len(gles.Names) || c.CPSR()&0x1f != 0x10 {
 			return false
 		}
-		args := [4]uint32{c.R[0], c.R[1], c.R[2], c.R[3]}
+		args = [4]uint32{c.R[0], c.R[1], c.R[2], c.R[3]}
 		if m.GLTrace != nil {
 			fmt.Fprintf(m.GLTrace, "%s(%#x, %#x, %#x, %#x)\n", gles.Names[imm-0x4000], args[0], args[1], args[2], args[3])
 		}

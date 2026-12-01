@@ -102,6 +102,7 @@ func (g *GL) draw(c *call, prim uint32, first, count int, itype, iptr uint32, in
 	if g.ca.on && (g.ca.typ == 0x1401) {
 		colScale = 1.0 / 255
 	}
+	var nrm [3]float32 // outside the loop: the skinning function takes its address
 	for i, ix := range idx {
 		p := g.fetch(c, &g.va, ix, 4, [4]float32{0, 0, 0, 1})
 		col := g.cur
@@ -120,7 +121,7 @@ func (g *GL) draw(c *call, prim uint32, first, count int, itype, iptr uint32, in
 		}
 		v := &vs[i]
 		var eye [4]float32
-		var nrm [3]float32
+		nrm = [3]float32{}
 		if lit != nil {
 			nrm = lit.normal
 			if lit.na.on {
