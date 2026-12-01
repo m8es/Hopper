@@ -228,7 +228,13 @@ func NewApp(dir string, scale float64) *App {
 	for _, sys := range emu.Systems {
 		dir := filepath.Join(a.Dir, "Cartridges", sys.CartFolder())
 		os.MkdirAll(dir, 0o755)
-		if note := filepath.Join(dir, "Put cartridge files here.txt"); sys.Supported {
+		if note := filepath.Join(dir, "Put cartridge files here.txt"); sys.ID == "ixl" {
+			for _, f := range emu.IXLMediaFolders {
+				os.MkdirAll(filepath.Join(dir, f), 0o755)
+			}
+			os.WriteFile(note, []byte("Put iXL PC discs (.iso or .bin images) in this folder; they appear in "+AppName+"'s Games list, and starting one puts its title on the iXL.\r\n"+
+				"Pictures (JPEG, PNG or GIF) in the Photos folder and MP3 songs in the Music folder are copied onto the iXL the next time it starts, for its photo album and music player.\r\n"), 0o644)
+		} else if sys.Supported {
 			os.WriteFile(note, []byte("Put "+sys.Name+" cartridge files in this folder; they appear in "+AppName+"'s Games list.\r\nBox art: put a picture with the same name next to a cartridge file (for example \"My Game.bin\" and \"My Game.png\").\r\n"), 0o644)
 		}
 	}
@@ -438,7 +444,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		if cart != "" {
 			path = filepath.Join(a.cartDirOf(sys), cart)
 		}
-		s, err := emu.StartIXL(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path)
+		s, err := emu.StartIXL(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path, a.cartDirOf(sys))
 		if err != nil {
 			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
 			if cart == "" {

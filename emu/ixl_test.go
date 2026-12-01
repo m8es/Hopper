@@ -24,7 +24,7 @@ func TestIXLSession(t *testing.T) {
 	if d := os.Getenv("IXL_STORE"); d != "" {
 		store = d
 	}
-	s, err := StartIXL(fw, store, os.Getenv("IXL_DISC"))
+	s, err := StartIXL(fw, store, os.Getenv("IXL_DISC"), os.Getenv("IXL_MEDIA"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +116,17 @@ func TestIXLSession(t *testing.T) {
 	}
 	if e, _ := strconv.ParseFloat(os.Getenv("IXL_END"), 64); e > 0 {
 		wait(time.Duration(e * 1e9))
+	}
+	// IXL_LISTEN=file: two seconds of sound at normal speed, as a raw
+	// 16-bit stereo file at AudioRate
+	if p := os.Getenv("IXL_LISTEN"); p != "" {
+		s.SetTurbo(false)
+		var pcm []byte
+		buf := make([]byte, 1<<16)
+		for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			pcm = append(pcm, buf[:s.PullAudio(buf)]...)
+		}
+		os.WriteFile(p, pcm, 0o644)
 	}
 	pix, w, h, _, _ := s.Frame()
 	if p := os.Getenv("IXL_SHOT"); p != "" {

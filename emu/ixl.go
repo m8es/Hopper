@@ -274,8 +274,9 @@ func ixlHasTitle(card []byte, dir string) bool {
 
 // StartIXL starts an iXL from the DeviceFiles package in fwDir, keeping its
 // card in storageDir. disc, if given, is a title disc whose title is put on
-// the card first (once).
-func StartIXL(fwDir, storageDir, disc string) (*Session, error) {
+// the card first (once). New pictures and songs in mediaDir's Photos and
+// Music folders are put on the card too (see ixlmedia.go).
+func StartIXL(fwDir, storageDir, disc, mediaDir string) (*Session, error) {
 	pkg, err := IXLFirmware(fwDir)
 	if err != nil {
 		return nil, err
@@ -311,17 +312,21 @@ func StartIXL(fwDir, storageDir, disc string) (*Session, error) {
 		if title != nil {
 			ixlAddTitle(files, title)
 		}
+		ixlAddMedia(files, mediaDir)
 		if img, err = ixlBuildCard(files); err != nil {
 			return nil, err
 		}
-	} else if title != nil && !ixlHasTitle(img, title.Dir) {
-		// rebuild the card with everything already on it and the title
+	} else if newTitle := title != nil && !ixlHasTitle(img, title.Dir); newTitle || ixlMediaPending(img, mediaDir) {
+		// rebuild the card with everything already on it and what is new
 		f, err := fatfs.Open(img)
 		if err != nil {
 			return nil, err
 		}
 		files := f.Files()
-		ixlAddTitle(files, title)
+		if newTitle {
+			ixlAddTitle(files, title)
+		}
+		ixlAddMedia(files, mediaDir)
 		if img, err = ixlBuildCard(files); err != nil {
 			return nil, err
 		}
