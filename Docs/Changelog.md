@@ -11,6 +11,9 @@
 - MobiGo 1 and 2 run about 1.6 to 1.8 times faster: the processor no longer re-reads every interrupt source
   before each instruction or looks up where its code is for each fetch. Pictures and sound are unchanged,
   and save states from 0.20.0 still load.
+- LeapPad2 and Didj: composing each frame's layers takes half the time.
+- Fewer allocations per frame on the Didj, LeapPad2, V.Reader and iXL (no garbage per OpenGL call, triangle
+  or sound buffer).
 - MobiGo 1: tested taps in ten cartridges (Sesame Street, SpongeBob, Chuggington, Brave, Mickey, Tangled,
   Scooby-Doo and others).
 - MobiGo 1: the keyboard types. It reads three of its nine key columns on different pins from the
