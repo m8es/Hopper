@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.21.0 (unreleased)
+## 0.21.0 (1 December 2026)
 - New Test page (under Help): every button and key lights while held, the controller box shows whether a
   controller is connected and where its sticks and triggers are, the tilt box shows the lean the tilt
   keys, stick and on-screen pad add up to, a touch box shows clicks and drags, and beeps check each
