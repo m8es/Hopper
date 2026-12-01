@@ -169,9 +169,12 @@ func (b *Bus) applyBoardSettings() {
 }
 
 func (b *Bus) mm(a uint32) uint16       { return b.MMIO[a-mmioBase] }
-func (b *Bus) setMM(a uint32, v uint16) { b.MMIO[a-mmioBase] = v; b.irq.ok = false }
-func (b *Bus) orMM(a uint32, v uint16)  { b.MMIO[a-mmioBase] |= v; b.irq.ok = false }
-func (b *Bus) clrMM(a uint32, v uint16) { b.MMIO[a-mmioBase] &^= v; b.irq.ok = false }
+func (b *Bus) setMM(a uint32, v uint16) { b.MMIO[a-mmioBase] = v; b.irq.ok, b.irq.csOK = false, false }
+func (b *Bus) orMM(a uint32, v uint16)  { b.MMIO[a-mmioBase] |= v; b.irq.ok, b.irq.csOK = false, false }
+func (b *Bus) clrMM(a uint32, v uint16) {
+	b.MMIO[a-mmioBase] &^= v
+	b.irq.ok, b.irq.csOK = false, false
+}
 
 // irqCache holds the interrupt lines as last worked out from the
 // registers; any register change clears ok, and the processor works them
@@ -180,11 +183,14 @@ type irqCache struct {
 	ok   bool
 	fiq  bool
 	line int
+	// the chip selects' start addresses (mcsStart), valid while csOK
+	csOK bool
+	cs   [4]uint32
 }
 
 func (b *Bus) applyResetDefaults() {
 	b.MMIO = [0x1000]uint16{}
-	b.irq.ok = false
+	b.irq.ok, b.irq.csOK = false, false
 	for _, kv := range [][2]uint32{
 		{0x703c, 0x0020}, {0x7042, 0x0001}, {0x707f, 0x0001}, {0x7800, 0x8688},
 		{0x7804, 0xffff}, {0x7805, 0xffff}, {0x780f, 0x0001}, {0x7817, 0x0010},
@@ -391,6 +397,16 @@ func (b *Bus) Write(addr uint32, v uint16) {
 }
 
 func (b *Bus) mcsStart(index uint32) uint32 {
+	if !b.irq.csOK {
+		for i := range b.irq.cs {
+			b.irq.cs[i] = b.mcsStartSlow(uint32(i))
+		}
+		b.irq.csOK = true
+	}
+	return b.irq.cs[index&3]
+}
+
+func (b *Bus) mcsStartSlow(index uint32) uint32 {
 	start := uint32(0x020000)
 	for i := uint32(0); i < index; i++ {
 		ctrl := b.MMIO[0x7820-mmioBase+i]
@@ -434,15 +450,15 @@ func (b *Bus) csRead(offset uint32) uint16 {
 	if len(b.BoardROM) != 0 {
 		phys := offset + csBase
 		if phys < b.mcsStart(1) {
-			return b.BoardROM[(phys-0x20000)%uint32(len(b.BoardROM))]
+			return b.BoardROM[wrapIndex(phys-0x20000, len(b.BoardROM))]
 		}
 		if phys < b.mcsStart(2) {
 			return b.SDRAM[(phys-b.mcsStart(1))&(sdramWords-1)]
 		}
 		// The MobiGo's cartridge slot is on chip select 2 (its system
 		// looks for the cartridge header at the start of that window).
-		if n := uint32(len(b.CartMem)); n != 0 && phys < b.mcsStart(3) {
-			return b.CartMem[(phys-b.mcsStart(2))%n]
+		if n := len(b.CartMem); n != 0 && phys < b.mcsStart(3) {
+			return b.CartMem[wrapIndex(phys-b.mcsStart(2), n)]
 		}
 	}
 	if co, ok := b.cartAddress(offset); ok {
@@ -452,6 +468,15 @@ func (b *Bus) csRead(offset uint32) uint16 {
 		return 0xffff
 	}
 	return b.SDRAM[offset&(sdramWords-1)]
+}
+
+// wrapIndex is i modulo n, without a division when n is a power of two (as
+// ROM and cartridge sizes are).
+func wrapIndex(i uint32, n int) uint32 {
+	if n&(n-1) == 0 {
+		return i & uint32(n-1)
+	}
+	return i % uint32(n)
 }
 
 func (b *Bus) csWrite(offset uint32, v uint16) {

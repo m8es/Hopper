@@ -107,7 +107,7 @@ func (m *Machine) RestoreCore(blob []byte) error {
 	b = m.Bus
 	b.CartMem, b.BoardROM, b.InternalROM, b.NAND.Bytes, b.SPI.Bytes = cart, board, rom, nand, spi
 	m.CPU.bus = b
-	b.irq.ok = false
+	b.irq.ok, b.irq.csOK = false, false
 	b.MatrixPressed = [6]uint16{}
 	b.TouchPressed = false
 	b.Accel.SetDirection(-1, false)

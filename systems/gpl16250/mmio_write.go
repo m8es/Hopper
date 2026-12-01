@@ -89,7 +89,7 @@ func (b *Bus) usbDMAUpdateAck(packets uint32) {
 }
 
 func (b *Bus) writeMMIO(addr uint32, v uint16) {
-	b.irq.ok = false
+	b.irq.ok, b.irq.csOK = false, false
 	// Any peripheral write can change a deadline; recompute it afterwards.
 	defer func() { b.nextPeriodicEventCycles = 0 }()
 

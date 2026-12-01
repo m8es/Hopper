@@ -868,7 +868,7 @@ func (c *CPU) maybeServiceInterrupts() {
 	}
 	b := c.bus
 	if !b.irq.ok {
-		b.irq = irqCache{true, b.fastFIQ(), b.fastIRQLine()}
+		b.irq.ok, b.irq.fiq, b.irq.line = true, b.fastFIQ(), b.fastIRQLine()
 	}
 	if c.EnableFIQ != 0 && !c.InFIQ && b.irq.fiq {
 		c.serviceFIQ()
