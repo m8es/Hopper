@@ -166,9 +166,9 @@ save states, its own copy of the card in Storage\VReader. Not emulated: micropho
 ## Roadmap
 
 1. V.Reader: confirm the key mapping against a real console; try it on the owner's PC.
-2. Dumping tool (the next big project, planned for after the V.Reader and MobiGo work): for every console, copy
-   the games and system software from the owner's own console and cartridges over USB, with the cartridge
-   inserted, into files Hopper can use.
+2. Dumping (see "Dumping notes"): LeapPad2 cartridges and system software and V.Reader cartridges are built
+   and need trying on the owner's consoles; MobiGo and MobiGo 2 need their USB firmware read to find a way to the
+   cartridge; the ClickStart has no USB link.
 3. MobiGo: re-dump mobigo_251100.bin to tell a bad dump from a missing feature; confirm full speed on the owner's PC; speed up the processor loop if needed.
 4. Play further into the cartridges; fill OpenGL gaps as they show up.
 5. Confirm tilt directions with a tilt game; camera for the Camera app.

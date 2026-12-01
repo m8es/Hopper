@@ -157,7 +157,7 @@ type App struct {
 	touching      bool
 }
 
-var pages = []string{"Games", "Save states", "Controls", "Settings", "Set up", "Console", "Status"}
+var pages = []string{"Games", "Save states", "Controls", "Settings", "Set up", "Dump", "Console", "Status"}
 
 func NewApp(dir string, scale float64) *App {
 	a := &App{Dir: dir, Scale: scale, F: Fonts(scale)}
@@ -635,6 +635,7 @@ const (
 	pgControls
 	pgEnh
 	pgFirmware
+	pgDump
 	pgConsole
 	pgStatus
 )
@@ -861,6 +862,8 @@ func (a *App) Draw(c *Canvas) {
 		a.drawEnh(c, x0, y0, w0)
 	case pgFirmware:
 		a.drawSetup(c, x0, y0, w0)
+	case pgDump:
+		a.drawDump(c, x0, y0, w0)
 	case pgConsole:
 		a.drawConsole(c, x0, y0, w0, h0)
 	case pgStatus:

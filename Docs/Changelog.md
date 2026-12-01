@@ -52,6 +52,22 @@
 **Releases**
 - GitHub now publishes a release by itself whenever a new version reaches the main branch.
 
+**Dump (new page): copying your own cartridges and consoles over USB**
+- Nothing is opened or taken apart: the console reads its own cartridge and Hopper fetches it over the
+  console's USB link. Not yet tried on real consoles; everything below was tested against the consoles' own
+  software or stand-ins for it (see "Dumping notes").
+- LeapPad2 (and, by design, LeapFrog's other Linux tablets): "Copy the cartridge" and "Copy the system
+  software". Hopper talks to the tablet's own file service (the one LeapFrog Connect uses) over the USB network
+  link, reads the cartridge's flash partition into Cartridges\LeapPad2 (named after the game), or the kernel,
+  system and content partitions into Firmware\LeapPad2 as kernel.uImage, rootfs.tar.gz and
+  bulk-content.tar.gz. Needs LeapFrog's USB driver (installed by LeapFrog Connect).
+- V.Reader: "Copy the cartridge". The V.Reader shows an inserted cartridge to Windows as a removable drive;
+  Hopper finds it, reads it whole and writes the dump Hopper's V.Reader uses.
+- MobiGo, MobiGo 2: not yet. Their USB link is a drive for VTech's download program; reading a cartridge through
+  it has not been worked out. ClickStart: no USB link on the console.
+- Every console now carries its own dumping notes (emu.Systems), so new consoles add theirs in one place.
+- The firmware reader copes with a used tablet's flash (blank first blocks, several copies of a block).
+
 **V.Reader (new)**
 - The V.Reader is in the library and works as a whole console: its own menu, touch, buttons, sound, cartridges
   and save states. It starts from the owner's update card image (Set up > V.Reader > Choose card image…, kept in

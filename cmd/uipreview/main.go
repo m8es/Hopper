@@ -104,7 +104,7 @@ func main() {
 		a.DrawPlay(p)
 		os.WriteFile(out+"/play.png", p.PNG(), 0o644)
 	}
-	for p := 0; p < 7; p++ {
+	for p := 0; p < 8; p++ {
 		a.Click(int(60*scale), int((104+float64(p)*46+20)*scale))
 		a.Draw(c)
 		os.WriteFile(fmt.Sprintf("%s/page%d.png", out, p), c.PNG(), 0o644)

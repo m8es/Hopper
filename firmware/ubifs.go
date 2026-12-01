@@ -27,22 +27,30 @@ type ubiImage struct {
 }
 
 func readUBI(img []byte) (*ubiImage, error) {
-	if len(img) < 64 || string(img[:4]) != "UBI#" {
-		return nil, errors.New("not an UBI image")
-	}
-	// The erase block size: the distance to the next erase-counter header.
-	peb := 0
-	for _, sz := range []int{16 << 10, 32 << 10, 64 << 10, 128 << 10, 256 << 10, 512 << 10, 1 << 20, 2 << 20} {
-		if sz < len(img) && string(img[sz:sz+4]) == "UBI#" {
-			peb = sz
-			break
+	// The erase block size: the distance between erase-counter headers. A
+	// flash partition read from a tablet can start with blank blocks, so the
+	// headers are looked for anywhere on a 16 KiB grid.
+	peb, first := 0, -1
+	for off := 0; off+64 <= len(img) && off < 8<<20; off += 16 << 10 {
+		if string(img[off:off+4]) != "UBI#" {
+			continue
 		}
+		if first < 0 {
+			first = off
+			continue
+		}
+		peb = off - first
+		break
+	}
+	if first < 0 {
+		return nil, errors.New("not an UBI image")
 	}
 	if peb == 0 {
 		return nil, errors.New("cannot tell the UBI block size")
 	}
 	u := &ubiImage{data: img, peb: peb, lebs: map[uint32]map[uint32]int{}}
-	for off := 0; off+peb <= len(img); off += peb {
+	sq := map[[2]uint32]uint64{} // newest copy of each logical block wins
+	for off := first % peb; off+peb <= len(img); off += peb {
 		b := img[off : off+peb]
 		if string(b[:4]) != "UBI#" {
 			continue
@@ -54,9 +62,15 @@ func readUBI(img []byte) (*ubiImage, error) {
 		}
 		vid := binary.BigEndian.Uint32(b[vidOff+8:])
 		lnum := binary.BigEndian.Uint32(b[vidOff+12:])
+		seq := binary.BigEndian.Uint64(b[vidOff+40:])
 		if u.lebs[vid] == nil {
 			u.lebs[vid] = map[uint32]int{}
 		}
+		key := [2]uint32{vid, lnum}
+		if old, ok := sq[key]; ok && old > seq {
+			continue
+		}
+		sq[key] = seq
 		u.lebs[vid][lnum] = off + dataOff
 		u.lebLen = peb - dataOff
 	}
