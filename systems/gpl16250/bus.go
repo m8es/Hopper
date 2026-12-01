@@ -656,6 +656,12 @@ func (b *Bus) matrixAdjustedInput(addr uint32, in uint16) uint16 {
 	p := b.MatrixPressed[row]
 	switch addr {
 	case 0x7868:
+		if len(b.BoardROM) != 0 {
+			// The MobiGo 1 reads all nine columns on port B: six on bits
+			// 10-15 and the other three on bits 5-7 (the MobiGo 2's port A
+			// bits 11-13).
+			return in&0x031f | (p&0x003f)<<10 | (p>>6&7)<<5
+		}
 		return in&0x03ff | (p&0x003f)<<10
 	case 0x7860:
 		return in&0xc7ff | (p&0x01c0)<<5
