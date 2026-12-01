@@ -5,6 +5,7 @@
 package main
 
 import (
+	"runtime/pprof"
 	"bytes"
 	"encoding/binary"
 	"flag"
@@ -40,6 +41,11 @@ func main() {
 	ixl := flag.Bool("ixl", false, "the iXL's 320x240 screen")
 	run := flag.String("run", "", "shell commands to run (in the background) after the console's start-up script")
 	flag.Parse()
+	if p := os.Getenv("CPUPROF"); p != "" {
+		f, _ := os.Create(p)
+		pprof.StartCPUProfile(f)
+		defer pprof.StopCPUProfile()
+	}
 	if *ixl {
 		w55va91.Panel = w55va91.IXLPanel
 		w55va91.IXL = true
