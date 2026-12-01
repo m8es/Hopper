@@ -270,7 +270,11 @@ func (s *Session) vreaderLoop() {
 		// Start-up (about 30 s of the console's own time, mostly waiting)
 		// runs as fast as the PC allows, until the menu is about to show or
 		// the screen is touched.
-		if !c.touched && c.m.NowNS < vrFastStart {
+		fast := uint64(vrFastStart)
+		if c.ixl {
+			fast = ixlFastStart
+		}
+		if !c.touched && c.m.NowNS < fast {
 			turbo = true
 		}
 		if !paused && !s.off {

@@ -55,6 +55,10 @@ usleep 1500
 while true; do sleep 3600; done
 `
 
+// ixlFastStart is how much of the iXL's start-up runs unpaced: its screen
+// stays black until its menu program starts, about 10 s in.
+const ixlFastStart = 9.5e9
+
 // IXLFirmware finds the DeviceFiles package in dir (or a folder inside it):
 // the folder holding InitFirmware\Conprog.bin, InitNand1 and InitNand2.
 func IXLFirmware(dir string) (string, error) {
