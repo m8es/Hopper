@@ -618,7 +618,7 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	ixSys, _ := emu.SystemByID("ixl")
 	ixOK := a.systemReady(ixSys)
 	y += card(x, w, 0, "iXL", ixOK, st(ixOK),
-		"Needs Fisher-Price's iXL DeviceFiles package (the folder with InitFirmware, InitNand1 and InitNand2). Hopper keeps the console's memory in Storage\\iXL. Titles install from the iXL PC discs in Cartridges\\iXL the first time you start one.",
+		"Needs Fisher-Price's iXL DeviceFiles package (the folder with InitFirmware, InitNand1 and InitNand2). Hopper keeps the console's memory in Storage\\iXL. Titles install from the iXL PC discs in Cartridges\\iXL the first time you start one; pictures and MP3s in its Photos and Music folders join the photo album and music player.",
 		[]btn{{"Choose DeviceFiles folder…", a.chooseIXLFolder}}) + gap
 
 	// what the last job did, between the cards and Updates
