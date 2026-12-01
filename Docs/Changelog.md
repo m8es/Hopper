@@ -8,6 +8,8 @@
   60 frames a second.
 - If a console's progress cannot be saved to the Storage folder (a full or read-only disk), Hopper now
   says so, once, and lists it on the Problems page, instead of failing silently.
+- An internal error in Hopper while a console runs now stops just that console, with a plain message and
+  the details on the Problems page, instead of closing the app.
 
 ## 0.21.0 (1 December 2026)
 - New Test page (under Help): every button and key lights while held, the controller box shows whether a
