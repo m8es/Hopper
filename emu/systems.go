@@ -34,7 +34,7 @@ var Systems = []System{
 		Dump: "As the MobiGo 2: not worked out yet."},
 	{ID: "vreader", Name: "V.Reader", Folder: "VReader", Screen: "480 x 272", Chip: "Nuvoton W55VA91", Supported: true,
 		Note: "VTech's e-reader: its own menu from your update card, touch, buttons, sound, book cartridges and save states.",
-		Dump: "Over the V.Reader's USB cable: with a cartridge in, the V.Reader shows it to Windows as a small removable drive (a Books folder inside). Put the cartridge in, plug the V.Reader in and turn it on. Its system software is not offered over USB; Hopper uses VTech's update card for that."},
+		Dump: "With Hopper's helper on the V.Reader, the console copies a book cartridge onto an SD card (over USB it offers only its own memory). Once: make the helper card and install it with VTech's update method. Then for each book: cartridge in, SD card in, wait a minute, bring the copy in. Read the note (i) first: installing erases the V.Reader's profile."},
 	{ID: "leapstergs", Name: "LeapsterGS", Folder: "LeapsterGS", Screen: "320 x 240", Chip: "Nexell NXP3200",
 		Note: "Same chip and firmware family as the LeapPad2. Planned next."},
 	{ID: "leappadultra", Name: "LeapPad Ultra", Folder: "LeapPadUltra", Screen: "1024 x 600", Chip: "Nexell NXP4330",

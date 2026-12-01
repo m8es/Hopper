@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.19.0 (1 December 2026)
+**V.Reader: runs at its real speed (smooth pictures and sound)**
+- The V.Reader's clock ran at a fifth of its real speed. Its timers count the 27 MHz crystal, and Hopper
+  counted them at 5.4 MHz, so the console's 2 ms tick came every 10 ms. Every wait in the console's programs
+  took five times as long: books animated at about 2 pictures a second, the sound program refilled its buffer
+  late so speech and music came in bursts, and start-up took about 30 seconds. Found by reading the time the
+  book itself sees: 78 seconds after power-on, it believed 15.7 seconds had passed.
+- Now the menu comes up about 8 seconds after power-on, animations run at 12 to 15 pictures a second, and the
+  sound plays without gaps. Save states made with earlier versions still load; they pick up the right timer speed as they load.
+
+**V.Reader: copying book cartridges with a helper on the console**
+- The V.Reader does not offer its cartridge over USB, so Hopper now puts a small helper on the console that
+  copies the cartridge onto an SD card. Dump page, V.Reader: "Make the helper card" makes a copy of VTech's
+  own update card (the one Hopper already uses) in which only the console's start-up script is changed: a few
+  lines added at its end, and that script's checksum in VERSION.TXT updated. Installed with VTech's normal
+  update method (SD card in, switch on); like any VTech update it erases the console's profile.
+- With the helper in place: book cartridge in, an SD card with a HOPPER folder in, wait a minute; the console
+  copies the cartridge to HOPPER\BOOK1.BIN (BOOK2... for the next ones). "Bring in copies from the SD card"
+  turns them into cartridge files in your games.
+- How it was checked: in Hopper's emulated V.Reader, booted from the helper card with the Dora cartridge, the
+  copy matched the cartridge byte for byte over the 128,128 sectors the console's driver offers (the last
+  2,944 of the chip's 131,072 are never used by the book's file system and come in blank), and the converted
+  copy opens and plays in Hopper. The card change was checked against VTech's card: only the start-up script
+  and one line of VERSION.TXT differ; the checksum formula reproduces VTech's own value. Not yet tried on a
+  real V.Reader.
+- The console's shell (busybox 1.15 hush, built without if, loops or case) shapes the helper: tiny scripts
+  that loop by restarting themselves, written into the console's RAM at start-up. See "Dumping notes".
+- Fixed: Hopper's check for a V.Reader cartridge looked for a folder named exactly BOOKS; cartridges keep it
+  as BOOKS~1 (with the long name "Books").
+
+## 0.18.3 (30 November 2026)
+**V.Reader: stuttering picture and voice**
+- Measured on the build machine while a book plays: the console keeps up on average, but the window's
+  drawing thread kept stopping to ask the console small things ("is it paused?") and had to wait until the
+  console finished the frame it was working on, often 25 to 70 ms. The window now reads those answers
+  without waiting (longest wait measured afterwards: under 0.02 ms).
+- Every 30 seconds Hopper wrote the V.Reader's memory card to disk on the console's own thread, freezing
+  picture and sound for about a quarter of a second. The writing now happens alongside.
+- The V.Reader's frame is run in four parts, so a touch or key never waits a whole frame either.
+- Sound keeps about 120 ms in reserve at the sound card (was 60 ms), so a frame that takes longer than its
+  time (a page being drawn, a book opening) does not run the voice dry.
+- In the corner of the Games window: "Slowest frame N ms", the console's longest frame in the last second.
+  Under 17 ms is smooth; above that the console itself is falling behind for a moment.
+- Not yet seen on the owner's PC.
+
+**Dump page: no V.Reader cartridge copy**
+- Tried on the owner's V.Reader: over USB it offers Windows only its own memory (one 48 MB disk: 32 MB FAT
+  and 16 MB unallocated), never the cartridge, whether the cartridge goes in before or after switching on.
+  The button is gone and the page says so; copying a V.Reader cartridge needs a cartridge reader.
+
 ## 0.18.2 (30 November 2026)
 **Smoother pictures on large windows**
 - V.Reader, MobiGo and ClickStart: the play window treated every one of the console's 60 frames a second as

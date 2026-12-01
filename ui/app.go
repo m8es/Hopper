@@ -12,7 +12,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.18.2"
+const Version = "0.19.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -151,6 +151,7 @@ type App struct {
 	shownAt        time.Time
 	shownFPS       int // new pictures shown per second, over the last second
 	shownMS        int // milliseconds to draw one
+	worstMS        int // the console's longest frame in the last second (a frame should take under 17 ms)
 	slowSince      time.Time
 	slowHinted     bool
 	speedPct       int
@@ -860,6 +861,8 @@ func (a *App) speeds() (speed, cpu int) {
 	}
 	if time.Since(a.speedAt) > 2*time.Second {
 		a.speedAt = time.Now()
+		busy, _ := a.Sess.Pacing()
+		a.worstMS = int(busy.Milliseconds())
 		sp, cpu := int(a.Sess.Speed()*100+0.5), int(a.Sess.CPUSpeed()*100+0.5)
 		if d := sp - a.speedPct; d >= 2 || d <= -2 || sp == 100 {
 			a.speedPct = sp
@@ -881,7 +884,7 @@ func (a *App) Stamp() uint64 {
 	if a.Sess != nil {
 		sp, cpu := a.speeds()
 		mix(uint64(sp)<<8 | uint64(cpu))
-		mix(uint64(a.shownFPS)<<16 | uint64(a.shownMS))
+		mix(uint64(a.shownFPS)<<16 | uint64(a.shownMS) | uint64(a.worstMS)<<32)
 		if a.page == pgConsole {
 			mix(uint64(a.Sess.ConsoleCount()))
 		}
@@ -1019,7 +1022,7 @@ func (a *App) Draw(c *Canvas) {
 	}
 	fy := c.H - a.px(44)
 	if a.Sess != nil {
-		fy -= a.px(82)
+		fy -= a.px(102)
 		title := a.playTitle
 		for a.F.Small.Width(title) > rail-a.px(60) && len(title) > 4 {
 			title = title[:len(title)-2]
@@ -1032,6 +1035,7 @@ func (a *App) Draw(c *Canvas) {
 		c.Text(a.F.Small, a.px(46), fy+a.px(48), fmt.Sprintf("Speed %d%%", sp), 0x8FAAB0)
 		c.Text(a.F.Small, a.px(46), fy+a.px(68), fmt.Sprintf("Processor %d%%", cpu), 0x8FAAB0)
 		c.Text(a.F.Small, a.px(46), fy+a.px(88), fmt.Sprintf("Pictures %d/s, %d ms", a.shownFPS, a.shownMS), 0x8FAAB0)
+		c.Text(a.F.Small, a.px(46), fy+a.px(108), fmt.Sprintf("Slowest frame %d ms", a.worstMS), 0x8FAAB0)
 		a.hits = append(a.hits, hit{0, fy, rail, a.px(90), func() {
 			if a.OpenPlay != nil {
 				a.OpenPlay(a.playTitle)

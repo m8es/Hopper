@@ -31,6 +31,7 @@ func main() {
 	cartAt := flag.Float64("cartat", 0, "when to insert the cartridge (emulated seconds; 0 = from power-on)")
 	keys := flag.String("key", "", "keys, \"row,col@seconds;...\", each held for 0.2 s")
 	shots := flag.Float64("shots", 0, "save the screen to screen-N.png every this many emulated seconds")
+	run := flag.String("run", "", "shell commands to run (in the background) after the console's start-up script")
 	flag.Parse()
 	img, err := os.ReadFile(*kernel)
 	if err != nil {
@@ -51,7 +52,16 @@ func main() {
 		}
 		m.InsertSD(card)
 		m.SetUniqueKey(w55va91.CardFile(card, "LOADER/UNIQUE_KEY.BIN"))
-		initrd = w55va91.Overlay(map[string]string{"etc/profile": w55va91.BootProfile})
+		files := map[string]string{"etc/profile": w55va91.BootProfile}
+		if *run != "" {
+			// started the way the console starts its own background
+			// programs: from a script that ends at once, so the job does
+			// not belong to the start-up shell (whose jobs end with it)
+			files["usr/hopperrun.sh"] = *run + "\n"
+			files["usr/hopperstart.sh"] = "/bin/sh /usr/hopperrun.sh < /dev/null > /dev/null 2>&1 &\n"
+			files["etc/profile"] += "/bin/sh /usr/hopperstart.sh\n"
+		}
+		initrd = w55va91.Overlay(files)
 	}
 	if err := m.LoadKernelInitrd(img, *cmd, initrd); err != nil {
 		fmt.Println(err)

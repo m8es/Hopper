@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"leapemu/systems/w55va91"
@@ -33,6 +34,7 @@ type vreaderCore struct {
 	picHash uint64
 	live    *os.File // Storage\VReader\card.bin, written back piece by piece
 	last    time.Time
+	saveMu  sync.Mutex // one write to the card file at a time
 	touched bool
 	// the sound, resampled to AudioRate
 	rsPos  float64
@@ -62,8 +64,8 @@ func (c *vreaderCore) resample(in []int16, rate int) []byte {
 }
 
 // vrFastStart is how much of start-up runs unpaced: the menu's first picture
-// comes about 31 s after power-on.
-const vrFastStart = 29e9
+// comes about 8 s after power-on (the loading circle runs until then).
+const vrFastStart = 7e9
 
 const vrMinCard = 32 << 20
 
@@ -211,15 +213,41 @@ func StartVReader(fwDir, storageDir, cart string) (*Session, error) {
 }
 
 // save writes the pieces of the card the console changed back to its copy.
-func (c *vreaderCore) save() {
+func (c *vreaderCore) save() { c.saveTo(true) }
+
+// saveTo writes the card's changed pieces to Storage. The pieces are copied
+// at once (the console may be held for that); writing them and waiting for
+// the disk is done on another thread unless wait is set, so the console does
+// not stop for it.
+func (c *vreaderCore) saveTo(wait bool) {
+	c.last = time.Now()
 	img := c.m.SDImage()
+	type piece struct {
+		off  int
+		data []byte
+	}
+	var pieces []piece
 	for _, k := range c.m.TakeSDChanges() {
 		off := k << w55va91.SDChunkBits
 		end := min(off+1<<w55va91.SDChunkBits, len(img))
-		c.live.WriteAt(img[off:end], int64(off))
+		pieces = append(pieces, piece{off, append([]byte(nil), img[off:end]...)})
 	}
-	c.live.Sync()
-	c.last = time.Now()
+	if len(pieces) == 0 && !wait {
+		return
+	}
+	write := func() {
+		c.saveMu.Lock()
+		defer c.saveMu.Unlock()
+		for _, p := range pieces {
+			c.live.WriteAt(p.data, int64(p.off))
+		}
+		c.live.Sync()
+	}
+	if wait {
+		write()
+	} else {
+		go write()
+	}
 }
 
 func (s *Session) vreaderLoop() {
@@ -233,6 +261,7 @@ func (s *Session) vreaderLoop() {
 			return
 		default:
 		}
+		iterAt := time.Now()
 		s.mu.Lock()
 		paused, turbo := s.paused, s.turbo
 		c := s.vr
@@ -246,7 +275,16 @@ func (s *Session) vreaderLoop() {
 			m := c.m
 			i0 := m.CPU.Insns
 			t0 := time.Now()
-			m.Run(uint64(frame))
+			// in four pieces, letting go of the session between them, so
+			// a touch or key (or the window asking whether it is paused)
+			// never waits long for the console
+			for k := 0; k < 4; k++ {
+				if k > 0 {
+					s.mu.Unlock()
+					s.mu.Lock()
+				}
+				m.Run(uint64(frame / 4))
+			}
 			if d := time.Since(t0); d > 0 && m.CPU.Insns > i0 {
 				s.hostMIPS = s.hostMIPS*0.95 + float64(m.CPU.Insns-i0)/d.Seconds()/1e6*0.05
 			}
@@ -254,7 +292,7 @@ func (s *Session) vreaderLoop() {
 				s.audioIn(c.resample(pcm, rate))
 			}
 			if m.PoweredOff() {
-				s.off = true
+				s.setOff(true)
 				c.save()
 			}
 			s.fmu.Lock()
@@ -269,7 +307,7 @@ func (s *Session) vreaderLoop() {
 			}
 			s.fmu.Unlock()
 			if time.Since(c.last) > 30*time.Second {
-				c.save()
+				c.saveTo(false)
 			}
 			s.frameDone()
 			select {
@@ -278,6 +316,7 @@ func (s *Session) vreaderLoop() {
 			}
 		}
 		s.mu.Unlock()
+		s.pace.busy(time.Since(iterAt))
 		if paused || s.off {
 			time.Sleep(20 * time.Millisecond)
 			next = time.Now()
@@ -290,13 +329,13 @@ func (s *Session) vreaderLoop() {
 		if turbo {
 			next = now
 		} else if d := next.Sub(now); d > 0 {
-			time.Sleep(d)
+			s.sleepUntil(next)
 		} else if d < -200*time.Millisecond {
 			next = now
 		}
 		if el := time.Since(winStart); el >= time.Second {
 			s.mu.Lock()
-			s.speed = float64(winFrames) * float64(frame) / float64(el)
+			s.setSpeed(float64(winFrames) * float64(frame) / float64(el))
 			s.mu.Unlock()
 			winStart, winFrames = time.Now(), 0
 		}
@@ -480,7 +519,7 @@ func (s *Session) vreaderLoad(path string) (string, error) {
 		return "", err
 	}
 	s.vr.touched = true
-	s.off = false
+	s.setOff(false)
 	s.amu.Lock()
 	s.abuf = s.abuf[:0]
 	s.amu.Unlock()

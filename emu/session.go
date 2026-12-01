@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,20 +52,25 @@ const (
 )
 
 type Session struct {
-	mu        sync.Mutex
-	cs        *clickCore   // set when the session is a ClickStart rather than a LeapPad2
-	mg        *mobigoCore  // set when the session is a MobiGo
-	vr        *vreaderCore // set when the session is a V.Reader
-	offWhy    string       // why the console stopped by itself, when it says more than "switched itself off"
-	m         *lf2000.Machine
-	fw        *firmware.Set
-	opt       Options
-	stop      chan struct{}
-	done      chan struct{}
-	paused    bool
-	turbo     bool
-	slow      atomic.Int32 // 2 or 4: run at a half or a quarter of real speed
-	stepLeft  int          // frames to run before pausing again (frame by frame)
+	mu       sync.Mutex
+	cs       *clickCore   // set when the session is a ClickStart rather than a LeapPad2
+	mg       *mobigoCore  // set when the session is a MobiGo
+	vr       *vreaderCore // set when the session is a V.Reader
+	offWhy   string       // why the console stopped by itself, when it says more than "switched itself off"
+	m        *lf2000.Machine
+	fw       *firmware.Set
+	opt      Options
+	stop     chan struct{}
+	done     chan struct{}
+	paused   bool
+	turbo    bool
+	slow     atomic.Int32 // 2 or 4: run at a half or a quarter of real speed
+	stepLeft int          // frames to run before pausing again (frame by frame)
+	pace     pacing
+	quick    struct {
+		paused, off atomic.Bool
+		speed       atomic.Uint64
+	} // copies the windows read without waiting
 	rw        rewinder
 	rwOn      bool // copies for rewinding are being kept
 	rewinding bool
@@ -502,7 +508,7 @@ func (s *Session) housekeeping() {
 		}
 	case s.m.PowerOffRequested:
 		s.save()
-		s.off = true
+		s.setOff(true)
 	case s.stage == StageNone && s.m.Flash.Dirty && time.Since(s.lastSave) > 2*time.Minute:
 		s.saveAsync()
 	}
@@ -532,7 +538,7 @@ func (s *Session) SetupPart() (i, n int) {
 func (s *Session) OffReason() string { s.mu.Lock(); defer s.mu.Unlock(); return s.offWhy }
 
 // PoweredOff is true once the tablet has switched itself off.
-func (s *Session) PoweredOff() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.off }
+func (s *Session) PoweredOff() bool { return s.quick.off.Load() }
 
 func (s *Session) loop() {
 	defer close(s.done)
@@ -590,13 +596,13 @@ func (s *Session) loop() {
 		if turbo {
 			next = now
 		} else if d := next.Sub(now); d > 0 {
-			time.Sleep(d)
+			s.sleepUntil(next)
 		} else if d < -200*time.Millisecond {
 			next = now // too slow to keep up; don't try to catch up
 		}
 		if el := time.Since(winStart); el >= time.Second {
 			s.mu.Lock()
-			s.speed = float64(winVirt) / float64(el)
+			s.setSpeed(float64(winVirt) / float64(el))
 			s.mu.Unlock()
 			winStart, winVirt = time.Now(), 0
 		}
@@ -629,12 +635,12 @@ func (s *Session) Stop() {
 	s.saveMu.Unlock()
 }
 
-func (s *Session) SetPaused(p bool) { s.mu.Lock(); s.paused = p; s.mu.Unlock() }
-func (s *Session) Paused() bool     { s.mu.Lock(); defer s.mu.Unlock(); return s.paused }
+func (s *Session) SetPaused(p bool) { s.mu.Lock(); s.setPaused(p); s.mu.Unlock() }
+func (s *Session) Paused() bool     { return s.quick.paused.Load() }
 func (s *Session) SetTurbo(t bool)  { s.mu.Lock(); s.turbo = t; s.mu.Unlock() }
 
 // Speed is emulated time divided by real time over the last second (1 = full speed).
-func (s *Session) Speed() float64 { s.mu.Lock(); defer s.mu.Unlock(); return s.speed }
+func (s *Session) Speed() float64 { return math.Float64frombits(s.quick.speed.Load()) }
 
 // Uptime is how long the emulated system has been running, in its own time.
 func (s *Session) Uptime() time.Duration {
@@ -1400,7 +1406,7 @@ func (s *Session) frameDone() {
 	s.vsyncs.Add(1)
 	if s.stepLeft > 0 {
 		if s.stepLeft--; s.stepLeft == 0 {
-			s.paused = true
+			s.setPaused(true)
 		}
 	}
 }
@@ -1432,10 +1438,11 @@ func (s *Session) StepFrame() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.paused {
-		s.paused = true
+		s.setPaused(true)
 		return
 	}
-	s.stepLeft, s.paused = 1, false
+	s.stepLeft = 1
+	s.setPaused(false)
 }
 
 // picChange tells whether pix differs from the picture last seen (whose
@@ -1452,4 +1459,60 @@ func picChange(pix []byte, last *uint64) bool {
 	}
 	*last = h
 	return true
+}
+
+// pacing records, for the last second, the longest time the console's loop
+// spent on one frame (with the session locked) and how late its sleeps
+// woke up. Uneven frames are what make a picture judder and sound stutter
+// even when the average speed is right.
+type pacing struct {
+	mu                   sync.Mutex
+	worstBusy, worstLate time.Duration
+	at                   time.Time
+	lastBusy, lastLate   time.Duration // the previous second's
+}
+
+func (p *pacing) roll() {
+	if time.Since(p.at) >= time.Second {
+		p.lastBusy, p.lastLate, p.worstBusy, p.worstLate, p.at = p.worstBusy, p.worstLate, 0, 0, time.Now()
+	}
+}
+
+func (p *pacing) busy(d time.Duration) {
+	p.mu.Lock()
+	p.roll()
+	p.worstBusy = max(p.worstBusy, d)
+	p.mu.Unlock()
+}
+
+func (p *pacing) late(d time.Duration) {
+	p.mu.Lock()
+	p.roll()
+	p.worstLate = max(p.worstLate, d)
+	p.mu.Unlock()
+}
+
+// Pacing is the longest frame and the latest wake-up of the last second.
+func (s *Session) Pacing() (busy, late time.Duration) {
+	s.pace.mu.Lock()
+	defer s.pace.mu.Unlock()
+	s.pace.roll()
+	return s.pace.lastBusy, s.pace.lastLate
+}
+
+// sleepUntil sleeps until t and notes how late it woke.
+func (s *Session) sleepUntil(t time.Time) {
+	time.Sleep(time.Until(t))
+	if l := time.Since(t); l > 0 {
+		s.pace.late(l)
+	}
+}
+
+// setPaused and setOff change the session's state (locked) and the copies
+// the windows read.
+func (s *Session) setPaused(p bool) { s.paused = p; s.quick.paused.Store(p) }
+func (s *Session) setOff(o bool)    { s.off = o; s.quick.off.Store(o) }
+func (s *Session) setSpeed(v float64) {
+	s.speed = v
+	s.quick.speed.Store(math.Float64bits(v))
 }

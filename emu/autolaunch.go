@@ -143,6 +143,9 @@ func (s *Session) InGame() bool {
 	if s.cs != nil {
 		return true
 	}
+	if s.vr != nil || s.mg != nil {
+		return false // no menus/games distinction (and no waiting on the console)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.appPath != "" && !strings.HasPrefix(s.appPath, "/LF/Base/LPAD/")

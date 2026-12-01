@@ -81,7 +81,7 @@ func lookAtVolume(r io.ReaderAt) (sectors int64, ok bool, what string) {
 			name += "." + ext
 		}
 		if root[e+11]&0x10 != 0 {
-			if strings.EqualFold(name, "BOOKS") {
+			if strings.HasPrefix(strings.ToUpper(name), "BOOKS") { // "Books" is kept as BOOKS~1 with a long name
 				books = true
 			}
 			name += "\\"

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"leapemu/dump"
 	"leapemu/emu"
@@ -26,7 +27,9 @@ func (a *App) dumpActions(sys emu.System) []struct {
 	case "leappad2":
 		return []act{{"Copy the cartridge", a.dumpLeapPadCart}, {"Copy the system software", a.dumpLeapPadFirmware}}
 	case "vreader":
-		return []act{{"Copy the cartridge", a.dumpVReaderCart}}
+		// Over USB the V.Reader offers only its own memory, never the
+		// cartridge; Hopper's helper on the console copies it to an SD card.
+		return []act{{"Make the helper card", a.makeVReaderHelperCard}, {"Bring in copies from the SD card", a.importVReaderCopies}}
 	}
 	return nil
 }
@@ -78,6 +81,53 @@ func (a *App) dumpLeapPadFirmware() {
 		}
 		os.RemoveAll(tmp)
 		return res, nil
+	})
+}
+
+func (a *App) makeVReaderHelperCard() {
+	sys, _ := emu.SystemByID("vreader")
+	src, err := emu.VReaderFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
+	if err != nil {
+		a.fail("making the V.Reader helper card", "Set up the V.Reader first (Set up page): Hopper makes the helper card from VTech's update card image. "+err.Error())
+		return
+	}
+	outDir := filepath.Join(a.Dir, "Dump")
+	a.run("Making the helper card…", func(say func(string)) (string, error) {
+		img, err := os.ReadFile(src)
+		if err != nil {
+			return "", err
+		}
+		if err := emu.BuildVReaderHelperCard(img); err != nil {
+			return "", err
+		}
+		os.MkdirAll(outDir, 0o755)
+		out := filepath.Join(outDir, "V.Reader helper card.img")
+		if err := os.WriteFile(out+".tmp", img, 0o644); err != nil {
+			return "", err
+		}
+		if err := os.Rename(out+".tmp", out); err != nil {
+			return "", err
+		}
+		if a.OpenFolder != nil {
+			a.OpenFolder(outDir)
+		}
+		return "Made \"V.Reader helper card.img\" in Hopper's Dump folder (now open). Write it onto an SD card with a disk-image writer, then follow the steps in the note (i) next to V.Reader.", nil
+	})
+}
+
+func (a *App) importVReaderCopies() {
+	sys, _ := emu.SystemByID("vreader")
+	dir := a.cartDirOf(sys)
+	a.run("Looking for the SD card…", func(say func(string)) (string, error) {
+		made, err := dump.ImportVReaderCopies(dir, say)
+		if err != nil {
+			return "", err
+		}
+		a.gamesAt = time.Time{}
+		if len(made) == 1 {
+			return "Brought in " + filepath.Base(made[0]) + ": it is in your games. Rename the file to the book's title if you like.", nil
+		}
+		return fmt.Sprintf("Brought in %d books: they are in your games.", len(made)), nil
 	})
 }
 

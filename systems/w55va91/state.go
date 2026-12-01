@@ -134,6 +134,11 @@ func (m *Machine) RestoreState(st *State, pristine []byte) error {
 	m.adc.pen = false
 	m.apu.Out = nil
 	m.apu.last = m.NowNS
+	// states saved before 0.19.0 hold periods worked out at the old,
+	// wrong timer clock
+	for i := range m.tim.t {
+		m.tim.t[i].rate()
+	}
 	m.aic.update()
 	return nil
 }

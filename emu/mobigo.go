@@ -283,7 +283,7 @@ func (s *Session) mobigoLoop() {
 				s.hostMIPS = s.hostMIPS*0.95 + float64(m.CPU.Insns-i0)/d.Seconds()/1e6*0.05
 			}
 			if m.CPU.Fault != nil && !s.off {
-				s.off = true
+				s.setOff(true)
 				s.offWhy = "The MobiGo stopped: its program reached an instruction it does not have. If this happens with one cartridge only, that cartridge's dump may be damaged."
 			}
 			if len(m.Audio.Out) != 0 {
@@ -332,13 +332,13 @@ func (s *Session) mobigoLoop() {
 		if turbo {
 			next = now
 		} else if d := next.Sub(now); d > 0 {
-			time.Sleep(d)
+			s.sleepUntil(next)
 		} else if d < -200*time.Millisecond {
 			next = now
 		}
 		if el := time.Since(winStart); el >= time.Second {
 			s.mu.Lock()
-			s.speed = float64(winFrames) * float64(frame) / float64(el)
+			s.setSpeed(float64(winFrames) * float64(frame) / float64(el))
 			s.mu.Unlock()
 			winStart, winFrames = time.Now(), 0
 		}
