@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.20.0 (unreleased; branches didj and ixl)
+**New console: LeapFrog Didj**
+- Runs LeapFrog's own Didj system from a dump of its 256 MB flash chip (Set up, Didj): profile menu, intro
+  video, buttons, sound, cartridges (FAT images or raw UBI dumps, with their titles from meta.inf) and save
+  states. The console's flash is kept in Storage\Didj, so profiles and progress stay.
+- 3D: the Didj's OpenGL ES library is replaced by a stand-in that hands the calls to Hopper's renderer
+  (the same one the LeapPad2 uses), with the Didj's extra calls (hardware buffers, gluPerspective and
+  friends, draw-texture).
+- Tested without a window: Star Wars Jedi Trials, Sonic, Tinker Bell and Indiana Jones reach their menus or
+  play. Not drawn yet: fog.
+
+**New console: Fisher-Price iXL**
+- Runs Fisher-Price's own iXL system from its DeviceFiles package (Set up, iXL; Hopper copies it to
+  Firmware\iXL). The iXL is the V.Reader's chip with a 320 x 240 screen and a four-layer display engine.
+  Name list, menu, writing pad, photos, music player, stories, art studio and Flash games, with sound, touch,
+  Home and volume buttons, and save states. The console's memory is kept in Storage\iXL.
+- Titles install from the iXL PC discs (.iso or .bin) in Cartridges\iXL: choosing a disc copies its title
+  onto the iXL the first time. Imaginext (Dinosaurs), Scooby-Doo and R9710 (Kai-lan) carry their titles;
+  Cars 2, Green Lantern, Toy Story, Mickey and the other R/V/W discs hold only the PC software (their titles
+  came on SD cards), and Hopper says so.
+- The iXL needs a child on its name list: Hopper adds one, "Player". The name list takes touches once its
+  song has finished (about a minute), as on the real console.
+- Found and fixed on the way (V.Reader core): the serial port's interrupt is 10, not 9; the idle loop is now
+  found in either kernel, so the iXL rests between interrupts instead of spinning (start-up to a game: 200 s
+  of the build machine's time before, 25 s after).
+
+**Speed**
+- 3D: flat 2D triangles with the depth test on (as the Didj draws its menus and sprites) take the fast
+  rasteriser; Indiana Jones on the Didj: 134 s to 89 s for 101 emulated seconds. Multi-register loads and
+  stores within one page of RAM skip per-word lookups.
+
 ## 0.19.0 (1 December 2026)
 **V.Reader: runs at its real speed (smooth pictures and sound)**
 - The V.Reader's clock ran at a fifth of its real speed. Its timers count the 27 MHz crystal, and Hopper
