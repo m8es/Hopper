@@ -16,6 +16,7 @@ import (
 // caller supplies (the owner's flash usually differs in a handful of pages).
 
 var stateCodec = &snap.Codec{
+	Transient: map[string]bool{"Bus.irq": true, "Audio.mix": true},
 	Skip: map[string]bool{
 		"Bus.CartMem": true, "Bus.BoardROM": true, "Bus.InternalROM": true,
 		"NAND.Bytes": true, "NAND.Dirty": true, "SPINor.Bytes": true,
@@ -106,6 +107,7 @@ func (m *Machine) RestoreCore(blob []byte) error {
 	b = m.Bus
 	b.CartMem, b.BoardROM, b.InternalROM, b.NAND.Bytes, b.SPI.Bytes = cart, board, rom, nand, spi
 	m.CPU.bus = b
+	b.irq.ok, b.irq.csOK, b.irq.codeOK = false, false, false
 	b.MatrixPressed = [6]uint16{}
 	b.TouchPressed = false
 	b.Accel.SetDirection(-1, false)

@@ -84,6 +84,11 @@ func (a *App) applyMobiGoTilt() {
 	for d, on := range want {
 		if on != a.mgTiltSent[d] {
 			a.mgTiltSent[d] = on
+			state := "level again"
+			if on {
+				state = "tilted"
+			}
+			a.testSent("MobiGo %s %s", []string{"left", "right", "up", "down"}[d], state)
 			a.Sess.MobiGoTilt(d, on)
 		}
 	}

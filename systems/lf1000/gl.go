@@ -56,12 +56,13 @@ func (m *Machine) initGL() {
 			fmt.Fprintf(m.Console, "[emu] %s\n", s)
 		}
 	}
+	var args [4]uint32 // one for all calls: the processor makes them one at a time
 	m.CPU.OnUndef = func(c *arm.CPU, pc, insn uint32) bool {
 		if c.T || insn&0xfff000f0 != 0xe7f000f0 || c.CPSR()&0x1f != 0x10 {
 			return false
 		}
 		imm := (insn>>8&0xfff)<<4 | insn&15
-		args := [4]uint32{c.R[0], c.R[1], c.R[2], c.R[3]}
+		args = [4]uint32{c.R[0], c.R[1], c.R[2], c.R[3]}
 		switch {
 		case imm >= 0x6000 && int(imm-0x6000) < len(glExtra):
 			name := glExtra[imm-0x6000]

@@ -866,7 +866,11 @@ func (c *CPU) maybeServiceInterrupts() {
 		c.SuppressInterruptCheck = false
 		return
 	}
-	if c.EnableFIQ != 0 && !c.InFIQ && c.bus.fastFIQ() {
+	b := c.bus
+	if !b.irq.ok {
+		b.irq.ok, b.irq.fiq, b.irq.line = true, b.fastFIQ(), b.fastIRQLine()
+	}
+	if c.EnableFIQ != 0 && !c.InFIQ && b.irq.fiq {
 		c.serviceFIQ()
 		return
 	}
@@ -876,7 +880,7 @@ func (c *CPU) maybeServiceInterrupts() {
 	if c.EnableIRQ == 0 || (c.InIRQ && c.INE == 0) || c.PRI == 0 {
 		return
 	}
-	if irq := c.bus.fastIRQLine(); irq >= 0 && (c.PRI == 8 || uint32(irq) < c.PRI) {
+	if irq := b.irq.line; irq >= 0 && (c.PRI == 8 || uint32(irq) < c.PRI) {
 		c.serviceIRQ(irq)
 	}
 }

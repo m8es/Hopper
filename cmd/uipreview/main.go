@@ -126,7 +126,7 @@ func main() {
 		a.DrawPlay(p)
 		os.WriteFile(out+"/play.png", p.PNG(), 0o644)
 	}
-	for p := 0; p < 9; p++ {
+	for p := 0; p < 10; p++ {
 		a.SetPage(p)
 		a.Draw(c)
 		os.WriteFile(fmt.Sprintf("%s/page%d.png", out, p), c.PNG(), 0o644)

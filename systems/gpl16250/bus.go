@@ -118,6 +118,8 @@ type Bus struct {
 
 	// Efuse values written at power-on (board settings).
 	Efuse [3]uint16
+
+	irq irqCache // not saved: see irqCache
 }
 
 // NewBus returns a bus in its power-on state with the MobiGo board's
@@ -164,15 +166,42 @@ func (b *Bus) applyBoardSettings() {
 	b.internalROMBase = 0x008000
 	b.internalROMShadowLow = false
 	b.internalROMFetchMirror = false
+	b.irq.ok, b.irq.csOK, b.irq.codeOK = false, false, false
 }
 
-func (b *Bus) mm(a uint32) uint16       { return b.MMIO[a-mmioBase] }
-func (b *Bus) setMM(a uint32, v uint16) { b.MMIO[a-mmioBase] = v }
-func (b *Bus) orMM(a uint32, v uint16)  { b.MMIO[a-mmioBase] |= v }
-func (b *Bus) clrMM(a uint32, v uint16) { b.MMIO[a-mmioBase] &^= v }
+func (b *Bus) mm(a uint32) uint16 { return b.MMIO[a-mmioBase] }
+func (b *Bus) setMM(a uint32, v uint16) {
+	b.MMIO[a-mmioBase] = v
+	b.irq.ok, b.irq.csOK, b.irq.codeOK = false, false, false
+}
+func (b *Bus) orMM(a uint32, v uint16) {
+	b.MMIO[a-mmioBase] |= v
+	b.irq.ok, b.irq.csOK, b.irq.codeOK = false, false, false
+}
+func (b *Bus) clrMM(a uint32, v uint16) {
+	b.MMIO[a-mmioBase] &^= v
+	b.irq.ok, b.irq.csOK, b.irq.codeOK = false, false, false
+}
+
+// irqCache holds the interrupt lines as last worked out from the
+// registers; any register change clears ok, and the processor works them
+// out again before its next instruction.
+type irqCache struct {
+	ok   bool
+	fiq  bool
+	line int
+	// the chip selects' start addresses (mcsStart), valid while csOK
+	csOK bool
+	cs   [4]uint32
+	// MobiGo 1: the 64K-word page of code last fetched from, while codeOK
+	codeOK   bool
+	codePage uint32
+	code     []uint16
+}
 
 func (b *Bus) applyResetDefaults() {
 	b.MMIO = [0x1000]uint16{}
+	b.irq.ok, b.irq.csOK, b.irq.codeOK = false, false, false
 	for _, kv := range [][2]uint32{
 		{0x703c, 0x0020}, {0x7042, 0x0001}, {0x707f, 0x0001}, {0x7800, 0x8688},
 		{0x7804, 0xffff}, {0x7805, 0xffff}, {0x780f, 0x0001}, {0x7817, 0x0010},
@@ -293,9 +322,72 @@ func (b *Bus) bankedReal(addr uint32) (uint32, bool) {
 	return uint32(real), real >= 0
 }
 
+// codeWindow is the memory behind the whole 64K-word page holding addr
+// (addr >= csBase), when that page is one stretch of ROM, SDRAM or
+// cartridge as ReadCode would read it, else nil.
+func (b *Bus) codeWindow(addr uint32) []uint16 {
+	pageStart := addr &^ 0xffff
+	page := func(mem []uint16, off uint32) []uint16 {
+		n := len(mem)
+		if n < 0x10000 || n&(n-1) != 0 || off&0xffff != 0 {
+			return nil
+		}
+		i := off & uint32(n-1)
+		return mem[i : i+0x10000]
+	}
+	if rom := b.InternalROM; len(rom) != 0 {
+		// the internal ROM's windows take precedence (see ReadCode)
+		if b.internalROMFetchMirror || b.internalROMBase < pageStart+0x10000 && b.internalROMBase+uint32(len(rom)) > pageStart {
+			return nil
+		}
+		if len(b.BoardROM) == 0 && len(b.CartMem) == 0 && addr < 0x200000 {
+			return page(b.SDRAM, (pageStart-csBase)&(sdramWords-1))
+		}
+	}
+	phys := pageStart
+	if addr >= 0x200000 {
+		r, ok := b.bankedReal(pageStart)
+		if !ok {
+			return nil
+		}
+		phys = r + csBase
+	}
+	if len(b.BoardROM) != 0 {
+		switch {
+		case phys < b.mcsStart(1):
+			return page(b.BoardROM, phys-0x20000)
+		case phys < b.mcsStart(2):
+			return page(b.SDRAM, phys-b.mcsStart(1))
+		case len(b.CartMem) != 0 && phys < b.mcsStart(3):
+			return page(b.CartMem, phys-b.mcsStart(2))
+		}
+		return nil
+	}
+	if len(b.CartMem) != 0 {
+		b.refreshCartAperture()
+		if phys >= b.cartCS3Start && phys-b.cartCS3Start < b.cartCS3Words {
+			if phys-b.cartCS3Start+0x10000 > b.cartCS3Words || !b.cartPow2 {
+				return nil
+			}
+			return page(b.CartMem, (phys-b.cartCS3Start)&b.cartIndexMask)
+		}
+	}
+	return page(b.SDRAM, (phys-csBase)&(sdramWords-1))
+}
+
 // ReadCode is an instruction fetch.
 func (b *Bus) ReadCode(addr uint32) uint16 {
 	addr &= addrMask
+	if c := &b.irq; c.codeOK && addr>>16 == c.codePage {
+		return c.code[addr&0xffff]
+	}
+	if addr >= csBase {
+		if w := b.codeWindow(addr); w != nil {
+			c := &b.irq
+			c.code, c.codePage, c.codeOK = w, addr>>16, true
+			return w[addr&0xffff]
+		}
+	}
 	rom := b.InternalROM
 	if addr >= mmioBase && addr <= mmioEnd {
 		if len(rom) != 0 && addr < uint32(len(rom)) {
@@ -379,6 +471,16 @@ func (b *Bus) Write(addr uint32, v uint16) {
 }
 
 func (b *Bus) mcsStart(index uint32) uint32 {
+	if !b.irq.csOK {
+		for i := range b.irq.cs {
+			b.irq.cs[i] = b.mcsStartSlow(uint32(i))
+		}
+		b.irq.csOK = true
+	}
+	return b.irq.cs[index&3]
+}
+
+func (b *Bus) mcsStartSlow(index uint32) uint32 {
 	start := uint32(0x020000)
 	for i := uint32(0); i < index; i++ {
 		ctrl := b.MMIO[0x7820-mmioBase+i]
@@ -422,15 +524,15 @@ func (b *Bus) csRead(offset uint32) uint16 {
 	if len(b.BoardROM) != 0 {
 		phys := offset + csBase
 		if phys < b.mcsStart(1) {
-			return b.BoardROM[(phys-0x20000)%uint32(len(b.BoardROM))]
+			return b.BoardROM[wrapIndex(phys-0x20000, len(b.BoardROM))]
 		}
 		if phys < b.mcsStart(2) {
 			return b.SDRAM[(phys-b.mcsStart(1))&(sdramWords-1)]
 		}
 		// The MobiGo's cartridge slot is on chip select 2 (its system
 		// looks for the cartridge header at the start of that window).
-		if n := uint32(len(b.CartMem)); n != 0 && phys < b.mcsStart(3) {
-			return b.CartMem[(phys-b.mcsStart(2))%n]
+		if n := len(b.CartMem); n != 0 && phys < b.mcsStart(3) {
+			return b.CartMem[wrapIndex(phys-b.mcsStart(2), n)]
 		}
 	}
 	if co, ok := b.cartAddress(offset); ok {
@@ -440,6 +542,15 @@ func (b *Bus) csRead(offset uint32) uint16 {
 		return 0xffff
 	}
 	return b.SDRAM[offset&(sdramWords-1)]
+}
+
+// wrapIndex is i modulo n, without a division when n is a power of two (as
+// ROM and cartridge sizes are).
+func wrapIndex(i uint32, n int) uint32 {
+	if n&(n-1) == 0 {
+		return i & uint32(n-1)
+	}
+	return i % uint32(n)
 }
 
 func (b *Bus) csWrite(offset uint32, v uint16) {
@@ -545,6 +656,12 @@ func (b *Bus) matrixAdjustedInput(addr uint32, in uint16) uint16 {
 	p := b.MatrixPressed[row]
 	switch addr {
 	case 0x7868:
+		if len(b.BoardROM) != 0 {
+			// The MobiGo 1 reads all nine columns on port B: six on bits
+			// 10-15 and the other three on bits 5-7 (the MobiGo 2's port A
+			// bits 11-13).
+			return in&0x031f | (p&0x003f)<<10 | (p>>6&7)<<5
+		}
 		return in&0x03ff | (p&0x003f)<<10
 	case 0x7860:
 		return in&0xc7ff | (p&0x01c0)<<5

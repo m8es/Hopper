@@ -166,6 +166,10 @@ func (a *App) setPad(id string, b int) {
 // KeyEvent handles a key press or release. repeat marks keyboard
 // auto-repeat. It reports whether the key was used.
 func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
+	a.testKey(vk, down)
+	if a.ixlName.on && a.page == pgFirmware {
+		return false // typing a name: the keys are characters, not actions
+	}
 	if a.capKey != "" {
 		if !down {
 			return true
@@ -211,6 +215,13 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 func (a *App) doAction(ac action, down, fromPad bool) {
 	s := a.Sess
 	playing := s != nil && a.PlayOpen
+	if playing && ac.group != "Emulator" && ac.id != "touch" && ac.id != "tiltmod" {
+		verb := "released"
+		if down {
+			verb = "pressed"
+		}
+		a.testSent("%s %s", ac.label, verb)
+	}
 	dirs := map[string]int{"up": 0, "right": 1, "down": 2, "left": 3}
 	if i, ok := dirs[ac.id]; ok {
 		if playing || !down {
@@ -373,6 +384,10 @@ func (a *App) applyTilt() {
 	if a.Set.TiltFlipY {
 		dy = -dy
 	}
+	if q := [2]int{int(math.Round(dx * 4)), int(math.Round(dy * 4))}; q != a.tiltLogged {
+		a.tiltLogged = q
+		a.testSent("Tilt %+.2f right, %+.2f toward you", dx, dy)
+	}
 	s.SetTilt(dx, dy)
 }
 
@@ -443,6 +458,7 @@ func (a *App) PadState(in PadInput) {
 	if !in.Connected {
 		in = PadInput{}
 	}
+	a.test.pad = in
 	var bits uint32 = uint32(in.Buttons)
 	if in.LT > 60 {
 		bits |= 1 << padLT
@@ -951,6 +967,7 @@ func (a *App) vreaderKey(vk uint32, down bool) bool {
 	if name == "" {
 		return false
 	}
+	a.testKeySent("V.Reader key", name, down)
 	a.Sess.VReaderKey(name, down)
 	return true
 }
@@ -991,6 +1008,7 @@ func (a *App) mobigoKey(vk uint32, down bool) bool {
 	if name == "" {
 		return false
 	}
+	a.testKeySent("MobiGo key", name, down)
 	a.Sess.MobiGoKey(name, down)
 	return true
 }
@@ -1009,6 +1027,7 @@ func (a *App) clickKey(vk uint32, down bool) bool {
 		} else {
 			a.clickArrows &^= bit
 		}
+		a.testKeySent("ClickStart arrows", keyName(vk), down)
 		a.Sess.ClickDpad(a.clickArrows)
 		return true
 	}
@@ -1053,6 +1072,7 @@ func (a *App) clickKey(vk uint32, down bool) bool {
 			k2 = held[n-2]
 		}
 	}
+	a.testKeySent("ClickStart key", keyName(vk), down)
 	a.Sess.ClickKeys(k1, k2)
 	return true
 }

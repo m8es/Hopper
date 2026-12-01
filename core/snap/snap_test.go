@@ -104,3 +104,57 @@ type (
 	u64 struct{ V uint64 }
 	i64 struct{ V int64 }
 )
+
+type transOld struct {
+	A uint64
+	B [2]transInnerOld
+}
+type transInnerOld struct{ X int }
+type transNew struct {
+	A uint64
+	B [2]transInnerNew
+	c []int
+}
+type transInnerNew struct {
+	X     int
+	cache [3]uint64
+}
+
+// Transient fields leave the signature as it was before they were added,
+// also through structs held by value.
+func TestTransient(t *testing.T) {
+	c := &Codec{Transient: map[string]bool{"transNew.c": true, "transInnerNew.cache": true}}
+	if c.transientBytes(reflect.TypeOf(transNew{})) != reflect.TypeOf(transNew{}).Size()-reflect.TypeOf(transOld{}).Size() {
+		t.Fatalf("transient bytes %d, size difference %d", c.transientBytes(reflect.TypeOf(transNew{})), reflect.TypeOf(transNew{}).Size()-reflect.TypeOf(transOld{}).Size())
+	}
+	v := transNew{A: 5, c: []int{1}}
+	v.B[1].cache[0] = 9
+	var w transNew
+	if _, err := c.Decode(c.Encode(nil, &v), &w); err != nil || w.A != 5 || w.c != nil || w.B[1].cache[0] != 0 {
+		t.Fatalf("round trip %+v %v", w, err)
+	}
+}
+
+// A damaged state must leave what it was being loaded into as it was.
+func TestDamagedLeavesUntouched(t *testing.T) {
+	c := &Codec{SkipTypes: map[string]bool{"snap.outer": true}}
+	src := &outer{A: 1, in: inner{a: 2, buf: []byte{3}}, p: &leaf{4, "four"}, list: []inner{{a: 6}}}
+	data := c.Encode(nil, src)
+	dst := &outer{A: 9, in: inner{a: 8, buf: []byte{7, 7}, m: map[uint32]*leaf{1: {1, "one"}}}, q: &leaf{5, "five"}}
+	want := c.Encode(nil, dst)
+	for _, cut := range []int{1, 9, len(data) / 2, len(data) - 1} {
+		if _, err := c.Decode(data[:cut], dst); err == nil {
+			t.Fatalf("data cut to %d bytes was accepted", cut)
+		}
+		if got := c.Encode(nil, dst); !bytes.Equal(got, want) {
+			t.Fatalf("data cut to %d bytes changed the value", cut)
+		}
+	}
+	bad := append([]byte(nil), data...)
+	for i := 0; i < 8; i++ {
+		bad[8+3+8+i] = 0x7f // A, flags, in.a, then the buf length: far past the data
+	}
+	if _, err := c.Decode(bad, dst); err == nil || !bytes.Equal(c.Encode(nil, dst), want) {
+		t.Fatal("a bad length was accepted or changed the value")
+	}
+}

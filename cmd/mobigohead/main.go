@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"strings"
 
 	"leapemu/systems/gpl16250"
@@ -50,7 +51,16 @@ func main() {
 	lenient := flag.Bool("lenient", false, "treat undefined ALU operations as no-ops")
 	tap := flag.String("tap", "", "touch the screen: x,y@instruction[;x,y@instruction...]")
 	hold := flag.Uint64("hold", 3000000, "instructions each touch is held for")
+	prof := flag.String("cpuprofile", "", "write a CPU profile here")
 	flag.Parse()
+	if *prof != "" {
+		f, err := os.Create(*prof)
+		if err != nil {
+			log.Fatal(err)
+		}
+		pprof.StartCPUProfile(f)
+		defer pprof.StopCPUProfile()
+	}
 
 	f := gpl16250.Firmware{Cart: must(*cart)}
 	if *m1 != "" {

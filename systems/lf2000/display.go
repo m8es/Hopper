@@ -111,11 +111,11 @@ func (m *Machine) Render(dst []byte, w, h int) bool {
 // Returns false if the display is off.
 func (d *DisplayState) Render(dst []byte, w, h int) bool {
 	bg := d.reg(0x8008)
-	for i := 0; i < w*h; i++ {
-		dst[i*4] = byte(bg >> 16)
-		dst[i*4+1] = byte(bg >> 8)
-		dst[i*4+2] = byte(bg)
-		dst[i*4+3] = 0xff
+	if n := w * h * 4; n > 0 {
+		dst[0], dst[1], dst[2], dst[3] = byte(bg>>16), byte(bg>>8), byte(bg), 0xff
+		for done := 4; done < n; done *= 2 {
+			copy(dst[done:n], dst[:done])
+		}
 	}
 	if d.reg(0x8000)&2 == 0 {
 		return false
@@ -169,6 +169,9 @@ func (d *DisplayState) Render(dst []byte, w, h int) bool {
 				break
 			}
 			any = true
+			if !blend && !tpen && d.opaqueRow(dst[y*w*4:], row, left, right, w, hs, format) {
+				continue
+			}
 			for x := left; x <= right && x < w; x++ {
 				if x < 0 {
 					continue
@@ -211,6 +214,34 @@ func (d *DisplayState) Render(dst []byte, w, h int) bool {
 		}
 	}
 	return any
+}
+
+// opaqueRow draws one row of a layer that has neither blending nor a
+// transparent colour, for the formats whose pixels are always opaque (the
+// common case, without the general loop's per-pixel choices). It reports
+// whether it handled the row.
+func (d *DisplayState) opaqueRow(out, row []byte, left, right, w, hs int, format uint32) bool {
+	if hs != 2 && hs != 3 && !(hs == 4 && format&0x4000 != 0) {
+		return false
+	}
+	xs, xe := max(left, 0), min(right, w-1)
+	swap := format&0x8000 != 0
+	for x := xs; x <= xe; x++ {
+		p := row[(x-left)*hs:]
+		var r, g, b byte
+		if hs == 2 {
+			v := uint16(p[0]) | uint16(p[1])<<8
+			r, g, b = byte(v>>11<<3|v>>13), byte((v>>5&63)<<2|v>>9&3), byte((v&31)<<3|v>>2&7)
+		} else {
+			b, g, r = p[0], p[1], p[2]
+		}
+		if swap {
+			r, b = b, r
+		}
+		o := out[x*4 : x*4+3]
+		o[0], o[1], o[2] = r, g, b
+	}
+	return true
 }
 
 // DumpDisplayRegs prints MLC state for debugging.

@@ -294,16 +294,18 @@ func (g *GL) fastBands(a, b, c *vert, area float32, x0, x1, y0, y1 int, tex *tex
 	if !g.rastFast(a, b, c, area, x0, x1, y0, y0, tex) { // no rows: only asks whether the state is supported
 		return false
 	}
+	// the helpers get copies, so the caller's vertices can stay on its stack
+	cp := &[3]vert{*a, *b, *c}
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
 		ya, yb := y0+rows*i/n, y0+rows*(i+1)/n
 		if i == n-1 {
-			g.rastFast(a, b, c, area, x0, x1, ya, yb, tex)
+			g.rastFast(&cp[0], &cp[1], &cp[2], area, x0, x1, ya, yb, tex)
 			break
 		}
 		wg.Add(1)
 		go func() {
-			g.rastFast(a, b, c, area, x0, x1, ya, yb, tex)
+			g.rastFast(&cp[0], &cp[1], &cp[2], area, x0, x1, ya, yb, tex)
 			wg.Done()
 		}()
 	}

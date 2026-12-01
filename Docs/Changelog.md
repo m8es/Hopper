@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.21.0 (1 December 2026)
+- New Test page (under Help): every button and key lights while held, the controller box shows whether a
+  controller is connected and where its sticks and triggers are, the tilt box shows the lean the tilt
+  keys, stick and on-screen pad add up to, a touch box shows clicks and drags, and beeps check each
+  speaker. With a game running it lists what Hopper passed to the console: buttons, touches (in the
+  console's own pixels) and tilt.
+- iXL: choose the first child's name (Set up, iXL, "Child's name…"); the name list shows it from the
+  console's next start, instead of "Player".
+- MobiGo 1 and 2 run about 1.6 to 1.8 times faster: the processor no longer re-reads every interrupt source
+  before each instruction or looks up where its code is for each fetch. Pictures and sound are unchanged,
+  and save states from 0.20.0 still load.
+- LeapPad2 and Didj: composing each frame's layers takes half the time.
+- Fewer allocations per frame on the Didj, LeapPad2, V.Reader and iXL (no garbage per OpenGL call, triangle
+  or sound buffer).
+- MobiGo 1: tested taps in ten cartridges (Sesame Street, SpongeBob, Chuggington, Brave, Mickey, Tangled,
+  Scooby-Doo and others).
+- MobiGo 1: the keyboard types. It reads three of its nine key columns on different pins from the
+  MobiGo 2, and those read as always pressed, so no key registered. Shrek and Toy Story 3, which start by
+  asking for a name, now get past it.
+- A very small or narrow window no longer crashes Hopper, and a long page in a narrow window scrolls all
+  the way to its end.
+- Loading a damaged save state leaves the running console as it was, instead of half restored.
+
 ## 0.20.0 (1 December 2026)
 **New console: LeapFrog Didj**
 - Runs LeapFrog's own Didj system from a dump of its 256 MB flash chip (Set up, Didj): profile menu, intro

@@ -18,7 +18,10 @@ type scrollBar struct {
 // drawScrolled draws a page through draw, scrolled by *pos, into the window
 // to the right of left.
 func (a *App) drawScrolled(c *Canvas, left int, pos *int, draw func(pc *Canvas)) {
-	th := max(c.H*3, a.px(2600))
+	if left >= c.W || c.H <= 0 {
+		return // a window too narrow to show any of the page
+	}
+	th := max(c.H*3, a.px(2600), a.tallNeed)
 	if a.tall == nil || a.tall.W != c.W || a.tall.H != th {
 		a.tall = NewCanvas(c.W, th)
 	}
@@ -47,7 +50,12 @@ scan:
 			}
 		}
 	}
-	maxPos := max(0, content-c.H)
+	if content > t.H && t.H < 1<<15 {
+		// The page ran off the scrap canvas (a narrow window wraps it
+		// tall): draw on a taller one from the next frame.
+		a.tallNeed = t.H * 2 // (part of Stamp, so that frame comes)
+	}
+	maxPos := max(0, min(content, t.H)-c.H)
 	if *pos > maxPos {
 		*pos = maxPos
 	}

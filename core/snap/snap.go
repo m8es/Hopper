@@ -23,13 +23,19 @@ import (
 type Codec struct {
 	// Skip lists fields to leave out, as "StructType.field".
 	Skip map[string]bool
+	// Transient lists fields, as "StructType.field", that are left out and
+	// also not counted in their struct's size for the signature: caches
+	// added at the end of a struct without changing what states it can
+	// load. Such a field must be the struct's last, and the struct's size
+	// must already be a multiple of the field's alignment.
+	Transient map[string]bool
 	// SkipTypes lists pointer target type names (as "pkg.Type") that are
 	// back-references and must not be followed.
 	SkipTypes map[string]bool
 }
 
 func (c *Codec) skipField(t reflect.Type, f reflect.StructField) bool {
-	if c.Skip[t.Name()+"."+f.Name] {
+	if c.Skip[t.Name()+"."+f.Name] || c.Transient[t.Name()+"."+f.Name] {
 		return true
 	}
 	switch f.Type.Kind() {
@@ -41,6 +47,27 @@ func (c *Codec) skipField(t reflect.Type, f reflect.StructField) bool {
 	return false
 }
 
+// transientBytes is how much of t's size is Transient fields, its own or
+// those of structs it holds by value.
+func (c *Codec) transientBytes(t reflect.Type) uintptr {
+	switch t.Kind() {
+	case reflect.Array:
+		return uintptr(t.Len()) * c.transientBytes(t.Elem())
+	case reflect.Struct:
+		var n uintptr
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			if c.Transient[t.Name()+"."+f.Name] {
+				n += f.Type.Size()
+			} else {
+				n += c.transientBytes(f.Type)
+			}
+		}
+		return n
+	}
+	return 0
+}
+
 // Signature identifies the layout of v's type tree. States are only valid
 // for the exact layout they were saved from.
 func (c *Codec) Signature(v interface{}) uint64 {
@@ -48,7 +75,7 @@ func (c *Codec) Signature(v interface{}) uint64 {
 	seen := map[reflect.Type]bool{}
 	var walk func(t reflect.Type)
 	walk = func(t reflect.Type) {
-		fmt.Fprintf(h, "%s:%d;", t.Kind(), t.Size())
+		fmt.Fprintf(h, "%s:%d;", t.Kind(), t.Size()-c.transientBytes(t))
 		switch t.Kind() {
 		case reflect.Ptr, reflect.Slice, reflect.Array:
 			if t.Kind() == reflect.Array {
@@ -85,7 +112,19 @@ func (c *Codec) Encode(buf []byte, ptr interface{}) []byte {
 }
 
 // Decode restores *ptr from data written by Encode and returns what is left.
+// If the data is damaged, *ptr is put back as it was before the call, so a
+// bad state file leaves a running machine untouched.
 func (c *Codec) Decode(data []byte, ptr interface{}) (rest []byte, err error) {
+	backup := c.Encode(nil, ptr)
+	if rest, err = c.decode(data, ptr); err != nil {
+		if _, e := c.decode(backup, ptr); e != nil {
+			panic(e) // what Encode just wrote always decodes
+		}
+	}
+	return rest, err
+}
+
+func (c *Codec) decode(data []byte, ptr interface{}) (rest []byte, err error) {
 	d := &dec{c: c, b: data}
 	defer func() {
 		if r := recover(); r != nil {

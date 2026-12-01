@@ -119,6 +119,70 @@ const ixlFirstProfile = `  <Profile1>
   </Profile1>
 `
 
+// IXLChildName is the name chosen for the iXL's first child (Hopper's
+// "Player" until one is set), kept in storageDir.
+func IXLChildName(storageDir string) string {
+	b, _ := os.ReadFile(filepath.Join(storageDir, "child.txt"))
+	return strings.TrimSpace(string(b))
+}
+
+// SetIXLChildName chooses the first child's name; the iXL uses it from its
+// next start. Letters, digits, spaces, hyphens and apostrophes, up to 12.
+func SetIXLChildName(storageDir, name string) error {
+	name = CleanIXLName(name)
+	if name == "" {
+		return errors.New("the name is empty")
+	}
+	if err := os.MkdirAll(storageDir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(storageDir, "child.txt"), []byte(name+"\r\n"), 0o644)
+}
+
+// CleanIXLName keeps what a name on the iXL's list may hold.
+func CleanIXLName(name string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range strings.TrimSpace(name) {
+		ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == ' ' || r == '-' || r == '\''
+		if ok && n < 12 {
+			b.WriteRune(r)
+			n++
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// ixlRename puts name into the card's first profile, in place; it reports
+// whether the card changed.
+func ixlRename(card []byte, name string) bool {
+	f, err := fatfs.Open(card)
+	if err != nil {
+		return false
+	}
+	const up = "NAND1-2/XML/userProfiles.xml"
+	x, err := f.ReadFile(up)
+	if err != nil {
+		return false
+	}
+	s := string(x)
+	i := strings.Index(s, "<Profile1>")
+	j := strings.Index(s, "</Profile1>")
+	if i < 0 || j < i {
+		return false
+	}
+	a := strings.Index(s[i:j], "<name>")
+	b := strings.Index(s[i:j], "</name>")
+	if a < 0 || b < a {
+		return false
+	}
+	a, b = i+a+len("<name>"), i+b
+	if s[a:b] == name {
+		return false
+	}
+	return f.Overwrite(up, []byte(s[:a]+name+s[b:])) == nil
+}
+
 // ixlCardSize is the card for files totalling n bytes: room for them and
 // for the console's own pictures and drawings, in steps of 64 MB.
 func ixlCardSize(n int) int {
@@ -331,6 +395,18 @@ func StartIXL(fwDir, storageDir, disc, mediaDir string) (*Session, error) {
 			return nil, err
 		}
 		fresh = true
+	}
+	renamed := false
+	if name := IXLChildName(storageDir); name != "" {
+		renamed = ixlRename(img, name)
+	}
+	if renamed && !fresh {
+		if err := writeSynced(livePath+".tmp", img); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(livePath+".tmp", livePath); err != nil {
+			return nil, err
+		}
 	}
 	if fresh {
 		if err := os.MkdirAll(storageDir, 0o755); err != nil {
