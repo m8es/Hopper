@@ -8,8 +8,8 @@
 - 3D: the Didj's OpenGL ES library is replaced by a stand-in that hands the calls to Hopper's renderer
   (the same one the LeapPad2 uses), with the Didj's extra calls (hardware buffers, gluPerspective and
   friends, draw-texture).
-- Tested without a window: Star Wars Jedi Trials, Sonic, Tinker Bell and Indiana Jones reach their menus or
-  play. Not drawn yet: fog.
+- Tested without a window: Star Wars Jedi Trials, Sonic, Tinker Bell, Indiana Jones, Nancy Drew, SpongeBob
+  Fists of Foam, Neopets and Super Chicks (a raw cartridge dump) reach their menus or play. Not drawn yet: fog.
 
 **New console: Fisher-Price iXL**
 - Runs Fisher-Price's own iXL system from its DeviceFiles package (Set up, iXL; Hopper copies it to
