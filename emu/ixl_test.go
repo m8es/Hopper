@@ -59,11 +59,15 @@ func TestIXLSession(t *testing.T) {
 			t.Logf("%d of the screenshots matched the one before", same)
 		}
 	}()
-	wait(66 * time.Second) // the name list takes touches once its song ends
+	pick := 66.0 // when to pick the child (the name list takes touches from about 15 s)
+	if v, err := strconv.ParseFloat(os.Getenv("IXL_PICK"), 64); err == nil {
+		pick = v
+	}
+	wait(time.Duration(pick * 1e9))
 	s.Touch(35, 150, true)
-	wait(66*time.Second + 200*time.Millisecond)
+	wait(time.Duration(pick*1e9) + 200*time.Millisecond)
 	s.Touch(35, 150, false)
-	wait(76 * time.Second)
+	wait(time.Duration(pick*1e9) + 10*time.Second)
 	if os.Getenv("IXL_NEXT") != "" {
 		// the arrow under the title's picture: the next title
 		s.Touch(285, 205, true)

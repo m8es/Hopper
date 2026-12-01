@@ -22,8 +22,8 @@
   onto the iXL the first time. Imaginext (Dinosaurs), Scooby-Doo and R9710 (Kai-lan) carry their titles;
   Cars 2, Green Lantern, Toy Story, Mickey and the other R/V/W discs hold only the PC software (their titles
   came on SD cards), and Hopper says so.
-- The iXL needs a child on its name list: Hopper adds one, "Player". The name list takes touches once its
-  song has finished (about a minute), as on the real console.
+- The iXL needs a child on its name list: Hopper adds one, "Player". The name list takes touches about
+  15 seconds after switching on, while its song plays.
 - The play window has Home and Rotate buttons for the iXL. Its name list and stories are drawn for the iXL
   held on its side; Rotate turns the picture (remembered separately from the LeapPad2's).
 - Played without a window: every game of the built-in title, Imaginext, Kai-lan and Scooby-Doo, leaving each
