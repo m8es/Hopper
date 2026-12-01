@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,7 +52,52 @@ const (
 	StageFailed
 )
 
+// storeStatus remembers whether the last write of a console's own storage
+// (its flash, card or memory file in the Storage folder) failed.
+type storeStatus struct{ v atomic.Value }
+
+func (st *storeStatus) note(err error) {
+	if err != nil {
+		st.v.Store(err.Error())
+	} else {
+		st.v.Store("")
+	}
+}
+
+// StorageProblem is why the console's storage could not be saved the last
+// time it was tried (a full or read-only disk, say), or "" when it saved.
+func (s *Session) StorageProblem() string {
+	v, _ := s.store.v.Load().(string)
+	return v
+}
+
+// guard runs part of the console's work (with s.mu held). If Hopper's own
+// code fails in it (a bug, not the console's program), the console is
+// stopped and the reason kept, instead of the whole app closing; storage
+// already saved is untouched. After that it runs nothing.
+func (s *Session) guard(f func()) (ok bool) {
+	if s.crash != "" {
+		return false
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			s.crash = fmt.Sprintf("%v\n%s", r, debug.Stack())
+			s.setOff(true)
+			s.offWhy = fmt.Sprintf("Hopper hit an internal error while running the console (%v), and stopped the console so the app would not close. Progress saved before this is kept. The details are on the Problems page.", r)
+			ok = false
+		}
+	}()
+	f()
+	return true
+}
+
+// Crash is the internal error that stopped the console, with where it
+// happened, or "".
+func (s *Session) Crash() string { s.mu.Lock(); defer s.mu.Unlock(); return s.crash }
+
 type Session struct {
+	store    storeStatus // see StorageProblem
+	crash    string      // see guard
 	mu       sync.Mutex
 	cs       *clickCore   // set when the session is a ClickStart rather than a LeapPad2
 	mg       *mobigoCore  // set when the session is a MobiGo
@@ -402,7 +448,9 @@ func (s *Session) save() error {
 	}
 	s.m.Flash.Dirty, s.nor.Dirty = false, false
 	s.lastSave = time.Now()
-	return s.writeStorage(s.m.Flash, s.nor.Data)
+	err := s.writeStorage(s.m.Flash, s.nor.Data)
+	s.store.note(err)
+	return err
 }
 
 // saveAsync writes storage from a snapshot on another thread, so a long play
@@ -415,7 +463,7 @@ func (s *Session) saveAsync() {
 	nor := append([]byte(nil), s.nor.Data...)
 	s.m.Flash.Dirty, s.nor.Dirty = false, false
 	s.lastSave = time.Now()
-	go s.writeStorage(snap, nor)
+	go func() { s.store.note(s.writeStorage(snap, nor)) }()
 }
 
 func (s *Session) writeStorage(flash *lf2000.NAND, nor []byte) error {
@@ -556,7 +604,10 @@ func (s *Session) loop() {
 		paused, turbo := s.paused || s.off, s.turbo || s.stage != StageNone && s.stage != StageFailed
 		if !paused {
 			i0, v0, t0 := s.m.CPU.Insns, s.m.Vsyncs, time.Now()
-			s.m.Run(uint64(slice))
+			if !s.guard(func() { s.m.Run(uint64(slice)) }) {
+				s.mu.Unlock()
+				continue
+			}
 			if s.stage == StageNone {
 				s.adapt(s.m.CPU.Insns-i0, time.Since(t0), slice)
 				if s.tilt != s.tiltWant {

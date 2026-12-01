@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.22.0 (1 December 2026)
+- Set up: a DeviceFiles folder dropped onto the Set up page sets up the iXL. Choosing a file from the iXL's
+  DeviceFiles with the V.Reader card's button now says to use the iXL card instead, and an old error no
+  longer stays on the page when you choose something new.
+- iXL: Batman, Handy Manny, Toy Story, Disney Princess and SpongeBob discs (the v2.0.0 ones with the games)
+  now install and play. Two bugs: titles named in the iXL's own commented-out title list (Batman, Handy
+  Manny, Toy Story...) were taken as already installed, and a title folder with a space in its name
+  ("Toy Story", "Disney Princess") left its games stuck at their loading picture. Titles installed by
+  earlier versions move to the new folder by themselves.
+- Didj: 3D games no longer make garbage on every drawing call (Sonic: from 157,000 allocations a minute to
+  under 400), which keeps memory clean-up pauses out of play.
+- MobiGo 1 and 2: about 5% faster (finished frames are copied as one block).
+- The LCD grid screen effect is five times cheaper: 7 ms a frame at 4K instead of 36, so it keeps up at
+  60 frames a second.
+- If a console's progress cannot be saved to the Storage folder (a full or read-only disk), Hopper now
+  says so, once, and lists it on the Problems page, instead of failing silently.
+- An internal error in Hopper while a console runs now stops just that console, with a plain message and
+  the details on the Problems page, instead of closing the app.
+
 ## 0.21.0 (1 December 2026)
 - New Test page (under Help): every button and key lights while held, the controller box shows whether a
   controller is connected and where its sticks and triggers are, the tilt box shows the lean the tilt

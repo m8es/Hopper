@@ -71,7 +71,7 @@ func (g *GL) lightCall(name string, c *call) (uint32, bool) {
 		conv = fx
 	}
 	vec := func(ptr uint32, n int) (v [4]float32) {
-		raw := c.bytes(ptr, n*4)
+		raw := c.temp(ptr, n*4)
 		if c.bad {
 			return
 		}

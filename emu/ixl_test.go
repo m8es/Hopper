@@ -128,6 +128,11 @@ func TestIXLSession(t *testing.T) {
 		}
 		os.WriteFile(p, pcm, 0o644)
 	}
+	if os.Getenv("IXL_CONSOLE") != "" {
+		for _, l := range s.Console(200) {
+			t.Log(l)
+		}
+	}
 	pix, w, h, _, _ := s.Frame()
 	if p := os.Getenv("IXL_SHOT"); p != "" {
 		im := image.NewRGBA(image.Rect(0, 0, w, h))

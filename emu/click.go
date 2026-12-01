@@ -38,6 +38,7 @@ type clickCore struct {
 	insns   uint64
 	started time.Time
 	memFile string // where the profile memory is kept
+	store   *storeStatus
 }
 
 // saveMem writes the profile memory if the console changed it. Called with
@@ -48,9 +49,9 @@ func (c *clickCore) saveMem() {
 	}
 	if b, dirty := c.m.EEPROM(true); dirty {
 		os.MkdirAll(filepath.Dir(c.memFile), 0o755)
-		tmp := c.memFile + ".tmp"
-		if os.WriteFile(tmp, b, 0o644) == nil {
-			os.Rename(tmp, c.memFile)
+		err := writeSynced(c.memFile, b)
+		if c.store != nil {
+			c.store.note(err)
 		}
 	}
 }
@@ -168,11 +169,32 @@ func FindClickBIOS(dir string) (string, error) {
 // cartridge's header is abbreviated and laid out for the console's own menu,
 // so the file's name makes the better title and "" is returned.
 func ClickCartTitle(path string) (string, error) {
+	const at = 0x1fffa1
+	if !strings.EqualFold(filepath.Ext(path), ".zip") {
+		// A plain file: read just the header word, not the whole ROM (the
+		// Games page checks every cartridge each time Hopper starts).
+		f, err := os.Open(path)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			return "", err
+		}
+		var h [2]byte
+		if fi.Size() < 1<<20 || fi.Size() < (at+0x40)*2 {
+			return "", errors.New("not a ClickStart cartridge")
+		}
+		if _, err := f.ReadAt(h[:], at*2); err != nil || uint16(h[0])|uint16(h[1])<<8 != 0x5057 {
+			return "", errors.New("not a ClickStart cartridge")
+		}
+		return "", nil
+	}
 	w, err := loadWords(path)
 	if err != nil {
 		return "", err
 	}
-	const at = 0x1fffa1
 	if len(w) < at+0x40 || w[at] != 0x5057 {
 		return "", errors.New("not a ClickStart cartridge")
 	}
@@ -190,7 +212,7 @@ func StartClick(bios, cart, memFile string) (*Session, error) {
 	m := spg2xx.New(bw)
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: spg2xx.ScreenW, nativeH: spg2xx.ScreenH}
-	s.cs = &clickCore{m: m, pix: make([]byte, spg2xx.ScreenW*spg2xx.ScreenH*4), wantX: -1, started: time.Now(), memFile: memFile}
+	s.cs = &clickCore{m: m, pix: make([]byte, spg2xx.ScreenW*spg2xx.ScreenH*4), wantX: -1, started: time.Now(), memFile: memFile, store: &s.store}
 	if memFile != "" {
 		if b, err := os.ReadFile(memFile); err == nil && len(b) == 1024 {
 			m.SetEEPROM(b)
@@ -496,7 +518,7 @@ func (s *Session) clickLoop() {
 		default:
 		}
 		s.mu.Lock()
-		paused, turbo := s.paused, s.turbo
+		paused, turbo := s.paused || s.crash != "", s.turbo
 		if !paused && s.rewinding {
 			if c := s.cs; s.rwPhase%s.rw.step() == 0 {
 				if raw := s.rw.back(); raw != nil && c.m.RestoreCore(raw) == nil {
@@ -522,7 +544,10 @@ func (s *Session) clickLoop() {
 			c.pointer()
 			i0 := c.m.CPU.Insns
 			t0 := time.Now()
-			c.m.RunFrame()
+			if !s.guard(c.m.RunFrame) {
+				s.mu.Unlock()
+				continue
+			}
 			if d := time.Since(t0); d > 0 {
 				s.hostMIPS = s.hostMIPS*0.95 + float64(c.m.CPU.Insns-i0)/d.Seconds()/1e6*0.05
 			}

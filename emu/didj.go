@@ -27,6 +27,7 @@ import (
 const didjDumpSize = 131072 * 2112
 
 type didjCore struct {
+	store   *storeStatus
 	m       *lf1000.Machine
 	live    string // Storage\Didj\flash.nand
 	pix     []byte // last frame, RGBA 320 x 240
@@ -138,6 +139,7 @@ func StartDidj(fwDir, storageDir, cart string) (*Session, error) {
 	m.SetVolume(c.vol)
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: 320, nativeH: 240}
+	c.store = &s.store
 	s.dj = c
 	if cart != "" {
 		s.cartName = filepath.Base(cart)
@@ -166,16 +168,26 @@ func (c *didjCore) saveTo(wait bool) {
 	write := func() {
 		c.saveMu.Lock()
 		defer c.saveMu.Unlock()
-		f, err := os.Create(c.live + ".tmp")
-		if err != nil {
-			return
-		}
-		err = snap.Save(f)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		if err == nil {
-			os.Rename(c.live+".tmp", c.live)
+		err := func() error {
+			f, err := os.Create(c.live + ".tmp")
+			if err != nil {
+				return err
+			}
+			err = snap.Save(f)
+			if err == nil {
+				err = f.Sync() // on the disk before it replaces the old copy
+			}
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
+				os.Remove(c.live + ".tmp")
+				return err
+			}
+			return os.Rename(c.live+".tmp", c.live)
+		}()
+		if c.store != nil {
+			c.store.note(err)
 		}
 	}
 	if wait {
@@ -216,7 +228,13 @@ func (s *Session) didjLoop() {
 					s.mu.Unlock()
 					s.mu.Lock()
 				}
-				m.Run(uint64(frame / 4))
+				if !s.guard(func() { m.Run(uint64(frame / 4)) }) {
+					break
+				}
+			}
+			if s.crash != "" {
+				s.mu.Unlock()
+				continue
 			}
 			if d := time.Since(t0); d > 0 && m.CPU.Insns > i0 {
 				s.hostMIPS = s.hostMIPS*0.95 + float64(m.CPU.Insns-i0)/d.Seconds()/1e6*0.05

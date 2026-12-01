@@ -583,6 +583,37 @@ func (b *Bus) dmaRead(offset uint32) uint16 {
 	return b.csRead(offset - csBase)
 }
 
+// dmaSpan is the n words at offset as a slice of the memory behind them,
+// when they all lie, one after another, in plain SDRAM (as frame buffers
+// do); otherwise nil, and they must go word by word through dmaRead and
+// dmaWrite.
+func (b *Bus) dmaSpan(offset uint32, n uint32) []uint16 {
+	if offset < csBase || n == 0 || len(b.SDRAM) != sdramWords {
+		return nil
+	}
+	phys := offset
+	var i uint32
+	if len(b.BoardROM) != 0 {
+		lo, hi := b.mcsStart(1), b.mcsStart(2)
+		if phys < lo || phys+n > hi || phys+n < phys {
+			return nil
+		}
+		i = (phys - lo) & (sdramWords - 1)
+	} else {
+		if len(b.CartMem) != 0 {
+			b.refreshCartAperture()
+			if phys+n > b.cartCS3Start && phys < b.cartCS3Start+b.cartCS3Words {
+				return nil // overlaps the cartridge window
+			}
+		}
+		i = (offset - csBase) & (sdramWords - 1)
+	}
+	if i+n > sdramWords {
+		return nil // wraps around the end of SDRAM
+	}
+	return b.SDRAM[i : i+n : i+n]
+}
+
 func (b *Bus) dmaWrite(offset uint32, v uint16) {
 	if offset < csBase {
 		b.Write(offset, v)

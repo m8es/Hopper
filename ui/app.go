@@ -12,7 +12,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.21.0"
+const Version = "0.22.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -172,6 +172,9 @@ type App struct {
 	ixlName        nameEdit
 	tall           *Canvas // scrap canvas pages are drawn on before the part in view is shown
 	tallNeed       int     // how tall it must be for the longest page seen
+	fxCols         []int32 // the LCD effect's dot edges (reused)
+	storeProblem   string  // the console's storage-save failure last reported
+	crashShown     string  // the session's internal error, once on the Problems page
 	sb             scrollBar
 	recs           map[string]*gameRec                   // per-game records (games.json)
 	recGen         uint64                                // changes when the records or what is running change

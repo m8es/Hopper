@@ -55,14 +55,16 @@ type array struct {
 }
 
 type GL struct {
-	W, H   int // size of the drawing buffers: the screen size times Scale
-	LW, LH int // screen size the guest sees
-	Scale  int // internal resolution multiplier (1 = native)
-	fronts [2][]byte
-	Front  []byte // last swapped frame, RGBA, top row first, W x H
-	Frames uint64 // number of swaps
-	Active bool   // a context exists
-	Log    func(string)
+	W, H    int // size of the drawing buffers: the screen size times Scale
+	LW, LH  int // screen size the guest sees
+	Scale   int // internal resolution multiplier (1 = native)
+	fronts  [2][]byte
+	scratch []byte     // guest data read for one call (see call.temp); not part of a state
+	nrm     [4]float32 // a vertex's normal while drawing (the first three); not part of a state
+	Front   []byte     // last swapped frame, RGBA, top row first, W x H
+	Frames  uint64     // number of swaps
+	Active  bool       // a context exists
+	Log     func(string)
 	// NoFastPath forces the general rasteriser (for testing one against the other).
 	NoFastPath bool
 
@@ -144,10 +146,11 @@ func (g *GL) top() *mat {
 }
 
 type call struct {
-	a   *[4]uint32
-	sp  uint32
-	m   Mem
-	bad bool
+	a       *[4]uint32
+	sp      uint32
+	m       Mem
+	bad     bool
+	scratch *[]byte // reused by temp
 }
 
 func (c *call) arg(i int) uint32 {
@@ -161,11 +164,32 @@ func (c *call) arg(i int) uint32 {
 	return v
 }
 
+// bytes copies n bytes of guest memory at addr into a new slice, for data
+// the GL keeps (buffers, textures).
 func (c *call) bytes(addr uint32, n int) []byte {
 	if c.bad || n <= 0 {
 		return nil
 	}
-	out := make([]byte, n)
+	return c.read(addr, make([]byte, n))
+}
+
+// temp is bytes for data only looked at during the call: the slice is
+// reused, so it is only good until the next temp.
+func (c *call) temp(addr uint32, n int) []byte {
+	if c.bad || n <= 0 {
+		return nil
+	}
+	if c.scratch == nil {
+		return c.bytes(addr, n)
+	}
+	if cap(*c.scratch) < n {
+		*c.scratch = make([]byte, n)
+	}
+	return c.read(addr, (*c.scratch)[:n])
+}
+
+func (c *call) read(addr uint32, out []byte) []byte {
+	n := len(out)
 	i := 0
 	for ; i < n && (addr+uint32(i))&3 != 0; i++ {
 		v, ok := c.m.R8(addr + uint32(i))
@@ -223,7 +247,7 @@ func (g *GL) Call(id int, a *[4]uint32, sp uint32, m Mem) (ret uint32, handled b
 	if id < 0 || id >= len(Names) {
 		return 0, true
 	}
-	c := &call{a: a, sp: sp, m: m}
+	c := &call{a: a, sp: sp, m: m, scratch: &g.scratch}
 	ret = g.dispatch(Names[id], c)
 	return ret, !c.bad
 }
@@ -512,7 +536,7 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			*s = (*s)[:len(*s)-1]
 		}
 	case "glLoadMatrixx", "glLoadMatrixf", "glMultMatrixx", "glMultMatrixf":
-		raw := c.bytes(a0, 64)
+		raw := c.temp(a0, 64)
 		if c.bad {
 			return 0
 		}
@@ -621,22 +645,32 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			}
 		}
 	case "glBufferData":
-		var data []byte
-		if a2 != 0 {
-			data = c.bytes(a2, int(a1))
+		id := g.elemBuf
+		if a0 == 0x8892 {
+			id = g.arrBuf
+		}
+		if a1 > 1<<28 {
+			return 0 // larger than the console's memory
+		}
+		// Games refill the same buffers every frame: reuse the old storage
+		// when it is big enough.
+		data := g.bufs[id]
+		if cap(data) >= int(a1) {
+			data = data[:a1]
 		} else {
 			data = make([]byte, a1)
+		}
+		if a2 != 0 && a1 > 0 {
+			c.read(a2, data)
+		} else {
+			clear(data)
 		}
 		if c.bad {
 			return 0
 		}
-		if a0 == 0x8892 {
-			g.bufs[g.arrBuf] = data
-		} else {
-			g.bufs[g.elemBuf] = data
-		}
+		g.bufs[id] = data
 	case "glBufferSubData":
-		data := c.bytes(a3, int(a2))
+		data := c.temp(a3, int(a2))
 		if c.bad {
 			return 0
 		}

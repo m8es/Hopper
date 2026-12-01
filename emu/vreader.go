@@ -25,6 +25,7 @@ import (
 // so names and settings stay between sessions.
 
 type vreaderCore struct {
+	store   *storeStatus
 	m       *w55va91.Machine
 	fwCard  string // the update card the console started from (the base of states)
 	pix     []byte // last frame, RGBA
@@ -206,6 +207,7 @@ func StartVReader(fwDir, storageDir, cart string) (*Session, error) {
 	}
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: w55va91.ScreenW, nativeH: w55va91.ScreenH}
+	c.store = &s.store
 	s.vr = c
 	if cart != "" {
 		s.cartName = filepath.Base(cart)
@@ -240,10 +242,18 @@ func (c *vreaderCore) saveTo(wait bool) {
 	write := func() {
 		c.saveMu.Lock()
 		defer c.saveMu.Unlock()
+		var err error
 		for _, p := range pieces {
-			c.live.WriteAt(p.data, int64(p.off))
+			if _, e := c.live.WriteAt(p.data, int64(p.off)); e != nil && err == nil {
+				err = e
+			}
 		}
-		c.live.Sync()
+		if e := c.live.Sync(); err == nil {
+			err = e
+		}
+		if c.store != nil {
+			c.store.note(err)
+		}
 	}
 	if wait {
 		write()
@@ -289,7 +299,13 @@ func (s *Session) vreaderLoop() {
 					s.mu.Unlock()
 					s.mu.Lock()
 				}
-				m.Run(uint64(frame / 4))
+				if !s.guard(func() { m.Run(uint64(frame / 4)) }) {
+					break
+				}
+			}
+			if s.crash != "" {
+				s.mu.Unlock()
+				continue
 			}
 			if d := time.Since(t0); d > 0 && m.CPU.Insns > i0 {
 				s.hostMIPS = s.hostMIPS*0.95 + float64(m.CPU.Insns-i0)/d.Seconds()/1e6*0.05

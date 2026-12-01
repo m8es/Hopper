@@ -794,6 +794,14 @@ func (c *CPU) armCoproc(insn uint32) {
 		}
 		return
 	}
+	// MCRR p15 with CRm 5, 6, 12 or 14: ARMv6 cache operations over an
+	// address range (ARM1176). Caches are not modelled: nothing to do.
+	if insn&0x0ff00f00 == 0x0c400f00 && !c.T {
+		switch insn & 15 {
+		case 5, 6, 12, 14:
+			return
+		}
+	}
 	c.undef(insn)
 }
 
