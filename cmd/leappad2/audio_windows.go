@@ -87,9 +87,11 @@ func startAudio() {
 			if queued == 0 {
 				playing = false
 			}
-			// After silence, let 60 ms collect before starting so that small
-			// timing wobbles do not turn into clicks.
-			if !playing && app.AudioBuffered() < 3*audioChunk {
+			// After silence, let 120 ms collect before starting: that is how
+			// much is then kept queued at the sound card, so a console frame
+			// that takes longer than its time (a page being drawn, a book
+			// opening) does not run the sound dry and stutter.
+			if !playing && app.AudioBuffered() < 6*audioChunk {
 				continue
 			}
 			for i := range audioHdrs {

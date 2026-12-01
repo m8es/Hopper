@@ -558,13 +558,13 @@ func (s *Session) clickLoop() {
 		if turbo {
 			next = now
 		} else if d := next.Sub(now); d > 0 {
-			time.Sleep(d)
+			s.sleepUntil(next)
 		} else if d < -200*time.Millisecond {
 			next = now
 		}
 		if el := time.Since(winStart); el >= time.Second {
 			s.mu.Lock()
-			s.speed = float64(winFrames) * float64(frame) / float64(el)
+			s.setSpeed(float64(winFrames) * float64(frame) / float64(el))
 			s.mu.Unlock()
 			winStart, winFrames = time.Now(), 0
 		}

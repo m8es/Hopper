@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.18.3 (30 November 2026)
+**V.Reader: stuttering picture and voice**
+- Measured on the build machine while a book plays: the console keeps up on average, but the window's
+  drawing thread kept stopping to ask the console small things ("is it paused?") and had to wait until the
+  console finished the frame it was working on, often 25 to 70 ms. The window now reads those answers
+  without waiting (longest wait measured afterwards: under 0.02 ms).
+- Every 30 seconds Hopper wrote the V.Reader's memory card to disk on the console's own thread, freezing
+  picture and sound for about a quarter of a second. The writing now happens alongside.
+- The V.Reader's frame is run in four parts, so a touch or key never waits a whole frame either.
+- Sound keeps about 120 ms in reserve at the sound card (was 60 ms), so a frame that takes longer than its
+  time (a page being drawn, a book opening) does not run the voice dry.
+- In the corner of the Games window: "Slowest frame N ms", the console's longest frame in the last second.
+  Under 17 ms is smooth; above that the console itself is falling behind for a moment.
+- Not yet seen on the owner's PC.
+
 ## 0.18.2 (30 November 2026)
 **Smoother pictures on large windows**
 - V.Reader, MobiGo and ClickStart: the play window treated every one of the console's 60 frames a second as
