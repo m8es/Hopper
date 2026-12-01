@@ -236,7 +236,7 @@ func (s *Session) mobigoLoop() {
 		default:
 		}
 		s.mu.Lock()
-		paused, turbo := s.paused, s.turbo
+		paused, turbo := s.paused || s.crash != "", s.turbo
 		if !paused && s.mg.m.Asleep() {
 			// Switched itself off: a dark screen until the next touch or key.
 			s.fmu.Lock()
@@ -284,7 +284,10 @@ func (s *Session) mobigoLoop() {
 			m := c.m
 			i0 := m.CPU.Insns
 			t0 := time.Now()
-			m.RunCycles(m.Bus.SystemClockHz() / 60)
+			if !s.guard(func() { m.RunCycles(m.Bus.SystemClockHz() / 60) }) {
+				s.mu.Unlock()
+				continue
+			}
 			if d := time.Since(t0); d > 0 {
 				s.hostMIPS = s.hostMIPS*0.95 + float64(m.CPU.Insns-i0)/d.Seconds()/1e6*0.05
 			}

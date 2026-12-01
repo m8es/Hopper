@@ -228,7 +228,13 @@ func (s *Session) didjLoop() {
 					s.mu.Unlock()
 					s.mu.Lock()
 				}
-				m.Run(uint64(frame / 4))
+				if !s.guard(func() { m.Run(uint64(frame / 4)) }) {
+					break
+				}
+			}
+			if s.crash != "" {
+				s.mu.Unlock()
+				continue
 			}
 			if d := time.Since(t0); d > 0 && m.CPU.Insns > i0 {
 				s.hostMIPS = s.hostMIPS*0.95 + float64(m.CPU.Insns-i0)/d.Seconds()/1e6*0.05

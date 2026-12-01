@@ -497,7 +497,7 @@ func (s *Session) clickLoop() {
 		default:
 		}
 		s.mu.Lock()
-		paused, turbo := s.paused, s.turbo
+		paused, turbo := s.paused || s.crash != "", s.turbo
 		if !paused && s.rewinding {
 			if c := s.cs; s.rwPhase%s.rw.step() == 0 {
 				if raw := s.rw.back(); raw != nil && c.m.RestoreCore(raw) == nil {
@@ -523,7 +523,10 @@ func (s *Session) clickLoop() {
 			c.pointer()
 			i0 := c.m.CPU.Insns
 			t0 := time.Now()
-			c.m.RunFrame()
+			if !s.guard(c.m.RunFrame) {
+				s.mu.Unlock()
+				continue
+			}
 			if d := time.Since(t0); d > 0 {
 				s.hostMIPS = s.hostMIPS*0.95 + float64(c.m.CPU.Insns-i0)/d.Seconds()/1e6*0.05
 			}
