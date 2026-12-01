@@ -76,7 +76,11 @@ func (a *App) tiltShown() (float64, float64) {
 // applyMobiGoTilt gives the MobiGo its tilt: the keys held, or the pad's
 // direction as one of eight.
 func (a *App) applyMobiGoTilt() {
-	want := mobiGoTiltOf(a.tiltPadV, a.mgTilt)
+	keys := a.mgTilt // Home, End, Page Up, Page Down: left, right, up, down
+	tk := a.tiltKeys // the tilt actions: up, right, down, left
+	keys[0], keys[1], keys[2], keys[3] = keys[0] || tk[3], keys[1] || tk[1], keys[2] || tk[0], keys[3] || tk[2]
+	pad := [2]float64{a.tiltPadV[0] + a.tiltStick[0], a.tiltPadV[1] + a.tiltStick[1]}
+	want := mobiGoTiltOf(pad, keys)
 	for d, on := range want {
 		if on != a.mgTiltSent[d] {
 			a.mgTiltSent[d] = on

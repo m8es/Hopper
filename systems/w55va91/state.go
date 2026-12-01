@@ -49,9 +49,9 @@ type State struct {
 // CaptureState copies the machine. pristine is the update card image the
 // console started from. The machine must not be running.
 func (m *Machine) CaptureState(pristine []byte) *State {
-	st := &State{sig: stateCodec.Signature(m), ThumbW: ScreenW, ThumbH: ScreenH, HasCart: m.CartridgeIn()}
-	px := make([]uint32, ScreenW*ScreenH)
-	st.Thumb = make([]byte, ScreenW*ScreenH*4)
+	st := &State{sig: stateCodec.Signature(m), ThumbW: Panel.W, ThumbH: Panel.H, HasCart: m.CartridgeIn()}
+	px := make([]uint32, Panel.W*Panel.H)
+	st.Thumb = make([]byte, Panel.W*Panel.H*4)
 	m.Screen(px)
 	for i, v := range px {
 		st.Thumb[4*i], st.Thumb[4*i+1], st.Thumb[4*i+2], st.Thumb[4*i+3] = byte(v>>16), byte(v>>8), byte(v), 255

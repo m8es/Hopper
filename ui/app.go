@@ -12,7 +12,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.19.0"
+const Version = "0.20.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -53,6 +53,7 @@ type Settings struct {
 	// Games are drawn the other way up from the tablet's menus; this is the
 	// turn used while one runs (see viewRot).
 	GameRotate int    `json:"rotateGames"`
+	IXLRotate  int    `json:"rotateIXL"` // the iXL's picture: stories are drawn sideways
 	OneRotate  bool   `json:"sameRotationForGames"`
 	Shell      bool   `json:"deviceShell"`
 	Turbo      bool   `json:"fastForward"`
@@ -227,7 +228,13 @@ func NewApp(dir string, scale float64) *App {
 	for _, sys := range emu.Systems {
 		dir := filepath.Join(a.Dir, "Cartridges", sys.CartFolder())
 		os.MkdirAll(dir, 0o755)
-		if note := filepath.Join(dir, "Put cartridge files here.txt"); sys.Supported {
+		if note := filepath.Join(dir, "Put cartridge files here.txt"); sys.ID == "ixl" {
+			for _, f := range emu.IXLMediaFolders {
+				os.MkdirAll(filepath.Join(dir, f), 0o755)
+			}
+			os.WriteFile(note, []byte("Put iXL PC discs (.iso or .bin images) in this folder; they appear in "+AppName+"'s Games list, and starting one puts its title on the iXL.\r\n"+
+				"Pictures (JPEG, PNG or GIF) in the Photos folder and MP3 songs in the Music folder are copied onto the iXL the next time it starts, for its photo album and music player.\r\n"), 0o644)
+		} else if sys.Supported {
 			os.WriteFile(note, []byte("Put "+sys.Name+" cartridge files in this folder; they appear in "+AppName+"'s Games list.\r\nBox art: put a picture with the same name next to a cartridge file (for example \"My Game.bin\" and \"My Game.png\").\r\n"), 0o644)
 		}
 	}
@@ -419,6 +426,35 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		s.SetRewindEnabled(!a.Set.NoRewind)
 		a.Sess = s
+	case "didj":
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartDidj(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path)
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+	case "ixl":
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartIXL(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path, a.cartDirOf(sys))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			if cart == "" {
+				a.page = pgFirmware
+			}
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		s.SetRewindEnabled(!a.Set.NoRewind)
+		a.Sess = s
 	case "vreader":
 		path := ""
 		if cart != "" {
@@ -474,7 +510,11 @@ func (a *App) Screenshot() {
 	c.blit32(img, rw*k, rh*k, 0, 0)
 	dir := filepath.Join(a.Dir, "Screenshots")
 	os.MkdirAll(dir, 0o755)
-	name := time.Now().Format("LeapPad2 2006-01-02 15.04.05") + ".png"
+	console := "LeapPad2"
+	if sys, ok := emu.SystemByID(a.runSys); ok && a.Sess.Upright() {
+		console = sys.Name
+	}
+	name := console + time.Now().Format(" 2006-01-02 15.04.05") + ".png"
 	if err := os.WriteFile(filepath.Join(dir, name), c.PNG(), 0o644); err != nil {
 		a.fail("saving a screenshot", "Screenshot could not be saved: "+err.Error())
 		return
@@ -782,6 +822,9 @@ func (a *App) tapHome() {
 // viewRot is the quarter turns applied to the picture: the setting for the
 // LeapPad2, none for consoles whose picture is always upright.
 func (a *App) viewRot() int {
+	if a.Sess != nil && a.Sess.IsIXL() {
+		return a.Set.IXLRotate & 3
+	}
 	if a.Sess != nil && a.Sess.Upright() {
 		return 0
 	}
@@ -800,7 +843,9 @@ func (a *App) gameView() bool {
 // rotate turns whichever picture is showing, the menus or a game; each is
 // remembered.
 func (a *App) rotate() {
-	if a.gameView() {
+	if a.Sess != nil && a.Sess.IsIXL() {
+		a.Set.IXLRotate = (a.Set.IXLRotate + 1) & 3
+	} else if a.gameView() {
 		a.Set.GameRotate = (a.Set.GameRotate + 1) & 3
 	} else {
 		a.Set.Rotate = (a.Set.Rotate + 1) & 3
@@ -1271,6 +1316,9 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+		if a.Sess.IsIXL() { // Home, and stories are read with the iXL turned on its side
+			bar = append([]barButton{{"Home", a.tapHome}, {"Rotate", a.rotate}}, bar...)
+		}
 	}
 	barEnd := x + w - a.px(8)
 	a.tiltPad.r = 0

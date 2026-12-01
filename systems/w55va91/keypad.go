@@ -65,3 +65,39 @@ func (m *Machine) Key(row, col int, down bool) {
 		m.aic.update()
 	}
 }
+
+// The iXL has no keypad matrix: its four buttons are port C pins 3, 4, 5
+// and 14 (+0x4C), low while pressed, each raising interrupt 2 through its
+// bit (16 + pin) in the interrupt status. Hopper keeps which are down in
+// keys[0].
+const ixlKeyPins = 1<<3 | 1<<4 | 1<<5 | 1<<14
+
+// IXL buttons, by their port C pin.
+const (
+	IXLKey3  = 3
+	IXLKey4  = 4
+	IXLKey5  = 5
+	IXLKey14 = 14
+)
+
+// IXL is set while the console being run is an iXL (one console at a time).
+var IXL bool
+
+// IXLButton presses or releases the iXL button on port C pin pin.
+func (m *Machine) IXLButton(pin int, down bool) {
+	bit := uint32(1) << pin
+	if bit&ixlKeyPins == 0 {
+		return
+	}
+	g := &m.gpio
+	was := g.keys[0]
+	if down {
+		g.keys[0] |= bit
+	} else {
+		g.keys[0] &^= bit
+	}
+	if was != g.keys[0] {
+		g.isr |= bit << 16
+		m.aic.update()
+	}
+}

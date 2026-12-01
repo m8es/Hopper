@@ -64,6 +64,12 @@ var actions = []action{
 	{"tiltup", "Tilt away from you", "Tablet", 'W', -1, true},
 	{"tiltdown", "Tilt toward you", "Tablet", 'S', -1, true},
 	{"tiltmod", "Left stick tilts (hold)", "Tablet", 0, padLT, true},
+	{"btn_a", "A button (Didj)", "Handheld", 'Z', padA, true},
+	{"btn_b", "B button (Didj)", "Handheld", 'X', padB, true},
+	{"btn_l", "Left shoulder (Didj)", "Handheld", 'Q', padLB, true},
+	{"btn_r", "Right shoulder (Didj)", "Handheld", 'E', padRB, true},
+	{"btn_hint", "Hint (Didj)", "Handheld", 'H', -1, true},
+	{"btn_pause", "Pause button (Didj)", "Handheld", 'P', padStart, true},
 	{"quicksave", "Quick save", "Emulator", 0x74, -1, false},
 	{"quickload", "Quick load", "Emulator", 0x76, -1, false},
 	{"pause", "Pause / resume", "Emulator", 0x75, -1, false},
@@ -218,7 +224,15 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 		return
 	}
 	switch ac.id {
+	case "btn_a", "btn_b", "btn_l", "btn_r", "btn_hint", "btn_pause":
+		if s != nil && s.IsDidj() && (playing || !down) {
+			s.DidjButton(map[string]string{"btn_a": "A", "btn_b": "B", "btn_l": "L", "btn_r": "R", "btn_hint": "Hint", "btn_pause": "Pause"}[ac.id], down)
+		}
+		return
 	case "home", "volup", "voldown":
+		if s != nil && s.IsDidj() && fromPad && ac.id != "home" {
+			return // on the Didj the bumpers are its shoulder buttons
+		}
 		if s != nil && (playing || !down) {
 			s.Button(map[string]emu.Button{"home": emu.BtnHome, "volup": emu.BtnVolUp, "voldown": emu.BtnVolDown}[ac.id], down)
 		}
@@ -659,8 +673,10 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 	for _, note := range []string{
 		"Esc always leaves full screen. Tablet keys act while the game window is open.",
 		"ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.",
-		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc is Exit, F2 is Help, [ and ] are its arrow keys, / is ?, Home, End, Page Up and Page Down tilt it.",
+		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc is Exit, F2 is Help, [ and ] are its arrow keys, / is ?. The tilt keys above (W, A, S, D unless changed), Home, End, Page Up and Page Down tilt it; the tilt keys do not type.",
 		"V.Reader: click or drag to touch; letters, digits, Space and Backspace type; Enter is OK, the arrows are its arrows, Esc is Exit, F2 Help, = and - volume, F3 brightness, F4 music, Insert Backpack, Home Game; hold End for power.",
+		"Didj: the arrows are its direction pad, Z and X are A and B, Q and E its shoulder buttons, P Pause, H Hint, Home its Home.",
+		"iXL: click or drag to touch; Home is its Home button, Page Up and Page Down its volume. Stories are read with the iXL on its side: Rotate (F9) turns the picture.",
 	} {
 		ny = a.wrap(c, a.F.Small, x, ny, colW, note, cMuted) + a.px(6)
 	}
@@ -950,6 +966,15 @@ func (a *App) mobigoKey(vk uint32, down bool) bool {
 		a.mgTilt[d] = down
 		a.applyMobiGoTilt()
 		return true
+	}
+	// the Controls page's tilt keys tilt it too (by default W, A, S and D,
+	// which then do not type: set other tilt keys there to type them)
+	for i, id := range []string{"tiltup", "tiltright", "tiltdown", "tiltleft"} {
+		if a.keyFor(id) == vk {
+			a.tiltKeys[i] = down
+			a.applyMobiGoTilt()
+			return true
+		}
 	}
 	var name string
 	switch {

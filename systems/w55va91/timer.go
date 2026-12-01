@@ -26,7 +26,7 @@ var TimerHz uint64 = 27000000
 var (
 	IRQTimer0 = 11
 	IRQTimer1 = 12
-	IRQUART0  = 9
+	IRQUART0  = 10 // the kernels' own resource table says 10; 9 is the ADC's
 )
 
 type timer struct {
@@ -172,13 +172,17 @@ func (a *aic) raw() uint32 {
 	if m.uart.pending() {
 		r |= 1 << IRQUART0
 	}
-	if m.gpio.isr&^(keyIntBits|cartIntBit) != 0 {
+	keyBits := uint32(keyIntBits)
+	if IXL {
+		keyBits = ixlKeyPins << 16
+	}
+	if m.gpio.isr&^(keyBits|cartIntBit) != 0 {
 		r |= 1 << IRQGPIO
 	}
 	if m.gpio.isr&cartIntBit != 0 {
 		r |= 1 << IRQCartridge
 	}
-	if m.gpio.isr&keyIntBits != 0 {
+	if m.gpio.isr&keyBits != 0 {
 		r |= 1 << IRQKeypad
 	}
 	if m.apu.pending() {
@@ -192,6 +196,9 @@ func (a *aic) raw() uint32 {
 	}
 	if m.fmi.pending() {
 		r |= 1 << IRQFMI
+	}
+	if m.gpuIRQ() {
+		r |= 1 << IRQGPU
 	}
 	return r
 }
@@ -260,3 +267,6 @@ func (a *aic) write(r, v uint32) {
 	}
 	a.update()
 }
+
+// PendingIRQ is the interrupts asking now, unmasked ones only (for tools).
+func (m *Machine) PendingIRQ() uint32 { return m.aic.raw() & m.aic.imr }

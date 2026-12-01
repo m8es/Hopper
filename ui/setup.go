@@ -267,6 +267,86 @@ func (a *App) chooseVReaderCard() {
 	})
 }
 
+// chooseDidjDump imports the Didj's flash dump: the whole 256 MB chip with
+// its spare bytes, as a NAND programmer reads it.
+func (a *App) chooseDidjDump() {
+	p := a.PickFile("Choose your Didj flash dump", []string{"Flash dumps", "*.bin;*.img;*.raw;*.nand", "All files", "*.*"})
+	if p == "" {
+		return
+	}
+	a.run("Checking the Didj flash dump…", func(say func(string)) (string, error) {
+		if a.Sess != nil && a.Sess.IsDidj() {
+			return "", fmt.Errorf("turn the Didj off first")
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			return "", err
+		}
+		if fi.Size() != 131072*2112 {
+			return "", fmt.Errorf("that file is %d bytes; a Didj flash dump is 276,824,064 bytes (256 MB with the spare bytes)", fi.Size())
+		}
+		dst := filepath.Join(a.Dir, "Firmware", "Didj")
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			return "", err
+		}
+		say("Copying the dump…")
+		img, err := os.ReadFile(p)
+		if err != nil {
+			return "", err
+		}
+		out := filepath.Join(dst, filepath.Base(p))
+		if err := os.WriteFile(out+".tmp", img, 0o644); err != nil {
+			return "", err
+		}
+		if err := os.Rename(out+".tmp", out); err != nil {
+			return "", err
+		}
+		return "Didj flash dump added.", nil
+	})
+}
+
+// chooseIXLFolder imports the iXL's DeviceFiles package (the folder with
+// InitFirmware, InitNand1 and InitNand2), copying it to Firmware\iXL.
+func (a *App) chooseIXLFolder() {
+	if a.PickFolder == nil {
+		return
+	}
+	p := a.PickFolder("Choose your iXL DeviceFiles folder (with InitFirmware, InitNand1 and InitNand2)")
+	if p == "" {
+		return
+	}
+	a.run("Checking the iXL files…", func(say func(string)) (string, error) {
+		if a.Sess != nil && a.Sess.IsIXL() {
+			return "", fmt.Errorf("turn the iXL off first")
+		}
+		src, err := emu.IXLFirmware(p)
+		if err != nil {
+			return "", err
+		}
+		dst := filepath.Join(a.Dir, "Firmware", "iXL", "DeviceFiles")
+		say("Copying the iXL files…")
+		err = filepath.Walk(src, func(f string, fi os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(src, f)
+			out := filepath.Join(dst, rel)
+			if fi.IsDir() {
+				return os.MkdirAll(out, 0o755)
+			}
+			b, err := os.ReadFile(f)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(out, b, 0o644)
+		})
+		if err != nil {
+			return "", err
+		}
+		return "iXL files added. Its titles come from the iXL PC discs: put their .iso or .bin images in Cartridges\\iXL.", nil
+	})
+}
+
 func (a *App) chooseMobiGo2Folder() {
 	if a.PickFolder == nil {
 		return
@@ -530,6 +610,16 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	y += card(x, w, 0, "V.Reader", vrOK, st(vrOK),
 		"Needs an image of your V.Reader update card (the SD card VTech's updater writes). Hopper starts the console from it and keeps its own copy in Storage\\VReader, so your names and settings stay.",
 		[]btn{{"Choose card image…", a.chooseVReaderCard}}) + gap
+	djSys, _ := emu.SystemByID("didj")
+	djOK := a.systemReady(djSys)
+	y += card(x, w, 0, "Didj", djOK, st(djOK),
+		"Needs a dump of your Didj's flash chip (256 MB with spare bytes: 276,824,064 bytes). Hopper starts LeapFrog's own system from it and keeps its own copy in Storage\\Didj, so profiles and progress stay.",
+		[]btn{{"Choose flash dump…", a.chooseDidjDump}}) + gap
+	ixSys, _ := emu.SystemByID("ixl")
+	ixOK := a.systemReady(ixSys)
+	y += card(x, w, 0, "iXL", ixOK, st(ixOK),
+		"Needs Fisher-Price's iXL DeviceFiles package (the folder with InitFirmware, InitNand1 and InitNand2). Hopper keeps the console's memory in Storage\\iXL. Titles install from the iXL PC discs in Cartridges\\iXL the first time you start one; pictures and MP3s in its Photos and Music folders join the photo album and music player.",
+		[]btn{{"Choose DeviceFiles folder…", a.chooseIXLFolder}}) + gap
 
 	// what the last job did, between the cards and Updates
 	msg, col := "", Color(cInk)

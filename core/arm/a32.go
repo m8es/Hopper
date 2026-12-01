@@ -1,6 +1,9 @@
 package arm
 
-import "math/bits"
+import (
+	"encoding/binary"
+	"math/bits"
+)
 
 func (c *CPU) aluWritePC(v uint32) { c.bxWrite(v) }
 
@@ -530,15 +533,26 @@ func (c *CPU) ldmstm(p, u, s, w, l bool, rn int, list uint32) {
 	}
 	if l {
 		var vals [16]uint32
-		a := addr
-		for i := 0; i < 16; i++ {
-			if list>>uint(i)&1 != 0 {
-				v, ok := c.Read32(a)
-				if !ok {
-					return
+		if span := c.ramSpan(&c.tlbR, addr, n); span != nil {
+			// all in one page of plain RAM: no per-word lookups
+			k := 0
+			for i := 0; i < 16; i++ {
+				if list>>uint(i)&1 != 0 {
+					vals[i] = binary.LittleEndian.Uint32(span[k:])
+					k += 4
 				}
-				vals[i] = v
-				a += 4
+			}
+		} else {
+			a := addr
+			for i := 0; i < 16; i++ {
+				if list>>uint(i)&1 != 0 {
+					v, ok := c.Read32(a)
+					if !ok {
+						return
+					}
+					vals[i] = v
+					a += 4
+				}
 			}
 		}
 		pcIn := list&0x8000 != 0
@@ -563,7 +577,8 @@ func (c *CPU) ldmstm(p, u, s, w, l bool, rn int, list uint32) {
 		}
 		return
 	}
-	a := addr
+	span := c.ramSpan(&c.tlbW, addr, n)
+	a, k := addr, 0
 	for i := 0; i < 16; i++ {
 		if list>>uint(i)&1 != 0 {
 			var v uint32
@@ -574,6 +589,11 @@ func (c *CPU) ldmstm(p, u, s, w, l bool, rn int, list uint32) {
 			}
 			if i == 15 && c.T {
 				v = c.R[15]
+			}
+			if span != nil {
+				binary.LittleEndian.PutUint32(span[k:], v)
+				k += 4
+				continue
 			}
 			if !c.Write32(a, v) {
 				return

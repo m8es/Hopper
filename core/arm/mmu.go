@@ -19,6 +19,17 @@ func (c *CPU) FlushTLB() {
 	}
 }
 
+// FlushTLBPage forgets the translations of the 4 KB page holding va.
+func (c *CPU) FlushTLBPage(va uint32) {
+	c.xTag = 0xffffffff
+	i := (va >> 12) & (tlbSize - 1)
+	for p := 0; p < 2; p++ {
+		c.tlbR[p][i].tag = 0
+		c.tlbW[p][i].tag = 0
+		c.tlbX[p][i].tag = 0
+	}
+}
+
 func (c *CPU) physRead32(pa uint32) uint32 {
 	o := pa - c.RamBase
 	if o < uint32(len(c.Ram))-3 {
@@ -339,4 +350,33 @@ func (c *CPU) asUser(f func() bool) bool {
 		c.priv = 1
 	}
 	return r
+}
+
+// ramSpan returns the RAM behind n words at va when they are word-aligned,
+// lie in one page, and that page is already mapped as plain RAM in tlb (so
+// no fault or device access can happen); otherwise nil.
+func (c *CPU) ramSpan(tlb *[2][tlbSize]tlbEnt, va, n uint32) []byte {
+	if va&3 != 0 || n == 0 || va&0xfff+4*n > 0x1000 {
+		return nil
+	}
+	e := &tlb[c.priv][(va>>12)&(tlbSize-1)]
+	if e.tag != va>>12+1 || !e.ram {
+		return nil
+	}
+	o := e.off + va&0xfff
+	return c.Ram[o : o+4*n]
+}
+
+// PeekVirt reads a byte of RAM at a virtual address without side effects
+// (for debugging tools): false if it is not mapped or not RAM.
+func (c *CPU) PeekVirt(va uint32) (byte, bool) {
+	pa, _, ok := c.translate(va, accRead, true)
+	if !ok {
+		return 0, false
+	}
+	pa -= c.RamBase
+	if int64(pa) >= int64(len(c.Ram)) {
+		return 0, false
+	}
+	return c.Ram[pa], true
 }

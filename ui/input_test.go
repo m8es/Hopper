@@ -55,7 +55,7 @@ func TestRebinding(t *testing.T) {
 		t.Error("the controller did not bring up the Games page")
 	}
 	// Unbound keys are not swallowed.
-	if b.KeyEvent('Q', true, false) {
+	if b.KeyEvent('J', true, false) {
 		t.Error("an unbound key was reported as used")
 	}
 }

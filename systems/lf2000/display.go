@@ -36,6 +36,7 @@ func (m *Machine) ramAt(phys uint32, n int) []byte {
 type DisplayState struct {
 	r    [0x100 / 4]uint32 // MLC registers 0x8000-0x80FF
 	ram  []byte
+	base uint32 // physical address of ram[0]
 	hide int
 	hd   []byte // full-resolution 3D frame, when it is what the screen shows
 	hdW  int
@@ -45,7 +46,7 @@ type DisplayState struct {
 
 // DisplayState captures the registers that describe the current picture.
 func (m *Machine) DisplayState() DisplayState {
-	d := DisplayState{ram: m.RAM, hide: m.HideLayer}
+	d := DisplayState{ram: m.RAM, base: RAMBase, hide: m.HideLayer}
 	for i := range d.r {
 		d.r[i] = m.regs[0x8000+uint32(i)*4]
 	}
@@ -66,6 +67,15 @@ func (m *Machine) DisplayState() DisplayState {
 	return d
 }
 
+// NewDisplayState describes the picture of another chip with the same
+// display controller (the LF1000): mlc holds its registers from offset 0
+// (64 words), ram is its memory, at physical address base.
+func NewDisplayState(mlc []uint32, ram []byte, base uint32) DisplayState {
+	d := DisplayState{ram: ram, base: base}
+	copy(d.r[:], mlc)
+	return d
+}
+
 func (d *DisplayState) reg(off uint32) uint32 {
 	if i := (off - 0x8000) / 4; i < uint32(len(d.r)) {
 		return d.r[i]
@@ -74,7 +84,7 @@ func (d *DisplayState) reg(off uint32) uint32 {
 }
 
 func (d *DisplayState) ramAt(phys uint32, n int) []byte {
-	o := phys - RAMBase
+	o := phys - d.base
 	if o >= uint32(len(d.ram)) || int(o)+n > len(d.ram) {
 		return nil
 	}

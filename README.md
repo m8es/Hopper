@@ -1,7 +1,8 @@
 # Hopper
 
 A multi-console LeapFrog and VTech emulator for Windows. It runs the **LeapPad2**, the **ClickStart**, the
-**MobiGo** and **MobiGo 2**, and the **V.Reader**, with more systems planned.
+**MobiGo** and **MobiGo 2**, the **V.Reader**, the **Didj** and the Fisher-Price **iXL**, with more systems
+planned.
 
 Hopper comes with **none of LeapFrog's software**: no firmware, BIOS or games. You supply your own, once, on
 Hopper's Set up page:
@@ -11,6 +12,8 @@ Hopper's Set up page:
 - **ClickStart:** a dump of your console's BIOS.
 - **MobiGo / MobiGo 2:** dumps of your console's ROM (and, for the MobiGo 2, its SPI and NAND flash).
 - **V.Reader:** an image of your V.Reader update card.
+- **Didj:** a dump of your Didj's 256 MB flash chip.
+- **iXL:** the iXL's "DeviceFiles" system package. Titles install from your own iXL PC discs (.iso or .bin).
 - **Games:** your own cartridge dumps.
 
 ## Install

@@ -56,6 +56,7 @@ type Session struct {
 	cs       *clickCore   // set when the session is a ClickStart rather than a LeapPad2
 	mg       *mobigoCore  // set when the session is a MobiGo
 	vr       *vreaderCore // set when the session is a V.Reader
+	dj       *didjCore    // set when the session is a Didj
 	offWhy   string       // why the console stopped by itself, when it says more than "switched itself off"
 	m        *lf2000.Machine
 	fw       *firmware.Set
@@ -186,7 +187,7 @@ func patchCopy() string {
 }
 
 func (s *Session) watch(line string) {
-	if s.stage == StageFailed {
+	if s.stage == StageFailed || s.dj != nil {
 		return
 	}
 	t := strings.TrimSpace(line)
@@ -610,6 +611,10 @@ func (s *Session) loop() {
 }
 
 func (s *Session) Stop() {
+	if s.dj != nil {
+		s.didjStop()
+		return
+	}
 	if s.vr != nil {
 		s.vreaderStop()
 		return
@@ -644,6 +649,11 @@ func (s *Session) Speed() float64 { return math.Float64frombits(s.quick.speed.Lo
 
 // Uptime is how long the emulated system has been running, in its own time.
 func (s *Session) Uptime() time.Duration {
+	if s.dj != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.didjUptime()
+	}
 	if s.vr != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -675,6 +685,9 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	}
 	if s.vr != nil {
 		return s.vreaderFrame()
+	}
+	if s.dj != nil {
+		return s.didjFrame()
 	}
 	s.fmu.Lock()
 	seq := s.vsyncs.Load() + 1
@@ -775,6 +788,22 @@ func (s *Session) FrameTick(timeout time.Duration) bool {
 
 // Button presses or releases one of the tablet's buttons.
 func (s *Session) Button(b lf2000.Button, down bool) {
+	if s.dj != nil {
+		switch b {
+		case lf2000.BtnVolUp, lf2000.BtnVolDown:
+			if down {
+				s.DidjVolume(map[lf2000.Button]int{lf2000.BtnVolUp: 1, lf2000.BtnVolDown: -1}[b])
+			}
+		default:
+			s.DidjButton(map[lf2000.Button]string{lf2000.BtnUp: "Up", lf2000.BtnDown: "Down", lf2000.BtnLeft: "Left",
+				lf2000.BtnRight: "Right", lf2000.BtnHome: "Home"}[b], down)
+		}
+		return
+	}
+	if s.IsIXL() {
+		s.IXLButton(map[lf2000.Button]string{lf2000.BtnHome: "home", lf2000.BtnVolUp: "volup", lf2000.BtnVolDown: "voldown"}[b], down)
+		return
+	}
 	if s.small() {
 		return
 	}
@@ -914,8 +943,14 @@ func (s *Session) InsertCart(path string) error {
 	if s.mg != nil {
 		return errors.New("turn the MobiGo off to change its cartridge")
 	}
+	if s.IsIXL() {
+		return errors.New("turn the iXL off to put a different disc's title on it")
+	}
 	if s.vr != nil {
 		return s.vreaderInsert(path)
+	}
+	if s.dj != nil {
+		return s.didjInsert(path)
 	}
 	img, err := os.ReadFile(path)
 	if err != nil {
@@ -942,6 +977,10 @@ func (s *Session) InsertCart(path string) error {
 func (s *Session) EjectCart() {
 	if s.vr != nil {
 		s.vreaderInsert("")
+		return
+	}
+	if s.dj != nil {
+		s.didjInsert("")
 		return
 	}
 	if s.small() {
@@ -1024,6 +1063,11 @@ func (s *Session) Stats() Stats {
 		defer s.mu.Unlock()
 		return Stats{s.vreaderUptime(), 0, 0, s.hostMIPS}
 	}
+	if s.dj != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return Stats{s.didjUptime(), s.dj.m.GL.Frames, 0, s.hostMIPS}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Stats{time.Duration(s.m.NowNS), s.m.GL.Frames, s.mips, s.hostMIPS}
@@ -1055,6 +1099,9 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 	}
 	if s.vr != nil {
 		return s.vreaderSave(path, version, done)
+	}
+	if s.dj != nil {
+		return s.didjSave(path, version, done)
 	}
 	s.mu.Lock()
 	if s.stage != StageNone || s.off {
@@ -1261,6 +1308,9 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	if s.vr != nil {
 		return s.vreaderLoad(path)
 	}
+	if s.dj != nil {
+		return s.didjLoad(path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -1398,7 +1448,7 @@ func (s *Session) Recovered() bool {
 }
 
 // small reports a console that does not run the LeapPad2 core.
-func (s *Session) small() bool { return s.cs != nil || s.mg != nil || s.vr != nil }
+func (s *Session) small() bool { return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil }
 
 // frameDone is called by the console loops, with the session locked, each
 // time a frame is finished.

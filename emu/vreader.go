@@ -36,6 +36,7 @@ type vreaderCore struct {
 	last    time.Time
 	saveMu  sync.Mutex // one write to the card file at a time
 	touched bool
+	ixl     bool // a Fisher-Price iXL, not a V.Reader
 	// the sound, resampled to AudioRate
 	rsPos  float64
 	rsPrev [2]int16
@@ -185,6 +186,7 @@ func StartVReader(fwDir, storageDir, cart string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	setIXLMode(false, nil)
 	m := w55va91.New()
 	m.InsertSD(img)
 	if cartDump != nil {
@@ -268,7 +270,11 @@ func (s *Session) vreaderLoop() {
 		// Start-up (about 30 s of the console's own time, mostly waiting)
 		// runs as fast as the PC allows, until the menu is about to show or
 		// the screen is touched.
-		if !c.touched && c.m.NowNS < vrFastStart {
+		fast := uint64(vrFastStart)
+		if c.ixl {
+			fast = ixlFastStart
+		}
+		if !c.touched && c.m.NowNS < fast {
 			turbo = true
 		}
 		if !paused && !s.off {
@@ -354,11 +360,11 @@ func (s *Session) vreaderFrame() (pix []byte, w, h int, on bool, gen uint64) {
 		s.fseq = c.picGen
 		s.fgen = c.picGen<<1 | 1
 	}
-	return s.frame, w55va91.ScreenW, w55va91.ScreenH, true, s.fgen
+	return s.frame, s.nativeW, s.nativeH, true, s.fgen
 }
 
 // IsVReader reports whether this session is a V.Reader.
-func (s *Session) IsVReader() bool { return s.vr != nil }
+func (s *Session) IsVReader() bool { return s.vr != nil && !s.vr.ixl }
 
 // VReaderKeys are the V.Reader's keys by name, with their place in its key
 // matrix (row, column). Letters and digits are also there by themselves
@@ -462,6 +468,9 @@ func (s *Session) vreaderSave(path, version string, done func(error)) bool {
 	}
 	st := s.vr.m.CaptureState(pristine)
 	info := StateInfo{Version: version, Cart: s.cartName, Saved: time.Now(), Uptime: float64(s.vr.m.NowNS) / 1e9}
+	if s.vr.ixl {
+		info.Base = ixlBaseID(s.vr.fwCard)
+	}
 	s.mu.Unlock()
 	st.Meta, _ = json.Marshal(info)
 	go func() {
@@ -502,6 +511,9 @@ func (s *Session) vreaderLoad(path string) (string, error) {
 	}
 	var info StateInfo
 	json.Unmarshal(st.Meta, &info)
+	if s.vr.ixl && info.Base != ixlBaseID(s.vr.fwCard) {
+		return "", errors.New("this state was saved before a title was added to the iXL; it no longer fits")
+	}
 	pristine, err := os.ReadFile(s.vr.fwCard)
 	if err != nil {
 		return "", err

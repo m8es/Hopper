@@ -281,6 +281,9 @@ func (b *Bus) updatePeriodicEvents(force bool) {
 		case b.TouchPressed && b.adcManualChannel == 2:
 			sample = b.TouchADCY
 		}
+		if v, ok := b.panel1ADC(b.adcManualChannel); ok {
+			sample = v
+		}
 		b.adcManualData = sample << 4
 		b.orMM(0x7961, 0x8080)
 	}

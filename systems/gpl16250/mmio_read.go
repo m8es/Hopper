@@ -59,7 +59,7 @@ func (b *Bus) readMMIO(addr uint32) uint16 {
 	case 0x7870:
 		return b.gpioPadRead(addr, b.GPIOCInput)
 	case 0x7880:
-		return b.gpioPadRead(addr, b.motionAdjustedGPIOE(b.touchAdjustedGPIOE(b.GPIOEInput)))
+		return b.gpioPadRead(addr, b.panel1GPIO(b.motionAdjustedGPIOE(b.touchAdjustedGPIOE(b.GPIOEInput))))
 	case 0x7860:
 		return b.gpioPadRead(addr, b.matrixAdjustedInput(addr, b.GPIOAInput))
 	case 0x7868:

@@ -96,3 +96,7 @@ func (m *Machine) InsertCart(c *NAND) {
 		m.GPIOIn[cartDetectPort] |= 1 << cartDetectBit
 	}
 }
+
+// SoftECC is the Linux "nand_ecc" Hamming code of 256 bytes, as stored in
+// a page's spare area.
+func SoftECC(d []byte) [3]byte { return softECC(d) }

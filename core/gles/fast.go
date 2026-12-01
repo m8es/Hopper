@@ -63,6 +63,14 @@ func (g *GL) rastFast(a, b, c *vert, area float32, x0, x1, y0, y1 int, tex *text
 		}
 	}
 
+	// Depth: only flat triangles (one depth everywhere), as 2D drawing
+	// with the depth test left on gives.
+	dtest := g.caps[0x0B71]
+	z := a.z
+	if dtest && (b.z != z || c.z != z) {
+		return false
+	}
+	dfn, dmask := g.depthFn, g.depthMask
 	inv := 1 / float64(area)
 	ax, ay, bx, by, cx, cy := float64(a.x), float64(a.y), float64(b.x), float64(b.y), float64(c.x), float64(c.y)
 	dw0x, dw0y := (by-cy)*inv, (cx-bx)*inv
@@ -171,7 +179,22 @@ func (g *GL) rastFast(a, b, c *vert, area float32, x0, x1, y0, y1 int, tex *text
 			}
 		}
 		d := g.color[(y*W+xs)*4 : (y*W+xe)*4]
+		var zb []float32
+		if dtest {
+			zb = g.depth[y*W+xs : y*W+xe]
+		}
 		for i := 0; i < len(d); i += 4 {
+			if dtest && !cmp(dfn, z, zb[i>>2]) {
+				s += ds
+				t += dt
+				if !flat {
+					r += dr
+					gg += dg
+					bb += db
+					aa += da
+				}
+				continue
+			}
 			var sr, sg, sb, sa int
 			if tex == nil {
 				sr, sg, sb, sa = 255, 255, 255, 255
@@ -208,6 +231,9 @@ func (g *GL) rastFast(a, b, c *vert, area float32, x0, x1, y0, y1 int, tex *text
 				sr, sg, sb, sa = (sr*cR+127)*257>>16, (sg*cG+127)*257>>16, (sb*cB+127)*257>>16, (sa*cA+127)*257>>16
 			}
 			if sa > alphaMin {
+				if dtest && dmask {
+					zb[i>>2] = z
+				}
 				switch mode {
 				case blendOff:
 					d[i], d[i+1], d[i+2], d[i+3] = byte(sr), byte(sg), byte(sb), byte(sa)

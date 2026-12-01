@@ -195,8 +195,18 @@ func (m *Machine) note(kind string, addr, v uint32) {
 	fmt.Fprintf(m.Debug, "[io] %s %08x = %08x  pc=%08x\n", kind, addr, v, m.CPU.R[15])
 }
 
+// GPUTrace, when set, gets every access to the registers in the 4 KB page
+// TracePage (an address >> 12), for tools.
+var (
+	GPUTrace  io.Writer
+	TracePage uint32 = 0xfff04
+)
+
 // Read is the processor's view of everything outside RAM.
 func (m *Machine) Read(addr uint32, size int) uint32 {
+	if GPUTrace != nil && addr>>12 == TracePage {
+		fmt.Fprintf(GPUTrace, "R %03x pc=%08x t=%.3f\n", addr&0xfff, m.CPU.R[15], float64(m.NowNS)/1e9)
+	}
 	switch {
 	case addr == ioBase:
 		return ChipID
@@ -230,6 +240,9 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 
 // Write is the processor's view of everything outside RAM.
 func (m *Machine) Write(addr uint32, size int, v uint32) {
+	if GPUTrace != nil && addr>>12 == TracePage {
+		fmt.Fprintf(GPUTrace, "W %03x = %08x pc=%08x t=%.3f\n", addr&0xfff, v, m.CPU.R[15], float64(m.NowNS)/1e9)
+	}
 	switch {
 	case addr>>12 == uartReg>>12:
 		m.uart.write(m, addr&0xfff, v)
@@ -251,6 +264,13 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 		return
 	case addr == lcdInt:
 		m.lcdWrite(v)
+		return
+	case addr == gpuStartReg:
+		m.gpuStart(v)
+		return
+	case addr == gpuClearReg:
+		m.regs[gpuFlagReg] &^= v
+		m.aic.update()
 		return
 	case addr == dmaReg:
 		m.dmaWrite(0, v)
@@ -320,6 +340,9 @@ func (u *uart) read(m *Machine, r uint32) uint32 {
 
 func (u *uart) write(m *Machine, r, v uint32) {
 	dlab := u.lcr&0x80 != 0
+	if m.Debug != nil && r != 0 {
+		fmt.Fprintf(m.Debug, "[uart] W +%02x = %02x pc=%08x\n", r, v, m.CPU.R[15])
+	}
 	switch r {
 	case 0x00:
 		if dlab {
@@ -363,9 +386,18 @@ var idleCode = []byte{0x00, 0x30, 0x0f, 0xe1, 0x80, 0x30, 0x83, 0xe3, 0x03, 0xf0
 	0x7f, 0x3d, 0xcd, 0xe3, 0x3f, 0x30, 0xc3, 0xe3, 0x00, 0x30, 0x93, 0xe5}
 
 func patchIdle(ram []byte) {
-	if len(ram) >= idleAt+len(idleCode) && bytes.Equal(ram[idleAt:idleAt+len(idleCode)], idleCode) {
-		binary.LittleEndian.PutUint32(ram[idleAt+20:], 0xee070f90) // mcr p15, 0, r0, c7, c0, 4
+	at := idleAt
+	if !(len(ram) >= idleAt+len(idleCode) && bytes.Equal(ram[idleAt:idleAt+len(idleCode)], idleCode)) {
+		// another kernel (the iXL's): the same code elsewhere, if it is
+		// there once
+		end := min(len(ram), 4<<20)
+		i := bytes.Index(ram[:end], idleCode)
+		if i < 0 || bytes.Contains(ram[i+1:end], idleCode) {
+			return
+		}
+		at = i
 	}
+	binary.LittleEndian.PutUint32(ram[at+20:], 0xee070f90) // mcr p15, 0, r0, c7, c0, 4
 }
 
 // PoweredOff reports that the system has switched the console off.

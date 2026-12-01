@@ -370,7 +370,16 @@ func (g *gpio) read(r uint32) uint32 {
 			v &^= cartDetectC
 		}
 		return v
+	case 0x3c:
+		if IXL {
+			// port B pin 2: the iXL's battery monitor, high while the
+			// batteries are good
+			return g.r[r] | 1<<2
+		}
 	case 0x4c:
+		if IXL {
+			return g.r[r] | ixlKeyPins&^g.keys[0]
+		}
 		v := g.r[r]&^(0x3ff<<4) | 1<<3 | g.columns(false)<<4
 		if g.m.fmi.card.Image != nil {
 			v &^= 1 << 3
@@ -394,7 +403,7 @@ func (g *gpio) write(r, v uint32) {
 
 // poll reports the card's insertion once the SD driver listens for it.
 func (g *gpio) poll() {
-	if !g.signaled && g.m.fmi.card.Image != nil && g.m.aic.imr&(1<<IRQGPIO) != 0 {
+	if !g.signaled && !IXL && g.m.fmi.card.Image != nil && g.m.aic.imr&(1<<IRQGPIO) != 0 {
 		g.signaled = true
 		g.isr |= 1 << 19 // the card-detect pin's bit in the interrupt status
 		g.m.aic.update()

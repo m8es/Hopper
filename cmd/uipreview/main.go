@@ -69,6 +69,24 @@ func main() {
 		a.Tick()
 		a.DrawPlay(p)
 		os.WriteFile(out+"/play.png", p.PNG(), 0o644)
+	} else if len(os.Args) > 4 && os.Args[4] == "ixl" {
+		// Play window with an iXL: pick the child on the name list, then the menu.
+		a.Launch("ixl", "", "iXL")
+		p := ui.NewCanvas(int(700*scale), int(600*scale))
+		time.Sleep(20 * time.Second)
+		a.Tick()
+		a.DrawPlay(p)
+		os.WriteFile(out+"/names.png", p.PNG(), 0o644)
+		time.Sleep(55 * time.Second)
+		x, y, w, h := a.ScreenRect()
+		mx, my := x+w*35/320, y+h*150/240 // the first child
+		a.PlayMouseDown(mx, my)
+		time.Sleep(200 * time.Millisecond)
+		a.PlayMouseUp(mx, my)
+		time.Sleep(12 * time.Second)
+		a.Tick()
+		a.DrawPlay(p)
+		os.WriteFile(out+"/play.png", p.PNG(), 0o644)
 	} else if len(os.Args) > 4 && os.Args[4] == "vreader" {
 		// Play window with a V.Reader and a book: open it, save, load.
 		cart := ""

@@ -49,6 +49,7 @@ func main() {
 	jumpsAfter := flag.Uint64("jumpsafter", 0, "start the jump log after this many instructions")
 	lenient := flag.Bool("lenient", false, "treat undefined ALU operations as no-ops")
 	tap := flag.String("tap", "", "touch the screen: x,y@instruction[;x,y@instruction...]")
+	hold := flag.Uint64("hold", 3000000, "instructions each touch is held for")
 	flag.Parse()
 
 	f := gpl16250.Firmware{Cart: must(*cart)}
@@ -94,8 +95,11 @@ func main() {
 			if i == t.at {
 				ax := uint16(0x0e80 - t.x*(0x0e80-0x0186)/319)
 				ay := uint16(0x0d5c - t.y*(0x0d5c-0x02b6)/239)
+				if *m1 != "" {
+					ax, ay = gpl16250.MobiGo1Touch(int(t.x), int(t.y))
+				}
 				b.SetTouch(true, ax, ay)
-			} else if i == t.at+3000000 {
+			} else if i == t.at+*hold {
 				b.SetTouch(false, 0, 0)
 			}
 		}

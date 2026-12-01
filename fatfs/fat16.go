@@ -1,6 +1,6 @@
 // Package fatfs edits FAT16 file system images in memory: enough to prepare
-// a V.Reader update card (replace a file, add a folder and files). Names are
-// 8.3 names; long names are only matched by their 8.3 alias.
+// a V.Reader update card (replace a file, add a folder and files). Existing
+// files are found by their long or 8.3 names; new ones get 8.3 names only.
 package fatfs
 
 import (
@@ -113,6 +113,21 @@ func shortName(ent []byte) string {
 	return n
 }
 
+// lfnPart is the 13 characters a long-name entry holds.
+func lfnPart(e []byte) string {
+	var u []rune
+	for _, r := range [][2]int{{1, 11}, {14, 26}, {28, 32}} {
+		for i := r[0]; i < r[1]; i += 2 {
+			c := rune(binary.LittleEndian.Uint16(e[i:]))
+			if c == 0 || c == 0xffff {
+				return string(u)
+			}
+			u = append(u, c)
+		}
+	}
+	return string(u)
+}
+
 // dirSlots is a directory's 32-byte entries (the root region, or a chain).
 func (f *Image) dirSlots(c int) [][]byte {
 	var area [][]byte
@@ -138,14 +153,25 @@ func (f *Image) lookup(path string) (ent []byte, dir int, err error) {
 	parts := strings.Split(strings.ToUpper(strings.Trim(path, "/")), "/")
 	for i, want := range parts {
 		var hit []byte
+		long := ""
 		for _, e := range f.dirSlots(dir) {
 			if e[0] == 0 {
 				break
 			}
-			if e[0] == 0xe5 || e[11] == 0x0f || e[11]&8 != 0 {
+			if e[0] == 0xe5 {
+				long = ""
 				continue
 			}
-			if shortName(e) == want {
+			if e[11] == 0x0f { // a piece of a long name, last piece first
+				long = lfnPart(e) + long
+				continue
+			}
+			ln := long
+			long = ""
+			if e[11]&8 != 0 {
+				continue
+			}
+			if shortName(e) == want || ln != "" && strings.ToUpper(ln) == want {
 				hit = e
 				break
 			}
@@ -213,6 +239,40 @@ func (f *Image) WriteFile(path string, data []byte) error {
 	}
 	f.release(old)
 	binary.LittleEndian.PutUint16(e[26:], uint16(first))
+	binary.LittleEndian.PutUint32(e[28:], uint32(len(data)))
+	return nil
+}
+
+// Overwrite replaces a file's contents in the clusters it already has,
+// releasing the ones it no longer needs. Unlike WriteFile it never takes new
+// clusters, so only the file's own clusters, the FAT and its folder change.
+// The new contents must fit in the old file's clusters.
+func (f *Image) Overwrite(path string, data []byte) error {
+	e, _, err := f.lookup(path)
+	if err != nil {
+		return err
+	}
+	if e[11]&0x10 != 0 {
+		return errors.New(path + " is a folder")
+	}
+	chain := f.chain(int(binary.LittleEndian.Uint16(e[26:])))
+	need := (len(data) + f.clsz - 1) / f.clsz
+	if need > len(chain) || need == 0 {
+		return errors.New(path + ": the new contents do not fit in place")
+	}
+	for i, c := range chain[:need] {
+		cl := f.clusterAt(c)
+		n := copy(cl, data[i*f.clsz:])
+		for j := n; j < len(cl); j++ {
+			cl[j] = 0
+		}
+	}
+	if need < len(chain) {
+		f.setNext(chain[need-1], 0xffff)
+		for _, c := range chain[need:] {
+			f.setNext(c, 0)
+		}
+	}
 	binary.LittleEndian.PutUint32(e[28:], uint32(len(data)))
 	return nil
 }
@@ -318,4 +378,65 @@ func (f *Image) MkDir(dirPath, name string) error {
 	c[43] = 0x10
 	binary.LittleEndian.PutUint16(c[58:], uint16(parent))
 	return nil
+}
+
+// Files returns every file on the volume by path ("NAND1-2/XML/Index.xml"),
+// with long names where the card has them. Folders are implied by paths;
+// empty folders are left out.
+func (f *Image) Files() map[string][]byte {
+	out := map[string][]byte{}
+	var walk func(dir int, prefix string, depth int)
+	walk = func(dir int, prefix string, depth int) {
+		if depth > 32 {
+			return
+		}
+		long := ""
+		for _, e := range f.dirSlots(dir) {
+			if e[0] == 0 {
+				break
+			}
+			if e[0] == 0xe5 {
+				long = ""
+				continue
+			}
+			if e[11] == 0x0f {
+				long = lfnPart(e) + long
+				continue
+			}
+			name := long
+			long = ""
+			if e[11]&8 != 0 {
+				continue
+			}
+			if name == "" {
+				name = shortName(e)
+			}
+			if name == "." || name == ".." {
+				continue
+			}
+			first := int(binary.LittleEndian.Uint16(e[26:]))
+			if e[11]&0x10 != 0 {
+				if first != 0 {
+					walk(first, prefix+name+"/", depth+1)
+				}
+				continue
+			}
+			size := int(binary.LittleEndian.Uint32(e[28:]))
+			data := make([]byte, 0, size)
+			if first != 0 {
+				for _, c := range f.chain(first) {
+					data = append(data, f.clusterAt(c)...)
+					if len(data) >= size {
+						break
+					}
+				}
+			}
+			if len(data) > size {
+				data = data[:size]
+			}
+			out[prefix+name] = data
+		}
+	}
+	walk(0, "", 0)
+	return out
 }

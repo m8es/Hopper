@@ -415,6 +415,9 @@ func (s *Session) mobigoTouch(x, y int, down bool) {
 	ax := uint16(xMax - x*(xMax-xMin)/(gpl16250.W-1))
 	ay := uint16(yMax - y*(yMax-yMin)/(gpl16250.H-1))
 	s.mu.Lock()
+	if s.mg.m.Model == gpl16250.MobiGo1 { // its panel is wired and calibrated differently
+		ax, ay = gpl16250.MobiGo1Touch(x, y)
+	}
 	if s.mg.m.Asleep() {
 		if down {
 			s.mg.m.Wake()
