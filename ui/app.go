@@ -1080,7 +1080,7 @@ func (a *App) Draw(c *Canvas) {
 		footTop -= a.px(102)
 	}
 	heads := 4 * (a.F.Small.Height() + a.px(14))
-	ih := min(a.px(40), max(a.px(26), (footTop-y-heads)/len(pages)-a.px(2)))
+	ih := min(a.px(40), max(a.px(20), (footTop-y-heads)/len(pages)-a.px(2)))
 	for i, name := range pages {
 		x := a.px(12)
 		w := rail - a.px(24)
