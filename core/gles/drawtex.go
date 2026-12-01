@@ -61,3 +61,12 @@ func (g *GL) drawTex(x, y, z, w, h float32) {
 	g.rast(a, b, c, t)
 	g.rast(a, c, d, t)
 }
+
+// BoundTexture returns the bound texture's size and RGBA pixels (for
+// debugging tools; the slice must not be changed).
+func (g *GL) BoundTexture() (w, h int, pix []byte) {
+	if t := g.tex[g.bound]; t != nil {
+		return t.w, t.h, t.pix
+	}
+	return 0, 0, nil
+}

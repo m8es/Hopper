@@ -340,3 +340,18 @@ func (c *CPU) asUser(f func() bool) bool {
 	}
 	return r
 }
+
+// ramSpan returns the RAM behind n words at va when they are word-aligned,
+// lie in one page, and that page is already mapped as plain RAM in tlb (so
+// no fault or device access can happen); otherwise nil.
+func (c *CPU) ramSpan(tlb *[2][tlbSize]tlbEnt, va, n uint32) []byte {
+	if va&3 != 0 || n == 0 || va&0xfff+4*n > 0x1000 {
+		return nil
+	}
+	e := &tlb[c.priv][(va>>12)&(tlbSize-1)]
+	if e.tag != va>>12+1 || !e.ram {
+		return nil
+	}
+	o := e.off + va&0xfff
+	return c.Ram[o : o+4*n]
+}

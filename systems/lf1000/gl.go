@@ -76,7 +76,11 @@ func (m *Machine) initGL() {
 		}
 		name := gles.Names[imm-0x4000]
 		if m.GLTrace != nil {
-			fmt.Fprintf(m.GLTrace, "%s(%#x, %#x, %#x, %#x)\n", name, args[0], args[1], args[2], args[3])
+			var st [6]uint32
+			for i := range st {
+				st[i], _ = c.Read32(c.R[13] + uint32(4*i))
+			}
+			fmt.Fprintf(m.GLTrace, "%s(%#x, %#x, %#x, %#x | %#x)\n", name, args[0], args[1], args[2], args[3], st)
 		}
 		if name == "eglSwapBuffers" {
 			// The real driver shows a frame at the next refresh, so a game

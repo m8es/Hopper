@@ -397,13 +397,14 @@ func (g *GL) rast(a, b, c vert, tex *texture) {
 	}
 	dtest := g.caps[0x0B71]
 	persp := iw[0] != iw[1] || iw[1] != iw[2]
-	if !dtest && !persp && !g.NoFastPath && g.fastBands(&a, &b, &c, area, x0, x1, y0, y1, tex) {
+	if (!dtest || a.z == b.z && b.z == c.z) && !persp && !g.NoFastPath && g.fastBands(&a, &b, &c, area, x0, x1, y0, y1, tex) {
 		return
 	}
 	inv := 1 / area
 	blend := g.caps[0x0BE2]
 	atest := g.caps[0x0BC0]
 	cv := newCover(&a, &b, &c, area)
+	flatZ := a.z == b.z && b.z == c.z // exact, as interpolation could drift by a rounding step
 	for y := y0; y < y1; y++ {
 		py := float64(y) + 0.5
 		for x := x0; x < x1; x++ {
@@ -414,7 +415,10 @@ func (g *GL) rast(a, b, c vert, tex *texture) {
 			w0, w1 := float32(e0)*inv, float32(e1)*inv
 			w2 := 1 - w0 - w1
 			off := y*g.W + x
-			z := w0*a.z + w1*b.z + w2*c.z
+			z := a.z
+			if !flatZ {
+				z = w0*a.z + w1*b.z + w2*c.z
+			}
 			if dtest && !cmp(g.depthFn, z, g.depth[off]) {
 				continue
 			}

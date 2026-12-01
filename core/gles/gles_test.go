@@ -86,7 +86,7 @@ func TestTexturedQuad(t *testing.T) {
 
 // The integer fast path must draw what the general rasteriser draws.
 func TestFastPathMatchesGeneral(t *testing.T) {
-	render := func(noFast bool, linear bool, blendS, blendD uint32) []byte {
+	render := func(noFast bool, linear bool, blendS, blendD uint32, depth bool) []byte {
 		g := New(96, 64)
 		g.NoFastPath = noFast
 		m := make(fakeMem, 1<<16)
@@ -120,7 +120,12 @@ func TestFastPathMatchesGeneral(t *testing.T) {
 		call("glEnable", 0x0BE2)
 		call("glBlendFunc", blendS, blendD)
 		call("glClearColor", fb(0.2), fb(0.4), fb(0.6), fb(1))
-		call("glClear", 0x4000)
+		if depth {
+			call("glEnable", 0x0B71)
+			call("glClear", 0x4100)
+		} else {
+			call("glClear", 0x4000)
+		}
 		call("glEnableClientState", 0x8074)
 		call("glEnableClientState", 0x8078)
 		call("glEnableClientState", 0x8076)
@@ -145,8 +150,10 @@ func TestFastPathMatchesGeneral(t *testing.T) {
 	for _, c := range []struct {
 		linear bool
 		s, d   uint32
-	}{{false, 0x302, 0x303}, {true, 0x302, 0x303}, {false, 1, 0x303}, {false, 0x302, 1}, {true, 1, 0}} {
-		fast, slow := render(false, c.linear, c.s, c.d), render(true, c.linear, c.s, c.d)
+		depth  bool
+	}{{false, 0x302, 0x303, false}, {true, 0x302, 0x303, false}, {false, 1, 0x303, false}, {false, 0x302, 1, false}, {true, 1, 0, false},
+		{false, 0x302, 0x303, true}, {false, 1, 0, true}} {
+		fast, slow := render(false, c.linear, c.s, c.d, c.depth), render(true, c.linear, c.s, c.d, c.depth)
 		off, big := 0, 0
 		for i := range fast {
 			d := int(fast[i]) - int(slow[i])
@@ -163,7 +170,7 @@ func TestFastPathMatchesGeneral(t *testing.T) {
 		// A few edge pixels may fall either way between float and fixed
 		// stepping, and those errors can carry through later blending.
 		if off*100 > len(fast)*3 || big*100 > len(fast) {
-			t.Errorf("linear=%v blend %#x/%#x: %d of %d channel values differ by more than 3 (%d by more than 40)", c.linear, c.s, c.d, off, len(fast), big)
+			t.Errorf("linear=%v depth=%v blend %#x/%#x: %d of %d channel values differ by more than 3 (%d by more than 40)", c.linear, c.depth, c.s, c.d, off, len(fast), big)
 		}
 	}
 }
