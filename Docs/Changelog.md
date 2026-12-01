@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.1 (30 November 2026)
+- V.Reader "Copy the cartridge": when no cartridge drive is found, the message now says what each removable
+  drive Windows shows actually holds (its size and folders, or why it could not be opened), so the cause can
+  be told. First tried on a real V.Reader today: it found no drive; why is not known yet.
+
 ## 0.18.0 (30 November 2026)
 **Choppy pictures and black flashes (LeapPad2, V.Reader)**
 - The Games window was being redrawn whenever the Speed or Processor figure in its corner changed by a
