@@ -8,8 +8,10 @@
 - 3D: the Didj's OpenGL ES library is replaced by a stand-in that hands the calls to Hopper's renderer
   (the same one the LeapPad2 uses), with the Didj's extra calls (hardware buffers, gluPerspective and
   friends, draw-texture).
-- Tested without a window: Star Wars Jedi Trials, Sonic, Tinker Bell, Indiana Jones, Nancy Drew, SpongeBob
-  Fists of Foam, Neopets and Super Chicks (a raw cartridge dump) reach their menus or play. Not drawn yet: fog.
+- Tested without a window: all 13 cartridges at hand reach their menus or play, among them Star Wars Jedi
+  Trials and The Clone Wars, Sonic, Tinker Bell, Indiana Jones, Nancy Drew, SpongeBob Fists of Foam, Neopets,
+  Wolverine and Super Chicks (a raw cartridge dump).
+- 3D fog (linear, exponential and squared exponential), as used by Jedi Trials.
 
 **New console: Fisher-Price iXL**
 - Runs Fisher-Price's own iXL system from its DeviceFiles package (Set up, iXL; Hopper copies it to
@@ -22,6 +24,8 @@
   came on SD cards), and Hopper says so.
 - The iXL needs a child on its name list: Hopper adds one, "Player". The name list takes touches once its
   song has finished (about a minute), as on the real console.
+- Played without a window: every game of the built-in title, Imaginext, Kai-lan and Scooby-Doo, leaving each
+  with Home; a 13-minute session of random touches ran without a hang.
 - Found and fixed on the way (V.Reader core): the serial port's interrupt is 10, not 9; the idle loop is now
   found in either kernel, so the iXL rests between interrupts instead of spinning (start-up to a game: 200 s
   of the build machine's time before, 25 s after).
