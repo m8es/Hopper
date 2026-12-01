@@ -30,11 +30,35 @@ func TestIXLSession(t *testing.T) {
 	}
 	defer s.Stop()
 	s.SetTurbo(true)
+	// IXL_SHOTS=dir saves the screen there every 10 emulated seconds
+	shotDir := os.Getenv("IXL_SHOTS")
+	nextShot := 10 * time.Second
+	var lastPix []byte
+	same := 0
 	wait := func(d time.Duration) {
 		for s.Uptime() < d {
 			time.Sleep(20 * time.Millisecond)
+			if shotDir == "" || s.Uptime() < nextShot {
+				continue
+			}
+			pix, w, h, _, _ := s.Frame()
+			im := image.NewRGBA(image.Rect(0, 0, w, h))
+			copy(im.Pix, pix)
+			if lastPix != nil && string(lastPix) == string(im.Pix) {
+				same++
+			}
+			lastPix = im.Pix
+			f, _ := os.Create(filepath.Join(shotDir, fmt.Sprintf("s%04d.png", nextShot/time.Second)))
+			png.Encode(f, im)
+			f.Close()
+			nextShot += 10 * time.Second
 		}
 	}
+	defer func() {
+		if shotDir != "" {
+			t.Logf("%d of the screenshots matched the one before", same)
+		}
+	}()
 	wait(66 * time.Second) // the name list takes touches once its song ends
 	s.Touch(35, 150, true)
 	wait(66*time.Second + 200*time.Millisecond)
@@ -58,6 +82,20 @@ func TestIXLSession(t *testing.T) {
 		s.Touch(x, y, true)
 		wait(time.Duration(at*1e9) + 200*time.Millisecond)
 		s.Touch(x, y, false)
+	}
+	// IXL_DRAGS: drags, "x0,y0-x1,y1@seconds;...", each over one second
+	for _, dr := range strings.Split(os.Getenv("IXL_DRAGS"), ";") {
+		var x0, y0, x1, y1 int
+		var at float64
+		if _, err := fmt.Sscanf(dr, "%d,%d-%d,%d@%g", &x0, &y0, &x1, &y1, &at); err != nil {
+			continue
+		}
+		for i := 0; i <= 20; i++ {
+			wait(time.Duration(at*1e9) + time.Duration(i)*50*time.Millisecond)
+			s.Touch(x0+(x1-x0)*i/20, y0+(y1-y0)*i/20, true)
+		}
+		wait(time.Duration(at*1e9) + 1100*time.Millisecond)
+		s.Touch(x1, y1, false)
 	}
 	if e, _ := strconv.ParseFloat(os.Getenv("IXL_END"), 64); e > 0 {
 		wait(time.Duration(e * 1e9))
