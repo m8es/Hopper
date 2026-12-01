@@ -95,6 +95,7 @@ func New() *Machine {
 	m.CPU = arm.New(m.RAM, 0, m)
 	m.CPU.V5 = true
 	m.CPU.MIDR = 0x41069265 // ARM926EJ-S r0p5
+	m.CPU.RamAlias = 0x20000000 // the block-addressed view used for video planes
 	m.SetSpeed(390)         // ARM926 at 393 MHz
 	for i := range m.timers {
 		m.timers[i].m = m
