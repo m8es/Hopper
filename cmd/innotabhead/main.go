@@ -1,0 +1,80 @@
+// Command innotabhead runs an InnoTab 2 headless from a dump of its
+// built-in storage, printing its serial console.
+package main
+
+import (
+	"bytes"
+	"flag"
+	"fmt"
+	"leapemu/core/arm"
+	"log"
+	"os"
+	"time"
+
+	"leapemu/systems/gpl32900"
+)
+
+func main() {
+	disk := flag.String("disk", "", "dump of the InnoTab 2's eMMC (userdata.bin)")
+	secs := flag.Float64("secs", 10, "emulated seconds to run")
+	debug := flag.String("debug", "", "write the first use of each register here")
+	ecsd := flag.String("regs", "", "the eMMC register dump (ecsd_csd.bin), if there is one")
+	traceFrom := flag.Float64("tracefrom", 0, "from this many emulated seconds, report the first exception vector reached")
+	logbuf := flag.Bool("logbuf", false, "print the kernel's log buffer at the end")
+	flag.Parse()
+	f, err := os.Open(*disk)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fi, _ := f.Stat()
+	regs, _ := os.ReadFile(*ecsd)
+	m := gpl32900.New()
+	m.Console = os.Stdout
+	if *debug != "" {
+		d, err := os.Create(*debug)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer d.Close()
+		m.Debug = d
+	}
+	if err := m.LoadFromDisk(gpl32900.NewDisk(f, fi.Size()), regs); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Fprintf(os.Stderr, "cmdline: %s\n", m.Cmdline)
+	m.Boot()
+	t0 := time.Now()
+	end := uint64(*secs * 1e9)
+	var ring [256]uint32
+	n := 0
+	stopped := false
+	for m.NowNS < end && !stopped {
+		if *traceFrom > 0 && m.CPU.Trace == nil && float64(m.NowNS)/1e9 >= *traceFrom {
+			m.CPU.Trace = func(c *arm.CPU, pc, insn uint32, thumb bool) {
+				ring[n&255] = pc
+				n++
+				if (pc == 0xffff0004 || pc == 0xffff000c) && !stopped {
+					stopped = true
+					fmt.Fprintf(os.Stderr, "\nexception vector %08x; the last instructions:\n", pc)
+					for i := max(0, n-200); i < n; i++ {
+						fmt.Fprintf(os.Stderr, "%08x ", ring[i&255])
+					}
+					fmt.Fprintf(os.Stderr, "\nr0-r3 %x %x %x %x lr %x sp %x cpsr mode %x DFAR %x DFSR %x IFAR %x IFSR %x SCTLR %x\n", c.R[0], c.R[1], c.R[2], c.R[3], c.R[14], c.R[13], c.Mode, c.DFAR, c.DFSR, c.IFAR, c.IFSR, c.SCTLR)
+				}
+			}
+		}
+		m.Run(10000000)
+	}
+	if *logbuf {
+		// the kernel's printk buffer, for when the console says nothing
+		if i := bytes.Index(m.RAM, []byte("<5>Linux version")); i >= 0 {
+			end := i
+			for end < len(m.RAM) && end < i+1<<17 && m.RAM[end] != 0 {
+				end++
+			}
+			os.Stderr.Write(m.RAM[i:end])
+		}
+	}
+	fmt.Fprint(os.Stderr, m.DebugState())
+	fmt.Fprintf(os.Stderr, "\n%.1f emulated s in %v, %d instructions, pc=%08x\n", float64(m.NowNS)/1e9, time.Since(t0), m.CPU.Insns, m.CPU.R[15])
+}
