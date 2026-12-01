@@ -651,6 +651,9 @@ type cardRect struct {
 // or JPG dropped on a game's tile becomes that game's picture: it is copied
 // next to the game's file under the game's name.
 func (a *App) DropFile(path string, x, y int) {
+	if a.page == pgFirmware && a.dropSetup(path) {
+		return
+	}
 	ext := strings.ToLower(filepath.Ext(path))
 	if ext != ".png" && ext != ".jpg" && ext != ".jpeg" {
 		a.toast("Drop a PNG or JPG picture onto a game to give it that picture")

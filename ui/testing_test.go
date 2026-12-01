@@ -4,6 +4,7 @@ import (
 	"leapemu/emu"
 	"os"
 	"testing"
+	"time"
 )
 
 // The Test page: held keys light, clicks in the touch box leave dots, and
@@ -79,3 +80,24 @@ func TestIXLNameEdit(t *testing.T) {
 }
 
 func emuChild(a *App) string { return emu.IXLChildName(a.ixlStorage()) }
+
+// A DeviceFiles folder dropped on the Set up page sets up the iXL.
+func TestDropIXLFolder(t *testing.T) {
+	src := "/tmp/devfiles/DeviceFiles"
+	if _, err := emu.IXLFirmware(src); err != nil {
+		t.Skip("no iXL DeviceFiles here")
+	}
+	a := NewApp(t.TempDir(), 1)
+	a.SetPage(pgFirmware)
+	a.DropFile(src, 500, 500)
+	for i := 0; i < 400; i++ {
+		if r, _, _, _ := a.work.get(); !r {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	sys, _ := emu.SystemByID("ixl")
+	if _, _, res, failed := a.work.get(); failed || !a.systemReady(sys) {
+		t.Fatalf("not set up: %q", res)
+	}
+}

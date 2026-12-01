@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.22.0 (unreleased)
+## 0.22.0 (1 December 2026)
+- Set up: a DeviceFiles folder dropped onto the Set up page sets up the iXL. Choosing a file from the iXL's
+  DeviceFiles with the V.Reader card's button now says to use the iXL card instead, and an old error no
+  longer stays on the page when you choose something new.
 - iXL: Batman, Handy Manny, Toy Story, Disney Princess and SpongeBob discs (the v2.0.0 ones with the games)
   now install and play. Two bugs: titles named in the iXL's own commented-out title list (Batman, Handy
   Manny, Toy Story...) were taken as already installed, and a title folder with a space in its name

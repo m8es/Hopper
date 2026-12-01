@@ -69,6 +69,31 @@ func (a *App) run(title string, fn func(say func(string)) (string, error)) {
 	}()
 }
 
+// pickFile and pickFolder show the platform's dialogs; the message of the
+// last job goes first, so an old error is not taken for this choice's.
+func (a *App) pickFile(title string, filters []string) string {
+	if a.PickFile == nil {
+		return ""
+	}
+	a.clearJobNote()
+	return a.pickFile(title, filters)
+}
+
+func (a *App) pickFolder(title string) string {
+	if a.PickFolder == nil {
+		return ""
+	}
+	a.clearJobNote()
+	return a.pickFolder(title)
+}
+
+func (a *App) clearJobNote() {
+	if r, _, _, _ := a.work.get(); !r {
+		a.work.set(func(j *job) { j.result, j.failed = "", false; j.gen++ })
+	}
+	a.fwErr = ""
+}
+
 // syncWork refreshes what the page shows after a job finished. Called on
 // the window thread.
 func (a *App) syncWork() {
@@ -135,7 +160,7 @@ func (a *App) chooseLeapPadFolder() {
 	if a.PickFolder == nil {
 		return
 	}
-	if p := a.PickFolder("Choose a folder of LeapFrog packages, or a Hopper firmware folder"); p != "" {
+	if p := a.pickFolder("Choose a folder of LeapFrog packages, or a Hopper firmware folder"); p != "" {
 		a.run("Reading the folder…", func(say func(string)) (string, error) { return a.importLeapPad(p, say) })
 	}
 }
@@ -144,7 +169,7 @@ func (a *App) chooseLeapPadFile() {
 	if a.PickFile == nil {
 		return
 	}
-	p := a.PickFile("Choose LeapFrog's Firmware-Base package, or a Hopper firmware zip", []string{"LeapFrog package or zip", "*.lfp;*.zip", "All files", "*.*"})
+	p := a.pickFile("Choose LeapFrog's Firmware-Base package, or a Hopper firmware zip", []string{"LeapFrog package or zip", "*.lfp;*.zip", "All files", "*.*"})
 	if p != "" {
 		a.run("Reading the file…", func(say func(string)) (string, error) { return a.importLeapPad(p, say) })
 	}
@@ -195,7 +220,7 @@ func (a *App) chooseClickBIOS() {
 	if a.PickFile == nil {
 		return
 	}
-	p := a.PickFile("Choose your ClickStart BIOS (an 8 MB .bin, or a .zip holding it)", []string{"ClickStart BIOS", "*.bin;*.zip", "All files", "*.*"})
+	p := a.pickFile("Choose your ClickStart BIOS (an 8 MB .bin, or a .zip holding it)", []string{"ClickStart BIOS", "*.bin;*.zip", "All files", "*.*"})
 	if p == "" {
 		return
 	}
@@ -233,7 +258,7 @@ func (a *App) mobigoBusy() error {
 // card VTech's updater makes (it holds the kernel, the system's files and
 // the key block the menu needs).
 func (a *App) chooseVReaderCard() {
-	p := a.PickFile("Choose your V.Reader update card image", []string{"Card images", "*.bin;*.img;*.raw", "All files", "*.*"})
+	p := a.pickFile("Choose your V.Reader update card image", []string{"Card images", "*.bin;*.img;*.raw", "All files", "*.*"})
 	if p == "" {
 		return
 	}
@@ -246,6 +271,14 @@ func (a *App) chooseVReaderCard() {
 			return "", err
 		}
 		if len(img) < 32<<20 || len(img)%512 != 0 {
+			for d := filepath.Dir(p); len(d) > 3; d = filepath.Dir(d) {
+				if _, err := emu.IXLFirmware(d); err == nil {
+					return "", fmt.Errorf("that file is part of the iXL's DeviceFiles: use \"Choose DeviceFiles folder…\" on the iXL card and choose the DeviceFiles folder")
+				}
+				if filepath.Dir(d) == d {
+					break
+				}
+			}
 			return "", fmt.Errorf("that file is %d bytes; a V.Reader card image is a whole SD card (32 MB or more)", len(img))
 		}
 		if err := emu.VReaderCardCheck(img); err != nil {
@@ -270,7 +303,7 @@ func (a *App) chooseVReaderCard() {
 // chooseDidjDump imports the Didj's flash dump: the whole 256 MB chip with
 // its spare bytes, as a NAND programmer reads it.
 func (a *App) chooseDidjDump() {
-	p := a.PickFile("Choose your Didj flash dump", []string{"Flash dumps", "*.bin;*.img;*.raw;*.nand", "All files", "*.*"})
+	p := a.pickFile("Choose your Didj flash dump", []string{"Flash dumps", "*.bin;*.img;*.raw;*.nand", "All files", "*.*"})
 	if p == "" {
 		return
 	}
@@ -311,10 +344,14 @@ func (a *App) chooseIXLFolder() {
 	if a.PickFolder == nil {
 		return
 	}
-	p := a.PickFolder("Choose your iXL DeviceFiles folder (with InitFirmware, InitNand1 and InitNand2)")
+	p := a.pickFolder("Choose your iXL DeviceFiles folder (with InitFirmware, InitNand1 and InitNand2)")
 	if p == "" {
 		return
 	}
+	a.importIXL(p)
+}
+
+func (a *App) importIXL(p string) {
 	a.run("Checking the iXL files…", func(say func(string)) (string, error) {
 		if a.Sess != nil && a.Sess.IsIXL() {
 			return "", fmt.Errorf("turn the iXL off first")
@@ -351,7 +388,7 @@ func (a *App) chooseMobiGo2Folder() {
 	if a.PickFolder == nil {
 		return
 	}
-	if p := a.PickFolder("Choose the folder with your MobiGo 2 firmware"); p != "" {
+	if p := a.pickFolder("Choose the folder with your MobiGo 2 firmware"); p != "" {
 		a.importMobiGo2(p)
 	}
 }
@@ -360,7 +397,7 @@ func (a *App) chooseMobiGo2Zip() {
 	if a.PickFile == nil {
 		return
 	}
-	if p := a.PickFile("Choose a zip with your MobiGo 2 firmware", []string{"Zip files", "*.zip", "All files", "*.*"}); p != "" {
+	if p := a.pickFile("Choose a zip with your MobiGo 2 firmware", []string{"Zip files", "*.zip", "All files", "*.*"}); p != "" {
 		a.importMobiGo2(p)
 	}
 }
@@ -382,7 +419,7 @@ func (a *App) chooseMobiGo1() {
 	if a.PickFile == nil {
 		return
 	}
-	p := a.PickFile("Choose your MobiGo system ROM (an 8 MB .bin, or a .zip holding it)", []string{"MobiGo ROM", "*.bin;*.zip", "All files", "*.*"})
+	p := a.pickFile("Choose your MobiGo system ROM (an 8 MB .bin, or a .zip holding it)", []string{"MobiGo ROM", "*.bin;*.zip", "All files", "*.*"})
 	if p == "" {
 		return
 	}
@@ -401,7 +438,7 @@ func (a *App) chooseGames() {
 	if a.PickFolder == nil {
 		return
 	}
-	p := a.PickFolder("Choose a folder with your cartridge files")
+	p := a.pickFolder("Choose a folder with your cartridge files")
 	if p == "" {
 		return
 	}
@@ -618,7 +655,7 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	ixSys, _ := emu.SystemByID("ixl")
 	ixOK := a.systemReady(ixSys)
 	y += card(x, w, 0, "iXL", ixOK, st(ixOK),
-		"Needs Fisher-Price's iXL DeviceFiles package (the folder with InitFirmware, InitNand1 and InitNand2). Hopper keeps the console's memory in Storage\\iXL. Titles install from the iXL PC discs in Cartridges\\iXL the first time you start one; pictures and MP3s in its Photos and Music folders join the photo album and music player.",
+		"Needs Fisher-Price's iXL DeviceFiles package (the folder with InitFirmware, InitNand1 and InitNand2). Hopper keeps the console's memory in Storage\\iXL. You can also drop the DeviceFiles folder onto this page. Titles install from the iXL PC discs in Cartridges\\iXL the first time you start one; pictures and MP3s in its Photos and Music folders join the photo album and music player.",
 		[]btn{{"Choose DeviceFiles folder…", a.chooseIXLFolder}, {"Child's name…", a.editIXLName}}) + gap
 	if a.ixlName.on {
 		y += a.drawIXLName(c, x, y, w) + gap
@@ -662,4 +699,24 @@ func (a *App) measure(f *Font, w int, s string) int {
 		n++
 	}
 	return n
+}
+
+// dropSetup takes a folder or file dropped on the Set up page and imports
+// it for the console it belongs to; it reports false for anything it does
+// not recognise.
+func (a *App) dropSetup(path string) bool {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	if fi.IsDir() {
+		if _, err := emu.IXLFirmware(path); err == nil {
+			a.clearJobNote()
+			a.importIXL(path)
+			return true
+		}
+		a.toast("Hopper does not recognise that folder; use the button on the console's card")
+		return true
+	}
+	return false
 }
