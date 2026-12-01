@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.18.2 (30 November 2026)
+**Smoother pictures on large windows**
+- V.Reader, MobiGo and ClickStart: the play window treated every one of the console's 60 frames a second as
+  a new picture, even when the screen stood still, and enlarged each one to the whole window again. It now
+  redraws only when the picture really changed. Measured on the build machine at 3840 x 2160 with Enhanced
+  upscaling and a still V.Reader screen: 56 ms of drawing per refresh before, 12 ms after.
+- Painting the window's background is several times quicker (it was done one pixel at a time).
+- New in the corner of the Games window while a game runs: "Pictures N/s, M ms", how many new pictures the
+  play window showed in the last second and how long one took to draw. If a game still looks choppy, that
+  figure says whether the drawing is the cause.
+- LeapPad2: when a game cannot keep full speed for a few seconds with HD vectors on, Hopper suggests a lower
+  setting once. HD 4x draws the 3D sixteen times over, on the same thread that runs the tablet.
+
 ## 0.18.1 (30 November 2026)
 - V.Reader "Copy the cartridge": when no cartridge drive is found, the message now says what each removable
   drive Windows shows actually holds (its size and folders, or why it could not be opened), so the cause can

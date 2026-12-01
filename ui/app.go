@@ -12,7 +12,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.18.1"
+const Version = "0.18.2"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -145,6 +145,14 @@ type App struct {
 	slots          [stateSlots]*slotInfo
 	slotPage       int
 	speedAt        time.Time
+	shownGen       uint64        // the console picture last drawn in the play window
+	shownN         int           // new pictures drawn since shownAt
+	shownCost      time.Duration // and the time spent drawing them
+	shownAt        time.Time
+	shownFPS       int // new pictures shown per second, over the last second
+	shownMS        int // milliseconds to draw one
+	slowSince      time.Time
+	slowHinted     bool
 	speedPct       int
 	cpuPct         int
 	navCards       []navCard // the Games page's cards, for the controller
@@ -438,6 +446,7 @@ func (a *App) Launch(sysID, cart, title string) {
 	a.recFor(sysID, cart).Last = time.Now()
 	a.saveRecs()
 	a.ownBegin()
+	a.slowHinted, a.slowSince = false, time.Time{}
 	if a.OpenPlay != nil {
 		a.OpenPlay(title)
 	}
@@ -798,6 +807,49 @@ func (a *App) rotate() {
 	a.save()
 }
 
+// notePicture counts the pictures the play window really shows and what
+// drawing them costs. Called at the end of each DrawPlay.
+func (a *App) notePicture(t0 time.Time) {
+	if a.Sess == nil {
+		return
+	}
+	if _, _, _, _, gen := a.Sess.Frame(); gen != a.shownGen {
+		a.shownGen = gen
+		a.shownN++
+		a.shownCost += time.Since(t0)
+	}
+	if el := time.Since(a.shownAt); el >= time.Second {
+		a.shownFPS = int(float64(a.shownN)/el.Seconds() + 0.5)
+		a.shownMS = 0
+		if a.shownN > 0 {
+			a.shownMS = int(a.shownCost.Milliseconds()) / a.shownN
+		}
+		a.shownAt, a.shownN, a.shownCost = time.Now(), 0, 0
+	}
+}
+
+// slowHint suggests, once per game, a lower HD setting when the LeapPad2
+// cannot keep up and HD vectors are on: drawing the 3D at 4x is sixteen
+// times the work and is done on the console's own thread.
+func (a *App) slowHint(speed int) {
+	if a.Sess == nil || a.Sess.Upright() || a.Set.HD <= 1 || a.slowHinted || !a.Sess.InGame() {
+		a.slowSince = time.Time{}
+		return
+	}
+	if speed >= 90 {
+		a.slowSince = time.Time{}
+		return
+	}
+	if a.slowSince.IsZero() {
+		a.slowSince = time.Now()
+		return
+	}
+	if time.Since(a.slowSince) > 6*time.Second {
+		a.slowHinted = true
+		a.toast(fmt.Sprintf("This game runs slow at HD %dx. Settings, HD vectors: try %dx or Off.", a.Set.HD, max(1, a.Set.HD/2)))
+	}
+}
+
 // speeds are the running console's speed and processor percentages as shown
 // in the rail. They are read at most every two seconds: the figures flicker
 // by a percent all the time, and each change repaints this whole window on
@@ -812,6 +864,7 @@ func (a *App) speeds() (speed, cpu int) {
 		if d := sp - a.speedPct; d >= 2 || d <= -2 || sp == 100 {
 			a.speedPct = sp
 		}
+		a.slowHint(sp)
 		if d := cpu - a.cpuPct; d >= 3 || d <= -3 || cpu == 100 {
 			a.cpuPct = cpu
 		}
@@ -828,6 +881,7 @@ func (a *App) Stamp() uint64 {
 	if a.Sess != nil {
 		sp, cpu := a.speeds()
 		mix(uint64(sp)<<8 | uint64(cpu))
+		mix(uint64(a.shownFPS)<<16 | uint64(a.shownMS))
 		if a.page == pgConsole {
 			mix(uint64(a.Sess.ConsoleCount()))
 		}
@@ -965,7 +1019,7 @@ func (a *App) Draw(c *Canvas) {
 	}
 	fy := c.H - a.px(44)
 	if a.Sess != nil {
-		fy -= a.px(62)
+		fy -= a.px(82)
 		title := a.playTitle
 		for a.F.Small.Width(title) > rail-a.px(60) && len(title) > 4 {
 			title = title[:len(title)-2]
@@ -977,6 +1031,7 @@ func (a *App) Draw(c *Canvas) {
 		sp, cpu := a.speeds()
 		c.Text(a.F.Small, a.px(46), fy+a.px(48), fmt.Sprintf("Speed %d%%", sp), 0x8FAAB0)
 		c.Text(a.F.Small, a.px(46), fy+a.px(68), fmt.Sprintf("Processor %d%%", cpu), 0x8FAAB0)
+		c.Text(a.F.Small, a.px(46), fy+a.px(88), fmt.Sprintf("Pictures %d/s, %d ms", a.shownFPS, a.shownMS), 0x8FAAB0)
 		a.hits = append(a.hits, hit{0, fy, rail, a.px(90), func() {
 			if a.OpenPlay != nil {
 				a.OpenPlay(a.playTitle)
@@ -1026,6 +1081,8 @@ func (a *App) drawToast(c *Canvas, left int) {
 // DrawPlay draws the play window: the tablet's picture and its control bar,
 // or only the picture in full screen.
 func (a *App) DrawPlay(c *Canvas) {
+	t0 := time.Now()
+	defer a.notePicture(t0)
 	mh, mx, my := a.hits, a.mx, a.my
 	a.hits, a.mx, a.my = a.phits[:0], a.pmx, a.pmy
 	defer func() { a.phits, a.hits, a.mx, a.my = a.hits, mh, mx, my }()

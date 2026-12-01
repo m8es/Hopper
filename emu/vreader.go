@@ -29,6 +29,8 @@ type vreaderCore struct {
 	pix     []byte // last frame, RGBA
 	px      []uint32
 	frames  uint64
+	picGen  uint64 // changes only when the picture does
+	picHash uint64
 	live    *os.File // Storage\VReader\card.bin, written back piece by piece
 	last    time.Time
 	touched bool
@@ -262,6 +264,9 @@ func (s *Session) vreaderLoop() {
 				}
 			}
 			c.frames++
+			if picChange(c.pix, &c.picHash) {
+				c.picGen++
+			}
 			s.fmu.Unlock()
 			if time.Since(c.last) > 30*time.Second {
 				c.save()
@@ -305,10 +310,10 @@ func (s *Session) vreaderFrame() (pix []byte, w, h int, on bool, gen uint64) {
 	if len(s.frame) != len(c.pix) {
 		s.frame = make([]byte, len(c.pix))
 	}
-	if s.fseq != c.frames || s.fgen == 0 {
+	if s.fseq != c.picGen || s.fgen == 0 {
 		copy(s.frame, c.pix)
-		s.fseq = c.frames
-		s.fgen = c.frames<<1 | 1
+		s.fseq = c.picGen
+		s.fgen = c.picGen<<1 | 1
 	}
 	return s.frame, w55va91.ScreenW, w55va91.ScreenH, true, s.fgen
 }

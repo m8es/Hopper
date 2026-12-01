@@ -36,12 +36,18 @@ func (c *Canvas) Fill(x, y, w, h int, col Color) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	b, g, r := byte(col), byte(col>>8), byte(col>>16)
-	for j := y; j < y+h; j++ {
-		row := c.Pix[(j*c.W+x)*4 : (j*c.W+x+w)*4]
-		for i := 0; i < len(row); i += 4 {
-			row[i], row[i+1], row[i+2], row[i+3] = b, g, r, 255
+	// one row pixel by pixel, the others copied from it
+	v := uint32(col)&0xFFFFFF | 0xFF000000
+	px := c.u32()
+	first := px[y*c.W+x : y*c.W+x+w]
+	if len(first) > 0 {
+		first[0] = v
+		for n := 1; n < len(first); n *= 2 {
+			copy(first[n:], first[:n])
 		}
+	}
+	for j := y + 1; j < y+h; j++ {
+		copy(px[j*c.W+x:j*c.W+x+w], first)
 	}
 }
 
