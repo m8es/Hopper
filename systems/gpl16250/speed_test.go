@@ -10,21 +10,26 @@ import (
 // reports instructions per second of the build machine's time. Not run
 // without the files.
 func TestSpeed(t *testing.T) {
-	rom, cart := os.Getenv("MG1_ROM"), os.Getenv("MG1_CART")
-	if rom == "" {
-		t.Skip("MG1_ROM not set")
-	}
-	r, err := os.ReadFile(rom)
-	if err != nil {
-		t.Fatal(err)
+	rom, cart, fw2 := os.Getenv("MG1_ROM"), os.Getenv("MG1_CART"), os.Getenv("MG2_FW")
+	if rom == "" && fw2 == "" {
+		t.Skip("MG1_ROM (or MG2_FW, a folder) not set")
 	}
 	var c []byte
+	var err error
 	if cart != "" {
 		if c, err = os.ReadFile(cart); err != nil {
 			t.Fatal(err)
 		}
 	}
-	m, err := New(Firmware{BoardROM: r, Cart: c})
+	f := Firmware{Cart: c}
+	if fw2 != "" {
+		f.InternalROM, _ = os.ReadFile(fw2 + "/internalrom.bin")
+		f.SPI, _ = os.ReadFile(fw2 + "/spi.bin")
+		f.NAND, _ = os.ReadFile(fw2 + "/nand.bin")
+	} else if f.BoardROM, err = os.ReadFile(rom); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(f)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -166,6 +166,7 @@ func (b *Bus) applyBoardSettings() {
 	b.internalROMBase = 0x008000
 	b.internalROMShadowLow = false
 	b.internalROMFetchMirror = false
+	b.irq.ok, b.irq.csOK, b.irq.codeOK = false, false, false
 }
 
 func (b *Bus) mm(a uint32) uint16 { return b.MMIO[a-mmioBase] }
@@ -321,38 +322,57 @@ func (b *Bus) bankedReal(addr uint32) (uint32, bool) {
 	return uint32(real), real >= 0
 }
 
-// codeWindow is the memory behind the whole 64K-word page holding addr on
-// a MobiGo 1, when that page is one stretch of ROM, SDRAM or cartridge (as
-// csRead would read it), else nil.
+// codeWindow is the memory behind the whole 64K-word page holding addr
+// (addr >= csBase), when that page is one stretch of ROM, SDRAM or
+// cartridge as ReadCode would read it, else nil.
 func (b *Bus) codeWindow(addr uint32) []uint16 {
-	phys := addr
+	pageStart := addr &^ 0xffff
+	page := func(mem []uint16, off uint32) []uint16 {
+		n := len(mem)
+		if n < 0x10000 || n&(n-1) != 0 || off&0xffff != 0 {
+			return nil
+		}
+		i := off & uint32(n-1)
+		return mem[i : i+0x10000]
+	}
+	if rom := b.InternalROM; len(rom) != 0 {
+		// the internal ROM's windows take precedence (see ReadCode)
+		if b.internalROMFetchMirror || b.internalROMBase < pageStart+0x10000 && b.internalROMBase+uint32(len(rom)) > pageStart {
+			return nil
+		}
+		if len(b.BoardROM) == 0 && len(b.CartMem) == 0 && addr < 0x200000 {
+			return page(b.SDRAM, (pageStart-csBase)&(sdramWords-1))
+		}
+	}
+	phys := pageStart
 	if addr >= 0x200000 {
-		r, ok := b.bankedReal(addr)
+		r, ok := b.bankedReal(pageStart)
 		if !ok {
 			return nil
 		}
 		phys = r + csBase
 	}
-	if phys < csBase || phys&0xffff != addr&0xffff {
+	if len(b.BoardROM) != 0 {
+		switch {
+		case phys < b.mcsStart(1):
+			return page(b.BoardROM, phys-0x20000)
+		case phys < b.mcsStart(2):
+			return page(b.SDRAM, phys-b.mcsStart(1))
+		case len(b.CartMem) != 0 && phys < b.mcsStart(3):
+			return page(b.CartMem, phys-b.mcsStart(2))
+		}
 		return nil
 	}
-	page := func(mem []uint16, off uint32) []uint16 {
-		n := len(mem)
-		if n < 0x10000 || n&(n-1) != 0 {
-			return nil
+	if len(b.CartMem) != 0 {
+		b.refreshCartAperture()
+		if phys >= b.cartCS3Start && phys-b.cartCS3Start < b.cartCS3Words {
+			if phys-b.cartCS3Start+0x10000 > b.cartCS3Words || !b.cartPow2 {
+				return nil
+			}
+			return page(b.CartMem, (phys-b.cartCS3Start)&b.cartIndexMask)
 		}
-		i := off & uint32(n-1) &^ 0xffff
-		return mem[i : i+0x10000]
 	}
-	switch {
-	case phys < b.mcsStart(1):
-		return page(b.BoardROM, phys-0x20000)
-	case phys < b.mcsStart(2):
-		return page(b.SDRAM, phys-b.mcsStart(1))
-	case len(b.CartMem) != 0 && phys < b.mcsStart(3):
-		return page(b.CartMem, phys-b.mcsStart(2))
-	}
-	return nil
+	return page(b.SDRAM, (phys-csBase)&(sdramWords-1))
 }
 
 // ReadCode is an instruction fetch.
@@ -361,7 +381,7 @@ func (b *Bus) ReadCode(addr uint32) uint16 {
 	if c := &b.irq; c.codeOK && addr>>16 == c.codePage {
 		return c.code[addr&0xffff]
 	}
-	if len(b.BoardROM) != 0 && addr >= csBase {
+	if addr >= csBase {
 		if w := b.codeWindow(addr); w != nil {
 			c := &b.irq
 			c.code, c.codePage, c.codeOK = w, addr>>16, true
