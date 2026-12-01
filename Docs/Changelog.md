@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.20.0 (unreleased; branches didj and ixl)
+## 0.20.0 (1 December 2026)
 **New console: LeapFrog Didj**
 - Runs LeapFrog's own Didj system from a dump of its 256 MB flash chip (Set up, Didj): profile menu, intro
   video, buttons, sound, cartridges (FAT images or raw UBI dumps, with their titles from meta.inf) and save
@@ -34,6 +34,16 @@
 - Found and fixed on the way (V.Reader core): the serial port's interrupt is 10, not 9; the idle loop is now
   found in either kernel, so the iXL rests between interrupts instead of spinning (start-up to a game: 200 s
   of the build machine's time before, 25 s after).
+
+**MobiGo**
+- MobiGo 1: taps register. Its touch panel is wired differently from the MobiGo 2's; Hopper used the
+  MobiGo 2's wiring, so the panel read as held down in one spot and no tap ever counted (seen in
+  Scooby-Doo: Mystery Town). Taps now land where they are made.
+- Tilt: the tilt keys on the Controls page (W, A, S, D by default) and a controller's stick now tilt the
+  MobiGo too. On the MobiGo those keys tilt rather than type; set other tilt keys to type W, A, S or D.
+
+**Other**
+- Screenshots are named after the console that took them.
 
 **Speed**
 - 3D: flat 2D triangles with the depth test on (as the Didj draws its menus and sprites) take the fast
