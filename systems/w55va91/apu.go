@@ -1,5 +1,7 @@
 package w55va91
 
+import "fmt"
+
 // The audio unit (APU) at 0xFFF0A000, interrupt 7, from VTech's GPL source
 // (sound/oss/w55va91_apu.c): it plays 16-bit PCM from a ring buffer in
 // memory, RAMBSAD up to THAD2, and raises threshold 1 when it passes THAD1
@@ -61,6 +63,13 @@ func (a *apu) read(r uint32) uint32 {
 	case 0x18:
 		return a.th2
 	case 0x1c:
+		// where it plays now: the iXL's driver measures what has played
+		// by reading this in a loop
+		a.advance()
+		a.m.aic.update()
+		if GPUTrace != nil && TracePage == 0xfff0a {
+			fmt.Fprintf(GPUTrace, "cur %08x con %x irq %x th %x %x %x\n", a.cur, a.con, a.irq, a.base, a.th1, a.th2)
+		}
 		return a.cur
 	}
 	a.m.note("R", apuReg+r, 0)

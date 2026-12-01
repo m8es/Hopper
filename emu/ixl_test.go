@@ -1,10 +1,13 @@
 package emu
 
 import (
+	"fmt"
 	"image"
 	"image/png"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,6 +21,9 @@ func TestIXLSession(t *testing.T) {
 		t.Skip("IXL_FW not set")
 	}
 	store := t.TempDir()
+	if d := os.Getenv("IXL_STORE"); d != "" {
+		store = d
+	}
 	s, err := StartIXL(fw, store, os.Getenv("IXL_DISC"))
 	if err != nil {
 		t.Fatal(err)
@@ -40,6 +46,21 @@ func TestIXLSession(t *testing.T) {
 		wait(76*time.Second + 200*time.Millisecond)
 		s.Touch(285, 205, false)
 		wait(84 * time.Second)
+	}
+	// IXL_TAPS: more touches, "x,y@seconds;..."
+	for _, tp := range strings.Split(os.Getenv("IXL_TAPS"), ";") {
+		var x, y int
+		var at float64
+		if _, err := fmt.Sscanf(tp, "%d,%d@%g", &x, &y, &at); err != nil {
+			continue
+		}
+		wait(time.Duration(at * 1e9))
+		s.Touch(x, y, true)
+		wait(time.Duration(at*1e9) + 200*time.Millisecond)
+		s.Touch(x, y, false)
+	}
+	if e, _ := strconv.ParseFloat(os.Getenv("IXL_END"), 64); e > 0 {
+		wait(time.Duration(e * 1e9))
 	}
 	pix, w, h, _, _ := s.Frame()
 	if p := os.Getenv("IXL_SHOT"); p != "" {

@@ -84,6 +84,13 @@ func main() {
 			os.Exit(1)
 		}
 		m.InsertSD(card)
+		if *ixl {
+			if f, err := fatfs.Open(card); err == nil {
+				if b, err := f.ReadFile("NAND1-1/pointercal"); err == nil {
+					w55va91.TouchCalib = w55va91.ParseCalib(string(b))
+				}
+			}
+		}
 		m.SetUniqueKey(w55va91.CardFile(card, "LOADER/UNIQUE_KEY.BIN"))
 		files := map[string]string{"etc/profile": w55va91.BootProfile}
 		if *profile != "" {
@@ -172,17 +179,28 @@ func main() {
 			}
 			return string(b)
 		}
-		type pend struct{ n, pc uint32 }
+		type pend struct{ n, pc, r1, r2 uint32 }
 		pending := map[uint32]pend{}
 		m.CPU.Trace = func(c *arm.CPU, pc, insn uint32, thumb bool) {
 			if after > 0 && pc < 0xc0000000 {
 				if p, ok := pending[c.R[13]]; ok && p.pc+4 == pc {
 					delete(pending, c.R[13])
-					fmt.Fprintf(os.Stderr, "[ret %d] = %x sp=%x t=%.3f\n", p.n, c.R[0], c.R[13], float64(m.NowNS)/1e9)
+					extra := ""
+					if p.n == 54 && p.r1 == 0x8010500c {
+						var w [4]int32
+						for i := range w {
+							for j := uint32(0); j < 4; j++ {
+								b, _ := c.PeekVirt(p.r2 + uint32(i)*4 + j)
+								w[i] |= int32(b) << (8 * j)
+							}
+						}
+						extra = fmt.Sprint(" ospace", w)
+					}
+					fmt.Fprintf(os.Stderr, "[ret %d] = %x sp=%x t=%.3f%s\n", p.n, c.R[0], c.R[13], float64(m.NowNS)/1e9, extra)
 				}
 			}
 			if after > 0 && !thumb && insn&0x0f000000 == 0x0f000000 && pc < 0xc0000000 && float64(m.NowNS)/1e9 > after {
-				pending[c.R[13]] = pend{c.R[7], pc}
+				pending[c.R[13]] = pend{c.R[7], pc, c.R[1], c.R[2]}
 			}
 			if after > 0 && !thumb && insn&0x0f000000 == 0x0f000000 && pc < 0xc0000000 && float64(m.NowNS)/1e9 > after {
 				n := c.R[7]
