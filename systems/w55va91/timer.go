@@ -26,7 +26,7 @@ var TimerHz uint64 = 27000000
 var (
 	IRQTimer0 = 11
 	IRQTimer1 = 12
-	IRQUART0  = 9
+	IRQUART0  = 10 // the kernels' own resource table says 10; 9 is the ADC's
 )
 
 type timer struct {
@@ -260,3 +260,6 @@ func (a *aic) write(r, v uint32) {
 	}
 	a.update()
 }
+
+// PendingIRQ is the interrupts asking now, unmasked ones only (for tools).
+func (m *Machine) PendingIRQ() uint32 { return m.aic.raw() & m.aic.imr }

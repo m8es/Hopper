@@ -320,6 +320,9 @@ func (u *uart) read(m *Machine, r uint32) uint32 {
 
 func (u *uart) write(m *Machine, r, v uint32) {
 	dlab := u.lcr&0x80 != 0
+	if m.Debug != nil && r != 0 {
+		fmt.Fprintf(m.Debug, "[uart] W +%02x = %02x pc=%08x\n", r, v, m.CPU.R[15])
+	}
 	switch r {
 	case 0x00:
 		if dlab {

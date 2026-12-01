@@ -13,8 +13,12 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 
+	"leapemu/core/arm"
+	"leapemu/fatfs"
 	"leapemu/systems/w55va91"
 )
 
@@ -31,8 +35,14 @@ func main() {
 	cartAt := flag.Float64("cartat", 0, "when to insert the cartridge (emulated seconds; 0 = from power-on)")
 	keys := flag.String("key", "", "keys, \"row,col@seconds;...\", each held for 0.2 s")
 	shots := flag.Float64("shots", 0, "save the screen to screen-N.png every this many emulated seconds")
+	profile := flag.String("profile", "", "start-up script to boot with instead of Hopper's V.Reader one")
+	cardDir := flag.String("carddir", "", "build the SD card from this folder (NAND1-1, NAND1-2 inside) instead of -sd")
+	ixl := flag.Bool("ixl", false, "the iXL's 320x240 screen")
 	run := flag.String("run", "", "shell commands to run (in the background) after the console's start-up script")
 	flag.Parse()
+	if *ixl {
+		w55va91.Panel = w55va91.IXLPanel
+	}
 	img, err := os.ReadFile(*kernel)
 	if err != nil {
 		fmt.Println(err)
@@ -44,6 +54,23 @@ func main() {
 		m.Debug = os.Stderr
 	}
 	var initrd []byte
+	if *cardDir != "" {
+		files := map[string][]byte{}
+		filepath.Walk(*cardDir, func(p string, fi os.FileInfo, err error) error {
+			if err == nil && !fi.IsDir() {
+				rel, _ := filepath.Rel(*cardDir, p)
+				files[filepath.ToSlash(rel)], _ = os.ReadFile(p)
+			}
+			return nil
+		})
+		img, err := fatfs.Build(256<<20, files)
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		os.WriteFile("/tmp/ixlcard.img", img, 0o644)
+		*sd = "/tmp/ixlcard.img"
+	}
 	if *sd != "" {
 		card, err := os.ReadFile(*sd)
 		if err != nil {
@@ -53,6 +80,10 @@ func main() {
 		m.InsertSD(card)
 		m.SetUniqueKey(w55va91.CardFile(card, "LOADER/UNIQUE_KEY.BIN"))
 		files := map[string]string{"etc/profile": w55va91.BootProfile}
+		if *profile != "" {
+			b, _ := os.ReadFile(*profile)
+			files["etc/profile"] = string(b)
+		}
 		if *run != "" {
 			// started the way the console starts its own background
 			// programs: from a script that ends at once, so the job does
@@ -96,6 +127,18 @@ func main() {
 			m.InsertCartridge(cartDump)
 		}
 	}
+	if t := os.Getenv("TRACEPCS"); t != "" {
+		want := map[uint32]bool{}
+		for _, f := range strings.Split(t, ",") {
+			v, _ := strconv.ParseUint(f, 16, 32)
+			want[uint32(v)] = true
+		}
+		m.CPU.Trace = func(c *arm.CPU, pc, insn uint32, thumb bool) {
+			if want[pc] {
+				fmt.Fprintf(os.Stderr, "[pc %08x] r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x t=%.3f\n", pc, c.R[0], c.R[1], c.R[2], c.R[3], c.R[14], float64(m.NowNS)/1e9)
+			}
+		}
+	}
 	var pcm []int16
 	rate := 0
 	next := *shots
@@ -131,6 +174,9 @@ func main() {
 			next += *shots
 			saveShot(m, fmt.Sprintf("screen-%03d.png", int(t)))
 		}
+		if os.Getenv("IRQS") != "" && int(t*100)%50 == 0 {
+			fmt.Fprintf(os.Stderr, "irq %.2f %08x\n", t, m.PendingIRQ())
+		}
 		if t > *secs/2 {
 			hist[m.CPU.R[15]&^0xff]++
 		}
@@ -139,6 +185,9 @@ func main() {
 		if n > 5 {
 			fmt.Fprintf(os.Stderr, "PC %08x %d\n", pc, n)
 		}
+	}
+	if d := os.Getenv("DUMPRAM"); d != "" {
+		os.WriteFile(d, m.RAM, 0o644)
 	}
 	c := m.CPU
 	fmt.Fprintf(os.Stderr, "\n--- %.2fs, %d instructions, pc=%08x mode=%x halted=%v irq=%v\n", float64(m.NowNS)/1e9, c.Insns, c.R[15], c.Mode, c.Halted, c.IRQLine)
@@ -168,11 +217,11 @@ func main() {
 }
 
 func saveShot(m *w55va91.Machine, name string) {
-	px := make([]uint32, w55va91.ScreenW*w55va91.ScreenH)
+	px := make([]uint32, w55va91.Panel.W*w55va91.Panel.H)
 	if !m.Screen(px) {
 		return
 	}
-	im := image.NewRGBA(image.Rect(0, 0, w55va91.ScreenW, w55va91.ScreenH))
+	im := image.NewRGBA(image.Rect(0, 0, w55va91.Panel.W, w55va91.Panel.H))
 	for i, v := range px {
 		im.Pix[4*i], im.Pix[4*i+1], im.Pix[4*i+2], im.Pix[4*i+3] = byte(v>>16), byte(v>>8), byte(v), 255
 	}

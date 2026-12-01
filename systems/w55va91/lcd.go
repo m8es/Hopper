@@ -4,26 +4,40 @@ package w55va91
 // the start of the picture in the LCD controller at +0x50 (0x00580000), as
 // RGB565 with rows of 640 pixels (1280 bytes), of which the first 480 show.
 const (
-	lcdReg    = 0xfff06000 // the LCD controller
-	lcdInt    = lcdReg + 8 // bit 17 frame interrupt enable; bits 7-0 flags, bit 1 frame done; written 0 to clear
-	IRQLCD    = 8
-	frameNS   = 16666667 // a 60th of a second
-	ScreenW   = 480
-	ScreenH   = 272
-	lcdFB     = lcdReg + 0x50
-	lcdStride = 1280
+	lcdReg  = 0xfff06000 // the LCD controller
+	lcdInt  = lcdReg + 8 // bit 17 frame interrupt enable; bits 7-0 flags, bit 1 frame done; written 0 to clear
+	IRQLCD  = 8
+	frameNS = 16666667 // a 60th of a second
+	ScreenW = 480      // the V.Reader's panel
+	ScreenH = 272
+	lcdFB   = lcdReg + 0x50
 )
 
-// Screen draws the current picture into dst as 0xRRGGBB pixels, ScreenW x
-// ScreenH. It reports false while the screen has not been set up.
+// PanelSize is a console's screen: its size in pixels and the length of a
+// frame buffer row in bytes.
+type PanelSize struct{ W, H, Stride int }
+
+// VReaderPanel is the V.Reader's 4.3-inch panel; IXLPanel the iXL's 2.4-inch
+// one, a plain 320x240 frame buffer.
+var (
+	VReaderPanel = PanelSize{ScreenW, ScreenH, 1280}
+	IXLPanel     = PanelSize{320, 240, 640}
+)
+
+// Panel is the screen of the console being run (one at a time).
+var Panel = VReaderPanel
+
+// Screen draws the current picture into dst as 0xRRGGBB pixels, Panel.W x
+// Panel.H. It reports false while the screen has not been set up.
 func (m *Machine) Screen(dst []uint32) bool {
 	fb := m.regs[lcdFB]
-	if fb == 0 || int(fb)+lcdStride*ScreenH > len(m.RAM) {
+	p := Panel
+	if fb == 0 || int(fb)+p.Stride*p.H > len(m.RAM) {
 		return false
 	}
-	for y := 0; y < ScreenH; y++ {
-		row := m.RAM[int(fb)+y*lcdStride:]
-		out := dst[y*ScreenW : (y+1)*ScreenW]
+	for y := 0; y < p.H; y++ {
+		row := m.RAM[int(fb)+y*p.Stride:]
+		out := dst[y*p.W : (y+1)*p.W]
 		for x := range out {
 			v := uint32(row[2*x]) | uint32(row[2*x+1])<<8
 			r := (v >> 11 & 31) << 3

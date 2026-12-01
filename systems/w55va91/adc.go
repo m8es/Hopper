@@ -101,21 +101,22 @@ func (a *adc) convert() {
 // Touch puts the pen on the screen at (x, y), in screen pixels, or lifts it.
 func (m *Machine) Touch(x, y int, down bool) {
 	a := &m.adc
+	w, h := Panel.W, Panel.H
 	if x < 0 {
 		x = 0
-	} else if x >= ScreenW {
-		x = ScreenW - 1
+	} else if x >= w {
+		x = w - 1
 	}
 	if y < 0 {
 		y = 0
-	} else if y >= ScreenH {
-		y = ScreenH - 1
+	} else if y >= h {
+		y = h - 1
 	}
-	a.px = uint32((ScreenW - x) * 1024 / ScreenW)
+	a.px = uint32((w - x) * 1024 / w)
 	if a.px > 1023 {
 		a.px = 1023
 	}
-	a.py = uint32((2*y + 1) * 1024 / (2 * ScreenH))
+	a.py = uint32((2*y + 1) * 1024 / (2 * h))
 	a.pen = down
 	if down {
 		a.convert()

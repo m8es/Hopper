@@ -94,9 +94,9 @@ func New() *Machine {
 	m := &Machine{RAM: make([]byte, RAMSize), regs: map[uint32]uint32{}, seen: map[uint32]bool{}}
 	m.CPU = arm.New(m.RAM, 0, m)
 	m.CPU.V5 = true
-	m.CPU.MIDR = 0x41069265 // ARM926EJ-S r0p5
+	m.CPU.MIDR = 0x41069265     // ARM926EJ-S r0p5
 	m.CPU.RamAlias = 0x20000000 // the block-addressed view used for video planes
-	m.SetSpeed(390)         // ARM926 at 393 MHz
+	m.SetSpeed(390)             // ARM926 at 393 MHz
 	for i := range m.timers {
 		m.timers[i].m = m
 		m.timers[i].irq = []int{4, 11, 15, 21, 43}[i]
