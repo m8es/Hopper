@@ -967,6 +967,7 @@ func (a *App) vreaderKey(vk uint32, down bool) bool {
 	if name == "" {
 		return false
 	}
+	a.testKeySent("V.Reader key", name, down)
 	a.Sess.VReaderKey(name, down)
 	return true
 }
@@ -1007,6 +1008,7 @@ func (a *App) mobigoKey(vk uint32, down bool) bool {
 	if name == "" {
 		return false
 	}
+	a.testKeySent("MobiGo key", name, down)
 	a.Sess.MobiGoKey(name, down)
 	return true
 }
@@ -1025,6 +1027,7 @@ func (a *App) clickKey(vk uint32, down bool) bool {
 		} else {
 			a.clickArrows &^= bit
 		}
+		a.testKeySent("ClickStart arrows", keyName(vk), down)
 		a.Sess.ClickDpad(a.clickArrows)
 		return true
 	}
@@ -1069,6 +1072,7 @@ func (a *App) clickKey(vk uint32, down bool) bool {
 			k2 = held[n-2]
 		}
 	}
+	a.testKeySent("ClickStart key", keyName(vk), down)
 	a.Sess.ClickKeys(k1, k2)
 	return true
 }

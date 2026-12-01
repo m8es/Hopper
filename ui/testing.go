@@ -62,6 +62,28 @@ func (a *App) testSent(format string, args ...any) {
 	t.mu.Unlock()
 }
 
+// testKeySent records a console keyboard key passed on (not repeats).
+func (a *App) testKeySent(what, name string, down bool) {
+	t := &a.test
+	t.mu.Lock()
+	n := len(t.log)
+	t.mu.Unlock()
+	verb := "released"
+	if down {
+		verb = "pressed"
+	}
+	text := fmt.Sprintf("%s %s %s", what, name, verb)
+	if n > 0 {
+		t.mu.Lock()
+		last := t.log[n-1].text
+		t.mu.Unlock()
+		if last == text { // auto-repeat
+			return
+		}
+	}
+	a.testSent("%s", text)
+}
+
 // testTone queues a short beep: left, right or both speakers.
 func (a *App) testTone(left, right bool) {
 	const rate, secs, hz = emu.AudioRate, 0.7, 440.0
