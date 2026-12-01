@@ -1,6 +1,11 @@
 # Changelog
 
 ## 0.22.0 (unreleased)
+- iXL: Batman, Handy Manny, Toy Story, Disney Princess and SpongeBob discs (the v2.0.0 ones with the games)
+  now install and play. Two bugs: titles named in the iXL's own commented-out title list (Batman, Handy
+  Manny, Toy Story...) were taken as already installed, and a title folder with a space in its name
+  ("Toy Story", "Disney Princess") left its games stuck at their loading picture. Titles installed by
+  earlier versions move to the new folder by themselves.
 - Didj: 3D games no longer make garbage on every drawing call (Sonic: from 157,000 allocations a minute to
   under 400), which keeps memory clean-up pauses out of play.
 - MobiGo 1 and 2: about 5% faster (finished frames are copied as one block).

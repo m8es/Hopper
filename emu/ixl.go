@@ -257,7 +257,10 @@ func ReadIXLDisc(path string) (*IXLTitle, error) {
 func ixlDirName(name string) string {
 	var b []rune
 	for _, r := range name {
-		if r < 32 || strings.ContainsRune(`\/:*?"<>|`, r) {
+		// no spaces: the iXL's Flash player cannot open a game in a
+		// folder whose name has one (Toy Story's games stopped at their
+		// loading picture)
+		if r <= 32 || strings.ContainsRune(`\/:*?"<>|`, r) {
 			continue
 		}
 		b = append(b, r)
@@ -305,6 +308,7 @@ func IXLDiscOK(path string) bool {
 
 // ixlAddTitle puts a title on the card's files and lists it in Index.xml.
 func ixlAddTitle(files map[string][]byte, t *IXLTitle) {
+	ixlDropOldCopy(files, t)
 	prefix := "Titles/" + t.Dir + "/"
 	for p := range files {
 		if strings.HasPrefix(strings.ToLower(p), strings.ToLower(prefix)) {
@@ -318,12 +322,37 @@ func ixlAddTitle(files map[string][]byte, t *IXLTitle) {
 	xml := string(files[idx])
 	entry := "\t<Software>\n\t\t<name>" + t.Name + "</name>\n\t\t<description>" + t.Name +
 		"</description>\n\t\t<directory>" + t.Dir + "</directory>\n\t\t<nand>false</nand>\n\t</Software>\n"
-	if !strings.Contains(xml, "<directory>"+t.Dir+"</directory>") {
+	if !ixlListed([]byte(xml), t.Dir) {
 		if i := strings.LastIndex(xml, "</Contents>"); i >= 0 {
 			xml = xml[:i] + entry + xml[i:]
 			files[idx] = []byte(xml)
 		}
 	}
+}
+
+// ixlDropOldCopy takes off the card a copy of the same title that an
+// earlier Hopper put in another folder (one with a space in its name,
+// whose games would not start), so the title is not listed twice.
+func ixlDropOldCopy(files map[string][]byte, t *IXLTitle) {
+	idx := "NAND1-2/XML/Index.xml"
+	xml := string(files[idx])
+	block := regexp.MustCompile(`(?s)\t?<Software>.*?</Software>\n?`)
+	clean := xmlComment.ReplaceAllString(xml, "")
+	for _, m := range block.FindAllString(clean, -1) {
+		name := xmlField.FindStringSubmatch(m)
+		dir := regexp.MustCompile(`<directory>([^<]*)</directory>`).FindStringSubmatch(m)
+		if name == nil || dir == nil || strings.TrimSpace(name[1]) != t.Name || dir[1] == t.Dir || strings.EqualFold(dir[1], "Base") {
+			continue
+		}
+		xml = strings.Replace(xml, m, "", 1)
+		old := strings.ToLower("Titles/" + dir[1] + "/")
+		for p := range files {
+			if strings.HasPrefix(strings.ToLower(p), old) {
+				delete(files, p)
+			}
+		}
+	}
+	files[idx] = []byte(xml)
 }
 
 // ixlHasTitle reports whether the card's Index.xml lists the folder dir.
@@ -333,7 +362,16 @@ func ixlHasTitle(card []byte, dir string) bool {
 		return false
 	}
 	b, err := f.ReadFile("NAND1-2/XML/Index.xml")
-	return err == nil && bytes.Contains(b, []byte("<directory>"+dir+"</directory>"))
+	return err == nil && ixlListed(b, dir)
+}
+
+var xmlComment = regexp.MustCompile(`(?s)<!--.*?-->`)
+
+// ixlListed reports whether an Index.xml lists the folder dir. The stock
+// Index.xml has titles commented out (Batman, Handy Manny, Toy Story...),
+// which do not count.
+func ixlListed(index []byte, dir string) bool {
+	return bytes.Contains(xmlComment.ReplaceAll(index, nil), []byte("<directory>"+dir+"</directory>"))
 }
 
 // StartIXL starts an iXL from the DeviceFiles package in fwDir, keeping its
@@ -501,7 +539,7 @@ func IXLTitles(storageDir string) []string {
 		return nil
 	}
 	b, _ := f.ReadFile("NAND1-2/XML/Index.xml")
-	b = regexp.MustCompile(`(?s)<!--.*?-->`).ReplaceAll(b, nil)
+	b = xmlComment.ReplaceAll(b, nil)
 	var out []string
 	for _, m := range regexp.MustCompile(`(?s)<Software>.*?<name>([^<]*)</name>`).FindAllSubmatch(b, -1) {
 		out = append(out, string(m[1]))

@@ -98,3 +98,39 @@ func TestIXLChildName(t *testing.T) {
 		t.Errorf("stored name %q, %v", IXLChildName(dir), err)
 	}
 }
+
+// A title named in the stock Index.xml's commented-out list is not already
+// on the card.
+func TestIXLListedSkipsComments(t *testing.T) {
+	idx := []byte("<Contents>\n<Software><directory>Base</directory></Software>\n<!--Software>\n<directory>Batman</directory>\n</Software-->\n</Contents>")
+	if !ixlListed(idx, "Base") || ixlListed(idx, "Batman") {
+		t.Fatal("comments counted as listed titles")
+	}
+	files := map[string][]byte{"NAND1-2/XML/Index.xml": idx}
+	ixlAddTitle(files, &IXLTitle{Name: "Batman", Dir: "Batman", Files: map[string][]byte{"title.xml": nil}})
+	if !ixlListed(files["NAND1-2/XML/Index.xml"], "Batman") {
+		t.Fatal("Batman not added")
+	}
+}
+
+// A title Hopper put in a folder with a space (whose games would not start)
+// moves to the folder without one, and is listed once.
+func TestIXLTitleMovesOutOfSpacedFolder(t *testing.T) {
+	if d := ixlDirName("Toy Story"); d != "ToyStory" {
+		t.Fatalf("folder %q", d)
+	}
+	idx := "<Contents>\n\t<Software>\n\t\t<name>fp</name>\n\t\t<directory>Base</directory>\n\t</Software>\n" +
+		"\t<Software>\n\t\t<name>Toy Story</name>\n\t\t<description>Toy Story</description>\n\t\t<directory>Toy Story</directory>\n\t\t<nand>false</nand>\n\t</Software>\n</Contents>"
+	files := map[string][]byte{"NAND1-2/XML/Index.xml": []byte(idx), "Titles/Toy Story/title.xml": []byte("x"), "Titles/Base/a": []byte("b")}
+	ixlAddTitle(files, &IXLTitle{Name: "Toy Story", Dir: "ToyStory", Files: map[string][]byte{"title.xml": []byte("y")}})
+	x := string(files["NAND1-2/XML/Index.xml"])
+	if strings.Count(x, "<name>Toy Story</name>") != 1 || !strings.Contains(x, "<directory>ToyStory</directory>") || !strings.Contains(x, "<directory>Base</directory>") {
+		t.Fatalf("index:\n%s", x)
+	}
+	if _, ok := files["Titles/Toy Story/title.xml"]; ok {
+		t.Fatal("old copy kept")
+	}
+	if _, ok := files["Titles/Base/a"]; !ok || string(files["Titles/ToyStory/title.xml"]) != "y" {
+		t.Fatal("files wrong")
+	}
+}
