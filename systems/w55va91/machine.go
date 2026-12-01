@@ -386,9 +386,18 @@ var idleCode = []byte{0x00, 0x30, 0x0f, 0xe1, 0x80, 0x30, 0x83, 0xe3, 0x03, 0xf0
 	0x7f, 0x3d, 0xcd, 0xe3, 0x3f, 0x30, 0xc3, 0xe3, 0x00, 0x30, 0x93, 0xe5}
 
 func patchIdle(ram []byte) {
-	if len(ram) >= idleAt+len(idleCode) && bytes.Equal(ram[idleAt:idleAt+len(idleCode)], idleCode) {
-		binary.LittleEndian.PutUint32(ram[idleAt+20:], 0xee070f90) // mcr p15, 0, r0, c7, c0, 4
+	at := idleAt
+	if !(len(ram) >= idleAt+len(idleCode) && bytes.Equal(ram[idleAt:idleAt+len(idleCode)], idleCode)) {
+		// another kernel (the iXL's): the same code elsewhere, if it is
+		// there once
+		end := min(len(ram), 4<<20)
+		i := bytes.Index(ram[:end], idleCode)
+		if i < 0 || bytes.Contains(ram[i+1:end], idleCode) {
+			return
+		}
+		at = i
 	}
+	binary.LittleEndian.PutUint32(ram[at+20:], 0xee070f90) // mcr p15, 0, r0, c7, c0, 4
 }
 
 // PoweredOff reports that the system has switched the console off.
