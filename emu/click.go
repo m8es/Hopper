@@ -495,7 +495,24 @@ func (s *Session) clickLoop() {
 		}
 		s.mu.Lock()
 		paused, turbo := s.paused, s.turbo
-		if !paused {
+		if !paused && s.rewinding {
+			if c := s.cs; s.rwPhase%s.rw.step() == 0 {
+				if raw := s.rw.back(); raw != nil && c.m.RestoreCore(raw) == nil {
+					c.settle, c.wasDown, c.button = 0, false, false
+					c.t = clickTrack{}
+					s.fmu.Lock()
+					c.m.Render(c.pix)
+					c.frames++
+					s.fmu.Unlock()
+					s.vsyncs.Add(1)
+					select {
+					case s.frameCh <- struct{}{}:
+					default:
+					}
+				}
+			}
+			s.rwPhase++
+		} else if !paused {
 			c := s.cs
 			c.pointer()
 			i0 := c.m.CPU.Insns
@@ -508,6 +525,9 @@ func (s *Session) clickLoop() {
 			c.m.Render(c.pix)
 			c.frames++
 			s.fmu.Unlock()
+			if s.rwOn {
+				s.rw.tick(c.m.CaptureCore)
+			}
 			if c.frames%120 == 0 {
 				c.saveMem() // 1 KB, and only when it changed
 			}
@@ -635,6 +655,7 @@ func (s *Session) clickLoad(path, version string) (string, error) {
 	}
 	s.cs.settle, s.cs.wasDown, s.cs.button = 0, false, false
 	s.cs.t = clickTrack{}
+	s.rw.reset()
 	s.amu.Lock()
 	s.abuf = s.abuf[:0]
 	s.amu.Unlock()

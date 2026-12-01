@@ -28,7 +28,7 @@ var Systems = []System{
 		Dump: "The ClickStart only plugs into a television: it has no USB link, so its cartridges and BIOS cannot be copied through the console."},
 	{ID: "mobigo2", Name: "MobiGo 2", Folder: "MobiGo2", Screen: "320 x 240", Chip: "Generalplus GPL16250", Supported: true, Carts: "MobiGo",
 		Note: "VTech's handheld with touch screen and keyboard: home menu, built-in games, cartridges, sound, motion and save states.",
-		Dump: "The MobiGo 2's USB link is a drive for VTech's download program. How to read a cartridge or the system memory through it has not been worked out yet."},
+		Dump: "Not ready. Over USB a PC can read the MobiGo 2's own files, but the console does not offer the cartridge. Copying one will need a small helper program run on the MobiGo itself; that is being worked on."},
 	{ID: "mobigo", Name: "MobiGo", Folder: "MobiGo", Screen: "320 x 240", Chip: "Generalplus GPL16250", Supported: true,
 		Note: "The first MobiGo: system software and cartridges, with the same controls and save states as the MobiGo 2.",
 		Dump: "As the MobiGo 2: not worked out yet."},

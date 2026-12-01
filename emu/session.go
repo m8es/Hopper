@@ -3,6 +3,7 @@
 package emu
 
 import (
+	"bufio"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -50,54 +51,58 @@ const (
 )
 
 type Session struct {
-	mu       sync.Mutex
-	cs       *clickCore   // set when the session is a ClickStart rather than a LeapPad2
-	mg       *mobigoCore  // set when the session is a MobiGo
-	vr       *vreaderCore // set when the session is a V.Reader
-	offWhy   string       // why the console stopped by itself, when it says more than "switched itself off"
-	m        *lf2000.Machine
-	fw       *firmware.Set
-	opt      Options
-	stop     chan struct{}
-	done     chan struct{}
-	paused   bool
-	turbo    bool
-	conMu    sync.Mutex
-	lines    []string
-	cur      strings.Builder
-	speed    float64
-	started  time.Time
-	frame    []byte
-	stage    int
-	stageAt  time.Time
-	setupOK  bool
-	off      bool
-	lastSave time.Time
-	nor      *lf2000.SPINor
-	parts    [][]byte // content pieces still to install
-	partN    int
-	patchOK  bool
-	cart     *lf2000.NAND // cartridge in the slot (survives guest restarts)
-	cartName string
-	amu      sync.Mutex
-	abuf     []byte     // sound waiting to be played: 32 kHz 16-bit stereo
-	mips     float64    // emulated processor speed now in force
-	hd       int        // internal 3D resolution multiplier asked for
-	tiltWant [2]float64 // lean asked for (right, toward), as sines
-	tilt     [2]float64 // lean in force, eased toward tiltWant
-	nativeW  int
-	nativeH  int
-	frameOwn bool       // s.frame is our own buffer (not the 3D renderer's)
-	hostMIPS float64    // smoothed estimate of what this PC can execute
-	saveMu   sync.Mutex // one storage write at a time
-	fmu      sync.Mutex // guards the composed picture below
-	fseq     uint64     // display frame number the picture was composed for
-	fgen     uint64
-	fw2, fh2 int
-	fon      bool
-	vsyncs   atomic.Uint64
-	frameCh  chan struct{}
-	chunkOK  bool
+	mu        sync.Mutex
+	cs        *clickCore   // set when the session is a ClickStart rather than a LeapPad2
+	mg        *mobigoCore  // set when the session is a MobiGo
+	vr        *vreaderCore // set when the session is a V.Reader
+	offWhy    string       // why the console stopped by itself, when it says more than "switched itself off"
+	m         *lf2000.Machine
+	fw        *firmware.Set
+	opt       Options
+	stop      chan struct{}
+	done      chan struct{}
+	paused    bool
+	turbo     bool
+	rw        rewinder
+	rwOn      bool // copies for rewinding are being kept
+	rewinding bool
+	rwPhase   int
+	conMu     sync.Mutex
+	lines     []string
+	cur       strings.Builder
+	speed     float64
+	started   time.Time
+	frame     []byte
+	stage     int
+	stageAt   time.Time
+	setupOK   bool
+	off       bool
+	lastSave  time.Time
+	nor       *lf2000.SPINor
+	parts     [][]byte // content pieces still to install
+	partN     int
+	patchOK   bool
+	cart      *lf2000.NAND // cartridge in the slot (survives guest restarts)
+	cartName  string
+	amu       sync.Mutex
+	abuf      []byte     // sound waiting to be played: 32 kHz 16-bit stereo
+	mips      float64    // emulated processor speed now in force
+	hd        int        // internal 3D resolution multiplier asked for
+	tiltWant  [2]float64 // lean asked for (right, toward), as sines
+	tilt      [2]float64 // lean in force, eased toward tiltWant
+	nativeW   int
+	nativeH   int
+	frameOwn  bool       // s.frame is our own buffer (not the 3D renderer's)
+	hostMIPS  float64    // smoothed estimate of what this PC can execute
+	saveMu    sync.Mutex // one storage write at a time
+	fmu       sync.Mutex // guards the composed picture below
+	fseq      uint64     // display frame number the picture was composed for
+	fgen      uint64
+	fw2, fh2  int
+	fon       bool
+	vsyncs    atomic.Uint64
+	frameCh   chan struct{}
+	chunkOK   bool
 	// recovered: the newest storage was damaged or missing and the copy
 	// before it was used (Recovered reports it once)
 	recovered bool
@@ -970,7 +975,8 @@ type StateInfo struct {
 	Cart    string    `json:"cartridge"` // file name of the cartridge that was in the slot, or ""
 	Saved   time.Time `json:"saved"`
 	Uptime  float64   `json:"tabletSeconds"`
-	App     string    `json:"app,omitempty"` // program the tablet was running
+	App     string    `json:"app,omitempty"`  // program the tablet was running
+	Base    string    `json:"base,omitempty"` // LeapPad2: name of the storage base file the state is a difference from
 	ThumbW  int       `json:"-"`
 	ThumbH  int       `json:"-"`
 	Thumb   []byte    `json:"-"` // RGBA
@@ -1004,25 +1010,131 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				return err
 			}
-			f, err := os.Create(path + ".tmp")
-			if err != nil {
-				return err
-			}
-			if _, err := st.WriteTo(f); err != nil {
-				f.Close()
+			if err := writeLeapPadState(st, &info, path+".tmp"); err != nil {
 				os.Remove(path + ".tmp")
 				return err
 			}
-			if err := f.Close(); err != nil {
+			if err := os.Rename(path+".tmp", path); err != nil {
 				return err
 			}
-			return os.Rename(path+".tmp", path)
+			tidyStateBases(filepath.Dir(path))
+			return nil
 		}()
 		if done != nil {
 			done(err)
 		}
 	}()
 	return true
+}
+
+// LeapPad2 states and their storage base.
+//
+// The tablet's storage chip holds some 170 MB, nearly all of it the system
+// software and built-in apps, which do not change from one state to the
+// next. So the chip is written once, as a "base" file next to the states,
+// and each state holds only the pages that differ from it. A state names its
+// base; a base is deleted when no state names it any more.
+
+// stateRebasePages is how far the storage may drift from the base (in pages
+// of 2 KB) before a save starts a new base.
+const stateRebasePages = 12000
+
+var stateBaseMu sync.Mutex // one save at a time works on the base files
+
+func writeLeapPadState(st *lf2000.State, info *StateInfo, tmp string) error {
+	stateBaseMu.Lock()
+	defer stateBaseMu.Unlock()
+	dir := filepath.Dir(tmp)
+	write := func(base string) (int, error) {
+		info.Base = base
+		st.Meta, _ = json.Marshal(info)
+		b, err := os.Open(filepath.Join(dir, base))
+		if err != nil {
+			return 0, err
+		}
+		defer b.Close()
+		f, err := os.Create(tmp)
+		if err != nil {
+			return 0, err
+		}
+		n, err := st.WriteDelta(f, bufio.NewReaderSize(b, 1<<20))
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		return n, err
+	}
+	newBase := func() (string, error) {
+		name := fmt.Sprintf("base-%x.nand", time.Now().UnixNano())
+		f, err := os.Create(filepath.Join(dir, name+".tmp"))
+		if err != nil {
+			return "", err
+		}
+		w := bufio.NewWriterSize(f, 1<<20)
+		err = st.WriteFlash(w)
+		if err == nil {
+			err = w.Flush()
+		}
+		if err == nil {
+			err = f.Sync()
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			os.Remove(filepath.Join(dir, name+".tmp"))
+			return "", err
+		}
+		return name, os.Rename(filepath.Join(dir, name+".tmp"), filepath.Join(dir, name))
+	}
+	if base := newestStateBase(dir); base != "" {
+		if n, err := write(base); err == nil && n <= stateRebasePages {
+			return nil
+		}
+		// The base is unreadable or the storage has moved far from it.
+	}
+	base, err := newBase()
+	if err != nil {
+		return err
+	}
+	_, err = write(base)
+	return err
+}
+
+// newestStateBase is the name of the newest base file in dir, or "".
+func newestStateBase(dir string) string {
+	names, _ := filepath.Glob(filepath.Join(dir, "base-*.nand"))
+	best, at := "", time.Time{}
+	for _, n := range names {
+		if fi, err := os.Stat(n); err == nil && (best == "" || fi.ModTime().After(at)) {
+			best, at = filepath.Base(n), fi.ModTime()
+		}
+	}
+	return best
+}
+
+// tidyStateBases deletes base files that no state in dir names. It leaves
+// everything alone if any state cannot be read, and always keeps the newest.
+func tidyStateBases(dir string) {
+	stateBaseMu.Lock()
+	defer stateBaseMu.Unlock()
+	bases, _ := filepath.Glob(filepath.Join(dir, "base-*.nand"))
+	if len(bases) < 2 {
+		return
+	}
+	used := map[string]bool{newestStateBase(dir): true}
+	states, _ := filepath.Glob(filepath.Join(dir, "*.state"))
+	for _, p := range states {
+		info, err := ReadStateInfo(p)
+		if err != nil {
+			return
+		}
+		used[info.Base] = true
+	}
+	for _, b := range bases {
+		if !used[filepath.Base(b)] {
+			os.Remove(b)
+		}
+	}
 }
 
 // ReadStateInfo reads a state file's description and picture (quick).
@@ -1100,6 +1212,23 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	}
 	var info StateInfo
 	json.Unmarshal(st.Meta, &info)
+	if st.NeedsBase() {
+		if info.Base == "" || info.Base != filepath.Base(info.Base) {
+			return "", errors.New("the save state file is damaged")
+		}
+		b, err := os.Open(filepath.Join(filepath.Dir(path), info.Base))
+		if err != nil {
+			return "", fmt.Errorf("this state needs the file %q that was next to it in the States folder", info.Base)
+		}
+		base, err := lf2000.ReadFlashBase(b)
+		b.Close()
+		if err == nil {
+			err = st.SetBase(base)
+		}
+		if err != nil {
+			return "", fmt.Errorf("the file %q this state depends on cannot be used: %v", info.Base, err)
+		}
+	}
 	// A state loads in any version whose machine layout is the same; the
 	// machine checks that and says so if not.
 	_ = version

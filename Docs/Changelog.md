@@ -52,6 +52,21 @@
 **Releases**
 - GitHub now publishes a release by itself whenever a new version reaches the main branch.
 
+**Save states: far smaller, more of them, and rewind**
+- LeapPad2 states were about 180 MB each because each held the tablet's whole storage chip. Now the chip is
+  written once, as a "base" file next to the states, and each state holds only what differs: 10 to 13 MB in the
+  tests (more in the middle of a big game). A base nobody leans on any more is removed by itself; a new one is
+  started if the storage drifts far from it. States saved by earlier builds still load.
+- Twelve places per console instead of six (quick save and slots 1 to 11), six to a page.
+- Rewind (ClickStart, MobiGo, MobiGo 2): hold F10 and the game runs backwards at five times speed, up to two
+  minutes. Switch on the Save states page; the key can be changed on the Controls page. On the MobiGo it stops
+  at the last moment the game saved its progress, and it costs about 4 % of speed on the build machine. The
+  LeapPad2 and V.Reader are too large for it.
+- Saving and loading states of every console is quicker inside (number arrays no longer go through one
+  reflection call per number; the files are byte for byte what they were).
+- Checked: a LeapPad2 state saved, run on and loaded returns to the saved moment with the saved picture; a
+  MobiGo 2 rewound six seconds shows the very picture it showed six seconds before, then runs on.
+
 **Screen effects, game search, tilt pad, problem reports**
 - Settings has a new "Screen effect": Off, LCD grid (the fine dot pattern of a handheld's screen) or Scanlines.
   It only shows when the picture is at least twice the console's own size, so small windows stay clean.

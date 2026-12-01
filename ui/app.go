@@ -55,6 +55,7 @@ type Settings struct {
 	OneRotate  bool   `json:"sameRotationForGames"`
 	Shell      bool   `json:"deviceShell"`
 	Turbo      bool   `json:"fastForward"`
+	NoRewind   bool   `json:"rewindOff"`
 	AutoStart  bool   `json:"powerOnAtLaunch"`
 	Mute       bool   `json:"mute"`
 	HD         int    `json:"hdScale"` // internal 3D resolution multiplier, 1-4
@@ -138,6 +139,7 @@ type App struct {
 	saving         bool
 	saveDone       *saveResult
 	slots          [stateSlots]*slotInfo
+	slotPage       int
 	scr            struct{ x, y, w, h, rot, sw, sh int } // where the tablet screen was last drawn
 	clickFwOK      bool
 	clickFwAt      time.Time
@@ -275,6 +277,7 @@ func (a *App) PowerOn() {
 		return
 	}
 	s.SetTurbo(a.Set.Turbo)
+	s.SetRewindEnabled(!a.Set.NoRewind)
 	s.SetHD(a.Set.HD)
 	a.Sess = s
 	if s.Recovered() {
@@ -357,6 +360,7 @@ func (a *App) Launch(sysID, cart, title string) {
 			var s *emu.Session
 			if s, err = emu.StartClick(bios, path, filepath.Join(a.Dir, "Storage", sys.Folder, "profiles.bin")); err == nil {
 				s.SetTurbo(a.Set.Turbo)
+				s.SetRewindEnabled(!a.Set.NoRewind)
 				a.Sess = s
 			}
 		}
@@ -377,6 +381,7 @@ func (a *App) Launch(sysID, cart, title string) {
 			return
 		}
 		s.SetTurbo(a.Set.Turbo)
+		s.SetRewindEnabled(!a.Set.NoRewind)
 		a.Sess = s
 	case "vreader":
 		path := ""
@@ -390,6 +395,7 @@ func (a *App) Launch(sysID, cart, title string) {
 			return
 		}
 		s.SetTurbo(a.Set.Turbo)
+		s.SetRewindEnabled(!a.Set.NoRewind)
 		a.Sess = s
 	default:
 		a.Set.Cart = cart
@@ -1273,7 +1279,7 @@ var hardware = []hwRow{
 	{"Home screen and profiles", 2, "First-run screens, sign in, home."},
 	{"Sound", 2, "Through Windows at the tablet's own 32 kHz."},
 	{"Buttons", 2, "Keyboard or controller; see Controls."},
-	{"Save states", 2, "Six slots; memory, storage and picture come back exactly."},
+	{"Save states", 2, "Twelve slots; memory, storage and picture come back exactly. Rewind on the ClickStart and MobiGos."},
 	{"Speed", 2, "Processor speed follows what this PC can do while keeping real time."},
 	{"Cartridges", 1, "Started from the Games page. One title tested so far."},
 	{"3D graphics and HD", 1, "Drawn in software, optionally at 2x to 4x. Covers what the tested game uses."},

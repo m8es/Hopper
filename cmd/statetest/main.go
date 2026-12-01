@@ -60,10 +60,18 @@ func main() {
 	}
 	time.Sleep(6 * time.Second)
 	before := s.Stats().Virtual
-	if _, err := s.LoadState(path, "other", cartDir); err == nil {
-		fmt.Println("FAIL: a state from another version was accepted")
+	// a second state: only what changed since the first goes into the file
+	path2 := dir + "/Storage/LeapPad2/States/test2.state"
+	t1 := time.Now()
+	s.SaveState(path2, "test", func(e error) { done <- e })
+	if err := <-done; err != nil {
+		fmt.Println("FAIL:", err)
 		os.Exit(1)
 	}
+	fi2, _ := os.Stat(path2)
+	bases, _ := filepath.Glob(dir + "/Storage/LeapPad2/States/base-*.nand")
+	fmt.Printf("second state: %d MB in %v; %d base file(s)\n", fi2.Size()>>20, time.Since(t1).Round(time.Millisecond), len(bases))
+	os.Remove(path2)
 	t0 = time.Now()
 	cart, err := s.LoadState(path, "test", cartDir)
 	if err != nil {

@@ -1,6 +1,7 @@
 package snap
 
 import (
+	"bytes"
 	"reflect"
 	"testing"
 )
@@ -56,3 +57,50 @@ func TestRoundTrip(t *testing.T) {
 		t.Error("signature ignores the skip rules")
 	}
 }
+
+// Number arrays take a quick path that must write the very bytes the slow
+// one would, so states saved before it still load.
+func TestNumsSameBytes(t *testing.T) {
+	type nums struct {
+		A [5]uint16
+		B []int16
+		C []uint32
+		D [3]int32
+		E []uint64
+		F []int64
+		G []uint16
+		H []uint16
+	}
+	type wrapped struct { // named element types go the slow way
+		A [5]u16
+		B []i16
+		C []u32
+		D [3]i32
+		E []u64
+		F []i64
+		G []u16
+		H []u16
+	}
+	v := nums{A: [5]uint16{1, 0xffff, 3, 0, 9}, B: []int16{-1, 2, -32768}, C: []uint32{7, 0xffffffff}, D: [3]int32{-5, 6, -2147483648},
+		E: []uint64{1 << 63, 5}, F: []int64{-9, 9}, G: []uint16{}}
+	w := wrapped{A: [5]u16{{1}, {0xffff}, {3}, {0}, {9}}, B: []i16{{-1}, {2}, {-32768}}, C: []u32{{7}, {0xffffffff}}, D: [3]i32{{-5}, {6}, {-2147483648}},
+		E: []u64{{1 << 63}, {5}}, F: []i64{{-9}, {9}}, G: []u16{}}
+	c := &Codec{}
+	fast, slow := c.Encode(nil, &v), c.Encode(nil, &w)
+	if !bytes.Equal(fast, slow) {
+		t.Fatalf("quick path wrote %d bytes that differ from the slow path's %d", len(fast), len(slow))
+	}
+	var back nums
+	if _, err := c.Decode(fast, &back); err != nil || !reflect.DeepEqual(v, back) {
+		t.Fatalf("round trip: %v\n%+v\n%+v", err, v, back)
+	}
+}
+
+type (
+	u16 struct{ V uint16 }
+	i16 struct{ V int16 }
+	u32 struct{ V uint32 }
+	i32 struct{ V int32 }
+	u64 struct{ V uint64 }
+	i64 struct{ V int64 }
+)

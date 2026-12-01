@@ -42,9 +42,44 @@ each console's instructions are its Dump text in emu/systems.go.
   Windows lets Hopper read the drive without administrator rights.
 
 ## MobiGo, MobiGo 2
-USB mass storage too (the firmware identifies as "VTECH USB-MSDC DISK A", Generalplus's device code
-GLB_GP-F_4A_USBD). Whether the cartridge can be reached, by a drive or by Generalplus's vendor commands, is the
-next thing to find out from the firmware.
+USB mass storage (the firmware identifies as "VTECH USB-MSDC DISK A", USB ID 0F88:2D40). Studied on
+30 November 2026 from two open projects and by experiment: MaxNiftyNine's MobiGo2HomebrewManager (MIT; its
+device.py describes the PC side) and the MobiGo2Emulator project's emulated USB host (GPL; Hopper's MobiGo
+core is a port of that emulator). The experiments ran the owner's real MobiGo 2 firmware inside that emulator
+with an emulated PC plugged in (probe programs in /home/claude/mg/probe on the build machine); nothing below
+has been tried on a real console.
+
+What the console offers over USB:
+- A FAT16 drive, plus a private area behind it that VTech's PC software uses as a "mailbox". The area starts
+  at the drive's first data sector (reserved sectors + FATs + root directory; LBA 176 on the owner's firmware).
+  The PC writes a 512-byte "setup" sector (bytes 00 28 00 00 06 00, then the sector count, big-endian) to
+  base+0x3D2A and then its request to base+0x3C00; for the answer it writes the same setup to base+0x3D28 and
+  reads base+0x3B00.
+- Requests are a 32-bit command number and arguments; a path is ASCII from byte 4. Commands: 0x02 open (mode
+  at byte 46: 1 read, 2 write), 0x03 read, 0x04 write, 0x05 close, 0x06 list a folder (18 entries of 28 bytes
+  a sector), 0x07 list on, 0x08 delete, 0x09 size, 0x0A make folder, 0x0B remove folder, 0x0C seek, 0x0D
+  truncate, 0x0E set time, 0x10 "what is this path" (1 = file), 0x16 current drive. The answer starts with a
+  16-bit status, negative for failure.
+- Seen working in the experiment: current drive answers "A"; listing A:\ gives DEFAULT, DEGER, BUNDLE, PHO,
+  ETC; creating, sizing and opening a file answer sensibly. So the console's own file system (system menu,
+  downloaded games, photos) can be read and written from a PC.
+
+What it does not offer:
+- The cartridge is not a drive: with a cartridge in, listing B:\ to Z:\ fails. Cartridges are not file
+  systems either (a 16 MB ROM starting "bM_goNCr" that the processor runs directly).
+- The same setup sector with other addresses (the emulator project calls this "read flash") returned only
+  the transfer buffer's old contents in the experiment, never memory or cartridge data; and using it once
+  made the mailbox answer "failed" to everything afterwards. Not a way in, as far as the experiment shows.
+- The Homebrew Manager itself has no cartridge function: it installs a launcher (it replaces the system menu
+  /USENG/MM.MBA, which can leave a console unable to start) and uploads, downloads, renames and deletes files.
+
+So the one route without opening anything: a small program run on the MobiGo itself (an "MBA", the format of
+downloaded games) that reads the cartridge, which is in the processor's memory, and writes it to a file on
+A:\, which the PC then fetches through the mailbox. To do: learn how a downloaded game calls the firmware's
+file functions (the built-in games and Photos do it), write the program, and prove it end to end in the
+emulator (cartridge in, run the program, fetch the file over the emulated USB, compare with the cartridge
+file). Open questions: whether it can be started from the stock Downloads menu, so that the system menu need
+not be replaced; and the first MobiGo, which has not been looked at.
 
 ## ClickStart
 Television console with a wireless keyboard: no USB link known. Its cartridges and BIOS need a cartridge reader.
