@@ -168,12 +168,18 @@ func (b *Bus) applyBoardSettings() {
 	b.internalROMFetchMirror = false
 }
 
-func (b *Bus) mm(a uint32) uint16       { return b.MMIO[a-mmioBase] }
-func (b *Bus) setMM(a uint32, v uint16) { b.MMIO[a-mmioBase] = v; b.irq.ok, b.irq.csOK = false, false }
-func (b *Bus) orMM(a uint32, v uint16)  { b.MMIO[a-mmioBase] |= v; b.irq.ok, b.irq.csOK = false, false }
+func (b *Bus) mm(a uint32) uint16 { return b.MMIO[a-mmioBase] }
+func (b *Bus) setMM(a uint32, v uint16) {
+	b.MMIO[a-mmioBase] = v
+	b.irq.ok, b.irq.csOK, b.irq.codeOK = false, false, false
+}
+func (b *Bus) orMM(a uint32, v uint16) {
+	b.MMIO[a-mmioBase] |= v
+	b.irq.ok, b.irq.csOK, b.irq.codeOK = false, false, false
+}
 func (b *Bus) clrMM(a uint32, v uint16) {
 	b.MMIO[a-mmioBase] &^= v
-	b.irq.ok, b.irq.csOK = false, false
+	b.irq.ok, b.irq.csOK, b.irq.codeOK = false, false, false
 }
 
 // irqCache holds the interrupt lines as last worked out from the
@@ -186,11 +192,15 @@ type irqCache struct {
 	// the chip selects' start addresses (mcsStart), valid while csOK
 	csOK bool
 	cs   [4]uint32
+	// MobiGo 1: the 64K-word page of code last fetched from, while codeOK
+	codeOK   bool
+	codePage uint32
+	code     []uint16
 }
 
 func (b *Bus) applyResetDefaults() {
 	b.MMIO = [0x1000]uint16{}
-	b.irq.ok, b.irq.csOK = false, false
+	b.irq.ok, b.irq.csOK, b.irq.codeOK = false, false, false
 	for _, kv := range [][2]uint32{
 		{0x703c, 0x0020}, {0x7042, 0x0001}, {0x707f, 0x0001}, {0x7800, 0x8688},
 		{0x7804, 0xffff}, {0x7805, 0xffff}, {0x780f, 0x0001}, {0x7817, 0x0010},
@@ -311,9 +321,53 @@ func (b *Bus) bankedReal(addr uint32) (uint32, bool) {
 	return uint32(real), real >= 0
 }
 
+// codeWindow is the memory behind the whole 64K-word page holding addr on
+// a MobiGo 1, when that page is one stretch of ROM, SDRAM or cartridge (as
+// csRead would read it), else nil.
+func (b *Bus) codeWindow(addr uint32) []uint16 {
+	phys := addr
+	if addr >= 0x200000 {
+		r, ok := b.bankedReal(addr)
+		if !ok {
+			return nil
+		}
+		phys = r + csBase
+	}
+	if phys < csBase || phys&0xffff != addr&0xffff {
+		return nil
+	}
+	page := func(mem []uint16, off uint32) []uint16 {
+		n := len(mem)
+		if n < 0x10000 || n&(n-1) != 0 {
+			return nil
+		}
+		i := off & uint32(n-1) &^ 0xffff
+		return mem[i : i+0x10000]
+	}
+	switch {
+	case phys < b.mcsStart(1):
+		return page(b.BoardROM, phys-0x20000)
+	case phys < b.mcsStart(2):
+		return page(b.SDRAM, phys-b.mcsStart(1))
+	case len(b.CartMem) != 0 && phys < b.mcsStart(3):
+		return page(b.CartMem, phys-b.mcsStart(2))
+	}
+	return nil
+}
+
 // ReadCode is an instruction fetch.
 func (b *Bus) ReadCode(addr uint32) uint16 {
 	addr &= addrMask
+	if c := &b.irq; c.codeOK && addr>>16 == c.codePage {
+		return c.code[addr&0xffff]
+	}
+	if len(b.BoardROM) != 0 && addr >= csBase {
+		if w := b.codeWindow(addr); w != nil {
+			c := &b.irq
+			c.code, c.codePage, c.codeOK = w, addr>>16, true
+			return w[addr&0xffff]
+		}
+	}
 	rom := b.InternalROM
 	if addr >= mmioBase && addr <= mmioEnd {
 		if len(rom) != 0 && addr < uint32(len(rom)) {

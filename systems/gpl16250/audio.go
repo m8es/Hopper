@@ -102,7 +102,7 @@ func newAudio() *Audio {
 }
 
 func spuCtrl(b *Bus, bank, off uint32) *uint16 {
-	b.irq.ok, b.irq.csOK = false, false // the caller may change it
+	b.irq.ok, b.irq.csOK, b.irq.codeOK = false, false, false // the caller may change it
 	return &b.MMIO[0x7b80+bank*0x20+off-mmioBase]
 }
 func chReg(b *Bus, ch, off uint32) *uint16    { return &b.SoundRAM[ch*0x10+off] }
