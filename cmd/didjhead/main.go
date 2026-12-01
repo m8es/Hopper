@@ -27,6 +27,7 @@ func main() {
 	typeAt := flag.Float64("typeat", 8, "when to type it (emulated seconds)")
 	shots := flag.Float64("shots", 0, "save the screen to didj-N.png every this many emulated seconds")
 	trace := flag.String("trace", "", "log every access to this block (AUDIO, DMA, ...)")
+	press := flag.String("press", "", "buttons, \"name@seconds;...\", each held for 0.2 s (A, B, Up, Home...)")
 	gl := flag.Bool("gl", true, "replace the system's OpenGL library with Hopper's stand-in")
 	gltrace := flag.Bool("gltrace", false, "log OpenGL calls")
 	prof := flag.String("cpuprofile", "", "write a CPU profile here")
@@ -84,6 +85,20 @@ func main() {
 		if *typeIn != "" && t >= *typeAt {
 			m.ConsoleInput([]byte(strings.ReplaceAll(*typeIn, `\n`, "\n")))
 			*typeIn = ""
+		}
+		for _, p := range strings.Split(*press, ";") {
+			var name string
+			var at float64
+			if i := strings.Index(p, "@"); i > 0 {
+				name = p[:i]
+				fmt.Sscanf(p[i+1:], "%g", &at)
+				if t >= at && t < at+0.01 {
+					m.SetButton(name, true)
+				}
+				if t >= at+0.2 && t < at+0.21 {
+					m.SetButton(name, false)
+				}
+			}
 		}
 		if *shots > 0 && t >= next {
 			next += *shots

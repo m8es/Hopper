@@ -373,11 +373,15 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 		}
 		if off>>12 == 0xA && off&0x3c == 0x14 && off&0xfff < 0xc0 { // GPIO interrupt pending: write 1 to clear
 			m.regs[off&^3] &^= v << ((off & 3) * 8)
-			m.gpioIRQ()
+			port := (off & 0xfff) >> 6
+			p := m.pad(port)
+			m.gpioDetect(port, p) // a level that still holds latches again
 			return
 		}
-		if off>>12 == 0xA && off&0x3c == 0x10 && off&0xfff < 0xc0 {
-			defer m.gpioIRQ()
+		if off>>12 == 0xA && off&0xfff < 0xc0 && (off&0x3c == 0x10 || off&0x3c == 0x08 || off&0x3c == 0x0c) {
+			port := (off & 0xfff) >> 6
+			p := m.pad(port)
+			defer m.gpioDetect(port, p)
 		}
 		if off&^3 == offDPC+0x8c && off&3 == 0 { // DPCCTRL0: bit 10 pending, write 1 to clear
 			pend := m.regs[offDPC+0x8c] & 0x400
