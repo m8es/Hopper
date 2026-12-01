@@ -3,8 +3,10 @@ package ui
 import (
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestScreenEffect(t *testing.T) {
@@ -88,5 +90,44 @@ func TestTiltPad(t *testing.T) {
 	}
 	if mobiGoTiltOf([2]float64{0.1, 0.1}, [4]bool{}) != ([4]bool{}) {
 		t.Fatal("a small pull tilts the MobiGo")
+	}
+}
+
+func TestPlayedText(t *testing.T) {
+	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		sec  int64
+		ago  time.Duration
+		want string
+	}{
+		{20, time.Hour, "under a minute, today"},
+		{59 * 60, 16 * time.Hour, "59 min, yesterday"},
+		{3*3600 + 5*60, 5 * 24 * time.Hour, "3 h 05 min, 5 days ago"},
+		{3600, 90 * 24 * time.Hour, "1 h 00 min, 2 Sep 2026"},
+	} {
+		if got := playedText(&gameRec{Seconds: c.sec, Last: now.Add(-c.ago)}, now); got != c.want {
+			t.Errorf("%q, want %q", got, c.want)
+		}
+	}
+	if playedText(nil, now) != "" || playedText(&gameRec{}, now) != "" {
+		t.Error("a game never played has play text")
+	}
+}
+
+func TestGameRecords(t *testing.T) {
+	dir := t.TempDir()
+	a := NewApp(dir, 1)
+	a.recFor("mobigo2", "a.bin").Fav = true
+	a.recFor("mobigo2", "b.bin").Last = time.Now()
+	a.saveRecs()
+	b := NewApp(dir, 1)
+	if r := b.rec("mobigo2", "a.bin"); r == nil || !r.Fav || b.rec("mobigo2", "zzz.bin") != nil {
+		t.Fatal("records did not come back")
+	}
+	if p := b.resumePath("mobigo2", "My: Game?.bin"); !strings.HasSuffix(filepath.ToSlash(p), "Storage/MobiGo2/States/resume-"+safeFileName("My: Game?")+".state") {
+		t.Fatal(p)
+	}
+	if !sameStorage("mobigo2", "mobigo2") || sameStorage("mobigo2", "mobigo") || sameStorage("mobigo2", "") {
+		t.Fatal("sameStorage")
 	}
 }

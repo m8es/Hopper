@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.18.0 (in progress)
+**Continue, play time, favourites**
+- Continue where you left off: closing a game (or Hopper) keeps the moment, and the game's tile then offers
+  "Continue" next to "Restart". Double-clicking a tile continues if it can. Each console keeps one such moment,
+  for the game closed last: going back also restores the console's own memory, so an older moment would undo
+  what a later game saved. Games closed within half a minute of starting are not kept.
+- Under each game: how long it has been played and when last. Counted while the game runs (not while paused).
+- Favourites: the star in the corner of a game's picture; favourites are listed first.
+- "Recently played": a row at the top of the Games page.
+- Checked: a MobiGo 2 closed at 29.9 s of console time and continued carries on from there; the records
+  survive closing Hopper. Not yet seen on Windows.
+
 ## 0.17.0 (30 November 2026)
 **Save states: far smaller, more of them, and rewind**
 - LeapPad2 states were about 180 MB each because each held the tablet's whole storage chip. Now the chip is

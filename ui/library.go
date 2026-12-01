@@ -8,6 +8,7 @@ import (
 	"image/draw"
 	_ "image/jpeg"
 	_ "image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -166,20 +167,55 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 		sys *emu.System // a console card
 		g   *game
 	}
+	type section struct {
+		label string
+		cards []card
+	}
+	var secs []section
+	match := func(g *game) bool {
+		return (a.sysTab == "" || g.sys.ID == a.sysTab) && (a.libQuery == "" || strings.Contains(strings.ToLower(g.title), strings.ToLower(a.libQuery)))
+	}
+	if a.libQuery == "" {
+		// what was played last, one row of it
+		var rc []card
+		for _, g := range a.recentGames(cols) {
+			if match(g) {
+				rc = append(rc, card{g: g})
+			}
+		}
+		if len(rc) > 0 {
+			secs = append(secs, section{"Recently played", rc})
+		}
+	}
 	var cards []card
 	for i := range emu.Systems {
 		if s := &emu.Systems[i]; a.libQuery == "" && (a.sysTab == "" && s.Supported || a.sysTab == s.ID) {
 			cards = append(cards, card{sys: s})
 		}
 	}
-	for _, g := range a.games {
-		if (a.sysTab == "" || g.sys.ID == a.sysTab) && (a.libQuery == "" || strings.Contains(strings.ToLower(g.title), strings.ToLower(a.libQuery))) {
-			cards = append(cards, card{g: g})
+	for pass := 0; pass < 2; pass++ { // favourites first
+		for _, g := range a.games {
+			r := a.rec(g.sys.ID, g.file)
+			if fav := r != nil && r.Fav; match(g) && fav == (pass == 0) {
+				cards = append(cards, card{g: g})
+			}
 		}
 	}
-	rows := (len(cards) + cols - 1) / cols
+	all := "All games and consoles"
+	if len(secs) == 0 {
+		all = ""
+	}
+	secs = append(secs, section{all, cards})
 	top := y + headH
-	a.libMax = rows*(ch+gap) - (h - top) + a.px(8)
+	labelH := a.px(34)
+	total := 0
+	for _, sc := range secs {
+		if sc.label != "" {
+			total += labelH
+		}
+		total += (len(sc.cards) + cols - 1) / cols * (ch + gap)
+	}
+	a.libMax = total - (h - top) + a.px(8)
 	if a.libMax < 0 {
 		a.libMax = 0
 	}
@@ -187,17 +223,27 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 		a.libScroll = a.libMax
 	}
 	var over []hit // card targets, added after the header's so the header wins where they overlap
-	for i, cd := range cards {
-		cx := x + (i%cols)*(cw+gap)
-		cy := top + (i/cols)*(ch+gap) - a.libScroll
-		if cy+ch < top || cy > h {
-			continue
+	sy := top - a.libScroll
+	for _, sc := range secs {
+		if sc.label != "" {
+			if sy+labelH > top && sy < h {
+				c.Text(a.F.Small, x, sy+a.px(6), sc.label, cMuted)
+			}
+			sy += labelH
 		}
-		if cd.sys != nil {
-			a.drawSystemCard(c, cx, cy, cw, ch, artH, *cd.sys, top, &over)
-		} else {
-			a.drawGameCard(c, cx, cy, cw, ch, artH, cd.g, top, &over)
+		for i, cd := range sc.cards {
+			cx := x + (i%cols)*(cw+gap)
+			cy := sy + (i/cols)*(ch+gap)
+			if cy+ch < top || cy > h {
+				continue
+			}
+			if cd.sys != nil {
+				a.drawSystemCard(c, cx, cy, cw, ch, artH, *cd.sys, top, &over)
+			} else {
+				a.drawGameCard(c, cx, cy, cw, ch, artH, cd.g, top, &over)
+			}
 		}
+		sy += (len(sc.cards) + cols - 1) / cols * (ch + gap)
 	}
 	a.hits = append(a.hits, over...)
 
@@ -313,7 +359,12 @@ func (a *App) drawSystemCard(c *Canvas, x, y, w, h, artH int, sys emu.System, to
 	}
 	if y+h-a.px(50) >= top-a.px(10) {
 		n := len(a.hits)
-		a.button(c, ax, by, 0, label, true, func() { a.Launch(sys.ID, "", sys.Name) })
+		if !running && a.systemReady(sys) && a.canContinue(sys.ID, "") {
+			bw := a.button(c, ax, by, 0, "Continue", true, func() { a.Continue(sys.ID, "", sys.Name) })
+			a.button(c, ax+bw+a.px(8), by, aw-bw-a.px(8), "Restart", false, func() { a.Launch(sys.ID, "", sys.Name) })
+		} else {
+			a.button(c, ax, by, 0, label, true, func() { a.Launch(sys.ID, "", sys.Name) })
+		}
 		*over = append(*over, a.hits[n:]...)
 		a.hits = a.hits[:n]
 	}
@@ -375,6 +426,18 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 	by := y + h - a.px(50)
 	playable := g.sys.Supported
 	running := a.Sess != nil && a.runSys == g.sys.ID && a.runCart == g.file
+	rec := a.rec(g.sys.ID, g.file)
+	// favourite: a star in the picture's corner, shown when set or pointed at
+	if fav := rec != nil && rec.Fav; (fav || hov) && ay+a.px(34) > top {
+		sx, sy := ax+aw-a.px(30), ay+a.px(6)
+		c.RoundRect(sx, sy, a.px(24), a.px(24), a.px(12), cCard)
+		col := Color(cMuted)
+		if fav {
+			col = cSun
+		}
+		drawStar(c, sx+a.px(12), sy+a.px(12), a.px(8), col)
+		*over = append(*over, hit{sx - a.px(3), sy - a.px(3), a.px(30), a.px(30), func() { a.toggleFav(g) }})
+	}
 	if (hov || selected || running) && playable {
 		label := "Play"
 		if running {
@@ -382,13 +445,21 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		}
 		if by >= top-a.px(10) {
 			n := len(a.hits)
-			a.button(c, ax, by, 0, label, true, func() { a.Launch(g.sys.ID, g.file, g.title) })
+			bx := ax
+			if !running && a.canContinue(g.sys.ID, g.file) {
+				bx += a.button(c, bx, by, 0, "Continue", true, func() { a.Continue(g.sys.ID, g.file, g.title) }) + a.px(8)
+				a.button(c, bx, by, ax+aw-bx, "Restart", false, func() { a.Launch(g.sys.ID, g.file, g.title) })
+			} else {
+				a.button(c, bx, by, 0, label, true, func() { a.Launch(g.sys.ID, g.file, g.title) })
+			}
 			*over = append(*over, a.hits[n:]...)
 			a.hits = a.hits[:n]
 		}
 		if running {
 			c.Text(a.F.Small, ax+a.px(84), by+a.px(11), "running", cOkFg)
 		}
+	} else if t := playedText(rec, time.Now()); t != "" && playable {
+		c.Text(a.F.Small, ax, by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, t, cMuted)
 	} else {
 		badge := "Cartridge"
 		if !playable {
@@ -417,7 +488,11 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		}
 		*over = append([]hit{{x, cy, w, chh, func() {
 			if a.sel == g.path && time.Since(a.selAt) < 500*time.Millisecond {
-				a.Launch(g.sys.ID, g.file, g.title)
+				if a.canContinue(g.sys.ID, g.file) {
+					a.Continue(g.sys.ID, g.file, g.title)
+				} else {
+					a.Launch(g.sys.ID, g.file, g.title)
+				}
 				return
 			}
 			a.sel, a.selAt = g.path, time.Now()
@@ -468,4 +543,33 @@ func (a *App) systemReady(sys emu.System) bool {
 		a.clickFwOK, a.clickFwAt = err == nil, time.Now()
 	}
 	return a.clickFwOK
+}
+
+// drawStar fills a five-pointed star of outer radius r centred on (cx, cy).
+func drawStar(c *Canvas, cx, cy, r int, col Color) {
+	var px, py [10]float64
+	for i := 0; i < 10; i++ {
+		rad := float64(r)
+		if i%2 == 1 {
+			rad *= 0.42
+		}
+		ang := -math.Pi/2 + float64(i)*math.Pi/5
+		px[i], py[i] = float64(cx)+rad*math.Cos(ang), float64(cy)+rad*math.Sin(ang)
+	}
+	for y := cy - r; y <= cy+r; y++ {
+		fy := float64(y) + 0.5
+		var xs []float64
+		for i := 0; i < 10; i++ {
+			j := (i + 1) % 10
+			if (py[i] <= fy) != (py[j] <= fy) {
+				xs = append(xs, px[i]+(fy-py[i])/(py[j]-py[i])*(px[j]-px[i]))
+			}
+		}
+		sort.Float64s(xs)
+		for k := 0; k+1 < len(xs); k += 2 {
+			if x0, x1 := int(xs[k]+0.5), int(xs[k+1]+0.5); x1 > x0 {
+				c.Fill(x0, y, x1-x0, 1, col)
+			}
+		}
+	}
 }
