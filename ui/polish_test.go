@@ -260,3 +260,16 @@ func TestDrawCost(t *testing.T) {
 	}
 	t.Logf("%d games; one draw of the Games page takes %v", len(a.games), time.Since(t0)/20)
 }
+
+// dimPx works on all three colours at once; it must match one at a time.
+func TestDimPx(t *testing.T) {
+	for _, keep := range []uint32{0, 150, 170, 255} {
+		for v := uint32(0); v < 1<<24; v += 9973 {
+			v := v | 0xff000000
+			r, g, b := (v>>16&255)*keep>>8, (v>>8&255)*keep>>8, (v&255)*keep>>8
+			if want := v&0xff000000 | r<<16 | g<<8 | b; dimPx(v, keep) != want {
+				t.Fatalf("dimPx(%#x, %d) = %#x, want %#x", v, keep, dimPx(v, keep), want)
+			}
+		}
+	}
+}
