@@ -162,6 +162,19 @@ func (m *Machine) ovgDMA() {
 				}
 			}
 		}
+	case 8: // clear a mask (A8) to the fill value
+		dst, pitch := r[ovgDMADst/4], r[ovgDMAPitch/4]
+		w, h := r[ovgXMax/4], r[ovgYMax/4]
+		if pitch == 0 {
+			pitch = w
+		}
+		v := byte(r[0x360/4])
+		for j := uint32(0); j < h; j++ {
+			buf := m.dmaSpan(dst+j*pitch, w)
+			for i := range buf {
+				buf[i] = v
+			}
+		}
 	case 14:
 		dst, pitch := r[ovgDMADst/4], r[ovgDMAPitch/4]
 		x, y, w, h := r[ovgDMAX/4], r[ovgDMAY/4], r[ovgDMAW/4], r[ovgDMAH/4]
@@ -186,6 +199,8 @@ func ovgBytesPer(f uint32) uint32 {
 	switch f {
 	case 3, 4, 5: // 16-bit formats
 		return 2
+	case 11: // A8 (masks)
+		return 1
 	}
 	return 4
 }

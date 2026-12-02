@@ -243,13 +243,43 @@ func (m *Machine) ovgDraw() {
 	evenOdd := r[ovgFillRule/4]&1 == 0 // bit 0: VG_NON_ZERO
 	shade := m.ovgPaint(mtx)
 	mode := r[ovgPaintCon/4] >> 24 & 15
+	inside := m.ovgScissor()
+	if r[ovgDMACmd/4]&0x100 != 0 {
+		// rendering into a mask (A8, one byte a pixel): the path's coverage
+		// times the paint's opacity
+		ovgFill(polys, sf.w, sf.h, evenOdd, func(x, y int, cov float32) {
+			if !inside(x, y) {
+				return
+			}
+			a := sf.addr + uint32(y*sf.w+x)
+			if a >= uint32(len(m.RAM)) {
+				return
+			}
+			_, al := shade(x, y)
+			v := float32(m.RAM[a])/255*(1-cov) + al*cov
+			m.RAM[a] = byte(max(0, min(255, v*255+0.5)))
+		})
+		return
+	}
+	var mask []byte
+	if r[ovgFillRule/4]&0x100 != 0 { // masking: opacity times the mask
+		if a, n := r[ovgMaskPtr/4], uint32(sf.w*sf.h); a+n <= uint32(len(m.RAM)) {
+			mask = m.RAM[a : a+n]
+		}
+	}
 	ovgFill(polys, sf.w, sf.h, evenOdd, func(x, y int, cov float32) {
+		if !inside(x, y) {
+			return
+		}
 		a := sf.addr + uint32(y)*sf.pitch + uint32(x)*2
 		if a+2 > uint32(len(m.RAM)) {
 			return
 		}
 		dst := uint32(m.RAM[a]) | uint32(m.RAM[a+1])<<8
 		c, al := shade(x, y)
+		if mask != nil {
+			al *= float32(mask[y*sf.w+x]) / 255
+		}
 		if cov <= 0 {
 			return
 		}
@@ -284,6 +314,23 @@ func (m *Machine) ovgPaint(pathMtx [9]float32) func(x, y int) (uint32, float32) 
 			}
 			c, al := read(base, uint32(iy*pw+ix))
 			return ct(c, al)
+		}
+	case 0: // linear gradient
+		pm := m.ovgMatrix(2)
+		inv, ok := ovgInvert(ovgMul(pathMtx, pm))
+		x0, y0 := float32(int32(r[0x1dc/4])), float32(int32(r[0x1e0/4]))
+		dx, dy := float32(int32(r[0x1e4/4])), float32(int32(r[0x1e8/4]))
+		l2 := dx*dx + dy*dy
+		ramp := r[0x1c0/4]
+		if !ok || l2 == 0 {
+			return func(int, int) (uint32, float32) { return 0, 0 }
+		}
+		return func(x, y int) (uint32, float32) {
+			p := ovgApply(&inv, ovgPt{float32(x) + 0.5, float32(y) + 0.5})
+			t := ((p.x-x0)*dx + (p.y-y0)*dy) / l2
+			i := uint32(max(0, min(255, int(t*255+0.5)))) // padded at the ends
+			c := m.ramWord(ramp + i*4)
+			return ct(c>>8, float32(c&0xff)/255)
 		}
 	default: // flat colour (0xRRGGBBAA)
 		c := r[ovgPaintColor/4]
@@ -521,5 +568,39 @@ func (m *Machine) ovgTexel(con uint32) func(base, i uint32) (uint32, float32) {
 			v := w32(b + i*4)
 			return unpre(v&0xffffff, v>>24)
 		}
+	}
+}
+
+// ovgScissor reports whether a surface pixel may be drawn: with scissoring
+// on (0x028), only inside the rectangles its edge list (0x030, 0x02C
+// edges) makes. An edge is two words: x << 16 | top, then bottom << 16 |
+// 1 for a left edge (0 for a right one), sorted by x. A pixel is inside
+// when, of the edges at or left of it that span its line, more are left
+// edges than right ones (the rectangles may overlap).
+func (m *Machine) ovgScissor() func(x, y int) bool {
+	r := &m.ovg.r
+	if r[0x028/4]&1 == 0 {
+		return func(int, int) bool { return true }
+	}
+	type edge struct{ x, y0, y1, d int }
+	var es []edge
+	n := int(min(r[0x02c/4], 256))
+	base := r[0x030/4]
+	for i := 0; i < n; i++ {
+		w0, w1 := m.ramWord(base+uint32(i)*8), m.ramWord(base+uint32(i)*8+4)
+		d := -1
+		if w1&1 != 0 {
+			d = 1
+		}
+		es = append(es, edge{int(w0 >> 16), int(w0 & 0xffff), int(w1 >> 16), d})
+	}
+	return func(x, y int) bool {
+		w := 0
+		for _, e := range es {
+			if e.x <= x && y >= e.y0 && y < e.y1 {
+				w += e.d
+			}
+		}
+		return w > 0
 	}
 }
