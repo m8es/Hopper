@@ -145,8 +145,11 @@ func (m *Machine) audioTick(elapsed uint64) {
 				break
 			}
 			k := min(n, size-a.pos[ch])
-			if ch == 0 && m.AudioOut != nil && start+a.pos[ch]+k <= RAMSize {
-				m.AudioOut(m.RAM[start+a.pos[ch] : start+a.pos[ch]+k])
+			if ch == 0 && start+a.pos[ch]+k <= RAMSize && len(m.audio) < 1<<20 {
+				b := m.RAM[start+a.pos[ch] : start+a.pos[ch]+k]
+				for i := 0; i+1 < len(b); i += 2 {
+					m.audio = append(m.audio, int16(uint16(b[i])|uint16(b[i+1])<<8))
+				}
 			}
 			a.pos[ch] += k
 			n -= k
@@ -166,4 +169,17 @@ func (m *Machine) audioTick(elapsed uint64) {
 			}
 		}
 	}
+}
+
+// TakeAudio hands over the sound played since the last call: 16-bit
+// stereo samples, and their rate.
+func (m *Machine) TakeAudio() ([]int16, int) {
+	out := m.audio
+	m.audio = m.audioSpare[:0]
+	m.audioSpare = out
+	rate := m.SoundRate
+	if rate == 0 {
+		rate = 48000
+	}
+	return out, rate
 }

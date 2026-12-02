@@ -126,9 +126,10 @@ func VReaderCartOK(path string) bool {
 }
 
 // VReaderCartLooksRight checks the start of a dump too: a FAT boot sector
-// in the first page, followed by that page's 16 spare bytes.
+// in the first page, followed by that page's 16 spare bytes. (InnoTab
+// cartridges are made the same way on a chip twice the size.)
 func VReaderCartLooksRight(path string) bool {
-	if !VReaderCartOK(path) {
+	if !VReaderCartOK(path) || InnoTabCartOK(path) {
 		return false
 	}
 	f, err := os.Open(path)

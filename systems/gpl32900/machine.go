@@ -42,17 +42,19 @@ type Machine struct {
 	sd     [2]sdc
 	apbC   apbdma // SD
 	apbA   apbdma // sound
-	// AudioOut receives 16-bit stereo samples at SoundRate as they play.
-	AudioOut  func(pcm []byte)
-	SoundRate int
-	adc       adc
-	gpio      gpio
-	i2c       i2c
-	mcu       mcu
-	rtc       rtc
-	ppu       ppu
-	regs      map[uint32]uint32 // registers with no model: kept as written
-	seen      map[uint32]bool
+	// SoundRate is the rate the sound plays at (default 48000 Hz, as
+	// VTech's mixer sets it).
+	SoundRate  int
+	audio      []int16 // played since TakeAudio
+	audioSpare []int16
+	adc        adc
+	gpio       gpio
+	i2c        i2c
+	mcu        mcu
+	rtc        rtc
+	ppu        ppu
+	regs       map[uint32]uint32 // registers with no model: kept as written
+	seen       map[uint32]bool
 
 	Disk *Disk
 

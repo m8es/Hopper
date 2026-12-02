@@ -43,6 +43,9 @@ func TestIdentifyDrop(t *testing.T) {
 	mbr := make([]byte, 1024)
 	mbr[510], mbr[511] = 0x55, 0xaa
 	copy(mbr[512:], "SDMM")
+	fatBoot := make([]byte, 528)
+	fatBoot[510], fatBoot[511] = 0x55, 0xaa
+	copy(fatBoot[54:], "FAT16")
 	bios := make([]byte, clickBIOSSize)
 	copy(bios[clickHeaderAt:], wp)
 	cases := []struct {
@@ -55,6 +58,8 @@ func TestIdentifyDrop(t *testing.T) {
 		{"bios.zip", func(p string) { writeZip(t, p, map[string][]byte{"x.bin": bios}) }, dropClickStart},
 		{"rom.zip", func(p string) { writeZip(t, p, map[string][]byte{"x.bin": make([]byte, clickBIOSSize)}) }, dropMobiGo},
 		{"internal.bin", func(p string) { writeSized(t, p, mg2ROMSize, 0, nil) }, dropMobiGo2},
+		{"nand.bin", func(p string) { writeSized(t, p, mg2NANDSize, 0, []byte("gM_BaNdn")) }, dropMobiGo2},
+		{"innotab cart.bin", func(p string) { writeSized(t, p, mg2NANDSize, 0, fatBoot) }, dropGame},
 		{"flash.bin", func(p string) { writeSized(t, p, didjDumpSize, 0, nil) }, dropDidj},
 		{"userdata.bin", func(p string) { writeSized(t, p, 64<<20, 0, mbr) }, dropInnoTab},
 		{"fw.zip", func(p string) {

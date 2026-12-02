@@ -143,7 +143,7 @@ func (s *Session) InGame() bool {
 	if s.cs != nil {
 		return true
 	}
-	if s.vr != nil || s.mg != nil {
+	if s.vr != nil || s.mg != nil || s.it != nil {
 		return false // no menus/games distinction (and no waiting on the console)
 	}
 	s.mu.Lock()

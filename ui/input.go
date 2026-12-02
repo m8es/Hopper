@@ -188,6 +188,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 		a.toggleFS()
 		return true
 	}
+	if a.innotabKey(vk, down) {
+		return true
+	}
 	if a.vreaderKey(vk, down) {
 		return true
 	}
@@ -711,6 +714,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc is Exit, F2 is Help, [ and ] are its arrow keys, / is ?. The tilt keys above (W, A, S, D unless changed), Home, End, Page Up and Page Down tilt it; the tilt keys do not type.",
 		"V.Reader: click or drag to touch; letters, digits, Space and Backspace type; Enter is OK, the arrows are its arrows, Esc is Exit, F2 Help, = and - volume, F3 brightness, F4 music, Insert Backpack, Home Game; hold End for power.",
 		"Didj: the arrows are its direction pad, Z and X are A and B, Q and E its shoulder buttons, P Pause, H Hint, Home its Home.",
+		"InnoTab 2: click or drag to touch; Esc or Home is its Home button, F1 Help, = and - volume, F3 and F4 brightness, F5 the camera's shutter, End power. Its menus are drawn for holding it upright: Rotate (F9) turns the picture.",
 		"iXL: click or drag to touch; Home is its Home button, Page Up and Page Down its volume. Stories are read with the iXL on its side: Rotate (F9) turns the picture.",
 	} {
 		ny = a.wrap(c, a.F.Small, x, ny, colW, note, cMuted) + a.px(6)
@@ -953,6 +957,25 @@ func (a *App) stateFolderName() string {
 		return sys.Folder
 	}
 	return "LeapPad2"
+}
+
+// innotabKey passes the PC keyboard to a running InnoTab 2's buttons:
+// Esc or Home is its Home button, F1 Help, + and - the volume, F3 and F4
+// the brightness, F5 the camera's shutter, End the power button.
+func (a *App) innotabKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsInnoTab() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{
+		0x1B: "home", 0x24: "home", 0x70: "help", 0xBB: "volup", 0x6B: "volup", 0xBD: "voldown", 0x6D: "voldown",
+		0x72: "brightdown", 0x73: "brightup", 0x74: "shutter", 0x23: "power",
+	}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("InnoTab key", name, down)
+	a.Sess.InnoTabButton(name, down)
+	return true
 }
 
 // vreaderKey passes the PC keyboard to a running V.Reader: typing, OK,

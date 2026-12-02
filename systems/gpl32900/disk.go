@@ -14,13 +14,17 @@ type Disk struct {
 	Size int64
 	over map[int64][]byte // chunk index -> contents
 	// Dirty is set when something was written since it was last cleared.
-	Dirty bool
+	Dirty   bool
+	changed map[int64]bool // chunks written since TakeChanges
 }
+
+// DiskChunk is the size of the pieces the disk's changes are kept in.
+const DiskChunk = diskChunk
 
 const diskChunk = 64 << 10
 
 func NewDisk(r io.ReaderAt, size int64) *Disk {
-	return &Disk{base: r, Size: size, over: map[int64][]byte{}}
+	return &Disk{base: r, Size: size, over: map[int64][]byte{}, changed: map[int64]bool{}}
 }
 
 // ReadAt reads from the disk as the console sees it.
@@ -62,11 +66,32 @@ func (d *Disk) WriteAt(p []byte, off int64) (int, error) {
 			d.over[ci] = c
 		}
 		copy(c[co:co+k], p[n:n+int(k)])
+		d.changed[ci] = true
 		n += int(k)
 		off += k
 	}
 	d.Dirty = true
 	return n, nil
+}
+
+// TakeChanges lists the chunks written since the last call, with a copy
+// of each, and starts a new list.
+func (d *Disk) TakeChanges() map[int64][]byte {
+	out := make(map[int64][]byte, len(d.changed))
+	for ci := range d.changed {
+		out[ci] = append([]byte(nil), d.over[ci]...)
+	}
+	clear(d.changed)
+	return out
+}
+
+// PutChunk puts saved contents in place of chunk ci (data is DiskChunk
+// bytes), as the console last left it.
+func (d *Disk) PutChunk(ci int64, data []byte) {
+	if ci < 0 || ci*diskChunk >= d.Size || len(data) != diskChunk {
+		return
+	}
+	d.over[ci] = append([]byte(nil), data...)
 }
 
 // Partition is an entry of the disk's MBR partition table (start and

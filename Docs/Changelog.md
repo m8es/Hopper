@@ -1,6 +1,15 @@
 # Changelog
 
 ## Next
+- New console: the VTech InnoTab 2 (first version). From a dump of the tablet's built-in memory
+  (userdata.bin, about 2 GB; drop it on Hopper or use its Set up card) Hopper starts the tablet's own
+  system: sign-in, the family's profiles and the home screen, with touch (the tablet's own calibration),
+  its buttons on the keyboard (Esc Home, F1 Help, = and - volume, F3/F4 brightness, End power) and sound.
+  The menus are drawn for holding the tablet upright, so the picture is turned (F9 turns it further).
+  Hopper never changes the dump: what the tablet writes is kept in Storage\InnoTab2. It starts on the
+  PC's date and time. Cartridges, the camera and save states are still to come.
+- Drop detection tells InnoTab cartridges (Cartridges\InnoTab) from MobiGo 2 NAND dumps and V.Reader
+  books, which share their size or layout.
 - Set up: a new drop area takes firmware and games. Drop a file or folder anywhere in Hopper (or use its
   Choose file and Choose folder buttons) and Hopper works out which console it is for from its size and
   contents, not its name: LeapFrog Connect's packages or a firmware zip (LeapPad2), a ClickStart BIOS,

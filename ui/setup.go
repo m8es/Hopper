@@ -514,6 +514,9 @@ func cartSystem(p string) string {
 	if ext != ".bin" && ext != ".zip" {
 		return ""
 	}
+	if ext == ".bin" && emu.InnoTabCartOK(p) {
+		return "InnoTab"
+	}
 	if ext == ".bin" && emu.VReaderCartLooksRight(p) {
 		return "VReader"
 	}
@@ -676,6 +679,11 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	y += card(x, w, 0, "iXL", ixOK, st(ixOK),
 		"Needs Fisher-Price's iXL DeviceFiles package (the folder with InitFirmware, InitNand1 and InitNand2). Hopper keeps the console's memory in Storage\\iXL. Titles install from the iXL PC discs in Cartridges\\iXL the first time you start one; pictures and MP3s in its Photos and Music folders join the photo album and music player.",
 		[]btn{{"Choose DeviceFiles folder…", a.chooseIXLFolder}, {"Child's name…", a.editIXLName}}) + gap
+	itSys, _ := emu.SystemByID("innotab2")
+	itOK := a.systemReady(itSys)
+	y += card(x, w, 0, "InnoTab 2", itOK, st(itOK),
+		"Needs a dump of your InnoTab 2's built-in memory (userdata.bin, about 2 GB), and the chip's registers (ecsd_csd.bin) if you have them. Hopper never changes the dump: what the tablet writes (profiles, settings) is kept in Storage\\InnoTab2. Cartridges, the camera and save states are still to come.",
+		[]btn{{"Choose dump…", a.chooseInnoTab}}) + gap
 	if a.ixlName.on {
 		y += a.drawIXLName(c, x, y, w) + gap
 	}
@@ -744,7 +752,7 @@ func isPicture(p string) bool {
 // and games; its buttons choose a file or folder the same way.
 func (a *App) drawDropArea(c *Canvas, x, y, w int, running bool) int {
 	body := "Drop a file or folder here, or anywhere in Hopper, and it works out which console it is for: " +
-		"LeapFrog Connect's packages, a ClickStart BIOS, MobiGo and MobiGo 2 dumps, a V.Reader card image, a Didj flash dump or the iXL's DeviceFiles. " +
+		"LeapFrog Connect's packages, a ClickStart BIOS, MobiGo and MobiGo 2 dumps, a V.Reader card image, a Didj flash dump, the iXL's DeviceFiles or an InnoTab 2 memory dump. " +
 		"Cartridge files and iXL discs go to the console's games."
 	textW := w - a.px(40)
 	lines := a.measure(a.F.Small, textW, body)
@@ -785,4 +793,117 @@ func (a *App) drawDropArea(c *Canvas, x, y, w int, running bool) int {
 	bx += a.button(c, bx, by, 0, "Choose file…", false, pickFile) + a.px(10)
 	a.button(c, bx, by, 0, "Choose folder…", false, pickFolder)
 	return h
+}
+
+// chooseInnoTab imports the InnoTab 2's memory dump (userdata.bin, about
+// 2 GB), with the chip's registers (ecsd_csd.bin) when they are beside it.
+func (a *App) chooseInnoTab() {
+	p := a.pickFile("Choose your InnoTab 2 memory dump (userdata.bin)", []string{"Memory dumps", "*.bin;*.img", "All files", "*.*"})
+	if p != "" {
+		a.run("Checking the InnoTab dump…", func(say func(string)) (string, error) { return a.addInnoTab(p, say) })
+	}
+}
+
+// addInnoTab copies an InnoTab 2 memory dump (a file, or the folder it is
+// in) to Firmware\InnoTab2, with ecsd_csd.bin from beside it.
+func (a *App) addInnoTab(p string, say func(string)) (string, error) {
+	if a.Sess != nil && a.Sess.IsInnoTab() {
+		return "", fmt.Errorf("turn the InnoTab 2 off first")
+	}
+	src := p
+	if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+		src = ""
+		walkFiles(p, 2, func(f string, size int64) {
+			if src == "" && size >= 256<<20 && emu.InnoTabDumpOK(f) {
+				src = f
+			}
+		})
+		if src == "" {
+			return "", fmt.Errorf("no InnoTab 2 memory dump in %s", filepath.Base(p))
+		}
+	}
+	if !emu.InnoTabDumpOK(src) {
+		return "", fmt.Errorf("%s is not an InnoTab 2 memory dump (it starts with a partition table and VTech's SDMM header)", filepath.Base(src))
+	}
+	dst := filepath.Join(a.Dir, "Firmware", "InnoTab2")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return "", err
+	}
+	// one dump at a time: an older one goes
+	if old, _, err := emu.InnoTabFirmware(dst); err == nil && filepath.Base(old) != "userdata.bin" {
+		os.Remove(old)
+	}
+	if err := copyWithProgress(src, filepath.Join(dst, "userdata.bin"), "Copying the InnoTab dump", say); err != nil {
+		return "", err
+	}
+	msg := "InnoTab 2 dump added."
+	if regs := filepath.Join(filepath.Dir(src), "ecsd_csd.bin"); fileSize(regs) == 544 {
+		if err := copyFile(regs, filepath.Join(dst, "ecsd_csd.bin")); err == nil {
+			msg = "InnoTab 2 dump and chip registers added."
+		}
+	}
+	return msg, nil
+}
+
+// addInnoTabRegs copies the eMMC chip's registers (ecsd_csd.bin, 544 bytes).
+func (a *App) addInnoTabRegs(p string) (string, error) {
+	if err := copyFile(p, filepath.Join(a.Dir, "Firmware", "InnoTab2", "ecsd_csd.bin")); err != nil {
+		return "", err
+	}
+	return "InnoTab 2 chip registers added.", nil
+}
+
+func fileSize(p string) int64 {
+	fi, err := os.Stat(p)
+	if err != nil {
+		return -1
+	}
+	return fi.Size()
+}
+
+// copyWithProgress copies a large file, saying how far it has got.
+func copyWithProgress(src, dst, what string, say func(string)) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	fi, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	tmp := dst + ".part"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 4<<20)
+	var done int64
+	for {
+		n, rerr := in.Read(buf)
+		if n > 0 {
+			if _, err := out.Write(buf[:n]); err != nil {
+				out.Close()
+				os.Remove(tmp)
+				return err
+			}
+			done += int64(n)
+			if say != nil && fi.Size() > 0 {
+				say(fmt.Sprintf("%s… %d%%", what, done*100/fi.Size()))
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			out.Close()
+			os.Remove(tmp)
+			return rerr
+		}
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
 }

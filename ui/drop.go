@@ -2,7 +2,6 @@ package ui
 
 import (
 	"archive/zip"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +26,7 @@ const (
 	dropIXL        = "iXL DeviceFiles"
 	dropGame       = "game" // a cartridge or an iXL disc
 	dropInnoTab    = "InnoTab 2 memory dump"
+	dropInnoTabReg = "InnoTab 2 chip registers"
 )
 
 const (
@@ -64,8 +64,12 @@ func identifyDrop(p string) (kind, sys string, err error) {
 			return dropClickStart, "", nil
 		}
 		return dropMobiGo, "", nil
+	case size == mg2NANDSize && emu.InnoTabCartOK(p):
+		return dropGame, "InnoTab", nil
 	case size == mg2ROMSize || size == mg2NANDSize:
 		return dropMobiGo2, "", nil
+	case size == 544: // the eMMC chip's EXT_CSD, CID and CSD, saved beside the InnoTab's dump
+		return dropInnoTabReg, "", nil
 	}
 	if sys := cartSystem(p); sys != "" {
 		return dropGame, sys, nil
@@ -74,7 +78,7 @@ func identifyDrop(p string) (kind, sys string, err error) {
 		return dropGame, "iXL", nil
 	}
 	if size >= 32<<20 && size%512 == 0 {
-		if isInnoTabDump(p) {
+		if emu.InnoTabDumpOK(p) {
 			return dropInnoTab, "", nil
 		}
 		if size <= 4<<30 {
@@ -91,13 +95,19 @@ func identifyFolder(p string) (kind, sys string, err error) {
 	if firmware.IsHopperFirmware(p) || len(firmware.FindConnectCaches([]string{p}, 2)) > 0 || hasExt(p, ".lfp", 2) {
 		return dropLeapPad, "", nil
 	}
-	var mg2, found bool
+	var mg2, found, it bool
 	walkFiles(p, 3, func(f string, size int64) {
 		found = true
-		if size == mg2ROMSize || size == mg2NANDSize || strings.Contains(strings.ToLower(filepath.Base(f)), ".part") {
+		if size >= 256<<20 && emu.InnoTabDumpOK(f) {
+			it = true
+		}
+		if size == mg2ROMSize || (size == mg2NANDSize && !emu.InnoTabCartOK(f)) || strings.Contains(strings.ToLower(filepath.Base(f)), ".part") {
 			mg2 = true
 		}
 	})
+	if it {
+		return dropInnoTab, "", nil
+	}
 	if mg2 {
 		return dropMobiGo2, "", nil
 	}
@@ -164,21 +174,6 @@ func hasClickHeader(p string) bool {
 	var h [2]byte
 	_, err = f.ReadAt(h[:], clickHeaderAt)
 	return err == nil && h[0] == 0x57 && h[1] == 0x50
-}
-
-// isInnoTabDump spots the InnoTab 2's eMMC: a partition table, then
-// VTech's "SDMM" header in the next sector.
-func isInnoTabDump(p string) bool {
-	f, err := os.Open(p)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	var b [1024]byte
-	if _, err := io.ReadFull(f, b[:]); err != nil {
-		return false
-	}
-	return b[510] == 0x55 && b[511] == 0xaa && bytes.Contains(b[512:], []byte("SDMM"))
 }
 
 func hasExt(dir, ext string, depth int) bool {
@@ -316,7 +311,9 @@ func (a *App) addDropped(p string, say func(string)) (string, error) {
 	case dropGame:
 		return a.addGame(p, sys, say)
 	case dropInnoTab:
-		return "", errors.New("that is an InnoTab 2 memory dump. Hopper cannot play the InnoTab yet: its support is still being built")
+		return a.addInnoTab(p, say)
+	case dropInnoTabReg:
+		return a.addInnoTabRegs(p)
 	case "folder":
 		return a.addFolder(p, say)
 	}
@@ -332,7 +329,7 @@ func (a *App) addFolder(dir string, say func(string)) (string, error) {
 	games := 0
 	for _, f := range files {
 		kind, sys, err := identifyDrop(f)
-		if err != nil || kind == dropInnoTab {
+		if err != nil {
 			continue
 		}
 		var res string

@@ -52,21 +52,24 @@ type Settings struct {
 	Rotate int  `json:"rotate"` // quarter turns clockwise for the tablet's menus
 	// Games are drawn the other way up from the tablet's menus; this is the
 	// turn used while one runs (see viewRot).
-	GameRotate int    `json:"rotateGames"`
-	IXLRotate  int    `json:"rotateIXL"` // the iXL's picture: stories are drawn sideways
-	OneRotate  bool   `json:"sameRotationForGames"`
-	Shell      bool   `json:"deviceShell"`
-	Turbo      bool   `json:"fastForward"`
-	NoRewind   bool   `json:"rewindOff"`
-	Theme      int    `json:"theme"`       // 0 Pond, 1 Midnight, 2 Plum
-	TextSize   int    `json:"textSize"`    // 0 normal, 1 large, 2 largest
-	NoResume   bool   `json:"continueOff"` // do not save where a game was left when it is closed
-	AutoStart  bool   `json:"powerOnAtLaunch"`
-	Mute       bool   `json:"mute"`
-	HD         int    `json:"hdScale"` // internal 3D resolution multiplier, 1-4
-	TiltFlipX  bool   `json:"tiltFlipLeftRight"`
-	TiltFlipY  bool   `json:"tiltFlipUpDown"`
-	Cart       string `json:"cartridge"` // file name of the cartridge left in the slot
+	GameRotate int `json:"rotateGames"`
+	IXLRotate  int `json:"rotateIXL"` // the iXL's picture: stories are drawn sideways
+	// the InnoTab 2's picture, as quarter turns from upright: it draws its
+	// portrait menus sideways, so 0 here is a quarter turn clockwise
+	InnoTabRotate int    `json:"rotateInnoTab"`
+	OneRotate     bool   `json:"sameRotationForGames"`
+	Shell         bool   `json:"deviceShell"`
+	Turbo         bool   `json:"fastForward"`
+	NoRewind      bool   `json:"rewindOff"`
+	Theme         int    `json:"theme"`       // 0 Pond, 1 Midnight, 2 Plum
+	TextSize      int    `json:"textSize"`    // 0 normal, 1 large, 2 largest
+	NoResume      bool   `json:"continueOff"` // do not save where a game was left when it is closed
+	AutoStart     bool   `json:"powerOnAtLaunch"`
+	Mute          bool   `json:"mute"`
+	HD            int    `json:"hdScale"` // internal 3D resolution multiplier, 1-4
+	TiltFlipX     bool   `json:"tiltFlipLeftRight"`
+	TiltFlipY     bool   `json:"tiltFlipUpDown"`
+	Cart          string `json:"cartridge"` // file name of the cartridge left in the slot
 	// Starting a game from its card: sign in, close the "Connect now"
 	// reminder and tap the cartridge icon automatically.
 	NoAutoGame bool `json:"dontStartCartridgeGames"`
@@ -476,6 +479,15 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		s.SetRewindEnabled(!a.Set.NoRewind)
 		a.Sess = s
+	case "innotab2":
+		s, err := emu.StartInnoTab(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
 	case "vreader":
 		path := ""
 		if cart != "" {
@@ -867,6 +879,9 @@ func (a *App) viewRot() int {
 	if a.Sess != nil && a.Sess.IsIXL() {
 		return a.Set.IXLRotate & 3
 	}
+	if a.Sess != nil && a.Sess.IsInnoTab() {
+		return (a.Set.InnoTabRotate + 1) & 3
+	}
 	if a.Sess != nil && a.Sess.Upright() {
 		return 0
 	}
@@ -887,6 +902,8 @@ func (a *App) gameView() bool {
 func (a *App) rotate() {
 	if a.Sess != nil && a.Sess.IsIXL() {
 		a.Set.IXLRotate = (a.Set.IXLRotate + 1) & 3
+	} else if a.Sess != nil && a.Sess.IsInnoTab() {
+		a.Set.InnoTabRotate = (a.Set.InnoTabRotate + 1) & 3
 	} else if a.gameView() {
 		a.Set.GameRotate = (a.Set.GameRotate + 1) & 3
 	} else {
