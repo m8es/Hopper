@@ -16,7 +16,7 @@ func TestSpriteQuarterMatchesGeneral(t *testing.T) {
 	r := &m.ppu.r
 	r[ppuEnable] = 1
 	r[0x108/4] = 1 | 0x40 | 0x80 | 0x10 | 1<<8 | 1<<20 // on, rotate, zoom, direct, 4 sprites, large sizes
-	r[0x1f8/4] = 8                                      // sprites are RGBA
+	r[0x1f8/4] = 8                                     // sprites are RGBA
 	for k := 0; k < 256; k++ {
 		r[0x1000/4+k] = uint32(rng.Intn(0x10000))
 	}
