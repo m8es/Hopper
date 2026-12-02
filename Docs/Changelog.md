@@ -10,8 +10,19 @@
   PC's date and time. Cartridges, the camera and save states are still to come.
 - InnoTab 2 cartridges: dumps in Cartridges\InnoTab are listed on the Games page and go in the slot
   (also while the tablet runs). The tablet recognises them, shows the cartridge's own picture on its home
-  screen and starts its game. The games themselves are drawn by the tablet's OpenVG graphics chip, which
-  Hopper does not draw yet: they stop at their loading picture for now.
+  screen and starts its game.
+- InnoTab 2 cartridge games play: Hopper now draws the tablet's OpenVG graphics chip, which the Flash
+  games draw with (shapes, pictures, fades, blending). TMNT Turtle Power runs from its title through the
+  menus, the story and the level map, with touch and music. Gradients, outlines and the separate
+  sound-effects chip are still to come.
+- InnoTab 2: its sound was garbled (the stream could slip by a byte); it is clean now.
+- iXL: a card built from an incomplete copy of the DeviceFiles made the iXL say "Oops! It looks like
+  there's an error" after choosing the child. Hopper now notes which firmware each card was built from and,
+  when that changes (or on the first start after this update), puts back any firmware files the card is
+  missing. Titles, children, pictures and songs are kept. The Set up copy skips Windows' Thumbs.db
+  files and checks every file arrived whole.
+- MobiGo 1 and 2 run with about a third more headroom: the firmware's wait for an interrupt (nearly half
+  of everything it runs at the menu) is now skipped straight to the next event.
 - The InnoTab 2 starts 2 s faster (its search for an internal NAND chip that eMMC models lack now ends
   at once).
 - Drop detection tells InnoTab cartridges (Cartridges\InnoTab) from MobiGo 2 NAND dumps and V.Reader

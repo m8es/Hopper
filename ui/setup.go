@@ -384,11 +384,20 @@ func (a *App) addIXL(p string, say func(string)) (string, error) {
 		if fi.IsDir() {
 			return os.MkdirAll(out, 0o755)
 		}
+		if n := strings.ToLower(fi.Name()); n == "thumbs.db" || n == "desktop.ini" {
+			return nil // Windows' own files, not the iXL's
+		}
 		b, err := os.ReadFile(f)
 		if err != nil {
-			return err
+			return fmt.Errorf("could not read %s: %w", rel, err)
 		}
-		return os.WriteFile(out, b, 0o644)
+		if err := os.WriteFile(out, b, 0o644); err != nil {
+			return fmt.Errorf("could not copy %s: %w", rel, err)
+		}
+		if got, err := os.Stat(out); err != nil || got.Size() != fi.Size() {
+			return fmt.Errorf("%s did not copy whole; try again", rel)
+		}
+		return nil
 	})
 	if err != nil {
 		return "", err
