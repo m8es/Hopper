@@ -422,22 +422,41 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 	if rotate {
 		cs, sn = trig(r[t.cos]), trig(r[t.sin])
 	}
+	// layer position of pixel centre (sx, sy), times 2048: stepped along
+	// each row (the same sums as the bitmap layers' turned path)
+	if !rotate {
+		cs, sn = 1024, 0
+	}
+	pal := sp.pal
 	for sy := 0; sy < ppuH; sy++ {
+		row := pix[sy*ppuW : (sy+1)*ppuW]
+		fx := xpos<<11 + cs + sn*(2*sy+1)
+		fy := ypos<<11 - sn + cs*(2*sy+1)
+		lastKey, tile := -1, uint32(0)
 		for sx := 0; sx < ppuW; sx++ {
-			var lx, ly int
-			if rotate {
-				lx = xpos + (cs*(2*sx+1)+sn*(2*sy+1))>>11
-				ly = ypos + (-sn*(2*sx+1)+cs*(2*sy+1))>>11
-			} else {
-				lx, ly = sx+xpos, sy+ypos
+			lx, ly := (fx>>11)&(lw-1), (fy>>11)&(lh-1)
+			fx += 2 * cs
+			fy -= 2 * sn
+			if key := (ly/th)*cols + lx/tw; key != lastKey {
+				lastKey, tile = key, m.word(num+uint32(key)*4)
 			}
-			lx, ly = (lx%lw+lw)%lw, (ly%lh+lh)%lh
-			tile := m.word(num + uint32((ly/th)*cols+lx/tw)*4)
 			if tile == 0 {
 				continue
 			}
+			tx, ty := lx&(tw-1), ly&(th-1)
+			if bpp == 8 {
+				a := tile + uint32(ty*tw+tx)
+				if a >= uint32(len(m.RAM)) {
+					continue
+				}
+				pv := pal[m.RAM[a]]
+				if pv&0x8000 == 0 {
+					row[sx] = rgb555(pv)
+				}
+				continue
+			}
 			sp.src = tile
-			m.spritePixel(&pix[sy*ppuW+sx], &sp, lx%tw, ly%th)
+			m.spritePixel(&row[sx], &sp, tx, ty)
 		}
 	}
 }

@@ -557,3 +557,7 @@ func (c *CPU) String() string {
 	s += fmt.Sprintf("cpsr=%08x sctlr=%08x ttbr0=%08x dfar=%08x dfsr=%x insns=%d\n", c.CPSR(), c.SCTLR, c.TTBR0, c.DFAR, c.DFSR, c.Insns)
 	return s
 }
+
+// Jump continues execution at addr (bit 0 picks Thumb), as a BX does: for
+// handlers (OnUndef) that finish an instruction's work themselves.
+func (c *CPU) Jump(addr uint32) { c.bxWrite(addr) }

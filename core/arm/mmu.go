@@ -384,3 +384,17 @@ func (c *CPU) PeekVirt(va uint32) (byte, bool) {
 	}
 	return c.Ram[pa], true
 }
+
+// RamOffset gives the offset into Ram of virtual address va (no side
+// effects): false if it is not mapped or not RAM.
+func (c *CPU) RamOffset(va uint32) (uint32, bool) {
+	pa, _, ok := c.translate(va, accRead, true)
+	if !ok {
+		return 0, false
+	}
+	pa -= c.RamBase
+	if int64(pa) >= int64(len(c.Ram)) {
+		return 0, false
+	}
+	return pa, true
+}

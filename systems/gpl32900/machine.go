@@ -34,6 +34,10 @@ type Machine struct {
 	NowNS    uint64
 	NSPerIns uint64 // virtual ns per instruction (x1024)
 	nsFrac   uint64
+	// delaySkipped: instructions of game delay loops skipped (delay.go),
+	// still to be added to the clock
+	delaySkipped uint64
+	runs         uint32
 
 	vic    [2]vic
 	timers [5]timer
@@ -90,6 +94,7 @@ type Machine struct {
 func New() *Machine {
 	m := &Machine{RAM: make([]byte, RAMSize), SRAM: make([]byte, sramSize), regs: map[uint32]uint32{}, seen: map[uint32]bool{}}
 	m.CPU = arm.New(m.RAM, 0, m)
+	m.CPU.OnUndef = m.delayTrapped
 	m.CPU.V6 = true
 	m.CPU.MIDR = 0x410FB767 // ARM1176JZF-S (the kernel is built for ARMv6)
 	m.SetSpeed(400)
@@ -268,8 +273,12 @@ func (m *Machine) Run(ns uint64) {
 			}
 			m.NowNS = next
 		} else {
-			n := m.CPU.Run(2000)
-			m.nsFrac += uint64(n) * m.NSPerIns
+			n := uint64(m.CPU.Run(2000)) + m.delaySkipped
+			m.delaySkipped = 0
+			if m.runs++; m.runs&63 == 0 {
+				m.delayFind()
+			}
+			m.nsFrac += n * m.NSPerIns
 			m.NowNS += m.nsFrac >> 10
 			m.nsFrac &= 1023
 		}

@@ -23,7 +23,7 @@ var stateCodec = &snap.Codec{
 		"Machine.traceLast": true, "Machine.traceRep": true, "Machine.traceN": true, "Machine.tracePoll": true,
 		"Machine.TraceLo": true, "Machine.TraceHi": true, "Machine.InitExtra": true,
 		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true,
-		"nandc.chips": true, "i2c.devs": true, "ovg.Log": true, "spu.out": true,
+		"nandc.chips": true, "i2c.devs": true, "ovg.Log": true, "spu.out": true, "Machine.delaySkipped": true, "Machine.runs": true,
 	},
 	SkipTypes: map[string]bool{"gpl32900.Machine": true},
 }
@@ -114,5 +114,6 @@ func (m *Machine) LoadState(r io.Reader) error {
 	m.audioAt = m.NowNS // the sound carries on from here, not from boot
 	m.audio = m.audio[:0]
 	m.spu.out = m.spu.out[:0]
+	m.CPU.OnUndef = m.delayTrapped
 	return nil
 }
