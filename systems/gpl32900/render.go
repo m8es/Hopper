@@ -222,14 +222,18 @@ func (m *Machine) drawSprites(pix []uint32, depth uint32) {
 			palOff = (a0 >> 8 & 0xf) << 4
 		}
 		pal := r[0x1000/4+bank*256:]
-		flipX, flipY := a0&4 != 0, a0&8 != 0
+		// The flip bits read inverted: VTech's menus set both on every
+		// sprite, and their pictures are stored the right way up for the
+		// screen ("Yes" and "No" in the Guest box, unrotated, show so only
+		// unflipped; quarter-turned text agrees).
+		flipX, flipY := a0&4 == 0, a0&8 == 0
 		// where the sprite's middle lands on the screen
 		cx := float64(ppuW/2) + float64(x)
 		// The vertical middle is line 128, not 136: the clock screen's
 		// 272-line panel (16 + 4x64 lines of sprites) fills the screen
 		// exactly only so, while its widths fill 0-480 from x = 240.
 		cy := 127 - float64(y)
-		ang := -float64(rot) * 2 * math.Pi / 64 // steps of 1/64 turn, counter-clockwise on screen
+		ang := float64(rot) * 2 * math.Pi / 64 // steps of 1/64 turn
 		sin, cos := math.Sincos(ang)
 		scale := 1.0
 		if zoom != 0 {
@@ -238,7 +242,7 @@ func (m *Machine) drawSprites(pix []uint32, depth uint32) {
 		sp := spr{src: src, w: w, h: h, bpp: bpp, pal: pal, palOff: palOff}
 		if (zoom == 0 || zoom == 32) && rot%16 == 0 && !generalSprites {
 			// a quarter turn at full size, as the menus use: whole pixels
-			m.spriteQuarter(pix, &sp, int(cx), int(cy), (64-rot)/16%4, flipX, flipY)
+			m.spriteQuarter(pix, &sp, int(cx), int(cy), rot/16%4, flipX, flipY)
 			continue
 		}
 		ext := int(float64(max(w, h))*scale*0.75) + 2
@@ -351,8 +355,8 @@ func (m *Machine) spritePixel(d *uint32, sp *spr, tx, ty int) {
 	*d = rgb555(pv)
 }
 
-// spriteQuarter draws a full-size sprite turned q quarter turns
-// (anticlockwise on the screen) about its middle (cx, cy), the same pixels
+// spriteQuarter draws a full-size sprite turned q quarter turns (the
+// rotation field / 16) about its middle (cx, cy), the same pixels
 // the general path picks, without its arithmetic.
 func (m *Machine) spriteQuarter(pix []uint32, sp *spr, cx, cy, q int, flipX, flipY bool) {
 	w, h := sp.w, sp.h
