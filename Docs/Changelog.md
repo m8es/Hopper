@@ -1,6 +1,6 @@
 # Changelog
 
-## Next
+## 0.23.0 (1 December 2026)
 - New console: the VTech InnoTab 2 (first version). From a dump of the tablet's built-in memory
   (userdata.bin, about 2 GB; drop it on Hopper or use its Set up card) Hopper starts the tablet's own
   system: sign-in, the family's profiles and the home screen, with touch (the tablet's own calibration),
