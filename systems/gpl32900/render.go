@@ -82,7 +82,8 @@ func (m *Machine) drawText(pix []uint32, l int, depth uint32) {
 		return
 	}
 	if ctrl&1 == 0 {
-		return // tile mode: not used by the InnoTab's menus yet
+		m.drawTiles(pix, t, ctrl, attr)
+		return
 	}
 	size := attr >> 14 & 7
 	lw := uint32(512) << ((size + 1) / 2) // 512x256, 512x512, 1024x512, ...
@@ -189,7 +190,7 @@ func (m *Machine) drawSprites(pix []uint32, depth uint32) {
 		if a0>>12&3 != depth {
 			continue
 		}
-		cn := (a1&0xff)<<16 | w0&0xffff
+		cn := (a1&0x7f)<<16 | w0&0xffff // bit 7 of a1 picks the palette bank
 		if cn == 0 && ctrl&0x10 == 0 {
 			continue
 		}
@@ -397,3 +398,46 @@ func (m *Machine) spriteQuarter(pix []uint32, sp *spr, cx, cy, q int, flipX, fli
 // generalSprites makes every sprite take the general (rotating) path; the
 // tests compare the two.
 var generalSprites bool
+
+// drawTiles draws a text layer in tile mode. Its map (the number register)
+// holds each tile's address as a 32-bit word, 16 to a row (TMNT's sewers:
+// 32 x 32 tiles of 8-bit palette pixels, palette bank 0, bit 15 of a
+// colour meaning see-through); a zero entry is an empty tile. The layer
+// turns as the bitmap layers do (ctrl bits 5-6 = 1, with its cos/sin).
+func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
+	r := &m.ppu.r
+	tw, th := 8<<(attr>>4&3), 8<<(attr>>6&3)
+	bpp := []int{2, 4, 6, 8}[attr&3]
+	palOff := uint32(0)
+	if bpp < 8 {
+		palOff = (attr >> 8 & 0xf) << 4
+	}
+	sp := spr{w: tw, h: th, bpp: bpp, pal: r[0x1000/4:], palOff: palOff}
+	const cols, rows = 16, 64
+	lw, lh := cols*tw, rows*th
+	num := r[t.num]
+	xpos, ypos := int(int32(r[t.x]<<20)>>20), int(int32(r[t.y]<<20)>>20)
+	rotate := ctrl>>5&3 == 1
+	cs, sn := 1024, 0
+	if rotate {
+		cs, sn = trig(r[t.cos]), trig(r[t.sin])
+	}
+	for sy := 0; sy < ppuH; sy++ {
+		for sx := 0; sx < ppuW; sx++ {
+			var lx, ly int
+			if rotate {
+				lx = xpos + (cs*(2*sx+1)+sn*(2*sy+1))>>11
+				ly = ypos + (-sn*(2*sx+1)+cs*(2*sy+1))>>11
+			} else {
+				lx, ly = sx+xpos, sy+ypos
+			}
+			lx, ly = (lx%lw+lw)%lw, (ly%lh+lh)%lh
+			tile := m.word(num + uint32((ly/th)*cols+lx/tw)*4)
+			if tile == 0 {
+				continue
+			}
+			sp.src = tile
+			m.spritePixel(&pix[sy*ppuW+sx], &sp, lx%tw, ly%th)
+		}
+	}
+}
