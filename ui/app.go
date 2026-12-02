@@ -184,7 +184,8 @@ type App struct {
 	scr            struct{ x, y, w, h, rot, sw, sh int } // where the tablet screen was last drawn
 	clickFwOK      bool
 	clickFwAt      time.Time
-	work           job // slow setup work running on another thread
+	work           job       // slow setup work running on another thread
+	drops          dropQueue // dropped files waiting to be added
 	workSeen       int
 	upd            updater
 	autoChecked    bool

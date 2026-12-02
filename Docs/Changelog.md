@@ -1,5 +1,13 @@
 # Changelog
 
+## Next
+- Set up: a new drop area takes firmware and games. Drop a file or folder anywhere in Hopper (or use its
+  Choose file and Choose folder buttons) and Hopper works out which console it is for from its size and
+  contents, not its name: LeapFrog Connect's packages or a firmware zip (LeapPad2), a ClickStart BIOS,
+  a MobiGo ROM, MobiGo 2 dumps, a V.Reader card image, a Didj flash dump or the iXL's DeviceFiles.
+  Cartridge files and iXL discs go to that console's games. Several files can be dropped at once, and a
+  folder holding a mix is sorted file by file.
+
 ## 0.22.0 (1 December 2026)
 - Set up: a DeviceFiles folder dropped onto the Set up page sets up the iXL. Choosing a file from the iXL's
   DeviceFiles with the V.Reader card's button now says to use the iXL card instead, and an old error no
