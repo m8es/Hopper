@@ -1,5 +1,10 @@
 package gpl32900
 
+import (
+	"fmt"
+	"os"
+)
+
 // The APB DMA engines: "C" (0x92B00000, lines 60-63) moves SD card data,
 // "A" (0x93010000, lines 24-27) feeds the sound output (channel 0) and
 // takes the microphone (channel 1). Per channel: buffer A start/end, the
@@ -123,6 +128,8 @@ func (m *Machine) sdDMA(ch int) {
 
 // audioTick moves the sound channels on to now: channel 0 plays memory
 // out at the sound rate (16-bit stereo), channel 1 records silence.
+var audioTrace = os.Getenv("AUDIOTRACE") != ""
+
 func (m *Machine) audioTick(elapsed uint64) {
 	a := &m.apbA
 	rate := m.SoundRate
@@ -136,7 +143,7 @@ func (m *Machine) audioTick(elapsed uint64) {
 			continue
 		}
 		a.acc[ch] += elapsed * bytesPerSec
-		n := uint32(a.acc[ch] / 1e9)
+		n := uint32(a.acc[ch]/1e9) &^ 3 // whole frames: a part one would split a sample
 		a.acc[ch] -= uint64(n) * 1e9
 		for n > 0 {
 			start, end := a.buf(ch, a.onB[ch])
@@ -154,6 +161,9 @@ func (m *Machine) audioTick(elapsed uint64) {
 			a.pos[ch] += k
 			n -= k
 			if a.pos[ch] >= size {
+				if audioTrace && ch == 0 {
+					fmt.Printf("[aud] t=%.4f done %v %08x+%x ctrl=%x r00..=%x\n", float64(m.NowNS)/1e9, a.onB[ch], start, size, ctrl, a.r[:8])
+				}
 				a.pos[ch] = 0
 				if ctrl&8 != 0 {
 					a.onB[ch] = !a.onB[ch]

@@ -34,6 +34,7 @@ func main() {
 	ovgLog := flag.Bool("ovglog", false, "print the OpenVG engine's registers at each command")
 	trace := flag.String("trace", "", "trace every access to unmodelled registers in lo-hi (hex)")
 	initCmd := flag.String("initcmd", "", "shell commands to run just before the menu starts")
+	wav := flag.String("wav", "", "write the sound played to this WAV file")
 	cart := flag.String("cart", "", "cartridge dump to put in the slot")
 	keys := flag.String("keys", "", "buttons: second:n;... held 0.2 s (0 Exit, 1 Help, 2 Vol-, 3 Vol+, 4 Bright-, 5 Shutter, 6 Bright+, 7 Power)")
 	taps := flag.String("taps", "", "touches: second:x,y;second:x,y (each held 0.15 s)")
@@ -180,6 +181,8 @@ func main() {
 	var ring [256]uint32
 	n := 0
 	stopped := false
+	var sound []int16
+	soundRate := 48000
 	for m.NowNS < end && !stopped {
 		if *traceFrom > 0 && m.CPU.Trace == nil && float64(m.NowNS)/1e9 >= *traceFrom {
 			m.CPU.Trace = func(c *arm.CPU, pc, insn uint32, thumb bool) {
@@ -197,6 +200,10 @@ func main() {
 		}
 		m.Run(10000000)
 		now := float64(m.NowNS) / 1e9
+		if smp, rate := m.TakeAudio(); *wav != "" {
+			sound = append(sound, smp...)
+			soundRate = rate
+		}
 		for _, t := range tapList {
 			switch {
 			case now >= t.at && now < t.at+0.15 && !t.down:
@@ -255,6 +262,9 @@ func main() {
 		c := m.CPU
 		fmt.Fprintf(os.Stderr, "\nr0-r3 %x %x %x %x lr %x sp %x mode %x DFAR %x DFSR %x IFAR %x IFSR %x SCTLR %x\n", c.R[0], c.R[1], c.R[2], c.R[3], c.R[14], c.R[13], c.Mode, c.DFAR, c.DFSR, c.IFAR, c.IFSR, c.SCTLR)
 	}
+	if *wav != "" {
+		writeWAV(*wav, sound, soundRate)
+	}
 	if *dump != "" {
 		var va, n uint32
 		var file string
@@ -295,4 +305,27 @@ func savePNG(m *gpl32900.Machine, name string) {
 	}
 	png.Encode(f, img)
 	f.Close()
+}
+
+// writeWAV saves 16-bit stereo samples as a WAV file.
+func writeWAV(name string, smp []int16, rate int) {
+	var b bytes.Buffer
+	le := func(v any) { binary.Write(&b, binary.LittleEndian, v) }
+	b.WriteString("RIFF")
+	le(uint32(36 + len(smp)*2))
+	b.WriteString("WAVEfmt ")
+	le(uint32(16))
+	le(uint16(1))
+	le(uint16(2))
+	le(uint32(rate))
+	le(uint32(rate * 4))
+	le(uint16(4))
+	le(uint16(16))
+	b.WriteString("data")
+	le(uint32(len(smp) * 2))
+	le(smp)
+	if err := os.WriteFile(name, b.Bytes(), 0o644); err != nil {
+		log.Print(err)
+	}
+	fmt.Printf("%s: %.1f s of sound at %d Hz\n", name, float64(len(smp))/2/float64(rate), rate)
 }

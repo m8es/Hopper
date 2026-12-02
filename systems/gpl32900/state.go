@@ -111,5 +111,7 @@ func (m *Machine) LoadState(r io.Reader) error {
 		}
 	}
 	m.CPU.FlushTLB()
+	m.audioAt = m.NowNS // the sound carries on from here, not from boot
+	m.audio = m.audio[:0]
 	return nil
 }
