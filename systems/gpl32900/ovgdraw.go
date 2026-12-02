@@ -240,8 +240,9 @@ func (m *Machine) ovgDraw() {
 		}
 	}
 	sf := m.ovgTarget()
-	evenOdd := r[ovgFillRule/4]&0x10000 == 0
+	evenOdd := r[ovgFillRule/4]&1 == 0 // bit 0: VG_NON_ZERO
 	shade := m.ovgPaint(mtx)
+	mode := r[ovgPaintCon/4] >> 24 & 15
 	ovgFill(polys, sf.w, sf.h, evenOdd, func(x, y int, cov float32) {
 		a := sf.addr + uint32(y)*sf.pitch + uint32(x)*2
 		if a+2 > uint32(len(m.RAM)) {
@@ -249,11 +250,10 @@ func (m *Machine) ovgDraw() {
 		}
 		dst := uint32(m.RAM[a]) | uint32(m.RAM[a+1])<<8
 		c, al := shade(x, y)
-		al *= cov
-		if al <= 0 {
+		if cov <= 0 {
 			return
 		}
-		out := ovgBlend565(dst, c, al)
+		out := ovgBlend565(mode, dst, c, al, cov)
 		m.RAM[a], m.RAM[a+1] = byte(out), byte(out>>8)
 	})
 }
@@ -296,7 +296,7 @@ func (m *Machine) ovgPaint(pathMtx [9]float32) func(x, y int) (uint32, float32) 
 // biases 0x2F0-0x2FC), when the paint control asks for it (bit 24).
 func (m *Machine) ovgColorTransform() func(c uint32, a float32) (uint32, float32) {
 	r := &m.ovg.r
-	if r[ovgPaintCon/4]&(1<<24) == 0 {
+	if r[ovgFillRule/4]&(1<<16) == 0 { // VG_COLOR_TRANSFORM off
 		return func(c uint32, a float32) (uint32, float32) { return c, a }
 	}
 	var sc, bi [4]float32
@@ -315,15 +315,42 @@ func (m *Machine) ovgColorTransform() func(c uint32, a float32) (uint32, float32
 	}
 }
 
-func ovgBlend565(dst, src uint32, a float32) uint32 {
-	if a >= 1 {
+// ovgBlend565 blends a paint colour (0xRRGGBB) of opacity a into an RGB565
+// pixel (which is opaque) by blend mode mode (paint control bits 24-27:
+// VG_BLEND_SRC + mode), then weighs the result by the coverage.
+func ovgBlend565(mode, dst, src uint32, a, cov float32) uint32 {
+	if mode == 1 && a >= 1 && cov >= 1 {
 		return to565(src)
 	}
 	d := rgb565(dst)
 	var out uint32
 	for _, sh := range [3]uint{16, 8, 0} {
-		v := float32(d>>sh&0xff)*(1-a) + float32(src>>sh&0xff)*a
-		out |= uint32(v+0.5) << sh
+		cd := float32(d>>sh&0xff) / 255
+		cs := float32(src>>sh&0xff) / 255 * a // premultiplied
+		over := cs + cd*(1-a)
+		var v float32
+		switch mode {
+		case 0, 3: // SRC, SRC_IN (the target being opaque)
+			v = cs
+		case 2: // DST_OVER
+			v = cd
+		case 4: // DST_IN
+			v = cd * a
+		case 5: // MULTIPLY
+			v = cd*(1-a) + cs*cd
+		case 6: // SCREEN
+			v = cs + cd - cs*cd
+		case 7: // DARKEN
+			v = min(over, cd)
+		case 8: // LIGHTEN
+			v = max(over, cd)
+		case 9: // ADDITIVE
+			v = min(1, cs+cd)
+		default: // SRC_OVER
+			v = over
+		}
+		v = v*cov + cd*(1-cov)
+		out |= uint32(max(0, min(255, v*255+0.5))) << sh
 	}
 	return to565(out)
 }

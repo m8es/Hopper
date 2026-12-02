@@ -23,7 +23,7 @@ var stateCodec = &snap.Codec{
 		"Machine.traceLast": true, "Machine.traceRep": true, "Machine.traceN": true, "Machine.tracePoll": true,
 		"Machine.TraceLo": true, "Machine.TraceHi": true, "Machine.InitExtra": true,
 		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true,
-		"nandc.chips": true, "i2c.devs": true, "Machine.ovg": true, // the OpenVG engine: to be added to states once its layout settles
+		"nandc.chips": true, "i2c.devs": true, "ovg.Log": true,
 	},
 	SkipTypes: map[string]bool{"gpl32900.Machine": true},
 }
