@@ -29,6 +29,9 @@ func main() {
 	dump := flag.String("dump", "", "at the end, save memory: hexaddr,hexlen,file (virtual addresses)")
 	replay := flag.String("replay", "", "draw one PPU frame from a -ppudump and save it as -shots, without booting")
 	conIn := flag.String("type", "", "type on the serial console: second:text;... (\\n ends a line)")
+	trace := flag.String("trace", "", "trace every access to unmodelled registers in lo-hi (hex)")
+	initCmd := flag.String("initcmd", "", "shell commands to run just before the menu starts")
+	cart := flag.String("cart", "", "cartridge dump to put in the slot")
 	keys := flag.String("keys", "", "buttons: second:n;... held 0.2 s (0 Exit, 1 Help, 2 Vol-, 3 Vol+, 4 Bright-, 5 Shutter, 6 Bright+, 7 Power)")
 	taps := flag.String("taps", "", "touches: second:x,y;second:x,y (each held 0.15 s)")
 	shotsAt := flag.String("shotsat", "", "also save pictures at these seconds (comma-separated), as -shots_N.png")
@@ -80,6 +83,18 @@ func main() {
 		}
 		defer d.Close()
 		m.Debug = d
+	}
+	m.InitExtra = *initCmd
+	if *trace != "" {
+		fmt.Sscanf(*trace, "%x-%x", &m.TraceLo, &m.TraceHi)
+	}
+	if *cart != "" {
+		cf, err := os.Open(*cart)
+		if err != nil {
+			log.Fatal(err)
+		}
+		cfi, _ := cf.Stat()
+		m.InsertCartridge(cf, cfi.Size())
 	}
 	if err := m.LoadFromDisk(gpl32900.NewDisk(f, fi.Size()), regs); err != nil {
 		log.Fatal(err)

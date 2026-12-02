@@ -53,6 +53,7 @@ type Machine struct {
 	mcu        mcu
 	rtc        rtc
 	ppu        ppu
+	nand       nandc
 	regs       map[uint32]uint32 // registers with no model: kept as written
 	seen       map[uint32]bool
 
@@ -66,6 +67,15 @@ type Machine struct {
 	conNext uint64
 
 	Cmdline string
+	// InitExtra, set before LoadFromDisk, is shell commands run just before
+	// the menu starts (for looking into the system).
+	InitExtra string
+	// TraceLo and TraceHi: registers in this range with no model are
+	// all written to Debug (reads and writes), for working out a device.
+	TraceLo, TraceHi uint32
+	traceLast        string
+	traceRep, traceN int
+	tracePoll        map[uint64][2]uint32
 	// Clock, when set before LoadFromDisk, is the time at power-on
 	// (default: now).
 	Clock       time.Time
@@ -300,6 +310,8 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 		return m.disp.read(addr - dispBase)
 	case addr-ppuBase < ppuSize:
 		return m.ppuRead(addr - ppuBase)
+	case addr-nandBase < 0x1000:
+		return m.nandRead(addr - nandBase)
 	case addr-adcBase < 0x20:
 		return m.adcRead(addr - adcBase)
 	case addr-gpioBase < 0x100:
@@ -329,6 +341,22 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 		return binary.LittleEndian.Uint32(m.SRAM[o:])
 	}
 	v := m.regs[addr&^3] >> ((addr & 3) * 8)
+	if m.TraceLo <= addr && addr < m.TraceHi && m.Debug != nil {
+		// a polling loop: the same read giving the same value is noted
+		// a few times only
+		k := uint64(addr)<<32 | uint64(m.CPU.R[15])
+		if m.tracePoll == nil {
+			m.tracePoll = map[uint64][2]uint32{}
+		}
+		if p := m.tracePoll[k]; p[0] != v || p[1] < 4 {
+			if p[0] != v {
+				p = [2]uint32{v, 0}
+			}
+			p[1]++
+			m.tracePoll[k] = p
+			m.trace(fmt.Sprintf("R%d %08x = %08x pc=%08x", size, addr, v, m.CPU.R[15]))
+		}
+	}
 	if m.Debug != nil && !m.seen[addr] {
 		m.seen[addr] = true
 		fmt.Fprintf(m.Debug, "[io] R%d %08x = %x  pc=%08x lr=%08x\n", size, addr, v, m.CPU.R[15], m.CPU.R[14])
@@ -349,6 +377,11 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 		return
 	case addr-ppuBase < ppuSize:
 		m.ppuWrite(addr-ppuBase, v)
+		return
+	case addr-nandBase < 0x1000:
+		m.nandWrite(addr-nandBase, v)
+		return
+	case addr == bchBase+0x10: // BCH soft reset: done at once
 		return
 	case addr-dispBase < 0x1000:
 		if m.Debug != nil && !m.seen[addr|1] {
@@ -395,6 +428,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 			binary.LittleEndian.PutUint32(m.SRAM[o:], v)
 		}
 		return
+	}
+	if m.TraceLo <= addr && addr < m.TraceHi && m.Debug != nil {
+		m.trace(fmt.Sprintf("W%d %08x <= %08x pc=%08x lr=%08x", size, addr, v, m.CPU.R[15], m.CPU.R[14]))
 	}
 	if m.Debug != nil && !m.seen[addr|1] {
 		m.seen[addr|1] = true
@@ -444,4 +480,21 @@ func (m *Machine) bootClock() time.Time {
 	}
 	_, off := t.Zone()
 	return t.UTC().Add(time.Duration(off) * time.Second)
+}
+
+// trace notes a register access, once for a run of the same one (a
+// polling loop), and stops after a few million.
+func (m *Machine) trace(line string) {
+	if line == m.traceLast {
+		m.traceRep++
+		return
+	}
+	if m.traceRep > 0 {
+		fmt.Fprintf(m.Debug, "[tr]   (x%d more)\n", m.traceRep)
+	}
+	m.traceLast, m.traceRep = line, 0
+	if m.traceN++; m.traceN > 3000000 {
+		return
+	}
+	fmt.Fprintf(m.Debug, "[tr] t=%.4f %s\n", float64(m.NowNS)/1e9, line)
 }

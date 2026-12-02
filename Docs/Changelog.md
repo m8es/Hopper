@@ -8,6 +8,12 @@
   The menus are drawn for holding the tablet upright, so the picture is turned (F9 turns it further).
   Hopper never changes the dump: what the tablet writes is kept in Storage\InnoTab2. It starts on the
   PC's date and time. Cartridges, the camera and save states are still to come.
+- InnoTab 2 cartridges: dumps in Cartridges\InnoTab are listed on the Games page and go in the slot
+  (also while the tablet runs). The tablet recognises them, shows the cartridge's own picture on its home
+  screen and starts its game. The games themselves are drawn by the tablet's OpenVG graphics chip, which
+  Hopper does not draw yet: they stop at their loading picture for now.
+- The InnoTab 2 starts 2 s faster (its search for an internal NAND chip that eMMC models lack now ends
+  at once).
 - Drop detection tells InnoTab cartridges (Cartridges\InnoTab) from MobiGo 2 NAND dumps and V.Reader
   books, which share their size or layout.
 - Set up: a new drop area takes firmware and games. Drop a file or folder anywhere in Hopper (or use its

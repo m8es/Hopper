@@ -31,7 +31,8 @@ type innotabCore struct {
 	m       *gpl32900.Machine
 	disk    *gpl32900.Disk
 	dump    *os.File
-	pix     []byte // last frame, RGBA
+	cart    *os.File // the cartridge in the slot, or nil
+	pix     []byte   // last frame, RGBA
 	px      []uint32
 	frames  uint64
 	picGen  uint64
@@ -101,7 +102,7 @@ func InnoTabDumpOK(path string) bool {
 
 // StartInnoTab turns on an InnoTab 2 with the dump in fwDir; what it
 // writes is kept in storageDir.
-func StartInnoTab(fwDir, storageDir string) (*Session, error) {
+func StartInnoTab(fwDir, storageDir, cart string) (*Session, error) {
 	dumpPath, regsPath, err := InnoTabFirmware(fwDir)
 	if err != nil {
 		return nil, err
@@ -140,16 +141,26 @@ func StartInnoTab(fwDir, storageDir string) (*Session, error) {
 		f.Close()
 		return nil, fmt.Errorf("the memory dump does not start: %v", err)
 	}
-	m.Boot()
 	c := &innotabCore{m: m, disk: disk, dump: f, changes: cs, last: time.Now(),
 		pix: make([]byte, gpl32900.ScreenW*gpl32900.ScreenH*4), px: make([]uint32, gpl32900.ScreenW*gpl32900.ScreenH)}
 	for i := 3; i < len(c.pix); i += 4 {
 		c.pix[i] = 255
 	}
+	if cart != "" {
+		if err := c.insert(cart); err != nil {
+			cs.close()
+			f.Close()
+			return nil, err
+		}
+	}
+	m.Boot()
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: gpl32900.ScreenW, nativeH: gpl32900.ScreenH}
 	c.store = &s.store
 	s.it = c
+	if cart != "" {
+		s.cartName = filepath.Base(cart)
+	}
 	go s.innotabLoop()
 	return s, nil
 }
@@ -335,6 +346,54 @@ func (s *Session) innotabStop() {
 	s.it.save(true)
 	s.it.changes.close()
 	s.it.dump.Close()
+	if s.it.cart != nil {
+		s.it.cart.Close()
+	}
+}
+
+// insert puts the cartridge dump at path in the slot ("" empties it).
+func (c *innotabCore) insert(path string) error {
+	if path == "" {
+		c.m.InsertCartridge(nil, 0)
+		if c.cart != nil {
+			c.cart.Close()
+			c.cart = nil
+		}
+		return nil
+	}
+	if !InnoTabCartOK(path) {
+		return fmt.Errorf("%s is not an InnoTab cartridge dump", filepath.Base(path))
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	c.m.InsertCartridge(f, fi.Size())
+	if c.cart != nil {
+		c.cart.Close()
+	}
+	c.cart = f
+	return nil
+}
+
+// innotabInsert swaps the cartridge while the tablet runs; it notices, as
+// with a real one.
+func (s *Session) innotabInsert(path string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.it.insert(path); err != nil {
+		return err
+	}
+	s.cartName = filepath.Base(path)
+	if path == "" {
+		s.cartName = ""
+	}
+	return nil
 }
 
 func (s *Session) innotabUptime() time.Duration { return time.Duration(s.it.m.NowNS) }

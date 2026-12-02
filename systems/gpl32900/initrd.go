@@ -128,7 +128,7 @@ func (m *Machine) patchInitrd() error {
 		return nil // not the script this was made for: leave it
 	}
 	s = strings.Replace(s, "hwclock -s &\n", "", 1)
-	s = strings.Replace(s, "echo > /dev/mdev.seq\n", "echo > /dev/mdev.seq\n"+clockFix(m.bootClock()), 1)
+	s = strings.Replace(s, "echo > /dev/mdev.seq\n", "echo > /dev/mdev.seq\n"+clockFix(m.bootClock())+m.InitExtra, 1)
 	var gz bytes.Buffer
 	zw := gzip.NewWriter(&gz)
 	zw.Write(writeCpio([]cpioFile{{rc.name, rc.mode, []byte(s)}}))

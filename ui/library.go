@@ -93,7 +93,11 @@ func (a *App) scanGames(force bool) {
 				}
 				g.title = emu.DidjCartTitle(p)
 			} else if sys.ID == "innotab2" {
-				continue // its cartridges are not read yet
+				if ext != ".bin" {
+					continue
+				}
+				g.readable = emu.InnoTabCartOK(p)
+				g.title = emu.VReaderCartTitle(e.Name())
 			} else if sys.ID == "ixl" {
 				if ext != ".iso" && ext != ".bin" {
 					continue

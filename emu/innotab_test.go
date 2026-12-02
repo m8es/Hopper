@@ -17,7 +17,7 @@ func TestInnoTabStartsAndKeepsItsChanges(t *testing.T) {
 	}
 	store := t.TempDir()
 	run := func() {
-		s, err := StartInnoTab(dir, store)
+		s, err := StartInnoTab(dir, store, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,4 +52,15 @@ func TestInnoTabStartsAndKeepsItsChanges(t *testing.T) {
 	}
 	t.Logf("kept %d KB of changes", fi.Size()>>10)
 	run() // again, over the kept changes
+}
+
+func TestInnoTabCartTitles(t *testing.T) {
+	for in, want := range map[string]string{
+		"innotab_tmnt_turtle_power_gpr27p01ga_c279.bin":   "Tmnt Turtle Power",
+		"80-230403-103 - Mickey Mouse Clubhouse (UK).bin": "Mickey Mouse Clubhouse (UK)",
+	} {
+		if got := VReaderCartTitle(in); got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
+	}
 }

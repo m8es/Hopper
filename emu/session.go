@@ -1022,7 +1022,7 @@ func (s *Session) InsertCart(path string) error {
 		return s.vreaderInsert(path)
 	}
 	if s.it != nil {
-		return errors.New("InnoTab cartridges are not ready yet")
+		return s.innotabInsert(path)
 	}
 	if s.dj != nil {
 		return s.didjInsert(path)
@@ -1055,6 +1055,7 @@ func (s *Session) EjectCart() {
 		return
 	}
 	if s.it != nil {
+		s.innotabInsert("")
 		return
 	}
 	if s.dj != nil {

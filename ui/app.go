@@ -391,8 +391,8 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		return
 	}
-	if a.Sess != nil && sysID == "vreader" && a.runSys == sysID && a.Sess.IsVReader() {
-		// a running V.Reader takes the new cartridge without restarting
+	if a.Sess != nil && (sysID == "vreader" && a.Sess.IsVReader() || sysID == "innotab2" && a.Sess.IsInnoTab()) && a.runSys == sysID {
+		// a running V.Reader or InnoTab takes the new cartridge without restarting
 		path := ""
 		if cart != "" {
 			path = filepath.Join(a.cartDirOf(sys), cart)
@@ -480,7 +480,11 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetRewindEnabled(!a.Set.NoRewind)
 		a.Sess = s
 	case "innotab2":
-		s, err := emu.StartInnoTab(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder))
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartInnoTab(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path)
 		if err != nil {
 			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
 			a.page = pgFirmware
