@@ -58,13 +58,18 @@ func (m *Machine) drawPrimary(pix []uint32) {
 	yc := fmtReg>>2&1 != 0
 	typ := fmtReg & 3
 	ram := m.RAM
+	flip := r[0x98/4] // bit 0: upside down (OpenVG draws bottom-up), bit 1: mirrored
 	for y := 0; y < ScreenH; y++ {
 		row := pix[y*ScreenW : (y+1)*ScreenW]
 		if y >= h {
 			clear(row)
 			continue
 		}
-		o := addr + uint32(y)*pitch
+		sy := y
+		if flip&1 != 0 {
+			sy = h - 1 - y
+		}
+		o := addr + uint32(sy)*pitch
 		for x := 0; x < ScreenW; x++ {
 			if x >= w {
 				row[x] = 0
@@ -98,6 +103,11 @@ func (m *Machine) drawPrimary(pix []uint32) {
 				}
 			}
 			row[x] = c
+		}
+		if flip&2 != 0 {
+			for i, j := 0, min(w, ScreenW)-1; i < j; i, j = i+1, j-1 {
+				row[i], row[j] = row[j], row[i]
+			}
 		}
 	}
 }

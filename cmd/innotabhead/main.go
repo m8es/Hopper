@@ -29,6 +29,9 @@ func main() {
 	dump := flag.String("dump", "", "at the end, save memory: hexaddr,hexlen,file (virtual addresses)")
 	replay := flag.String("replay", "", "draw one PPU frame from a -ppudump and save it as -shots, without booting")
 	conIn := flag.String("type", "", "type on the serial console: second:text;... (\\n ends a line)")
+	saveAt := flag.String("savestate", "", "second:file: save the machine then")
+	loadFrom := flag.String("loadstate", "", "start from a saved machine instead of booting")
+	ovgLog := flag.Bool("ovglog", false, "print the OpenVG engine's registers at each command")
 	trace := flag.String("trace", "", "trace every access to unmodelled registers in lo-hi (hex)")
 	initCmd := flag.String("initcmd", "", "shell commands to run just before the menu starts")
 	cart := flag.String("cart", "", "cartridge dump to put in the slot")
@@ -85,6 +88,9 @@ func main() {
 		m.Debug = d
 	}
 	m.InitExtra = *initCmd
+	if *ovgLog {
+		m.OVGLog(func(s string) { fmt.Fprint(os.Stderr, s) })
+	}
 	if *trace != "" {
 		fmt.Sscanf(*trace, "%x-%x", &m.TraceLo, &m.TraceHi)
 	}
@@ -101,6 +107,29 @@ func main() {
 	}
 	fmt.Fprintf(os.Stderr, "cmdline: %s\n", m.Cmdline)
 	m.Boot()
+	if *loadFrom != "" {
+		sf, err := os.Open(*loadFrom)
+		if err != nil {
+			log.Fatal(err)
+		}
+		gpl32900.LooseStates = true
+		if err := m.LoadState(sf); err != nil {
+			log.Fatal(err)
+		}
+		sf.Close()
+		if *cart != "" { // the slot's reader is not in the state
+			cf, _ := os.Open(*cart)
+			cfi, _ := cf.Stat()
+			m.InsertCartridge(cf, cfi.Size())
+		}
+		fmt.Fprintf(os.Stderr, "state loaded at %.1f s\n", float64(m.NowNS)/1e9)
+	}
+	var saveSec float64
+	var saveFile string
+	if at, file, ok := strings.Cut(*saveAt, ":"); ok {
+		fmt.Sscan(at, &saveSec)
+		saveFile = file
+	}
 	type tap struct {
 		at       float64
 		x, y     int
@@ -193,6 +222,15 @@ func main() {
 				m.ConsoleInput([]byte(t.text))
 				t.done = true
 			}
+		}
+		if saveFile != "" && now >= saveSec {
+			sf, err := os.Create(saveFile)
+			if err == nil {
+				err = m.SaveState(sf)
+				sf.Close()
+			}
+			fmt.Fprintf(os.Stderr, "state saved at %.1f s: %v\n", now, err)
+			saveFile = ""
 		}
 		for len(shotTimes) > 0 && now >= shotTimes[0] {
 			savePNG(m, fmt.Sprintf("%s_%g", *shots, shotTimes[0]))

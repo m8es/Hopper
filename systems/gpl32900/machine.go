@@ -54,6 +54,7 @@ type Machine struct {
 	rtc        rtc
 	ppu        ppu
 	nand       nandc
+	ovg        ovg
 	regs       map[uint32]uint32 // registers with no model: kept as written
 	seen       map[uint32]bool
 
@@ -312,6 +313,12 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 		return m.ppuRead(addr - ppuBase)
 	case addr-nandBase < 0x1000:
 		return m.nandRead(addr - nandBase)
+	case addr-ovgBase < ovgSize:
+		v := m.ovgRead(addr - ovgBase)
+		if m.TraceLo <= addr && addr < m.TraceHi && m.Debug != nil {
+			m.trace(fmt.Sprintf("R%d %08x = %08x pc=%08x", size, addr, v, m.CPU.R[15]))
+		}
+		return v
 	case addr-adcBase < 0x20:
 		return m.adcRead(addr - adcBase)
 	case addr-gpioBase < 0x100:
@@ -380,6 +387,12 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 		return
 	case addr-nandBase < 0x1000:
 		m.nandWrite(addr-nandBase, v)
+		return
+	case addr-ovgBase < ovgSize:
+		if m.TraceLo <= addr && addr < m.TraceHi && m.Debug != nil {
+			m.trace(fmt.Sprintf("W%d %08x <= %08x pc=%08x lr=%08x", size, addr, v, m.CPU.R[15], m.CPU.R[14]))
+		}
+		m.ovgWrite(addr-ovgBase, v)
 		return
 	case addr == bchBase+0x10: // BCH soft reset: done at once
 		return
