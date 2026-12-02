@@ -42,6 +42,7 @@ type Machine struct {
 	sd     [2]sdc
 	apbC   apbdma // SD
 	apbA   apbdma // sound
+	spu    spu    // the sound unit (game sound effects and music)
 	// SoundRate is the rate the sound plays at (default 48000 Hz, as
 	// VTech's mixer sets it).
 	SoundRate  int
@@ -281,6 +282,7 @@ func (m *Machine) Run(ns uint64) {
 		m.adcTick()
 		if m.NowNS > m.audioAt {
 			m.audioTick(m.NowNS - m.audioAt)
+			m.spuTick(m.NowNS - m.audioAt)
 		}
 		m.audioAt = m.NowNS
 		if m.NowNS >= m.vsyncNext {
@@ -333,6 +335,8 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 		return m.dmaRead(&m.apbC, addr&0xff)
 	case addr-0x93010000 < 0x80:
 		return m.dmaRead(&m.apbA, addr&0xff)
+	case addr-spuCtrlBase < 0x100, addr-spuChBase < 0x1000:
+		return m.spuRead(addr)
 	case addr-0x92B06000 < 0x100:
 		return m.uarts[0].read(addr & 0xff)
 	case addr-0x92B04000 < 0x100:
@@ -423,6 +427,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 		return
 	case addr-0x93010000 < 0x80:
 		m.dmaWrite(&m.apbA, addr&0xff, v)
+		return
+	case addr-spuCtrlBase < 0x100, addr-spuChBase < 0x1000:
+		m.spuWrite(addr, v)
 		return
 	case addr-0x92B06000 < 0x100:
 		m.uarts[0].write(addr&0xff, v)
