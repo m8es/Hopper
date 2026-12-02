@@ -87,7 +87,7 @@ func (s *spu) storeWaveAddr(i, a uint32) {
 // spuWord reads the 16-bit word at word address a.
 func (m *Machine) spuWord(a uint32) uint16 {
 	b := a * 2
-	if b+2 > uint32(len(m.RAM)) {
+	if uint64(b)+2 > uint64(len(m.RAM)) {
 		return 0xffff // past RAM: an end marker
 	}
 	return uint16(m.RAM[b]) | uint16(m.RAM[b+1])<<8

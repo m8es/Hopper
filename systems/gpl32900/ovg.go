@@ -132,6 +132,9 @@ func (m *Machine) ovgWrite(off, v uint32) {
 // ovgDMA runs a DMA command: 14 fills a rectangle with the clear colour.
 func (m *Machine) ovgDMA() {
 	r := &m.ovg.r
+	if r[ovgDMAW/4] > 4096 || r[ovgDMAH/4] > 4096 {
+		return // not a picture: a program's mistake, which the chip would ignore or garble
+	}
 	switch r[ovgDMACmd/4] {
 	case 0: // copy a rectangle (same format: byte for byte)
 		src, dst := r[ovgDMASrc/4], r[ovgDMADst/4]
@@ -145,6 +148,9 @@ func (m *Machine) ovgDMA() {
 		for j := uint32(0); j < h; j++ {
 			s := m.dmaSpan(src+(y+j)*sp+x*sb, w*sb)
 			d := m.dmaSpan(dst+(y+j)*dp+x*db, w*db)
+			if uint32(len(s)) < w*sb || uint32(len(d)) < w*db {
+				continue
+			}
 			if sb == db {
 				copy(d, s)
 				continue
@@ -164,7 +170,7 @@ func (m *Machine) ovgDMA() {
 		}
 	case 8: // clear a mask (A8) to the fill value
 		dst, pitch := r[ovgDMADst/4], r[ovgDMAPitch/4]
-		w, h := r[ovgXMax/4], r[ovgYMax/4]
+		w, h := min(r[ovgXMax/4], 4096), min(r[ovgYMax/4], 4096)
 		if pitch == 0 {
 			pitch = w
 		}

@@ -106,7 +106,7 @@ func (m *Machine) nandIRQ() {
 }
 
 func (m *Machine) ramWord(a uint32) uint32 {
-	if a+4 > uint32(len(m.RAM)) {
+	if uint64(a)+4 > uint64(len(m.RAM)) {
 		return 0
 	}
 	return binary.LittleEndian.Uint32(m.RAM[a:])
@@ -121,7 +121,7 @@ func (m *Machine) nandRun() {
 	manual := false
 	rb := uint32(0)
 	for guard := 0; guard < 64; guard++ {
-		if at+32 > uint32(len(m.RAM)) {
+		if uint64(at)+32 > uint64(len(m.RAM)) {
 			break
 		}
 		var w [8]uint32
@@ -169,7 +169,7 @@ func (m *Machine) nandRun() {
 				}
 			}
 		case typ == 4: // read status: ready, not write-protected
-			if at+4 <= uint32(len(m.RAM)) {
+			if uint64(at)+4 <= uint64(len(m.RAM)) {
 				binary.LittleEndian.PutUint32(m.RAM[at:], w[0]&^(0xff<<16)|0xc0<<16)
 			}
 		case typ == 1 || typ == 0xd && !manual: // read a page
@@ -180,7 +180,7 @@ func (m *Machine) nandRun() {
 			m.nandReadPage(chip, p, pay, payLen, spare, spareLen)
 		}
 		// the controller hands the descriptor back
-		if at+16 <= uint32(len(m.RAM)) {
+		if uint64(at)+16 <= uint64(len(m.RAM)) {
 			binary.LittleEndian.PutUint32(m.RAM[at+12:], w[3]&^(1<<31))
 		}
 		if w[3]>>30&1 != 0 { // the last one
@@ -196,6 +196,9 @@ func (m *Machine) nandRun() {
 // of range.
 func (m *Machine) dmaSpan(a, n uint32) []byte {
 	if uint64(a)+uint64(n) > uint64(len(m.RAM)) {
+		if n > 1<<22 {
+			return nil // a wild length: nothing (callers check)
+		}
 		return make([]byte, n)
 	}
 	return m.RAM[a : a+n]

@@ -23,7 +23,7 @@ var stateCodec = &snap.Codec{
 		"Machine.traceLast": true, "Machine.traceRep": true, "Machine.traceN": true, "Machine.tracePoll": true,
 		"Machine.TraceLo": true, "Machine.TraceHi": true, "Machine.InitExtra": true,
 		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true,
-		"nandc.chips": true, "i2c.devs": true, "ovg.Log": true, "spu.out": true, "Machine.delaySkipped": true, "Machine.runs": true,
+		"nandc.chips": true, "i2c.devs": true, "ovg.Log": true, "spu.out": true, "Machine.delaySkipped": true, "Machine.runs": true, "ppu.w": true, "ppu.h": true,
 	},
 	SkipTypes: map[string]bool{"gpl32900.Machine": true},
 }

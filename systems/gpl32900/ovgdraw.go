@@ -263,7 +263,7 @@ func (m *Machine) ovgDraw() {
 	}
 	var mask []byte
 	if r[ovgFillRule/4]&0x100 != 0 { // masking: opacity times the mask
-		if a, n := r[ovgMaskPtr/4], uint32(sf.w*sf.h); a+n <= uint32(len(m.RAM)) {
+		if a, n := r[ovgMaskPtr/4], uint32(sf.w*sf.h); uint64(a)+uint64(n) <= uint64(len(m.RAM)) {
 			mask = m.RAM[a : a+n]
 		}
 	}
@@ -272,7 +272,7 @@ func (m *Machine) ovgDraw() {
 			return
 		}
 		a := sf.addr + uint32(y)*sf.pitch + uint32(x)*2
-		if a+2 > uint32(len(m.RAM)) {
+		if uint64(a)+2 > uint64(len(m.RAM)) {
 			return
 		}
 		dst := uint32(m.RAM[a]) | uint32(m.RAM[a+1])<<8

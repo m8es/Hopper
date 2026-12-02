@@ -79,20 +79,20 @@ func (m *Machine) drawPrimary(pix []uint32) {
 			switch {
 			case yc: // Y0 Cb Y1 Cr
 				q := o + uint32(x&^1)*2
-				if q+4 > uint32(len(ram)) {
+				if uint64(q)+4 > uint64(len(ram)) {
 					break
 				}
 				yy := ram[q+uint32(x&1)*2]
 				c = yuv(int32(yy), int32(ram[q+1]), int32(ram[q+3]))
 			case typ == 2: // RGB888
 				q := o + uint32(x)*3
-				if q+3 > uint32(len(ram)) {
+				if uint64(q)+3 > uint64(len(ram)) {
 					break
 				}
 				c = uint32(ram[q+2])<<16 | uint32(ram[q+1])<<8 | uint32(ram[q])
 			default:
 				q := o + uint32(x)*2
-				if q+2 > uint32(len(ram)) {
+				if uint64(q)+2 > uint64(len(ram)) {
 					break
 				}
 				p := uint32(ram[q]) | uint32(ram[q+1])<<8
@@ -150,7 +150,7 @@ func (m *Machine) drawOSD(pix []uint32, l int) {
 				break
 			}
 			q := o + uint32(x)*2
-			if q+2 > uint32(len(ram)) {
+			if uint64(q)+2 > uint64(len(ram)) {
 				return
 			}
 			p := uint32(ram[q]) | uint32(ram[q+1])<<8

@@ -16,10 +16,9 @@ import "math"
 // bits 10-15, attribute 0, attribute 1 with the character number's high
 // byte), positions measured from the middle of the screen with Y upward.
 
-const (
-	ppuW = ScreenW
-	ppuH = ScreenH
-)
+// The picture is 480 x 272 when the control register (0x1FC) has bits
+// 16-17 set (VTech's menus, TMNT), otherwise 320 x 240 (Mickey Mouse
+// Clubhouse's games, which the Flash shell then scales into its frame).
 
 // renderPPU draws one frame.
 func (m *Machine) renderPPU() {
@@ -29,8 +28,12 @@ func (m *Machine) renderPPU() {
 	if en&1 == 0 {
 		return
 	}
-	if len(p.pix) != ppuW*ppuH {
-		p.pix = make([]uint32, ppuW*ppuH)
+	p.w, p.h = ScreenW, ScreenH
+	if en&0x30000 == 0 {
+		p.w, p.h = 320, 240
+	}
+	if len(p.pix) != p.w*p.h {
+		p.pix = make([]uint32, p.w*p.h)
 	}
 	pix := p.pix
 	clear(pix)
@@ -68,7 +71,7 @@ func trig(v uint32) int {
 }
 
 func (m *Machine) word(a uint32) uint32 {
-	if a+4 > uint32(len(m.RAM)) {
+	if uint64(a)+4 > uint64(len(m.RAM)) {
 		return 0
 	}
 	return uint32(m.RAM[a]) | uint32(m.RAM[a+1])<<8 | uint32(m.RAM[a+2])<<16 | uint32(m.RAM[a+3])<<24
@@ -108,9 +111,9 @@ func (m *Machine) drawText(pix []uint32, l int, depth uint32) {
 		return // palette bitmaps: not used yet
 	}
 	num := r[t.num]
-	for sy := 0; sy < ppuH; sy++ {
-		row := pix[sy*ppuW : (sy+1)*ppuW]
-		for sx := 0; sx < ppuW; sx++ {
+	for sy := 0; sy < m.ppu.h; sy++ {
+		row := pix[sy*m.ppu.w : (sy+1)*m.ppu.w]
+		for sx := 0; sx < m.ppu.w; sx++ {
 			var lx, ly int
 			if rotate {
 				// about pixel centres
@@ -134,7 +137,7 @@ func (m *Machine) drawText(pix []uint32, l int, depth uint32) {
 					c = blend(row[sx], c, al)
 				}
 			} else {
-				if a+2 > uint32(len(m.RAM)) {
+				if uint64(a)+2 > uint64(len(m.RAM)) {
 					continue
 				}
 				v := uint32(m.RAM[a]) | uint32(m.RAM[a+1])<<8
@@ -216,7 +219,12 @@ func (m *Machine) drawSprites(pix []uint32, depth uint32) {
 		if color == 3 && rgba {
 			bpp = 32
 		}
+		// control bit 4: numbers count 16-byte steps (VTech's menus, TMNT);
+		// without it, whole sprites (Mickey Mouse Clubhouse's games)
 		src := seg + cn*16
+		if ctrl&0x10 == 0 {
+			src = seg + cn*uint32(w*h*bpp/8)
+		}
 		bank := (a0>>15&1)<<1 | (a1 >> 7 & 1)
 		palOff := uint32(0)
 		if bpp < 8 {
@@ -227,13 +235,21 @@ func (m *Machine) drawSprites(pix []uint32, depth uint32) {
 		// sprite, and their pictures are stored the right way up for the
 		// screen ("Yes" and "No" in the Guest box, unrotated, show so only
 		// unflipped; quarter-turned text agrees).
-		flipX, flipY := a0&4 == 0, a0&8 == 0
+		// (only with rotation on, control bit 6: Mickey's games turn it
+		// off and use the bits as the GPL16250 does)
+		flipX, flipY := a0&4 != 0, a0&8 != 0
+		if rotOn {
+			flipX, flipY = !flipX, !flipY
+		}
 		// where the sprite's middle lands on the screen
-		cx := float64(ppuW/2) + float64(x)
+		cx := float64(m.ppu.w/2) + float64(x)
 		// The vertical middle is line 128, not 136: the clock screen's
 		// 272-line panel (16 + 4x64 lines of sprites) fills the screen
 		// exactly only so, while its widths fill 0-480 from x = 240.
-		cy := 127 - float64(y)
+		cy := float64(m.ppu.h/2-9) - float64(y)
+		if m.ppu.h != ScreenH {
+			cy = 128 - float64(y) // the GPL16250's middle line
+		}
 		ang := float64(rot) * 2 * math.Pi / 64 // steps of 1/64 turn
 		sin, cos := math.Sincos(ang)
 		scale := 1.0
@@ -247,8 +263,8 @@ func (m *Machine) drawSprites(pix []uint32, depth uint32) {
 			continue
 		}
 		ext := int(float64(max(w, h))*scale*0.75) + 2
-		for sy := max(0, int(cy)-ext); sy < min(ppuH, int(cy)+ext); sy++ {
-			for sx := max(0, int(cx)-ext); sx < min(ppuW, int(cx)+ext); sx++ {
+		for sy := max(0, int(cy)-ext); sy < min(m.ppu.h, int(cy)+ext); sy++ {
+			for sx := max(0, int(cx)-ext); sx < min(m.ppu.w, int(cx)+ext); sx++ {
 				dx, dy := float64(sx)+0.5-cx, float64(sy)+0.5-cy
 				// back from the screen into the sprite
 				ux := (cos*dx + sin*dy) / scale
@@ -263,7 +279,7 @@ func (m *Machine) drawSprites(pix []uint32, depth uint32) {
 				if flipY {
 					ty = h - 1 - ty
 				}
-				m.spritePixel(&pix[sy*ppuW+sx], &sp, tx, ty)
+				m.spritePixel(&pix[sy*m.ppu.w+sx], &sp, tx, ty)
 			}
 		}
 	}
@@ -273,9 +289,9 @@ func (m *Machine) drawSprites(pix []uint32, depth uint32) {
 // for it (as the InnoTab's menus are), otherwise RGB565.
 func (m *Machine) writeFB(pix []uint32, fb, en uint32) {
 	yuv := en>>8&1 != 0
-	for i := 0; i < ppuW*ppuH; i += 2 {
+	for i := 0; i < m.ppu.w*m.ppu.h; i += 2 {
 		a := fb + uint32(i)*2
-		if a+4 > uint32(len(m.RAM)) {
+		if uint64(a)+4 > uint64(len(m.RAM)) {
 			return
 		}
 		c0, c1 := pix[i], pix[i+1]
@@ -313,9 +329,12 @@ func (m *Machine) ReplayPPU(regs []uint32) {
 func (m *Machine) ShowPPU() {
 	m.disp.r[0x10/4] = m.ppu.lastFB
 	m.disp.r[0xfc/4] = 2 << 30
-	m.disp.r[0xf0/4] = 4
-	m.disp.r[0x14/4] = ppuW * 2
-	m.disp.r[0x18/4] = ppuW<<16 | ppuH
+	m.disp.r[0xf0/4] = 0 // RGB565
+	if m.ppu.r[ppuEnable]>>8&1 != 0 {
+		m.disp.r[0xf0/4] = 4 // YUYV
+	}
+	m.disp.r[0x14/4] = uint32(m.ppu.w * 2)
+	m.disp.r[0x18/4] = uint32(m.ppu.w<<16 | m.ppu.h)
 }
 
 // spr is a sprite being drawn: its pixels and colours.
@@ -344,7 +363,7 @@ func (m *Machine) spritePixel(d *uint32, sp *spr, tx, ty int) {
 	// palette pixels, packed from the top bit of each byte
 	bit := uint32(ty*sp.w+tx) * uint32(sp.bpp)
 	a := sp.src + bit/8
-	if a+2 > uint32(len(m.RAM)) {
+	if uint64(a)+2 > uint64(len(m.RAM)) {
 		return
 	}
 	word := uint32(m.RAM[a])<<8 | uint32(m.RAM[a+1])
@@ -366,9 +385,9 @@ func (m *Machine) spriteQuarter(pix []uint32, sp *spr, cx, cy, q int, flipX, fli
 		sw, sh = h, w
 	}
 	x0, y0 := cx-sw/2, cy-sh/2
-	for sy := max(0, y0); sy < min(ppuH, y0+sh); sy++ {
+	for sy := max(0, y0); sy < min(m.ppu.h, y0+sh); sy++ {
 		dy := sy - cy // screen offset from the middle (pixel centres are +0.5)
-		for sx := max(0, x0); sx < min(ppuW, x0+sw); sx++ {
+		for sx := max(0, x0); sx < min(m.ppu.w, x0+sw); sx++ {
 			dx := sx - cx
 			var tx, ty int
 			switch q {
@@ -390,7 +409,7 @@ func (m *Machine) spriteQuarter(pix []uint32, sp *spr, cx, cy, q int, flipX, fli
 			if flipY {
 				ty = h - 1 - ty
 			}
-			m.spritePixel(&pix[sy*ppuW+sx], sp, tx, ty)
+			m.spritePixel(&pix[sy*m.ppu.w+sx], sp, tx, ty)
 		}
 	}
 }
@@ -413,7 +432,16 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 		palOff = (attr >> 8 & 0xf) << 4
 	}
 	sp := spr{w: tw, h: th, bpp: bpp, pal: r[0x1000/4:], palOff: palOff}
-	const cols, rows = 16, 64
+	// Two kinds of map: with no segment, each entry is a tile's 32-bit
+	// address, 16 a row (TMNT); with one, entries are 16-bit tile numbers
+	// counted from the segment, a 512 x 256 layer's worth a row
+	// (GeneralPlus's usual way; Mickey Mouse Clubhouse's games).
+	seg := r[t.seg]
+	cols, rows := 16, 64
+	if seg != 0 {
+		cols, rows = 512/tw, 256/th
+	}
+	tileBytes := uint32(tw * th * bpp / 8)
 	lw, lh := cols*tw, rows*th
 	num := r[t.num]
 	xpos, ypos := int(int32(r[t.x]<<20)>>20), int(int32(r[t.y]<<20)>>20)
@@ -428,17 +456,25 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 		cs, sn = 1024, 0
 	}
 	pal := sp.pal
-	for sy := 0; sy < ppuH; sy++ {
-		row := pix[sy*ppuW : (sy+1)*ppuW]
+	for sy := 0; sy < m.ppu.h; sy++ {
+		row := pix[sy*m.ppu.w : (sy+1)*m.ppu.w]
 		fx := xpos<<11 + cs + sn*(2*sy+1)
 		fy := ypos<<11 - sn + cs*(2*sy+1)
 		lastKey, tile := -1, uint32(0)
-		for sx := 0; sx < ppuW; sx++ {
+		for sx := 0; sx < m.ppu.w; sx++ {
 			lx, ly := (fx>>11)&(lw-1), (fy>>11)&(lh-1)
 			fx += 2 * cs
 			fy -= 2 * sn
 			if key := (ly/th)*cols + lx/tw; key != lastKey {
-				lastKey, tile = key, m.word(num+uint32(key)*4)
+				lastKey = key
+				if seg == 0 {
+					tile = m.word(num + uint32(key)*4)
+				} else if a := num + uint32(key)*2; uint64(a)+2 <= uint64(len(m.RAM)) {
+					tile = 0
+					if n := uint32(m.RAM[a]) | uint32(m.RAM[a+1])<<8; n != 0 {
+						tile = seg + n*tileBytes
+					}
+				}
 			}
 			if tile == 0 {
 				continue
