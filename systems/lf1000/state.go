@@ -20,7 +20,7 @@ import (
 var stateCodec = &snap.Codec{
 	Skip: map[string]bool{
 		"Machine.RAM": true, "Machine.seen": true, "Machine.Flash": true, "Machine.Cart": true,
-		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.V5": true,
+		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.V5": true, "CPU.V6": true,
 		"GL.vs": true, "GL.fronts": true, "GL.NoFastPath": true,
 	},
 	SkipTypes: map[string]bool{"lf1000.Machine": true},

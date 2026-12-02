@@ -1,0 +1,377 @@
+package ui
+
+import (
+	"archive/zip"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"leapemu/emu"
+	"leapemu/firmware"
+)
+
+// What a file or folder dropped on Hopper is for.
+const (
+	dropLeapPad    = "LeapPad2 firmware"
+	dropClickStart = "ClickStart BIOS"
+	dropMobiGo     = "MobiGo ROM"
+	dropMobiGo2    = "MobiGo 2 firmware"
+	dropVReader    = "V.Reader update card"
+	dropDidj       = "Didj flash dump"
+	dropIXL        = "iXL DeviceFiles"
+	dropGame       = "game" // a cartridge or an iXL disc
+	dropInnoTab    = "InnoTab 2 memory dump"
+	dropInnoTabReg = "InnoTab 2 chip registers"
+)
+
+const (
+	clickBIOSSize = 8 << 20
+	didjDumpSize  = 131072 * 2112
+	mg2ROMSize    = 131072
+	mg2NANDSize   = 138412032
+	clickHeaderAt = 0x1fffa1 * 2 // the ClickStart BIOS's (and cartridges') "WP" word
+)
+
+// identifyDrop works out what a dropped file or folder is. For a game it
+// also gives the console's Cartridges folder name.
+func identifyDrop(p string) (kind, sys string, err error) {
+	fi, err := os.Stat(p)
+	if err != nil {
+		return "", "", err
+	}
+	if fi.IsDir() {
+		return identifyFolder(p)
+	}
+	size := fi.Size()
+	ext := strings.ToLower(filepath.Ext(p))
+	switch {
+	case ext == ".lfp":
+		if firmware.IsFirmwareBase(p) {
+			return dropLeapPad, "", nil
+		}
+		return "", "", errors.New("that LeapFrog package is not the system software (Firmware-Base). Drop the whole folder of packages instead")
+	case ext == ".zip":
+		return identifyZip(p)
+	case size == didjDumpSize:
+		return dropDidj, "", nil
+	case size == clickBIOSSize:
+		if hasClickHeader(p) {
+			return dropClickStart, "", nil
+		}
+		return dropMobiGo, "", nil
+	case size == mg2NANDSize && emu.InnoTabCartOK(p):
+		return dropGame, "InnoTab", nil
+	case size == mg2ROMSize || size == mg2NANDSize:
+		return dropMobiGo2, "", nil
+	case size == 544: // the eMMC chip's EXT_CSD, CID and CSD, saved beside the InnoTab's dump
+		return dropInnoTabReg, "", nil
+	}
+	if sys := cartSystem(p); sys != "" {
+		return dropGame, sys, nil
+	}
+	if (ext == ".iso" || ext == ".bin") && emu.IXLDiscOK(p) {
+		return dropGame, "iXL", nil
+	}
+	if size >= 32<<20 && size%512 == 0 {
+		if emu.InnoTabDumpOK(p) {
+			return dropInnoTab, "", nil
+		}
+		if size <= 4<<30 {
+			return dropVReader, "", nil // checked properly when it is added
+		}
+	}
+	return "", "", fmt.Errorf("Hopper does not recognise %s (%s)", filepath.Base(p), sizeText(size))
+}
+
+func identifyFolder(p string) (kind, sys string, err error) {
+	if _, err := emu.IXLFirmware(p); err == nil {
+		return dropIXL, "", nil
+	}
+	if firmware.IsHopperFirmware(p) || len(firmware.FindConnectCaches([]string{p}, 2)) > 0 || hasExt(p, ".lfp", 2) {
+		return dropLeapPad, "", nil
+	}
+	var mg2, found, it bool
+	walkFiles(p, 3, func(f string, size int64) {
+		found = true
+		if size >= 256<<20 && emu.InnoTabDumpOK(f) {
+			it = true
+		}
+		if size == mg2ROMSize || (size == mg2NANDSize && !emu.InnoTabCartOK(f)) || strings.Contains(strings.ToLower(filepath.Base(f)), ".part") {
+			mg2 = true
+		}
+	})
+	if it {
+		return dropInnoTab, "", nil
+	}
+	if mg2 {
+		return dropMobiGo2, "", nil
+	}
+	if !found {
+		return "", "", errors.New("that folder is empty")
+	}
+	return "folder", "", nil // look at each file in it
+}
+
+func identifyZip(p string) (kind, sys string, err error) {
+	z, err := zip.OpenReader(p)
+	if err != nil {
+		return "", "", fmt.Errorf("%s is not a zip Hopper can read", filepath.Base(p))
+	}
+	defer z.Close()
+	var kernel, rootfs, mg2 bool
+	var eight *zip.File
+	for _, f := range z.File {
+		b := path.Base(f.Name)
+		size := f.UncompressedSize64
+		switch {
+		case b == "kernel.uImage":
+			kernel = true
+		case b == "rootfs.tar.gz":
+			rootfs = true
+		case size == mg2ROMSize || size == mg2NANDSize || strings.Contains(strings.ToLower(b), ".part"):
+			mg2 = true
+		case size == clickBIOSSize:
+			eight = f
+		}
+	}
+	switch {
+	case kernel && rootfs:
+		return dropLeapPad, "", nil
+	case mg2:
+		return dropMobiGo2, "", nil
+	case eight != nil:
+		r, err := eight.Open()
+		if err != nil {
+			return "", "", err
+		}
+		defer r.Close()
+		if _, err := io.CopyN(io.Discard, r, clickHeaderAt); err != nil {
+			return "", "", err
+		}
+		var h [2]byte
+		if _, err := io.ReadFull(r, h[:]); err == nil && h[0] == 0x57 && h[1] == 0x50 {
+			return dropClickStart, "", nil
+		}
+		return dropMobiGo, "", nil
+	}
+	if sys := cartSystem(p); sys != "" {
+		return dropGame, sys, nil
+	}
+	return "", "", fmt.Errorf("Hopper does not recognise what is in %s", filepath.Base(p))
+}
+
+func hasClickHeader(p string) bool {
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var h [2]byte
+	_, err = f.ReadAt(h[:], clickHeaderAt)
+	return err == nil && h[0] == 0x57 && h[1] == 0x50
+}
+
+func hasExt(dir, ext string, depth int) bool {
+	found := false
+	walkFiles(dir, depth, func(f string, _ int64) {
+		found = found || strings.EqualFold(filepath.Ext(f), ext)
+	})
+	return found
+}
+
+// walkFiles calls fn for each file under dir, depth folders down at most.
+func walkFiles(dir string, depth int, fn func(path string, size int64)) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		full := filepath.Join(dir, e.Name())
+		if e.IsDir() {
+			if depth > 0 && !strings.HasPrefix(e.Name(), ".") {
+				walkFiles(full, depth-1, fn)
+			}
+			continue
+		}
+		if fi, err := e.Info(); err == nil {
+			fn(full, fi.Size())
+		}
+	}
+}
+
+func sizeText(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%d KB", n>>10)
+	}
+	return fmt.Sprintf("%d bytes", n)
+}
+
+// dropQueue holds dropped paths waiting to be added; one job adds them all
+// in turn, so dropping several files at once works.
+type dropQueue struct {
+	mu    sync.Mutex
+	paths []string
+}
+
+func (q *dropQueue) push(p string) {
+	q.mu.Lock()
+	q.paths = append(q.paths, p)
+	q.mu.Unlock()
+}
+
+func (q *dropQueue) pop() (string, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.paths) == 0 {
+		return "", false
+	}
+	p := q.paths[0]
+	q.paths = q.paths[1:]
+	return p, true
+}
+
+// dropAdd takes a dropped file or folder: firmware goes to its console,
+// games to the console's Cartridges folder. The Set up page shows what
+// came of it.
+func (a *App) dropAdd(p string) {
+	a.drops.push(p)
+	a.drainDrops()
+}
+
+// drainDrops starts the job that adds dropped things, unless a job is
+// running: then syncWork calls again when it ends.
+func (a *App) drainDrops() {
+	if r, _, _, _ := a.work.get(); r {
+		return
+	}
+	a.drops.mu.Lock()
+	n := len(a.drops.paths)
+	a.drops.mu.Unlock()
+	if n == 0 {
+		return
+	}
+	a.clearJobNote()
+	a.run("Adding what you dropped…", func(say func(string)) (string, error) {
+		var done, failed []string
+		for {
+			p, ok := a.drops.pop()
+			if !ok {
+				break
+			}
+			say("Looking at " + filepath.Base(p) + "…")
+			res, err := a.addDropped(p, say)
+			if err != nil {
+				failed = append(failed, err.Error())
+			} else if res != "" {
+				done = append(done, res)
+			}
+		}
+		msg := strings.Join(done, " ")
+		if len(failed) > 0 {
+			if msg != "" {
+				msg += " "
+			}
+			return "", errors.New(msg + strings.Join(failed, " "))
+		}
+		return msg, nil
+	})
+}
+
+// addDropped adds one dropped file or folder.
+func (a *App) addDropped(p string, say func(string)) (string, error) {
+	kind, sys, err := identifyDrop(p)
+	if err != nil {
+		return "", err
+	}
+	switch kind {
+	case dropLeapPad:
+		return a.importLeapPad(p, say)
+	case dropClickStart:
+		return a.addClickBIOS(p, say)
+	case dropMobiGo:
+		return a.addMobiGo1(p, say)
+	case dropMobiGo2:
+		return a.addMobiGo2(p, say)
+	case dropVReader:
+		return a.addVReaderCard(p, say)
+	case dropDidj:
+		return a.addDidjDump(p, say)
+	case dropIXL:
+		return a.addIXL(p, say)
+	case dropGame:
+		return a.addGame(p, sys, say)
+	case dropInnoTab:
+		return a.addInnoTab(p, say)
+	case dropInnoTabReg:
+		return a.addInnoTabRegs(p)
+	case "folder":
+		return a.addFolder(p, say)
+	}
+	return "", fmt.Errorf("Hopper does not recognise %s", filepath.Base(p))
+}
+
+// addFolder adds every file in a folder Hopper recognises, and reports
+// what it found.
+func (a *App) addFolder(dir string, say func(string)) (string, error) {
+	var files []string
+	walkFiles(dir, 3, func(f string, _ int64) { files = append(files, f) })
+	var done []string
+	games := 0
+	for _, f := range files {
+		kind, sys, err := identifyDrop(f)
+		if err != nil {
+			continue
+		}
+		var res string
+		if kind == dropGame {
+			if res, err = a.addGame(f, sys, say); err == nil && res != "" {
+				games++
+			}
+			continue
+		}
+		if res, err = a.addDropped(f, say); err == nil {
+			done = append(done, res)
+		}
+	}
+	if games > 0 {
+		done = append(done, fmt.Sprintf("Added %d game file(s).", games))
+	}
+	if len(done) == 0 {
+		return "", fmt.Errorf("nothing in %s is firmware or a game Hopper recognises", filepath.Base(dir))
+	}
+	return strings.Join(done, " "), nil
+}
+
+// addGame copies a cartridge file (with a picture of the same name) to the
+// console's Cartridges folder; "" when it is already there.
+func (a *App) addGame(p, sys string, say func(string)) (string, error) {
+	dst := filepath.Join(a.Dir, "Cartridges", sys, filepath.Base(p))
+	if _, err := os.Stat(dst); err == nil {
+		return "", nil
+	}
+	say("Copying " + filepath.Base(p) + "…")
+	if err := copyFile(p, dst); err != nil {
+		return "", err
+	}
+	base := strings.TrimSuffix(p, filepath.Ext(p))
+	for _, ext := range []string{".png", ".jpg", ".jpeg"} {
+		if _, err := os.Stat(base + ext); err == nil {
+			copyFile(base+ext, strings.TrimSuffix(dst, filepath.Ext(dst))+ext)
+		}
+	}
+	name := sys
+	if s, ok := emu.SystemByID(strings.ToLower(sys)); ok {
+		name = s.Name
+	}
+	return fmt.Sprintf("%s added to the %s games.", strings.TrimSuffix(filepath.Base(p), filepath.Ext(p)), name), nil
+}

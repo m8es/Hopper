@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.23.0 (1 December 2026)
+- New console: the VTech InnoTab 2 (first version). From a dump of the tablet's built-in memory
+  (userdata.bin, about 2 GB; drop it on Hopper or use its Set up card) Hopper starts the tablet's own
+  system: sign-in, the family's profiles and the home screen, with touch (the tablet's own calibration),
+  its buttons on the keyboard (Esc Home, F1 Help, = and - volume, F3/F4 brightness, End power) and sound.
+  The menus are drawn for holding the tablet upright, so the picture is turned (F9 turns it further).
+  Hopper never changes the dump: what the tablet writes is kept in Storage\InnoTab2. It starts on the
+  PC's date and time. Cartridges, the camera and save states are still to come.
+- InnoTab 2 cartridges: dumps in Cartridges\InnoTab are listed on the Games page and go in the slot
+  (also while the tablet runs). The tablet recognises them, shows the cartridge's own picture on its home
+  screen and starts its game.
+- InnoTab 2 cartridge games play: Hopper now draws the tablet's OpenVG graphics chip, which the Flash
+  games draw with (shapes, pictures, fades, blending). TMNT Turtle Power runs from its title through the
+  menus, the story and the level map, with touch and music. Gradients, outlines and the separate
+  sound-effects chip are still to come.
+- InnoTab 2: its sound was garbled (the stream could slip by a byte); it is clean now.
+- iXL: a card built from an incomplete copy of the DeviceFiles made the iXL say "Oops! It looks like
+  there's an error" after choosing the child. Hopper now notes which firmware each card was built from and,
+  when that changes (or on the first start after this update), puts back any firmware files the card is
+  missing. Titles, children, pictures and songs are kept. The Set up copy skips Windows' Thumbs.db
+  files and checks every file arrived whole.
+- MobiGo 1 and 2 run with about a third more headroom: the firmware's wait for an interrupt (nearly half
+  of everything it runs at the menu) is now skipped straight to the next event.
+- The InnoTab 2 starts 2 s faster (its search for an internal NAND chip that eMMC models lack now ends
+  at once).
+- Drop detection tells InnoTab cartridges (Cartridges\InnoTab) from MobiGo 2 NAND dumps and V.Reader
+  books, which share their size or layout.
+- Set up: a new drop area takes firmware and games. Drop a file or folder anywhere in Hopper (or use its
+  Choose file and Choose folder buttons) and Hopper works out which console it is for from its size and
+  contents, not its name: LeapFrog Connect's packages or a firmware zip (LeapPad2), a ClickStart BIOS,
+  a MobiGo ROM, MobiGo 2 dumps, a V.Reader card image, a Didj flash dump or the iXL's DeviceFiles.
+  Cartridge files and iXL discs go to that console's games. Several files can be dropped at once, and a
+  folder holding a mix is sorted file by file.
+
 ## 0.22.0 (1 December 2026)
 - Set up: a DeviceFiles folder dropped onto the Set up page sets up the iXL. Choosing a file from the iXL's
   DeviceFiles with the V.Reader card's button now says to use the iXL card instead, and an old error no

@@ -1,5 +1,7 @@
 package gpl32900
 
+import "fmt"
+
 // The display controller (0x93000000): a primary layer, two OSD layers, a
 // frame-end interrupt (line 23). Register names are from reg_disp.h.
 const (
@@ -45,10 +47,31 @@ func (m *Machine) dispIRQ() {
 // dispFrame ends a frame: new settings take effect and the frame-end flag
 // rises.
 func (m *Machine) dispFrame() {
+	if m.ppu.pending { // the PPU's frame is shown: say it is done
+		m.ppu.pending = false
+		m.ppu.r[ppuIrqState] |= 1
+		m.ppuIRQ()
+	}
 	d := &m.disp
 	if d.r[dispCtrl>>2]>>30 == 0 {
 		return // no output
 	}
 	d.r[dispIrqSrc>>2] = d.r[dispIrqSrc>>2]&^2 | 4
 	m.dispIRQ()
+}
+
+// DispState lists the display registers that are set, for debugging.
+func (m *Machine) DispState() string {
+	s := "disp:"
+	for i, v := range m.disp.r[:0x40] {
+		if v != 0 {
+			s += fmt.Sprintf(" %02x=%x", i*4, v)
+		}
+	}
+	return s + "\n"
+}
+
+// Layers gives the frame buffer address of each display layer (physical).
+func (m *Machine) Layers() []uint32 {
+	return []uint32{m.disp.r[0x10/4], m.disp.r[0x30/4], m.disp.r[0x50/4]}
 }

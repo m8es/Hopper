@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
+	"time"
 
 	"leapemu/core/arm"
 )
@@ -38,26 +40,56 @@ type Machine struct {
 	uarts  [2]uart // UART2 (ttyS0, the console) and UART0
 	disp   disp
 	sd     [2]sdc
-	apb    apbdma
-	regs   map[uint32]uint32 // registers with no model: kept as written
-	seen   map[uint32]bool
+	apbC   apbdma // SD
+	apbA   apbdma // sound
+	// SoundRate is the rate the sound plays at (default 48000 Hz, as
+	// VTech's mixer sets it).
+	SoundRate  int
+	audio      []int16 // played since TakeAudio
+	audioSpare []int16
+	adc        adc
+	gpio       gpio
+	i2c        i2c
+	mcu        mcu
+	rtc        rtc
+	ppu        ppu
+	nand       nandc
+	ovg        ovg
+	regs       map[uint32]uint32 // registers with no model: kept as written
+	seen       map[uint32]bool
 
 	Disk *Disk
 
 	Console io.Writer // the kernel's serial console
 	Debug   io.Writer // first use of each register, and other notes
 	conQ    []byte
+	conLine []byte
+	cal     touchCal
 	conNext uint64
 
-	Cmdline     string
+	Cmdline string
+	// InitExtra, set before LoadFromDisk, is shell commands run just before
+	// the menu starts (for looking into the system).
+	InitExtra string
+	// TraceLo and TraceHi: registers in this range with no model are
+	// all written to Debug (reads and writes), for working out a device.
+	TraceLo, TraceHi uint32
+	traceLast        string
+	traceRep, traceN int
+	tracePoll        map[uint64][2]uint32
+	// Clock, when set before LoadFromDisk, is the time at power-on
+	// (default: now).
+	Clock       time.Time
 	kernelEntry uint32
 	vsyncNext   uint64
 	Vsyncs      uint64
+	audioAt     uint64
 }
 
 func New() *Machine {
 	m := &Machine{RAM: make([]byte, RAMSize), SRAM: make([]byte, sramSize), regs: map[uint32]uint32{}, seen: map[uint32]bool{}}
 	m.CPU = arm.New(m.RAM, 0, m)
+	m.CPU.V6 = true
 	m.CPU.MIDR = 0x410FB767 // ARM1176JZF-S (the kernel is built for ARMv6)
 	m.SetSpeed(400)
 	for i := range m.timers {
@@ -70,6 +102,19 @@ func New() *Machine {
 		m.uarts[i].irq = []int{58, 56}[i]
 	}
 	m.initSCU()
+	m.apbC.irqBase, m.apbA.irqBase = 60, 24
+	// The clock has kept time on its battery: its "reliable" code is set
+	// (0xA3), or the driver resets it to 1970 and the console asks for the
+	// date at every start.
+	m.rtc.macro[2] = 0xa3
+	m.i2c.devs = map[byte]i2cDevice{0x3e: &m.mcu}
+	for i := range m.gpio.In {
+		m.gpio.In[i] = 0xffffffff // pulled up
+	}
+	m.gpio.In[2] &^= 1 << 1 // GPC1: USB power (no cable)
+	for i := range m.adc.Aux {
+		m.adc.Aux[i] = 600 // a charged battery, by the start-up's measure (it stops below 291)
+	}
 	return m
 }
 
@@ -150,6 +195,11 @@ func (m *Machine) loadSPMF(b []byte) error {
 					c = c[:j]
 				}
 				m.Cmdline = string(bytes.ReplaceAll(c, []byte("\n"), []byte(" ")))
+				// A release start saves a fast-boot snapshot of memory first,
+				// through a VTech driver that needs the CEVA DSP. Any other
+				// value than "rel" skips that (the start-up keeps its
+				// development folder, which only waits briefly for an SD card).
+				m.Cmdline = strings.Replace(m.Cmdline, "vtechBootRel=rel", "vtechBootRel=emu", 1)
 			}
 		}
 	}
@@ -157,12 +207,13 @@ func (m *Machine) loadSPMF(b []byte) error {
 		return errors.New("no kernel in the boot package")
 	}
 	m.kernelEntry = kernel.load
-	return nil
+	return m.patchInitrd()
 }
 
 // Boot sets up the boot tags and starts the kernel, as the boot loader
 // leaves things.
 func (m *Machine) Boot() {
+	m.SetClock(uint64(m.bootClock().Unix()))
 	c := m.CPU
 	c.Reset()
 	p := uint32(ATAGPhy)
@@ -227,6 +278,11 @@ func (m *Machine) Run(ns uint64) {
 		if len(m.conQ) != 0 {
 			m.pumpConsole()
 		}
+		m.adcTick()
+		if m.NowNS > m.audioAt {
+			m.audioTick(m.NowNS - m.audioAt)
+		}
+		m.audioAt = m.NowNS
 		if m.NowNS >= m.vsyncNext {
 			m.vsyncNext = m.NowNS + 16666667
 			m.Vsyncs++
@@ -253,10 +309,30 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 		return m.timers[(addr&0xff)>>5].read(addr & 0x1f)
 	case addr-dispBase < 0x1000:
 		return m.disp.read(addr - dispBase)
+	case addr-ppuBase < ppuSize:
+		return m.ppuRead(addr - ppuBase)
+	case addr-nandBase < 0x1000:
+		return m.nandRead(addr - nandBase)
+	case addr-ovgBase < ovgSize:
+		v := m.ovgRead(addr - ovgBase)
+		if m.TraceLo <= addr && addr < m.TraceHi && m.Debug != nil {
+			m.trace(fmt.Sprintf("R%d %08x = %08x pc=%08x", size, addr, v, m.CPU.R[15]))
+		}
+		return v
+	case addr-adcBase < 0x20:
+		return m.adcRead(addr - adcBase)
+	case addr-gpioBase < 0x100:
+		return m.gpioRead(addr - gpioBase)
+	case addr-i2cBase < 0x20:
+		return m.i2cRead(addr - i2cBase)
+	case addr-rtcBase < 0x20:
+		return m.rtcRead(addr - rtcBase)
 	case addr-0x92B0B000 < 0x2000 && addr&0xfff < 0x20:
 		return m.sd[(addr>>12)&1^1].read(m, addr&0xff)
 	case addr-0x92B00000 < 0x80:
-		return m.apbRead(addr & 0xff)
+		return m.dmaRead(&m.apbC, addr&0xff)
+	case addr-0x93010000 < 0x80:
+		return m.dmaRead(&m.apbA, addr&0xff)
 	case addr-0x92B06000 < 0x100:
 		return m.uarts[0].read(addr & 0xff)
 	case addr-0x92B04000 < 0x100:
@@ -272,6 +348,22 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 		return binary.LittleEndian.Uint32(m.SRAM[o:])
 	}
 	v := m.regs[addr&^3] >> ((addr & 3) * 8)
+	if m.TraceLo <= addr && addr < m.TraceHi && m.Debug != nil {
+		// a polling loop: the same read giving the same value is noted
+		// a few times only
+		k := uint64(addr)<<32 | uint64(m.CPU.R[15])
+		if m.tracePoll == nil {
+			m.tracePoll = map[uint64][2]uint32{}
+		}
+		if p := m.tracePoll[k]; p[0] != v || p[1] < 4 {
+			if p[0] != v {
+				p = [2]uint32{v, 0}
+			}
+			p[1]++
+			m.tracePoll[k] = p
+			m.trace(fmt.Sprintf("R%d %08x = %08x pc=%08x", size, addr, v, m.CPU.R[15]))
+		}
+	}
 	if m.Debug != nil && !m.seen[addr] {
 		m.seen[addr] = true
 		fmt.Fprintf(m.Debug, "[io] R%d %08x = %x  pc=%08x lr=%08x\n", size, addr, v, m.CPU.R[15], m.CPU.R[14])
@@ -290,6 +382,20 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 	case addr-0x90000000 < 0xa0:
 		m.timers[(addr&0xff)>>5].write(addr&0x1f, v)
 		return
+	case addr-ppuBase < ppuSize:
+		m.ppuWrite(addr-ppuBase, v)
+		return
+	case addr-nandBase < 0x1000:
+		m.nandWrite(addr-nandBase, v)
+		return
+	case addr-ovgBase < ovgSize:
+		if m.TraceLo <= addr && addr < m.TraceHi && m.Debug != nil {
+			m.trace(fmt.Sprintf("W%d %08x <= %08x pc=%08x lr=%08x", size, addr, v, m.CPU.R[15], m.CPU.R[14]))
+		}
+		m.ovgWrite(addr-ovgBase, v)
+		return
+	case addr == bchBase+0x10: // BCH soft reset: done at once
+		return
 	case addr-dispBase < 0x1000:
 		if m.Debug != nil && !m.seen[addr|1] {
 			m.seen[addr|1] = true
@@ -300,8 +406,23 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 	case addr-0x92B0B000 < 0x2000 && addr&0xfff < 0x20:
 		m.sd[(addr>>12)&1^1].write(m, addr&0xff, v)
 		return
+	case addr-adcBase < 0x20:
+		m.adcWrite(addr-adcBase, v)
+		return
+	case addr-gpioBase < 0x100:
+		m.gpioWrite(addr-gpioBase, v)
+		return
+	case addr-i2cBase < 0x20:
+		m.i2cWrite(addr-i2cBase, v)
+		return
+	case addr-rtcBase < 0x20:
+		m.rtcWrite(addr-rtcBase, v)
+		return
 	case addr-0x92B00000 < 0x80:
-		m.apbWrite(addr&0xff, v)
+		m.dmaWrite(&m.apbC, addr&0xff, v)
+		return
+	case addr-0x93010000 < 0x80:
+		m.dmaWrite(&m.apbA, addr&0xff, v)
 		return
 	case addr-0x92B06000 < 0x100:
 		m.uarts[0].write(addr&0xff, v)
@@ -320,6 +441,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 			binary.LittleEndian.PutUint32(m.SRAM[o:], v)
 		}
 		return
+	}
+	if m.TraceLo <= addr && addr < m.TraceHi && m.Debug != nil {
+		m.trace(fmt.Sprintf("W%d %08x <= %08x pc=%08x lr=%08x", size, addr, v, m.CPU.R[15], m.CPU.R[14]))
 	}
 	if m.Debug != nil && !m.seen[addr|1] {
 		m.seen[addr|1] = true
@@ -358,4 +482,32 @@ func (m *Machine) DebugState() string {
 		s += fmt.Sprintf("timer%d ctrl=%x psr=%d load=%d count=%d pend=%v\n", i, t.ctrl, t.psr, t.load, t.count, t.pending)
 	}
 	return s
+}
+
+// bootClock is the time the console's clock shows at power-on: the PC's
+// local time (the console has no time zones), or Clock when set.
+func (m *Machine) bootClock() time.Time {
+	t := m.Clock
+	if t.IsZero() {
+		t = time.Now()
+	}
+	_, off := t.Zone()
+	return t.UTC().Add(time.Duration(off) * time.Second)
+}
+
+// trace notes a register access, once for a run of the same one (a
+// polling loop), and stops after a few million.
+func (m *Machine) trace(line string) {
+	if line == m.traceLast {
+		m.traceRep++
+		return
+	}
+	if m.traceRep > 0 {
+		fmt.Fprintf(m.Debug, "[tr]   (x%d more)\n", m.traceRep)
+	}
+	m.traceLast, m.traceRep = line, 0
+	if m.traceN++; m.traceN > 3000000 {
+		return
+	}
+	fmt.Fprintf(m.Debug, "[tr] t=%.4f %s\n", float64(m.NowNS)/1e9, line)
 }

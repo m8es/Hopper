@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -418,13 +419,18 @@ func StartIXL(fwDir, storageDir, disc, mediaDir string) (*Session, error) {
 		if img, err = ixlBuildCard(files); err != nil {
 			return nil, err
 		}
-	} else if newTitle := title != nil && !ixlHasTitle(img, title.Dir); newTitle || ixlMediaPending(img, mediaDir) {
+	} else if newTitle, repair := title != nil && !ixlHasTitle(img, title.Dir), ixlFirmwareID(pkg) != ixlCardFirmware(storageDir); newTitle || repair || ixlMediaPending(img, mediaDir) {
 		// rebuild the card with everything already on it and what is new
 		f, err := fatfs.Open(img)
 		if err != nil {
 			return nil, err
 		}
 		files := f.Files()
+		if repair {
+			if err := ixlRepairFiles(files, pkg); err != nil {
+				return nil, err
+			}
+		}
 		if newTitle {
 			ixlAddTitle(files, title)
 		}
@@ -463,6 +469,7 @@ func StartIXL(fwDir, storageDir, disc, mediaDir string) (*Session, error) {
 			return nil, err
 		}
 	}
+	os.WriteFile(filepath.Join(storageDir, ixlFirmwareFile), []byte(ixlFirmwareID(pkg)), 0o644)
 	live, err := os.OpenFile(livePath, os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
@@ -556,4 +563,66 @@ func ixlBaseID(path string) string {
 		return ""
 	}
 	return fmt.Sprintf("%d-%d", fi.Size(), fi.ModTime().Unix())
+}
+
+// ixlFirmwareFile, in the iXL's storage folder, names the firmware its card
+// was last built or checked against.
+const ixlFirmwareFile = "firmware.id"
+
+// ixlFirmwareID sums up a DeviceFiles package: the kernel's size and every
+// file of InitNand1 and InitNand2 by path and size.
+func ixlFirmwareID(pkg string) string {
+	h := fnv.New64a()
+	if fi, err := os.Stat(filepath.Join(pkg, "InitFirmware", "Conprog.bin")); err == nil {
+		fmt.Fprintf(h, "kernel %d\n", fi.Size())
+	}
+	for _, d := range []string{"InitNand1", "InitNand2"} {
+		root := filepath.Join(pkg, d)
+		filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+			if err != nil || fi.IsDir() || strings.EqualFold(fi.Name(), "Thumbs.db") {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, p)
+			fmt.Fprintf(h, "%s/%s %d\n", d, strings.ToLower(filepath.ToSlash(rel)), fi.Size())
+			return nil
+		})
+	}
+	return fmt.Sprintf("%016x", h.Sum64())
+}
+
+// ixlCardFirmware is the firmware the card in storageDir was last built or
+// checked against ("" for a card from before Hopper kept track).
+func ixlCardFirmware(storageDir string) string {
+	b, _ := os.ReadFile(filepath.Join(storageDir, ixlFirmwareFile))
+	return strings.TrimSpace(string(b))
+}
+
+// ixlRepairFiles brings a card's files up to the firmware package: any file
+// of the package the card lacks is put back (a card built from an
+// incomplete copy makes the iXL say a file is damaged), and the system
+// programs on NAND1-1 are replaced by the package's (except the touch
+// calibration). The child's data (titles, profiles, pictures, songs and
+// the lists of them) is kept.
+func ixlRepairFiles(files map[string][]byte, pkg string) error {
+	fw := map[string][]byte{}
+	if err := readTree(filepath.Join(pkg, "InitNand1"), "NAND1-1/", fw); err != nil {
+		return err
+	}
+	if err := readTree(filepath.Join(pkg, "InitNand2"), "NAND1-2/", fw); err != nil {
+		return err
+	}
+	have := map[string]string{}
+	for p := range files {
+		have[strings.ToLower(p)] = p
+	}
+	for p, b := range fw {
+		cur, ok := have[strings.ToLower(p)]
+		switch {
+		case !ok:
+			files[p] = b
+		case strings.HasPrefix(p, "NAND1-1/") && !strings.EqualFold(p, "NAND1-1/pointercal") && !bytes.Equal(files[cur], b):
+			files[cur] = b
+		}
+	}
+	return nil
 }

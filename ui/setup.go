@@ -76,7 +76,7 @@ func (a *App) pickFile(title string, filters []string) string {
 		return ""
 	}
 	a.clearJobNote()
-	return a.pickFile(title, filters)
+	return a.PickFile(title, filters)
 }
 
 func (a *App) pickFolder(title string) string {
@@ -84,7 +84,7 @@ func (a *App) pickFolder(title string) string {
 		return ""
 	}
 	a.clearJobNote()
-	return a.pickFolder(title)
+	return a.PickFolder(title)
 }
 
 func (a *App) clearJobNote() {
@@ -105,6 +105,7 @@ func (a *App) syncWork() {
 		a.checkFirmware()
 		a.clickFwAt = time.Time{}
 		a.scanGames(true)
+		a.drainDrops()
 	}
 }
 
@@ -221,29 +222,32 @@ func (a *App) chooseClickBIOS() {
 		return
 	}
 	p := a.pickFile("Choose your ClickStart BIOS (an 8 MB .bin, or a .zip holding it)", []string{"ClickStart BIOS", "*.bin;*.zip", "All files", "*.*"})
-	if p == "" {
-		return
+	if p != "" {
+		a.run("Checking the BIOS…", func(say func(string)) (string, error) { return a.addClickBIOS(p, say) })
 	}
-	a.run("Checking the BIOS…", func(say func(string)) (string, error) {
-		dir := filepath.Join(a.Dir, "Firmware", "ClickStart")
-		tmp := filepath.Join(dir, ".check")
-		os.RemoveAll(tmp)
-		if err := os.MkdirAll(tmp, 0o755); err != nil {
-			return "", err
-		}
-		defer os.RemoveAll(tmp)
-		name := filepath.Base(p)
-		if err := copyFile(p, filepath.Join(tmp, name)); err != nil {
-			return "", err
-		}
-		if _, err := emu.FindClickBIOS(tmp); err != nil {
-			return "", fmt.Errorf("%s is not a ClickStart BIOS Hopper can read", name)
-		}
-		if err := copyFile(p, filepath.Join(dir, name)); err != nil {
-			return "", err
-		}
-		return "ClickStart BIOS added.", nil
-	})
+}
+
+// addClickBIOS checks a ClickStart BIOS (a .bin or a zip) and copies it to
+// Firmware\ClickStart.
+func (a *App) addClickBIOS(p string, say func(string)) (string, error) {
+	dir := filepath.Join(a.Dir, "Firmware", "ClickStart")
+	tmp := filepath.Join(dir, ".check")
+	os.RemoveAll(tmp)
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	name := filepath.Base(p)
+	if err := copyFile(p, filepath.Join(tmp, name)); err != nil {
+		return "", err
+	}
+	if _, err := emu.FindClickBIOS(tmp); err != nil {
+		return "", fmt.Errorf("%s is not a ClickStart BIOS Hopper can read", name)
+	}
+	if err := copyFile(p, filepath.Join(dir, name)); err != nil {
+		return "", err
+	}
+	return "ClickStart BIOS added.", nil
 }
 
 // mobigoBusy refuses firmware changes while a MobiGo runs.
@@ -259,83 +263,88 @@ func (a *App) mobigoBusy() error {
 // the key block the menu needs).
 func (a *App) chooseVReaderCard() {
 	p := a.pickFile("Choose your V.Reader update card image", []string{"Card images", "*.bin;*.img;*.raw", "All files", "*.*"})
-	if p == "" {
-		return
+	if p != "" {
+		a.run("Checking the V.Reader card…", func(say func(string)) (string, error) { return a.addVReaderCard(p, say) })
 	}
-	a.run("Checking the V.Reader card…", func(say func(string)) (string, error) {
-		if a.Sess != nil && a.Sess.IsVReader() {
-			return "", fmt.Errorf("turn the V.Reader off first")
-		}
-		img, err := os.ReadFile(p)
-		if err != nil {
-			return "", err
-		}
-		if len(img) < 32<<20 || len(img)%512 != 0 {
-			for d := filepath.Dir(p); len(d) > 3; d = filepath.Dir(d) {
-				if _, err := emu.IXLFirmware(d); err == nil {
-					return "", fmt.Errorf("that file is part of the iXL's DeviceFiles: use \"Choose DeviceFiles folder…\" on the iXL card and choose the DeviceFiles folder")
-				}
-				if filepath.Dir(d) == d {
-					break
-				}
+}
+
+// addVReaderCard checks a V.Reader update card image and copies it to
+// Firmware\VReader.
+func (a *App) addVReaderCard(p string, say func(string)) (string, error) {
+	if a.Sess != nil && a.Sess.IsVReader() {
+		return "", fmt.Errorf("turn the V.Reader off first")
+	}
+	img, err := os.ReadFile(p)
+	if err != nil {
+		return "", err
+	}
+	if len(img) < 32<<20 || len(img)%512 != 0 {
+		for d := filepath.Dir(p); len(d) > 3; d = filepath.Dir(d) {
+			if _, err := emu.IXLFirmware(d); err == nil {
+				return "", fmt.Errorf("that file is part of the iXL's DeviceFiles: use \"Choose DeviceFiles folder…\" on the iXL card and choose the DeviceFiles folder")
 			}
-			return "", fmt.Errorf("that file is %d bytes; a V.Reader card image is a whole SD card (32 MB or more)", len(img))
+			if filepath.Dir(d) == d {
+				break
+			}
 		}
-		if err := emu.VReaderCardCheck(img); err != nil {
-			return "", err
-		}
-		dst := filepath.Join(a.Dir, "Firmware", "VReader")
-		if err := os.MkdirAll(dst, 0o755); err != nil {
-			return "", err
-		}
-		say("Copying the card…")
-		out := filepath.Join(dst, "vreader_card.img")
-		if err := os.WriteFile(out+".tmp", img, 0o644); err != nil {
-			return "", err
-		}
-		if err := os.Rename(out+".tmp", out); err != nil {
-			return "", err
-		}
-		return "V.Reader card added.", nil
-	})
+		return "", fmt.Errorf("that file is %d bytes; a V.Reader card image is a whole SD card (32 MB or more)", len(img))
+	}
+	if err := emu.VReaderCardCheck(img); err != nil {
+		return "", err
+	}
+	dst := filepath.Join(a.Dir, "Firmware", "VReader")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return "", err
+	}
+	say("Copying the card…")
+	out := filepath.Join(dst, "vreader_card.img")
+	if err := os.WriteFile(out+".tmp", img, 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(out+".tmp", out); err != nil {
+		return "", err
+	}
+	return "V.Reader card added.", nil
 }
 
 // chooseDidjDump imports the Didj's flash dump: the whole 256 MB chip with
 // its spare bytes, as a NAND programmer reads it.
 func (a *App) chooseDidjDump() {
 	p := a.pickFile("Choose your Didj flash dump", []string{"Flash dumps", "*.bin;*.img;*.raw;*.nand", "All files", "*.*"})
-	if p == "" {
-		return
+	if p != "" {
+		a.run("Checking the Didj flash dump…", func(say func(string)) (string, error) { return a.addDidjDump(p, say) })
 	}
-	a.run("Checking the Didj flash dump…", func(say func(string)) (string, error) {
-		if a.Sess != nil && a.Sess.IsDidj() {
-			return "", fmt.Errorf("turn the Didj off first")
-		}
-		fi, err := os.Stat(p)
-		if err != nil {
-			return "", err
-		}
-		if fi.Size() != 131072*2112 {
-			return "", fmt.Errorf("that file is %d bytes; a Didj flash dump is 276,824,064 bytes (256 MB with the spare bytes)", fi.Size())
-		}
-		dst := filepath.Join(a.Dir, "Firmware", "Didj")
-		if err := os.MkdirAll(dst, 0o755); err != nil {
-			return "", err
-		}
-		say("Copying the dump…")
-		img, err := os.ReadFile(p)
-		if err != nil {
-			return "", err
-		}
-		out := filepath.Join(dst, filepath.Base(p))
-		if err := os.WriteFile(out+".tmp", img, 0o644); err != nil {
-			return "", err
-		}
-		if err := os.Rename(out+".tmp", out); err != nil {
-			return "", err
-		}
-		return "Didj flash dump added.", nil
-	})
+}
+
+// addDidjDump checks a Didj flash dump and copies it to Firmware\Didj.
+func (a *App) addDidjDump(p string, say func(string)) (string, error) {
+	if a.Sess != nil && a.Sess.IsDidj() {
+		return "", fmt.Errorf("turn the Didj off first")
+	}
+	fi, err := os.Stat(p)
+	if err != nil {
+		return "", err
+	}
+	if fi.Size() != 131072*2112 {
+		return "", fmt.Errorf("that file is %d bytes; a Didj flash dump is 276,824,064 bytes (256 MB with the spare bytes)", fi.Size())
+	}
+	dst := filepath.Join(a.Dir, "Firmware", "Didj")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return "", err
+	}
+	say("Copying the dump…")
+	img, err := os.ReadFile(p)
+	if err != nil {
+		return "", err
+	}
+	out := filepath.Join(dst, filepath.Base(p))
+	if err := os.WriteFile(out+".tmp", img, 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(out+".tmp", out); err != nil {
+		return "", err
+	}
+	return "Didj flash dump added.", nil
 }
 
 // chooseIXLFolder imports the iXL's DeviceFiles package (the folder with
@@ -352,36 +361,48 @@ func (a *App) chooseIXLFolder() {
 }
 
 func (a *App) importIXL(p string) {
-	a.run("Checking the iXL files…", func(say func(string)) (string, error) {
-		if a.Sess != nil && a.Sess.IsIXL() {
-			return "", fmt.Errorf("turn the iXL off first")
-		}
-		src, err := emu.IXLFirmware(p)
+	a.run("Checking the iXL files…", func(say func(string)) (string, error) { return a.addIXL(p, say) })
+}
+
+// addIXL copies the iXL's DeviceFiles package to Firmware\iXL.
+func (a *App) addIXL(p string, say func(string)) (string, error) {
+	if a.Sess != nil && a.Sess.IsIXL() {
+		return "", fmt.Errorf("turn the iXL off first")
+	}
+	src, err := emu.IXLFirmware(p)
+	if err != nil {
+		return "", err
+	}
+	dst := filepath.Join(a.Dir, "Firmware", "iXL", "DeviceFiles")
+	say("Copying the iXL files…")
+	err = filepath.Walk(src, func(f string, fi os.FileInfo, err error) error {
 		if err != nil {
-			return "", err
+			return err
 		}
-		dst := filepath.Join(a.Dir, "Firmware", "iXL", "DeviceFiles")
-		say("Copying the iXL files…")
-		err = filepath.Walk(src, func(f string, fi os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-			rel, _ := filepath.Rel(src, f)
-			out := filepath.Join(dst, rel)
-			if fi.IsDir() {
-				return os.MkdirAll(out, 0o755)
-			}
-			b, err := os.ReadFile(f)
-			if err != nil {
-				return err
-			}
-			return os.WriteFile(out, b, 0o644)
-		})
+		rel, _ := filepath.Rel(src, f)
+		out := filepath.Join(dst, rel)
+		if fi.IsDir() {
+			return os.MkdirAll(out, 0o755)
+		}
+		if n := strings.ToLower(fi.Name()); n == "thumbs.db" || n == "desktop.ini" {
+			return nil // Windows' own files, not the iXL's
+		}
+		b, err := os.ReadFile(f)
 		if err != nil {
-			return "", err
+			return fmt.Errorf("could not read %s: %w", rel, err)
 		}
-		return "iXL files added. Its titles come from the iXL PC discs: put their .iso or .bin images in Cartridges\\iXL.", nil
+		if err := os.WriteFile(out, b, 0o644); err != nil {
+			return fmt.Errorf("could not copy %s: %w", rel, err)
+		}
+		if got, err := os.Stat(out); err != nil || got.Size() != fi.Size() {
+			return fmt.Errorf("%s did not copy whole; try again", rel)
+		}
+		return nil
 	})
+	if err != nil {
+		return "", err
+	}
+	return "iXL files added. Its titles come from the iXL PC discs: put their .iso or .bin images in Cartridges\\iXL.", nil
 }
 
 func (a *App) chooseMobiGo2Folder() {
@@ -403,16 +424,19 @@ func (a *App) chooseMobiGo2Zip() {
 }
 
 func (a *App) importMobiGo2(src string) {
-	a.run("Looking for the MobiGo 2 firmware…", func(say func(string)) (string, error) {
-		if err := a.mobigoBusy(); err != nil {
-			return "", err
-		}
-		dst := filepath.Join(a.Dir, "Firmware", "MobiGo2")
-		if err := firmware.ImportMobiGo2(src, dst, say); err != nil {
-			return "", err
-		}
-		return "MobiGo 2 firmware added.", nil
-	})
+	a.run("Looking for the MobiGo 2 firmware…", func(say func(string)) (string, error) { return a.addMobiGo2(src, say) })
+}
+
+// addMobiGo2 copies the MobiGo 2's dumps (from a folder or zip).
+func (a *App) addMobiGo2(src string, say func(string)) (string, error) {
+	if err := a.mobigoBusy(); err != nil {
+		return "", err
+	}
+	dst := filepath.Join(a.Dir, "Firmware", "MobiGo2")
+	if err := firmware.ImportMobiGo2(src, dst, say); err != nil {
+		return "", err
+	}
+	return "MobiGo 2 firmware added.", nil
 }
 
 func (a *App) chooseMobiGo1() {
@@ -420,18 +444,20 @@ func (a *App) chooseMobiGo1() {
 		return
 	}
 	p := a.pickFile("Choose your MobiGo system ROM (an 8 MB .bin, or a .zip holding it)", []string{"MobiGo ROM", "*.bin;*.zip", "All files", "*.*"})
-	if p == "" {
-		return
+	if p != "" {
+		a.run("Checking the ROM…", func(say func(string)) (string, error) { return a.addMobiGo1(p, say) })
 	}
-	a.run("Checking the ROM…", func(say func(string)) (string, error) {
-		if err := a.mobigoBusy(); err != nil {
-			return "", err
-		}
-		if err := firmware.ImportMobiGo1(p, filepath.Join(a.Dir, "Firmware", "MobiGo")); err != nil {
-			return "", err
-		}
-		return "MobiGo ROM added.", nil
-	})
+}
+
+// addMobiGo1 copies the MobiGo's system ROM.
+func (a *App) addMobiGo1(p string, say func(string)) (string, error) {
+	if err := a.mobigoBusy(); err != nil {
+		return "", err
+	}
+	if err := firmware.ImportMobiGo1(p, filepath.Join(a.Dir, "Firmware", "MobiGo")); err != nil {
+		return "", err
+	}
+	return "MobiGo ROM added.", nil
 }
 
 func (a *App) chooseGames() {
@@ -496,6 +522,9 @@ func cartSystem(p string) string {
 	ext := strings.ToLower(filepath.Ext(p))
 	if ext != ".bin" && ext != ".zip" {
 		return ""
+	}
+	if ext == ".bin" && emu.InnoTabCartOK(p) {
+		return "InnoTab"
 	}
 	if ext == ".bin" && emu.VReaderCartLooksRight(p) {
 		return "VReader"
@@ -605,6 +634,8 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 		return a.px(50) + a.measure(a.F.Small, cw-a.px(40), body)*(a.F.Small.Height()+a.px(3)) + a.px(12) + a.px(38) + a.px(18)
 	}
 
+	y += a.drawDropArea(c, x, y, w, running) + a.px(14)
+
 	lpStatus := "not set up yet"
 	if a.fwOK {
 		lpStatus = "ready"
@@ -655,8 +686,13 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	ixSys, _ := emu.SystemByID("ixl")
 	ixOK := a.systemReady(ixSys)
 	y += card(x, w, 0, "iXL", ixOK, st(ixOK),
-		"Needs Fisher-Price's iXL DeviceFiles package (the folder with InitFirmware, InitNand1 and InitNand2). Hopper keeps the console's memory in Storage\\iXL. You can also drop the DeviceFiles folder onto this page. Titles install from the iXL PC discs in Cartridges\\iXL the first time you start one; pictures and MP3s in its Photos and Music folders join the photo album and music player.",
+		"Needs Fisher-Price's iXL DeviceFiles package (the folder with InitFirmware, InitNand1 and InitNand2). Hopper keeps the console's memory in Storage\\iXL. Titles install from the iXL PC discs in Cartridges\\iXL the first time you start one; pictures and MP3s in its Photos and Music folders join the photo album and music player.",
 		[]btn{{"Choose DeviceFiles folder…", a.chooseIXLFolder}, {"Child's name…", a.editIXLName}}) + gap
+	itSys, _ := emu.SystemByID("innotab2")
+	itOK := a.systemReady(itSys)
+	y += card(x, w, 0, "InnoTab 2", itOK, st(itOK),
+		"Needs a dump of your InnoTab 2's built-in memory (userdata.bin, about 2 GB), and the chip's registers (ecsd_csd.bin) if you have them. Hopper never changes the dump: what the tablet writes (profiles, settings) is kept in Storage\\InnoTab2. Cartridges, the camera and save states are still to come.",
+		[]btn{{"Choose dump…", a.chooseInnoTab}}) + gap
 	if a.ixlName.on {
 		y += a.drawIXLName(c, x, y, w) + gap
 	}
@@ -701,22 +737,182 @@ func (a *App) measure(f *Font, w int, s string) int {
 	return n
 }
 
-// dropSetup takes a folder or file dropped on the Set up page and imports
-// it for the console it belongs to; it reports false for anything it does
-// not recognise.
+// dropSetup takes a file or folder dropped on Hopper: firmware or a game
+// is added for the console it belongs to, and Set up shows the outcome. It
+// reports false for pictures, which belong to the Games page.
 func (a *App) dropSetup(path string) bool {
-	fi, err := os.Stat(path)
-	if err != nil {
+	if isPicture(path) {
 		return false
 	}
-	if fi.IsDir() {
-		if _, err := emu.IXLFirmware(path); err == nil {
-			a.clearJobNote()
-			a.importIXL(path)
-			return true
-		}
-		a.toast("Hopper does not recognise that folder; use the button on the console's card")
+	a.dropAdd(path)
+	a.SetPage(pgFirmware)
+	return true
+}
+
+func isPicture(p string) bool {
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".png", ".jpg", ".jpeg":
 		return true
 	}
 	return false
+}
+
+// drawDropArea is the box at the top of Set up that takes dropped firmware
+// and games; its buttons choose a file or folder the same way.
+func (a *App) drawDropArea(c *Canvas, x, y, w int, running bool) int {
+	body := "Drop a file or folder here, or anywhere in Hopper, and it works out which console it is for: " +
+		"LeapFrog Connect's packages, a ClickStart BIOS, MobiGo and MobiGo 2 dumps, a V.Reader card image, a Didj flash dump, the iXL's DeviceFiles or an InnoTab 2 memory dump. " +
+		"Cartridge files and iXL discs go to the console's games."
+	textW := w - a.px(40)
+	lines := a.measure(a.F.Small, textW, body)
+	h := a.px(48) + lines*(a.F.Small.Height()+a.px(3)) + a.px(12) + a.px(38) + a.px(18)
+	c.RoundRect(x, y, w, h, a.px(12), cDeep)
+	// a dashed edge says "drop here"
+	t, dash, gap := max(1, a.px(2)), a.px(9), a.px(6)
+	r := a.px(12)
+	for dx := x + r; dx < x+w-r; dx += dash + gap {
+		l := min(dash, x+w-r-dx)
+		c.Fill(dx, y, l, t, cMuted)
+		c.Fill(dx, y+h-t, l, t, cMuted)
+	}
+	for dy := y + r; dy < y+h-r; dy += dash + gap {
+		l := min(dash, y+h-r-dy)
+		c.Fill(x, dy, t, l, cMuted)
+		c.Fill(x+w-t, dy, t, l, cMuted)
+	}
+	c.Text(a.F.Strong, x+a.px(20), y+a.px(16), "Drop firmware or games here", cInk)
+	a.wrap(c, a.F.Small, x+a.px(20), y+a.px(46), textW, body, cMuted)
+	bx, by := x+a.px(20), y+h-a.px(38)-a.px(18)
+	pickFile := func() {
+		if p := a.pickFile("Choose firmware or a game file", []string{"All files", "*.*"}); p != "" {
+			a.dropAdd(p)
+		}
+	}
+	pickFolder := func() {
+		if p := a.pickFolder("Choose a folder with firmware or games"); p != "" {
+			a.dropAdd(p)
+		}
+	}
+	if running || a.PickFile == nil {
+		pickFile = func() {}
+	}
+	if running || a.PickFolder == nil {
+		pickFolder = func() {}
+	}
+	bx += a.button(c, bx, by, 0, "Choose file…", false, pickFile) + a.px(10)
+	a.button(c, bx, by, 0, "Choose folder…", false, pickFolder)
+	return h
+}
+
+// chooseInnoTab imports the InnoTab 2's memory dump (userdata.bin, about
+// 2 GB), with the chip's registers (ecsd_csd.bin) when they are beside it.
+func (a *App) chooseInnoTab() {
+	p := a.pickFile("Choose your InnoTab 2 memory dump (userdata.bin)", []string{"Memory dumps", "*.bin;*.img", "All files", "*.*"})
+	if p != "" {
+		a.run("Checking the InnoTab dump…", func(say func(string)) (string, error) { return a.addInnoTab(p, say) })
+	}
+}
+
+// addInnoTab copies an InnoTab 2 memory dump (a file, or the folder it is
+// in) to Firmware\InnoTab2, with ecsd_csd.bin from beside it.
+func (a *App) addInnoTab(p string, say func(string)) (string, error) {
+	if a.Sess != nil && a.Sess.IsInnoTab() {
+		return "", fmt.Errorf("turn the InnoTab 2 off first")
+	}
+	src := p
+	if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+		src = ""
+		walkFiles(p, 2, func(f string, size int64) {
+			if src == "" && size >= 256<<20 && emu.InnoTabDumpOK(f) {
+				src = f
+			}
+		})
+		if src == "" {
+			return "", fmt.Errorf("no InnoTab 2 memory dump in %s", filepath.Base(p))
+		}
+	}
+	if !emu.InnoTabDumpOK(src) {
+		return "", fmt.Errorf("%s is not an InnoTab 2 memory dump (it starts with a partition table and VTech's SDMM header)", filepath.Base(src))
+	}
+	dst := filepath.Join(a.Dir, "Firmware", "InnoTab2")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return "", err
+	}
+	// one dump at a time: an older one goes
+	if old, _, err := emu.InnoTabFirmware(dst); err == nil && filepath.Base(old) != "userdata.bin" {
+		os.Remove(old)
+	}
+	if err := copyWithProgress(src, filepath.Join(dst, "userdata.bin"), "Copying the InnoTab dump", say); err != nil {
+		return "", err
+	}
+	msg := "InnoTab 2 dump added."
+	if regs := filepath.Join(filepath.Dir(src), "ecsd_csd.bin"); fileSize(regs) == 544 {
+		if err := copyFile(regs, filepath.Join(dst, "ecsd_csd.bin")); err == nil {
+			msg = "InnoTab 2 dump and chip registers added."
+		}
+	}
+	return msg, nil
+}
+
+// addInnoTabRegs copies the eMMC chip's registers (ecsd_csd.bin, 544 bytes).
+func (a *App) addInnoTabRegs(p string) (string, error) {
+	if err := copyFile(p, filepath.Join(a.Dir, "Firmware", "InnoTab2", "ecsd_csd.bin")); err != nil {
+		return "", err
+	}
+	return "InnoTab 2 chip registers added.", nil
+}
+
+func fileSize(p string) int64 {
+	fi, err := os.Stat(p)
+	if err != nil {
+		return -1
+	}
+	return fi.Size()
+}
+
+// copyWithProgress copies a large file, saying how far it has got.
+func copyWithProgress(src, dst, what string, say func(string)) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	fi, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	tmp := dst + ".part"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 4<<20)
+	var done int64
+	for {
+		n, rerr := in.Read(buf)
+		if n > 0 {
+			if _, err := out.Write(buf[:n]); err != nil {
+				out.Close()
+				os.Remove(tmp)
+				return err
+			}
+			done += int64(n)
+			if say != nil && fi.Size() > 0 {
+				say(fmt.Sprintf("%s… %d%%", what, done*100/fi.Size()))
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			out.Close()
+			os.Remove(tmp)
+			return rerr
+		}
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
 }

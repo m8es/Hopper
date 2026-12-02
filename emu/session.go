@@ -102,6 +102,7 @@ type Session struct {
 	cs       *clickCore   // set when the session is a ClickStart rather than a LeapPad2
 	mg       *mobigoCore  // set when the session is a MobiGo
 	vr       *vreaderCore // set when the session is a V.Reader
+	it       *innotabCore // set when the session is an InnoTab 2
 	dj       *didjCore    // set when the session is a Didj
 	offWhy   string       // why the console stopped by itself, when it says more than "switched itself off"
 	m        *lf2000.Machine
@@ -670,6 +671,10 @@ func (s *Session) Stop() {
 		s.vreaderStop()
 		return
 	}
+	if s.it != nil {
+		s.innotabStop()
+		return
+	}
 	if s.mg != nil {
 		s.mobigoStop()
 		return
@@ -710,6 +715,11 @@ func (s *Session) Uptime() time.Duration {
 		defer s.mu.Unlock()
 		return s.vreaderUptime()
 	}
+	if s.it != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.innotabUptime()
+	}
 	if s.mg != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -736,6 +746,9 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	}
 	if s.vr != nil {
 		return s.vreaderFrame()
+	}
+	if s.it != nil {
+		return s.innotabFrame()
 	}
 	if s.dj != nil {
 		return s.didjFrame()
@@ -855,6 +868,10 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 		s.IXLButton(map[lf2000.Button]string{lf2000.BtnHome: "home", lf2000.BtnVolUp: "volup", lf2000.BtnVolDown: "voldown"}[b], down)
 		return
 	}
+	if s.it != nil {
+		s.InnoTabButton(map[lf2000.Button]string{lf2000.BtnHome: "home", lf2000.BtnVolUp: "volup", lf2000.BtnVolDown: "voldown"}[b], down)
+		return
+	}
 	if s.small() {
 		return
 	}
@@ -903,6 +920,10 @@ func (s *Session) ConsoleCount() int {
 func (s *Session) Touch(x, y int, down bool) {
 	if s.vr != nil {
 		s.vreaderTouch(x, y, down)
+		return
+	}
+	if s.it != nil {
+		s.innotabTouch(x, y, down)
 		return
 	}
 	if s.mg != nil {
@@ -1000,6 +1021,9 @@ func (s *Session) InsertCart(path string) error {
 	if s.vr != nil {
 		return s.vreaderInsert(path)
 	}
+	if s.it != nil {
+		return s.innotabInsert(path)
+	}
 	if s.dj != nil {
 		return s.didjInsert(path)
 	}
@@ -1028,6 +1052,10 @@ func (s *Session) InsertCart(path string) error {
 func (s *Session) EjectCart() {
 	if s.vr != nil {
 		s.vreaderInsert("")
+		return
+	}
+	if s.it != nil {
+		s.innotabInsert("")
 		return
 	}
 	if s.dj != nil {
@@ -1114,6 +1142,11 @@ func (s *Session) Stats() Stats {
 		defer s.mu.Unlock()
 		return Stats{s.vreaderUptime(), 0, 0, s.hostMIPS}
 	}
+	if s.it != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return Stats{s.innotabUptime(), 0, 0, s.hostMIPS}
+	}
 	if s.dj != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1150,6 +1183,9 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 	}
 	if s.vr != nil {
 		return s.vreaderSave(path, version, done)
+	}
+	if s.it != nil {
+		return false // save states: not ready for the InnoTab 2
 	}
 	if s.dj != nil {
 		return s.didjSave(path, version, done)
@@ -1359,6 +1395,9 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	if s.vr != nil {
 		return s.vreaderLoad(path)
 	}
+	if s.it != nil {
+		return "", errors.New("save states are not ready for the InnoTab 2 yet")
+	}
 	if s.dj != nil {
 		return s.didjLoad(path)
 	}
@@ -1466,7 +1505,7 @@ func (s *Session) SetTilt(right, toward float64) {
 // NativeSize is the tablet screen's own resolution (the picture returned by
 // Frame can be larger when HD rendering is on).
 func (s *Session) NativeSize() (w, h int) {
-	if s.vr != nil {
+	if s.vr != nil || s.it != nil {
 		return 480, 272
 	}
 	if s.small() {
@@ -1499,7 +1538,9 @@ func (s *Session) Recovered() bool {
 }
 
 // small reports a console that does not run the LeapPad2 core.
-func (s *Session) small() bool { return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil }
+func (s *Session) small() bool {
+	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil
+}
 
 // frameDone is called by the console loops, with the session locked, each
 // time a frame is finished.

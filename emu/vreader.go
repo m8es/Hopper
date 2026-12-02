@@ -126,9 +126,10 @@ func VReaderCartOK(path string) bool {
 }
 
 // VReaderCartLooksRight checks the start of a dump too: a FAT boot sector
-// in the first page, followed by that page's 16 spare bytes.
+// in the first page, followed by that page's 16 spare bytes. (InnoTab
+// cartridges are made the same way on a chip twice the size.)
 func VReaderCartLooksRight(path string) bool {
-	if !VReaderCartOK(path) {
+	if !VReaderCartOK(path) || InnoTabCartOK(path) {
 		return false
 	}
 	f, err := os.Open(path)
@@ -561,7 +562,12 @@ func (s *Session) vreaderLoad(path string) (string, error) {
 func VReaderCartTitle(file string) string {
 	base := strings.TrimSuffix(file, filepath.Ext(file))
 	low := strings.ToLower(base)
-	for _, p := range []string{"v.reader_", "v.reader ", "vreader_", "vreader "} {
+	// a VTech part number in front ("80-230403-103 - Mickey Mouse")
+	if i := strings.Index(base, " - "); i > 0 && strings.Trim(base[:i], "0123456789-") == "" {
+		base = base[i+3:]
+		low = strings.ToLower(base)
+	}
+	for _, p := range []string{"v.reader_", "v.reader ", "vreader_", "vreader ", "innotab_", "innotab "} {
 		if strings.HasPrefix(low, p) {
 			base = base[len(p):]
 			break

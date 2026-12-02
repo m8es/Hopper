@@ -24,7 +24,7 @@ var stateCodec = &snap.Codec{
 		"GL.vs":         true,
 		"GL.fronts":     true,
 		"GL.NoFastPath": true,
-		"CPU.V5":        true,
+		"CPU.V5":        true, "CPU.V6": true,
 	},
 	SkipTypes: map[string]bool{"lf2000.Machine": true},
 	Transient: map[string]bool{"GL.scratch": true, "GL.nrm": true},

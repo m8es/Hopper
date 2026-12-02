@@ -89,12 +89,61 @@ func (m *Machine) Step() {
 func (m *Machine) RunCycles(n uint64) {
 	defer m.CPU.catch()
 	end := m.Bus.Cycles + n
-	for !m.CPU.Halted && m.Bus.Cycles < end {
+	c := m.CPU
+	for !c.Halted && m.Bus.Cycles < end {
 		before := m.Bus.Cycles
+		pc := c.LPC()
 		m.step()
 		if m.Bus.Cycles < before { // a system reset restarts the count
 			end = m.Bus.Cycles + n/4
 		}
+		if to := c.LPC(); to < pc && pc-to < 16 && !NoIdleSkip {
+			m.idleSkip(to, end)
+		}
+	}
+}
+
+// NoIdleSkip turns idle-loop skipping off (to compare against).
+var NoIdleSkip bool
+
+// idleLoop is the MobiGo firmware's wait for an interrupt: it reads a
+// 32-bit counter in RAM until an interrupt handler makes it non-zero.
+//
+//	R4 = #addr; DS = 0; R3 = D:[R4++]; R4 = D:[R4]
+//	CMP R4,#0; JNE out; CMP R3,#0; JE loop
+var idleLoop = [...]uint16{0x990c, 0, 0xfe00, 0x96f4, 0x98e4, 0x4840, 0x4e02, 0x4640, 0x5e49}
+
+// idleSkip is called when the processor jumps back to pc. If pc starts the
+// idle loop and the counter it waits on is still zero, nothing can change
+// until the next timer, sound or picture event, so the clock goes straight
+// there (or to end) instead of running the loop thousands of times.
+func (m *Machine) idleSkip(pc uint32, end uint64) {
+	b := m.Bus
+	if b.ReadCode(pc) != idleLoop[0] {
+		return
+	}
+	for i := 2; i < len(idleLoop); i++ {
+		if b.ReadCode(pc+uint32(i)) != idleLoop[i] {
+			return
+		}
+	}
+	addr := uint32(b.ReadCode(pc + 1))
+	if addr >= 0x2800 || b.Read(addr) != 0 || b.Read(addr+1) != 0 { // RAM only, and still waiting
+		return
+	}
+	b.updatePeriodicEvents(false)
+	to := end
+	if t := b.nextPeriodicEventCycles; t != 0 && t < to {
+		to = t
+	}
+	if t := m.Audio.NextMixCycle; t > b.Cycles && t < to {
+		to = t
+	}
+	if b.PPUGoPending && b.PPUGoDueCycles > b.Cycles && b.PPUGoDueCycles < to {
+		to = b.PPUGoDueCycles
+	}
+	if to > b.Cycles {
+		b.Cycles = to
 	}
 }
 
