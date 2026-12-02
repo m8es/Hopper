@@ -20,3 +20,12 @@ func TestTouchCalRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// A cpio archive survives writing and reading.
+func TestCpioRoundTrip(t *testing.T) {
+	in := []cpioFile{{"init.project.rc", 0o100755, []byte("echo hi\n")}, {"a/b", 0o100644, []byte{1, 2, 3}}}
+	out, err := readCpio(writeCpio(in))
+	if err != nil || len(out) != 2 || out[0].name != "init.project.rc" || string(out[1].data) != "\x01\x02\x03" || out[0].mode != 0o100755 {
+		t.Fatalf("%v %+v", err, out)
+	}
+}

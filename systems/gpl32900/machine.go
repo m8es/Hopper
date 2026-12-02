@@ -63,7 +63,10 @@ type Machine struct {
 	cal     touchCal
 	conNext uint64
 
-	Cmdline     string
+	Cmdline string
+	// Clock, when set before LoadFromDisk, is the time at power-on
+	// (default: now).
+	Clock       time.Time
 	kernelEntry uint32
 	vsyncNext   uint64
 	Vsyncs      uint64
@@ -87,7 +90,10 @@ func New() *Machine {
 	}
 	m.initSCU()
 	m.apbC.irqBase, m.apbA.irqBase = 60, 24
-	m.SetClock(uint64(time.Now().Unix()))
+	// The clock has kept time on its battery: its "reliable" code is set
+	// (0xA3), or the driver resets it to 1970 and the console asks for the
+	// date at every start.
+	m.rtc.macro[2] = 0xa3
 	m.i2c.devs = map[byte]i2cDevice{0x3e: &m.mcu}
 	for i := range m.gpio.In {
 		m.gpio.In[i] = 0xffffffff // pulled up
@@ -188,12 +194,13 @@ func (m *Machine) loadSPMF(b []byte) error {
 		return errors.New("no kernel in the boot package")
 	}
 	m.kernelEntry = kernel.load
-	return nil
+	return m.patchInitrd()
 }
 
 // Boot sets up the boot tags and starts the kernel, as the boot loader
 // leaves things.
 func (m *Machine) Boot() {
+	m.SetClock(uint64(m.bootClock().Unix()))
 	c := m.CPU
 	c.Reset()
 	p := uint32(ATAGPhy)
@@ -424,4 +431,15 @@ func (m *Machine) DebugState() string {
 		s += fmt.Sprintf("timer%d ctrl=%x psr=%d load=%d count=%d pend=%v\n", i, t.ctrl, t.psr, t.load, t.count, t.pending)
 	}
 	return s
+}
+
+// bootClock is the time the console's clock shows at power-on: the PC's
+// local time (the console has no time zones), or Clock when set.
+func (m *Machine) bootClock() time.Time {
+	t := m.Clock
+	if t.IsZero() {
+		t = time.Now()
+	}
+	_, off := t.Zone()
+	return t.UTC().Add(time.Duration(off) * time.Second)
 }

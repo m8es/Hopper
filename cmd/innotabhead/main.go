@@ -28,6 +28,7 @@ func main() {
 	traceFrom := flag.Float64("tracefrom", 0, "from this many emulated seconds, report the first exception vector reached")
 	dump := flag.String("dump", "", "at the end, save memory: hexaddr,hexlen,file (virtual addresses)")
 	replay := flag.String("replay", "", "draw one PPU frame from a -ppudump and save it as -shots, without booting")
+	conIn := flag.String("type", "", "type on the serial console: second:text;... (\\n ends a line)")
 	keys := flag.String("keys", "", "buttons: second:n;... held 0.2 s (0 Exit, 1 Help, 2 Vol-, 3 Vol+, 4 Bright-, 5 Shutter, 6 Bright+, 7 Power)")
 	taps := flag.String("taps", "", "touches: second:x,y;second:x,y (each held 0.15 s)")
 	shotsAt := flag.String("shotsat", "", "also save pictures at these seconds (comma-separated), as -shots_N.png")
@@ -109,6 +110,20 @@ func main() {
 			keyList = append(keyList, &k)
 		}
 	}
+	type typed struct {
+		at   float64
+		text string
+		done bool
+	}
+	var typeList []*typed
+	for _, f := range strings.Split(*conIn, ";") {
+		at, text, ok := strings.Cut(f, ":")
+		var t typed
+		if _, err := fmt.Sscan(at, &t.at); ok && err == nil {
+			t.text = strings.ReplaceAll(text, `\n`, "\n")
+			typeList = append(typeList, &t)
+		}
+	}
 	var shotTimes []float64
 	for _, f := range strings.Split(*shotsAt, ",") {
 		var v float64
@@ -156,6 +171,12 @@ func main() {
 			case now >= k.at+0.2 && !k.up:
 				m.SetButton(k.n, false)
 				k.up = true
+			}
+		}
+		for _, t := range typeList {
+			if now >= t.at && !t.done {
+				m.ConsoleInput([]byte(t.text))
+				t.done = true
 			}
 		}
 		for len(shotTimes) > 0 && now >= shotTimes[0] {
