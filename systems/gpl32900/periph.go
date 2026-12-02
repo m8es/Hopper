@@ -261,8 +261,11 @@ func (u *uart) write(off, v uint32) {
 			u.dll = v & 0xff
 			return
 		}
-		if u.m.Console != nil && u == &u.m.uarts[0] {
-			u.m.Console.Write([]byte{byte(v)})
+		if u == &u.m.uarts[0] {
+			u.m.noteConsole(byte(v))
+			if u.m.Console != nil {
+				u.m.Console.Write([]byte{byte(v)})
+			}
 		}
 	case 0x04:
 		if u.lcr&0x80 != 0 {

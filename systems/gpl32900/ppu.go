@@ -13,6 +13,12 @@ const (
 type ppu struct {
 	r      [ppuSize / 4]uint32
 	Frames uint64 // frames drawn
+	// the last picture drawn (0xRRGGBB) and where it went, so the display
+	// can show it without the trip through YUYV
+	pix       []uint32
+	lastFB    uint32
+	haveFrame bool
+	pending   bool // a frame is drawn and waits for the display's refresh
 	// OnDraw, if set, is called at each FB_GO with the register file.
 	OnDraw func(r *[ppuSize / 4]uint32)
 }
@@ -69,12 +75,10 @@ func (m *Machine) ppuDraw() {
 	}
 	m.renderPPU()
 	p.Frames++
-	p.r[ppuIrqState] |= 1 // frame done ("vblank")
-	m.ppuIRQ()
+	// done at the display's next refresh, as on the console: drawing as
+	// fast as the CPU allows would spin the menus hundreds of times a second
+	p.pending = true
 }
-
-// renderPPU draws the PPU's layers into the frame buffer (to come).
-func (m *Machine) renderPPU() {}
 
 // PPURegs gives the PPU's registers (by word), for debugging.
 func (m *Machine) PPURegs() []uint32 { return m.ppu.r[:] }

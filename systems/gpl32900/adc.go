@@ -21,6 +21,7 @@ type adc struct {
 	pen        bool
 	penX, penY uint32
 	wasDown    bool
+	manual     bool   // a manual panel conversion is under way
 	next       uint64 // when the next panel sample is due
 }
 
@@ -36,7 +37,9 @@ func (m *Machine) adcRead(off uint32) uint32 {
 	case 0x0c:
 		return a.debtime
 	case 0x10:
-		return a.penX<<16 | a.penY
+		// X in the low half, Y in the high (as VTech's touch driver reads
+		// it, whatever reg_adc.h calls the halves)
+		return a.penY<<16 | a.penX
 	case 0x14:
 		ch := a.ctrl >> 2 & 7
 		if a.ctrl>>22&1 != 0 {
@@ -59,8 +62,13 @@ func (m *Machine) adcWrite(off, v uint32) {
 	switch off {
 	case 0x00:
 		a.ctrl = v
-		if v&2 != 0 && v>>5&3 == 1 { // a manual AUX conversion: done at once
-			a.intf |= adcIntAux
+		if v&2 != 0 {
+			if v>>5&3 >= 2 { // a manual touch-panel conversion: a sample shortly
+				a.manual = true
+				a.next = m.NowNS + 1000000
+			} else { // an auxiliary input: done at once
+				a.intf |= adcIntAux
+			}
 		}
 	case 0x04:
 		a.condly = v
@@ -87,11 +95,18 @@ func (m *Machine) adcTick() {
 	if m.NowNS < a.next {
 		return
 	}
-	a.next = m.NowNS + 10000000 // 100 samples a second
-	if a.pen && a.ctrl&1 != 0 {
+	a.next = m.NowNS + 1000000 // 1000 samples a second: the driver averages ten per point
+	// The panel is sampled while pressed in auto mode, in manual touch
+	// mode, and whenever the sample interrupt is on: VTech's driver starts
+	// auto mode once, at load, and the battery readings and its own
+	// pen-down handling clear the mode bits, yet the next touch must work.
+	sampling := a.ctrl&1 != 0 || a.manual || (a.ctrl&2 != 0 && a.ctrl>>5&3 >= 2) || a.inten&adcIntPnl != 0
+	if a.pen && sampling {
 		a.intf |= adcIntPnl
 		a.wasDown = true
+		a.manual = false
 	} else if !a.pen && a.wasDown {
+		a.manual = false
 		a.intf |= adcIntUp
 		a.wasDown = false
 	}
@@ -106,8 +121,8 @@ func (m *Machine) SetPen(down bool, x, y uint32) {
 	if down {
 		a.penX, a.penY = x, y
 		if !a.wasDown {
-			a.intf |= adcIntDn
-			a.next = 0
+			a.intf |= adcIntDn // samples follow (auto mode, or the conversion the driver starts)
+			a.next = m.NowNS + 2000000
 		}
 	}
 	m.adcIRQ()

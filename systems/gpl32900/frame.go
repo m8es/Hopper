@@ -12,9 +12,12 @@ const (
 func (m *Machine) Frame(pix []uint32) {
 	r := &m.disp.r
 	ctrl := r[0xfc/4]
-	if ctrl>>30 == 0 {
+	switch {
+	case ctrl>>30 == 0:
 		clear(pix)
-	} else {
+	case m.ppu.haveFrame && r[0x10/4] == m.ppu.lastFB && len(m.ppu.pix) == len(pix):
+		copy(pix, m.ppu.pix) // the PPU's own picture, at full colour
+	default:
 		m.drawPrimary(pix)
 	}
 	for l := 0; l < 2; l++ {

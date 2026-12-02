@@ -47,6 +47,11 @@ func (m *Machine) dispIRQ() {
 // dispFrame ends a frame: new settings take effect and the frame-end flag
 // rises.
 func (m *Machine) dispFrame() {
+	if m.ppu.pending { // the PPU's frame is shown: say it is done
+		m.ppu.pending = false
+		m.ppu.r[ppuIrqState] |= 1
+		m.ppuIRQ()
+	}
 	d := &m.disp
 	if d.r[dispCtrl>>2]>>30 == 0 {
 		return // no output

@@ -59,6 +59,8 @@ type Machine struct {
 	Console io.Writer // the kernel's serial console
 	Debug   io.Writer // first use of each register, and other notes
 	conQ    []byte
+	conLine []byte
+	cal     touchCal
 	conNext uint64
 
 	Cmdline     string

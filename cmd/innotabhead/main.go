@@ -13,6 +13,7 @@ import (
 	"leapemu/core/arm"
 	"log"
 	"os"
+	"runtime/pprof"
 	"strings"
 	"time"
 
@@ -26,10 +27,43 @@ func main() {
 	ecsd := flag.String("regs", "", "the eMMC register dump (ecsd_csd.bin), if there is one")
 	traceFrom := flag.Float64("tracefrom", 0, "from this many emulated seconds, report the first exception vector reached")
 	dump := flag.String("dump", "", "at the end, save memory: hexaddr,hexlen,file (virtual addresses)")
+	replay := flag.String("replay", "", "draw one PPU frame from a -ppudump and save it as -shots, without booting")
+	keys := flag.String("keys", "", "buttons: second:n;... held 0.2 s (0 Exit, 1 Help, 2 Vol-, 3 Vol+, 4 Bright-, 5 Shutter, 6 Bright+, 7 Power)")
+	taps := flag.String("taps", "", "touches: second:x,y;second:x,y (each held 0.15 s)")
+	shotsAt := flag.String("shotsat", "", "also save pictures at these seconds (comma-separated), as -shots_N.png")
 	ppuDump := flag.String("ppudump", "", "save the PPU registers at each frame to this file")
 	shots := flag.String("shots", "", "at the end, save the layers as pictures with this prefix")
 	logbuf := flag.Bool("logbuf", false, "print the kernel's log buffer at the end")
+	prof := flag.String("cpuprofile", "", "write a CPU profile here")
 	flag.Parse()
+	if *prof != "" {
+		pf, err := os.Create(*prof)
+		if err != nil {
+			log.Fatal(err)
+		}
+		pprof.StartCPUProfile(pf)
+		defer pprof.StopCPUProfile()
+	}
+	if *replay != "" {
+		m := gpl32900.New()
+		ram, err := os.ReadFile(*replay + ".ram")
+		if err != nil {
+			log.Fatal(err)
+		}
+		copy(m.RAM, ram)
+		b, err := os.ReadFile(*replay + ".regs")
+		if err != nil {
+			log.Fatal(err)
+		}
+		regs := make([]uint32, len(b)/4)
+		for i := range regs {
+			regs[i] = binary.LittleEndian.Uint32(b[i*4:])
+		}
+		m.ReplayPPU(regs)
+		m.ShowPPU()
+		savePNG(m, *shots)
+		return
+	}
 	f, err := os.Open(*disk)
 	if err != nil {
 		log.Fatal(err)
@@ -51,6 +85,37 @@ func main() {
 	}
 	fmt.Fprintf(os.Stderr, "cmdline: %s\n", m.Cmdline)
 	m.Boot()
+	type tap struct {
+		at       float64
+		x, y     int
+		down, up bool
+	}
+	var tapList []*tap
+	for _, f := range strings.Split(*taps, ";") {
+		var t tap
+		if n, _ := fmt.Sscanf(f, "%g:%d,%d", &t.at, &t.x, &t.y); n == 3 {
+			tapList = append(tapList, &t)
+		}
+	}
+	type key struct {
+		at       float64
+		n        int
+		down, up bool
+	}
+	var keyList []*key
+	for _, f := range strings.Split(*keys, ";") {
+		var k key
+		if n, _ := fmt.Sscanf(f, "%g:%d", &k.at, &k.n); n == 2 {
+			keyList = append(keyList, &k)
+		}
+	}
+	var shotTimes []float64
+	for _, f := range strings.Split(*shotsAt, ",") {
+		var v float64
+		if _, err := fmt.Sscan(f, &v); err == nil {
+			shotTimes = append(shotTimes, v)
+		}
+	}
 	t0 := time.Now()
 	end := uint64(*secs * 1e9)
 	var ring [256]uint32
@@ -72,6 +137,31 @@ func main() {
 			}
 		}
 		m.Run(10000000)
+		now := float64(m.NowNS) / 1e9
+		for _, t := range tapList {
+			switch {
+			case now >= t.at && now < t.at+0.15 && !t.down:
+				m.Touch(true, t.x, t.y)
+				t.down = true
+			case now >= t.at+0.15 && t.down && !t.up:
+				m.Touch(false, t.x, t.y)
+				t.up = true
+			}
+		}
+		for _, k := range keyList {
+			switch {
+			case now >= k.at && !k.down:
+				m.SetButton(k.n, true)
+				k.down = true
+			case now >= k.at+0.2 && !k.up:
+				m.SetButton(k.n, false)
+				k.up = true
+			}
+		}
+		for len(shotTimes) > 0 && now >= shotTimes[0] {
+			savePNG(m, fmt.Sprintf("%s_%g", *shots, shotTimes[0]))
+			shotTimes = shotTimes[1:]
+		}
 	}
 	if *logbuf {
 		// the kernel's printk buffer, for when the console says nothing
@@ -112,16 +202,23 @@ func main() {
 		os.WriteFile(*ppuDump+".ram", m.RAM, 0o644)
 	}
 	if *shots != "" {
-		pix := make([]uint32, gpl32900.ScreenW*gpl32900.ScreenH)
-		m.Frame(pix)
-		img := image.NewRGBA(image.Rect(0, 0, gpl32900.ScreenW, gpl32900.ScreenH))
-		for i, c := range pix {
-			img.Set(i%gpl32900.ScreenW, i/gpl32900.ScreenW, color.RGBA{uint8(c >> 16), uint8(c >> 8), uint8(c), 255})
-		}
-		f, _ := os.Create(*shots + ".png")
-		png.Encode(f, img)
-		f.Close()
+		savePNG(m, *shots)
 	}
 	fmt.Fprint(os.Stderr, m.DebugState())
 	fmt.Fprintf(os.Stderr, "\n%.1f emulated s in %v, %d instructions, pc=%08x\n", float64(m.NowNS)/1e9, time.Since(t0), m.CPU.Insns, m.CPU.R[15])
+}
+
+func savePNG(m *gpl32900.Machine, name string) {
+	pix := make([]uint32, gpl32900.ScreenW*gpl32900.ScreenH)
+	m.Frame(pix)
+	img := image.NewRGBA(image.Rect(0, 0, gpl32900.ScreenW, gpl32900.ScreenH))
+	for i, c := range pix {
+		img.Set(i%gpl32900.ScreenW, i/gpl32900.ScreenW, color.RGBA{uint8(c >> 16), uint8(c >> 8), uint8(c), 255})
+	}
+	f, err := os.Create(name + ".png")
+	if err != nil {
+		log.Fatal(err)
+	}
+	png.Encode(f, img)
+	f.Close()
 }
