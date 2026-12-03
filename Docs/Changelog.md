@@ -1,5 +1,10 @@
 # Changelog
 
+## Next
+- LeapPad2: the cameras. Both the front and the rear camera work: the About Me photo, the camera widget
+  and the programs that take pictures show the viewfinder, take photos and save them on the tablet. Like
+  the InnoTab's, the camera sees the newest picture in Hopper's Camera folder, or a test card.
+
 ## 0.24.0 (3 December 2026)
 - InnoTab 2: TMNT's levels play. Their scrolling backgrounds (tile layers) and all the game's sprites
   draw, and the music and sound effects play: the tablet's sound unit (the same design as the MobiGo's)

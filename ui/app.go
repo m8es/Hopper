@@ -348,6 +348,7 @@ func (a *App) PowerOn() {
 	}
 	s.SetTurbo(a.Set.Turbo)
 	s.SetRewindEnabled(!a.Set.NoRewind)
+	a.connectCamera(s)
 	s.SetHD(a.Set.HD)
 	a.Sess = s
 	if s.Recovered() {
@@ -491,10 +492,7 @@ func (a *App) Launch(sysID, cart, title string) {
 			return
 		}
 		s.SetTurbo(a.Set.Turbo)
-		// the camera sees the newest picture in the Camera folder
-		cam := filepath.Join(a.Dir, "Camera")
-		os.MkdirAll(cam, 0o755)
-		s.SetCameraFolder(cam)
+		a.connectCamera(s)
 		a.Sess = s
 	case "vreader":
 		path := ""
@@ -1627,4 +1625,12 @@ func (a *App) SetPage(i int) {
 	if i >= 0 && i < len(pages) {
 		a.page = i
 	}
+}
+
+// connectCamera makes the console's camera see the newest picture in the
+// Camera folder.
+func (a *App) connectCamera(s *emu.Session) {
+	cam := filepath.Join(a.Dir, "Camera")
+	os.MkdirAll(cam, 0o755)
+	s.SetCameraFolder(cam)
 }

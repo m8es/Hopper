@@ -48,10 +48,16 @@ type Machine struct {
 	// Set by the guest; the session runner acts on them.
 	ResetRequested    bool
 	PowerOffRequested bool
-	PMIC              *RegDev // LFP100 power and audio chip
-	Accel             *RegDev // BMA222 accelerometer
-	regs              map[uint32]uint32
-	seen              map[uint32]bool
+	PMIC              *RegDev    // LFP100 power and audio chip
+	Accel             *RegDev    // BMA222 accelerometer
+	CamSensor         [2]*RegDev // Hynix HI-253 camera sensors, rear and front (paged registers)
+	camPages          [2][32][256]byte
+	// Camera, if set, fills pix (w x h, 0xRRGGBB) with what the camera
+	// sees and reports whether it did; otherwise a test card shows.
+	Camera func(w, h int, pix []uint32) bool
+	camPix []uint32
+	regs   map[uint32]uint32
+	seen   map[uint32]bool
 
 	conQ           []byte
 	conNext        uint64
@@ -126,8 +132,14 @@ func New() *Machine {
 		return 0, false
 	}
 	m.GPIOIn[2] &^= 1 << 21 // headphone jack switch (active high): nothing plugged in
-	m.i2cs[0] = i2c{m: m, irq: 32, regs: map[uint32]uint32{}, devs: map[byte]*RegDev{0x66: m.PMIC}}
-	m.i2cs[1] = i2c{m: m, irq: 33, regs: map[uint32]uint32{}, devs: map[byte]*RegDev{0x08: m.Accel}}
+	for i := range m.CamSensor {
+		i := i
+		m.CamSensor[i] = &RegDev{}
+		m.CamSensor[i].OnWrite = func(reg, val byte) { m.camSensorWrite(i, reg, val) }
+		m.CamSensor[i].OnRead = func(reg byte) (byte, bool) { return m.camSensorRead(i, reg) }
+	}
+	m.i2cs[0] = i2c{m: m, irq: 32, regs: map[uint32]uint32{}, devs: map[byte]*RegDev{0x66: m.PMIC, 0x20: m.CamSensor[1]}}
+	m.i2cs[1] = i2c{m: m, irq: 33, regs: map[uint32]uint32{}, devs: map[byte]*RegDev{0x08: m.Accel, 0x20: m.CamSensor[0]}}
 	for i := range m.adc.Channel {
 		m.adc.Channel[i] = 0x300
 	}
@@ -277,6 +289,9 @@ func (m *Machine) Run(ns uint64) {
 			m.regs[0x807c] &^= 1 << 4
 			m.regs[0x608c] |= 0x400
 			m.SetIRQ(0, m.regs[0x608c]&0xc00 == 0xc00)
+			if m.Vsyncs&1 == 0 {
+				m.vipFrame() // the camera: 30 frames a second
+			}
 		}
 	}
 }
@@ -407,6 +422,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 			return
 		case off>>12 == 0x19 && off&0xf00 == 0:
 			m.sdhcs[1].write(off&0xfc, v)
+			return
+		case off>>12 == 0x5 && off&0xfff < 0x800:
+			m.vipWrite(off, size, v)
 			return
 		}
 		if m.Debug != nil && !m.seen[off|0x80000000] {
