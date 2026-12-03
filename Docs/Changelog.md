@@ -4,6 +4,9 @@
 - LeapPad2: the cameras. Both the front and the rear camera work: the About Me photo, the camera widget
   and the programs that take pictures show the viewfinder, take photos and save them on the tablet. Like
   the InnoTab's, the camera sees the newest picture in Hopper's Camera folder, or a test card.
+- LeapPad2: the microphone. When a program records your voice, Hopper opens the PC's microphone (and
+  closes it as soon as the recording stops). Settings has a switch to keep it off; then the tablet hears
+  silence. Recording used to finish instantly, which could make a recording program hang.
 - Faster LeapPad2, InnoTab 2, iXL and Didj: about a quarter less work in InnoTab cartridge games and up to
   a tenth less on the LeapPad2. The InnoTab's system turns the processor's alignment checking on and off
   over a hundred thousand times a second, and each time Hopper threw away all its memory translations;

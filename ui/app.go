@@ -61,6 +61,7 @@ type Settings struct {
 	Shell         bool   `json:"deviceShell"`
 	Turbo         bool   `json:"fastForward"`
 	NoRewind      bool   `json:"rewindOff"`
+	NoMic         bool   `json:"micOff"`
 	Theme         int    `json:"theme"`       // 0 Pond, 1 Midnight, 2 Plum
 	TextSize      int    `json:"textSize"`    // 0 normal, 1 large, 2 largest
 	NoResume      bool   `json:"continueOff"` // do not save where a game was left when it is closed
@@ -1503,6 +1504,7 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	a.choice(c, x, y, half, "Colours", "Hopper's own look.", themeNames, a.Set.Theme, func(i int) { a.Set.Theme = i; a.save(); a.applyLook() })
 	y += a.choice(c, x2, y, half, "Size", "Text and buttons.", []string{"Normal", "Large", "Largest"}, a.Set.TextSize, func(i int) { a.Set.TextSize = i; a.save(); a.applyLook() })
 	a.toggle(c, x, y, half, "Keep my place", "Closing a game saves the moment for \"Continue\".", !a.Set.NoResume, func() { a.Set.NoResume = !a.Set.NoResume; a.save() })
+	a.toggle(c, x2, y, half, "Use the PC's microphone", "Only while the LeapPad2 records your voice.", !a.Set.NoMic, func() { a.Set.NoMic = !a.Set.NoMic; a.save() })
 }
 
 func (a *App) drawConsole(c *Canvas, x, y, w, h int) {

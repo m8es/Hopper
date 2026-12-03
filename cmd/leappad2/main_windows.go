@@ -636,6 +636,7 @@ func main() {
 	app.ShowMain = func() { bringForward(hwndMain); mainSurf.forceDraw = true }
 	app.OpenFolder = openFolder
 	startAudio()
+	startMic()
 	startPad()
 
 	hInst, _, _ = pGetModuleHandleW.Call(0)

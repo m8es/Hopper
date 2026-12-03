@@ -56,8 +56,12 @@ type Machine struct {
 	// sees and reports whether it did; otherwise a test card shows.
 	Camera func(w, h int, pix []uint32) bool
 	camPix []uint32
-	regs   map[uint32]uint32
-	seen   map[uint32]bool
+	// AudioIn, if set, fills buf with recorded sound (16-bit stereo at
+	// AudioRate) and reports whether it did; otherwise the microphone hears
+	// silence.
+	AudioIn func(buf []byte) bool
+	regs    map[uint32]uint32
+	seen    map[uint32]bool
 
 	conQ           []byte
 	conNext        uint64

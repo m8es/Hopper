@@ -263,6 +263,20 @@ func (m *Machine) dmaRun(ch *dmaCh) {
 		ch.mode |= 1<<16 | 1<<19
 		ch.doneAt = m.NowNS + uint64(n)*1e9/(AudioRate*4)
 		m.dmaSched()
+	case isIO(ch.src) && ch.src>>12 == 0xC001B:
+		// I2S recording (the microphone): it fills at the sample rate,
+		// with what AudioIn gives or silence. Finishing at once made a
+		// recording program's driver spin.
+		if buf := m.ramAt(ch.dst, n); buf != nil {
+			if m.AudioIn == nil || !m.AudioIn(buf) {
+				for i := range buf {
+					buf[i] = 0
+				}
+			}
+		}
+		ch.mode |= 1<<16 | 1<<19
+		ch.doneAt = m.NowNS + uint64(n)*1e9/(AudioRate*4)
+		m.dmaSched()
 	case isIO(ch.src):
 		if buf := m.ramAt(ch.dst, n); buf != nil {
 			for i := range buf {
