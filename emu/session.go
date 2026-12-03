@@ -1515,6 +1515,9 @@ func (s *Session) SetTilt(right, toward float64) {
 // NativeSize is the tablet screen's own resolution (the picture returned by
 // Frame can be larger when HD rendering is on).
 func (s *Session) NativeSize() (w, h int) {
+	if s.IsIXL() {
+		return 320, 240
+	}
 	if s.vr != nil || s.it != nil {
 		return 480, 272
 	}

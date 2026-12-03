@@ -18,6 +18,8 @@
   tilt keys or the controller's stick, as on the LeapPad.
 - InnoTab 2: save states, Continue and the save slots work. A state keeps the tablet's storage as it
   was then too, so loading one also brings back the profiles and saved games of that moment.
+- iXL: touches land where you tap. The play window converted them as if the screen were 480 x 272, so a
+  tap on a title's buttons hit somewhere else (often the arrows), and games seemed not to start.
 - InnoTab 2: a game with unexpected graphics settings can no longer stop the tablet with an internal
   error.
 
