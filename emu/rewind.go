@@ -22,6 +22,43 @@ type rewinder struct {
 	every int  // frames between copies (0: rewindEvery)
 	since int  // frames since the newest copy
 	atCur bool // the machine is at cur (nothing has run since)
+	// A copy's difference from the one before is worked out off the
+	// emulation's thread (it took a whole frame's time on the MobiGo, a
+	// stutter once a second): while it is, next holds the new copy and
+	// done brings the difference.
+	next []byte
+	done chan []byte
+}
+
+// settle waits for a difference being worked out and files it.
+func (r *rewinder) settle() {
+	if r.done != nil {
+		r.commit(<-r.done)
+	}
+}
+
+// collect files a finished difference, if one is ready, without waiting.
+func (r *rewinder) collect() {
+	if r.done == nil {
+		return
+	}
+	select {
+	case d := <-r.done:
+		r.commit(d)
+	default:
+	}
+}
+
+func (r *rewinder) commit(d []byte) {
+	r.done = nil
+	r.hist = append(r.hist, d)
+	r.size += len(d)
+	for len(r.hist) > rewindMaxN || r.size > rewindMaxSize {
+		r.size -= len(r.hist[0])
+		r.hist[0] = nil
+		r.hist = r.hist[1:]
+	}
+	r.cur, r.spare, r.next = r.next, r.cur, nil
 }
 
 func (r *rewinder) gap() int {
@@ -35,6 +72,7 @@ func (r *rewinder) gap() int {
 func (r *rewinder) step() int { return rewindStep * r.gap() / rewindEvery }
 
 func (r *rewinder) reset() {
+	r.settle()
 	r.hist, r.size, r.cur, r.since, r.atCur = nil, 0, r.cur[:0], 0, false
 }
 
@@ -49,28 +87,29 @@ func (r *rewinder) seconds() float64 {
 // tick is called after each frame the console runs.
 func (r *rewinder) tick(capture func(dst []byte) []byte) {
 	r.atCur = false
+	r.collect()
 	if r.since++; r.since < r.gap() && len(r.cur) != 0 {
 		return
 	}
+	r.settle() // (done long before, in practice: a copy is due a second later)
 	r.since = 0
 	next := capture(r.spare[:0])
-	if len(r.cur) != 0 {
-		d := deltaEncode(r.cur, next)
-		r.hist = append(r.hist, d)
-		r.size += len(d)
-		for len(r.hist) > rewindMaxN || r.size > rewindMaxSize {
-			r.size -= len(r.hist[0])
-			r.hist[0] = nil
-			r.hist = r.hist[1:]
-		}
+	r.spare = nil
+	if len(r.cur) == 0 {
+		r.cur = next
+		r.atCur = true
+		return
 	}
-	r.cur, r.spare = next, r.cur
+	r.next = next
+	r.done = make(chan []byte, 1)
+	go func(prev, cur []byte, done chan<- []byte) { done <- deltaEncode(prev, cur) }(r.cur, next, r.done)
 	r.atCur = true
 }
 
 // back returns the copy before the moment the machine is at, or nil when
 // there is none.
 func (r *rewinder) back() []byte {
+	r.settle()
 	if len(r.cur) == 0 {
 		return nil
 	}

@@ -9,6 +9,9 @@
 - InnoTab 2: Mickey Mouse Clubhouse's intro, menu and games work: colour gradients, clip rectangles and
   masks in the graphics chip, and the PPU's 320 x 240 mode its games use. Penguins of Madagascar's menu
   draws fully.
+- MobiGo 1 and 2: no more stutter once a second with rewinding on. Each second's rewind copy was compared
+  with the one before on the emulation's own thread, which took longer than a frame; that now happens
+  alongside, and frames come out evenly.
 - InnoTab 2: a game with unexpected graphics settings can no longer stop the tablet with an internal
   error.
 
