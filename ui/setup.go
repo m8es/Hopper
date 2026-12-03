@@ -691,7 +691,7 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	itSys, _ := emu.SystemByID("innotab2")
 	itOK := a.systemReady(itSys)
 	y += card(x, w, 0, "InnoTab 2", itOK, st(itOK),
-		"Needs a dump of your InnoTab 2's built-in memory (userdata.bin, about 2 GB), and the chip's registers (ecsd_csd.bin) if you have them. Hopper never changes the dump: what the tablet writes (profiles, settings) is kept in Storage\\InnoTab2. The camera is still to come.",
+		"Needs a dump of your InnoTab 2's built-in memory (userdata.bin, about 2 GB), and the chip's registers (ecsd_csd.bin) if you have them. Hopper never changes the dump: what the tablet writes (profiles, settings) is kept in Storage\\InnoTab2.",
 		[]btn{{"Choose dump…", a.chooseInnoTab}}) + gap
 	if a.ixlName.on {
 		y += a.drawIXLName(c, x, y, w) + gap

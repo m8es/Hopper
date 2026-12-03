@@ -88,8 +88,13 @@ type Machine struct {
 	Clock       time.Time
 	kernelEntry uint32
 	vsyncNext   uint64
-	Vsyncs      uint64
-	audioAt     uint64
+	// Camera, if set, fills pix (w x h, 0xRRGGBB) with the camera's
+	// picture and reports whether it did; otherwise a test card shows.
+	Camera  func(w, h int, pix []uint32) bool
+	camPix  []uint32
+	camCell []uint32
+	Vsyncs  uint64
+	audioAt uint64
 }
 
 func New() *Machine {
@@ -299,6 +304,9 @@ func (m *Machine) Run(ns uint64) {
 			m.vsyncNext = m.NowNS + 16666667
 			m.Vsyncs++
 			m.dispFrame()
+			if m.Vsyncs&1 == 0 {
+				m.csiFrame()
+			}
 		}
 	}
 }

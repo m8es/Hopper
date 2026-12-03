@@ -16,6 +16,9 @@
   dance game were jumbled): tiles may carry their own palette and flips.
 - InnoTab 2: the tilt sensor. Games steered by leaning the tablet (Mickey's Fly the Toon Plane) take the
   tilt keys or the controller's stick, as on the LeapPad.
+- InnoTab 2: the camera. The shutter button (F5 by default) or Photo Fun opens the viewfinder, and photos
+  are taken and saved on the tablet. The camera sees the newest picture in Hopper's Camera folder (made
+  the first time the InnoTab starts; JPEG, PNG or GIF); with none there, it sees a test card.
 - InnoTab 2: save states, Continue and the save slots work. A state keeps the tablet's storage as it
   was then too, so loading one also brings back the profiles and saved games of that moment.
 - iXL: touches land where you tap. The play window converted them as if the screen were 480 x 272, so a

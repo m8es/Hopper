@@ -1,5 +1,7 @@
 package gpl32900
 
+import "encoding/binary"
+
 import "math"
 
 // The PPU's drawing: four text layers (tiles or bitmaps, which may be
@@ -288,6 +290,18 @@ func (m *Machine) drawSprites(pix []uint32, depth uint32) {
 // writeFB stores the picture in the frame buffer: YUYV when the PPU is set
 // for it (as the InnoTab's menus are), otherwise RGB565.
 func (m *Machine) writeFB(pix []uint32, fb, en uint32) {
+	if en>>10&3 == 2 {
+		// 32 bits a pixel, 0xRRGGBBAA (the camera's screens: the program
+		// packs them into the display's 24-bit buffer itself)
+		for i := 0; i < m.ppu.w*m.ppu.h; i++ {
+			a := fb + uint32(i)*4
+			if uint64(a)+4 > uint64(len(m.RAM)) {
+				return
+			}
+			binary.LittleEndian.PutUint32(m.RAM[a:], pix[i]<<8|0xff)
+		}
+		return
+	}
 	yuv := en>>8&1 != 0
 	for i := 0; i < m.ppu.w*m.ppu.h; i += 2 {
 		a := fb + uint32(i)*2
@@ -330,10 +344,10 @@ func (m *Machine) ShowPPU() {
 	m.disp.r[0x10/4] = m.ppu.lastFB
 	m.disp.r[0xfc/4] = 2 << 30
 	m.disp.r[0xf0/4] = 0 // RGB565
+	m.disp.r[0x14/4] = uint32(m.ppu.w * 2)
 	if m.ppu.r[ppuEnable]>>8&1 != 0 {
 		m.disp.r[0xf0/4] = 4 // YUYV
 	}
-	m.disp.r[0x14/4] = uint32(m.ppu.w * 2)
 	m.disp.r[0x18/4] = uint32(m.ppu.w<<16 | m.ppu.h)
 }
 
@@ -442,9 +456,26 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 		cols, rows = 512/tw, 256/th
 	}
 	tileBytes := uint32(tw * th * bpp / 8)
+	// control bit 7: the tiles hold colours, not palette numbers (the
+	// camera's screens): RGB1555 (colour 0), RGBA (colour 2 with the RGBA
+	// bit) or RGB565
+	hi := ctrl&0x80 != 0
+	color := attr & 3
+	pixBytes := uint32(2)
+	if hi {
+		if color == 2 && r[0x1f8/4]&4 != 0 {
+			pixBytes = 4
+		}
+		tileBytes = uint32(tw*th) * pixBytes
+	}
 	// control bit 1 clear: each tile has its own attributes, a byte each
 	// in the attribute map (numbered maps only)
-	perTile := ctrl&2 == 0 && seg != 0
+	if hi {
+		// 32-bit entries, 16 a row: each a byte offset from the segment
+		// (0: no tile)
+		cols, rows = 16, 512/th
+	}
+	perTile := ctrl&2 == 0 && seg != 0 && !hi
 	ap := r[t.attrPtr]
 	lw, lh := cols*tw, rows*th
 	num := r[t.num]
@@ -472,7 +503,12 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 			fy -= 2 * sn
 			if key := (ly/th)*cols + lx/tw; key != lastKey {
 				lastKey = key
-				if seg == 0 {
+				if hi {
+					tile = 0
+					if e := m.word(num + uint32(key)*4); e != 0 {
+						tile = seg + e
+					}
+				} else if seg == 0 {
 					tile = m.word(num + uint32(key)*4)
 				} else if a := num + uint32(key)*2; uint64(a)+2 <= uint64(len(m.RAM)) {
 					tile = 0
@@ -502,6 +538,39 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 			}
 			if flipY {
 				ty = th - 1 - ty
+			}
+			if hi {
+				a := tile + uint32(ty*tw+tx)*pixBytes
+				if uint64(a)+uint64(pixBytes) > uint64(len(m.RAM)) {
+					continue
+				}
+				if pixBytes == 4 {
+					v := m.word(a)
+					if al := v & 0xff; al == 0xff {
+						row[sx] = rgbaColor(v)
+					} else if al != 0 {
+						row[sx] = blend(row[sx], rgbaColor(v), al)
+					}
+					continue
+				}
+				v := uint32(m.RAM[a]) | uint32(m.RAM[a+1])<<8
+				if color == 3 { // YCbCr 4:2:2, two pixels in Y0 Cb Y1 Cr
+					q := tile + uint32(ty*tw+tx&^1)*2
+					if uint64(q)+4 > uint64(len(m.RAM)) {
+						continue
+					}
+					yy := m.RAM[q+uint32(tx&1)*2]
+					row[sx] = yuv(int32(yy), int32(m.RAM[q+1]), int32(m.RAM[q+3]))
+					continue
+				}
+				if color == 0 {
+					if v&0x8000 != 0 {
+						row[sx] = rgb555(v)
+					}
+				} else {
+					row[sx] = rgb565(v)
+				}
+				continue
 			}
 			if bpp == 8 {
 				a := tile + uint32(ty*tw+tx)

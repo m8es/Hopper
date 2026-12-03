@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	_ "image/jpeg"
 	"image/png"
 	"leapemu/core/arm"
 	"log"
@@ -45,6 +46,7 @@ func main() {
 	ppuDump := flag.String("ppudump", "", "save the PPU registers at each frame to this file")
 	shots := flag.String("shots", "", "at the end, save the layers as pictures with this prefix")
 	logbuf := flag.Bool("logbuf", false, "print the kernel's log buffer at the end")
+	camPic := flag.String("campic", "", "a picture (PNG or JPEG) for the camera to see")
 	prof := flag.String("cpuprofile", "", "write a CPU profile here")
 	flag.Parse()
 	if *prof != "" {
@@ -105,6 +107,27 @@ func main() {
 		}
 		cfi, _ := cf.Stat()
 		m.InsertCartridge(cf, cfi.Size())
+	}
+	if *camPic != "" {
+		cf, err := os.Open(*camPic)
+		if err != nil {
+			log.Fatal(err)
+		}
+		img, _, err := image.Decode(cf)
+		cf.Close()
+		if err != nil {
+			log.Fatal(err)
+		}
+		m.Camera = func(w, h int, pix []uint32) bool {
+			b := img.Bounds()
+			for y := 0; y < h; y++ {
+				for x := 0; x < w; x++ {
+					r, g, bl, _ := img.At(b.Min.X+x*b.Dx()/w, b.Min.Y+y*b.Dy()/h).RGBA()
+					pix[y*w+x] = (r>>8)<<16 | (g>>8)<<8 | bl>>8
+				}
+			}
+			return true
+		}
 	}
 	if err := m.LoadFromDisk(gpl32900.NewDisk(f, fi.Size()), regs); err != nil {
 		log.Fatal(err)
