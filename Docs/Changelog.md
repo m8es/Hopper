@@ -1,6 +1,6 @@
 # Changelog
 
-## Next
+## 0.24.0 (3 December 2026)
 - InnoTab 2: TMNT's levels play. Their scrolling backgrounds (tile layers) and all the game's sprites
   draw, and the music and sound effects play: the tablet's sound unit (the same design as the MobiGo's)
   is now emulated.
