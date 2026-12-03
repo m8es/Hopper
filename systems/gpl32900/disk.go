@@ -145,3 +145,34 @@ func (d *Disk) Partitions() ([]Partition, error) {
 	}
 	return out, nil
 }
+
+// Overlay is every chunk that differs from the dump, copied.
+func (d *Disk) Overlay() map[int64][]byte {
+	out := make(map[int64][]byte, len(d.over))
+	for ci, c := range d.over {
+		out[ci] = append([]byte(nil), c...)
+	}
+	return out
+}
+
+// SetOverlay makes the disk the dump with ov laid over it (as Overlay gave
+// it), and marks every chunk that changed by it for TakeChanges, so the
+// saved changes follow. Chunks not in ov go back to the dump's.
+func (d *Disk) SetOverlay(ov map[int64][]byte) {
+	for ci := range d.over {
+		if _, ok := ov[ci]; !ok {
+			c := make([]byte, diskChunk)
+			d.base.ReadAt(c[:min(diskChunk, d.Size-ci*diskChunk)], ci*diskChunk)
+			d.over[ci] = c // the dump's own contents, so the store gets them too
+			d.changed[ci] = true
+		}
+	}
+	for ci, c := range ov {
+		if ci < 0 || ci*diskChunk >= d.Size || len(c) != diskChunk {
+			continue
+		}
+		d.over[ci] = append([]byte(nil), c...)
+		d.changed[ci] = true
+	}
+	d.Dirty = true
+}

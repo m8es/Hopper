@@ -14,6 +14,10 @@
   alongside, and frames come out evenly.
 - InnoTab 2: backgrounds built from mirrored tiles draw right (Mickey's sky, the arch in Penguins'
   dance game were jumbled): tiles may carry their own palette and flips.
+- InnoTab 2: the tilt sensor. Games steered by leaning the tablet (Mickey's Fly the Toon Plane) take the
+  tilt keys or the controller's stick, as on the LeapPad.
+- InnoTab 2: save states, Continue and the save slots work. A state keeps the tablet's storage as it
+  was then too, so loading one also brings back the profiles and saved games of that moment.
 - InnoTab 2: a game with unexpected graphics settings can no longer stop the tablet with an internal
   error.
 
