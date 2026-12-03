@@ -12,7 +12,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.23.0"
+const Version = "0.24.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -491,6 +491,10 @@ func (a *App) Launch(sysID, cart, title string) {
 			return
 		}
 		s.SetTurbo(a.Set.Turbo)
+		// the camera sees the newest picture in the Camera folder
+		cam := filepath.Join(a.Dir, "Camera")
+		os.MkdirAll(cam, 0o755)
+		s.SetCameraFolder(cam)
 		a.Sess = s
 	case "vreader":
 		path := ""

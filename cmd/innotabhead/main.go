@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	_ "image/jpeg"
 	"image/png"
 	"leapemu/core/arm"
 	"log"
 	"os"
 	"runtime/pprof"
+	"sort"
 	"strings"
 	"time"
 
@@ -34,14 +36,17 @@ func main() {
 	ovgLog := flag.Bool("ovglog", false, "print the OpenVG engine's registers at each command")
 	trace := flag.String("trace", "", "trace every access to unmodelled registers in lo-hi (hex)")
 	initCmd := flag.String("initcmd", "", "shell commands to run just before the menu starts")
+	pcHist := flag.Float64("pchist", 0, "from this second, count where the processor runs (top 25 at the end)")
 	wav := flag.String("wav", "", "write the sound played to this WAV file")
 	cart := flag.String("cart", "", "cartridge dump to put in the slot")
+	tilts := flag.String("tilts", "", "lean the tablet: second:right,toward;... (sines, -0.6 to 0.6), held until the next")
 	keys := flag.String("keys", "", "buttons: second:n;... held 0.2 s (0 Exit, 1 Help, 2 Vol-, 3 Vol+, 4 Bright-, 5 Shutter, 6 Bright+, 7 Power)")
 	taps := flag.String("taps", "", "touches: second:x,y;second:x,y (each held 0.15 s)")
 	shotsAt := flag.String("shotsat", "", "also save pictures at these seconds (comma-separated), as -shots_N.png")
 	ppuDump := flag.String("ppudump", "", "save the PPU registers at each frame to this file")
 	shots := flag.String("shots", "", "at the end, save the layers as pictures with this prefix")
 	logbuf := flag.Bool("logbuf", false, "print the kernel's log buffer at the end")
+	camPic := flag.String("campic", "", "a picture (PNG or JPEG) for the camera to see")
 	prof := flag.String("cpuprofile", "", "write a CPU profile here")
 	flag.Parse()
 	if *prof != "" {
@@ -102,6 +107,27 @@ func main() {
 		}
 		cfi, _ := cf.Stat()
 		m.InsertCartridge(cf, cfi.Size())
+	}
+	if *camPic != "" {
+		cf, err := os.Open(*camPic)
+		if err != nil {
+			log.Fatal(err)
+		}
+		img, _, err := image.Decode(cf)
+		cf.Close()
+		if err != nil {
+			log.Fatal(err)
+		}
+		m.Camera = func(w, h int, pix []uint32) bool {
+			b := img.Bounds()
+			for y := 0; y < h; y++ {
+				for x := 0; x < w; x++ {
+					r, g, bl, _ := img.At(b.Min.X+x*b.Dx()/w, b.Min.Y+y*b.Dy()/h).RGBA()
+					pix[y*w+x] = (r>>8)<<16 | (g>>8)<<8 | bl>>8
+				}
+			}
+			return true
+		}
 	}
 	if err := m.LoadFromDisk(gpl32900.NewDisk(f, fi.Size()), regs); err != nil {
 		log.Fatal(err)
@@ -181,6 +207,7 @@ func main() {
 	var ring [256]uint32
 	n := 0
 	stopped := false
+	var hist map[uint32]int
 	var sound []int16
 	soundRate := 48000
 	for m.NowNS < end && !stopped {
@@ -196,6 +223,16 @@ func main() {
 					}
 					fmt.Fprintf(os.Stderr, "\nr0-r3 %x %x %x %x lr %x sp %x cpsr mode %x DFAR %x DFSR %x IFAR %x IFSR %x SCTLR %x\n", c.R[0], c.R[1], c.R[2], c.R[3], c.R[14], c.R[13], c.Mode, c.DFAR, c.DFSR, c.IFAR, c.IFSR, c.SCTLR)
 				}
+			}
+		}
+		if *pcHist > 0 && hist == nil && float64(m.NowNS)/1e9 >= *pcHist {
+			hist = map[uint32]int{}
+			m.CPU.Trace = func(c *arm.CPU, pc, insn uint32, thumb bool) { hist[pc]++ }
+		}
+		for _, tl := range strings.Split(*tilts, ";") { // the latest that has come
+			var at, r, tw float64
+			if _, err := fmt.Sscanf(tl, "%g:%g,%g", &at, &r, &tw); err == nil && float64(m.NowNS)/1e9 >= at {
+				m.SetTilt(r, tw)
 			}
 		}
 		m.Run(10000000)
@@ -264,6 +301,34 @@ func main() {
 	}
 	if *wav != "" {
 		writeWAV(*wav, sound, soundRate)
+	}
+	if hist != nil {
+		type kv struct {
+			pc uint32
+			n  int
+		}
+		var l []kv
+		total := 0
+		for k, v := range hist {
+			l = append(l, kv{k, v})
+			total += v
+		}
+		sort.Slice(l, func(i, j int) bool { return l[i].n > l[j].n })
+		for _, e := range l[:min(25, len(l))] {
+			fmt.Printf("pc %08x %5.2f%%\n", e.pc, float64(e.n)*100/float64(total))
+		}
+		pages := map[uint32]int{}
+		for k, v := range hist {
+			pages[k>>12] += v
+		}
+		var pl []kv
+		for k, v := range pages {
+			pl = append(pl, kv{k << 12, v})
+		}
+		sort.Slice(pl, func(i, j int) bool { return pl[i].n > pl[j].n })
+		for _, e := range pl[:min(15, len(pl))] {
+			fmt.Printf("page %08x %5.2f%%\n", e.pc, float64(e.n)*100/float64(total))
+		}
 	}
 	if *dump != "" {
 		var va, n uint32

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.24.0 (3 December 2026)
+- InnoTab 2: TMNT's levels play. Their scrolling backgrounds (tile layers) and all the game's sprites
+  draw, and the music and sound effects play: the tablet's sound unit (the same design as the MobiGo's)
+  is now emulated.
+- InnoTab 2: levels run about twice as fast on the PC. TMNT waits with a busy loop that was three quarters
+  of its work; Hopper now skips it while keeping the game's timing.
+- InnoTab 2: Mickey Mouse Clubhouse's intro, menu and games work: colour gradients, clip rectangles and
+  masks in the graphics chip, and the PPU's 320 x 240 mode its games use. Penguins of Madagascar's menu
+  draws fully.
+- MobiGo 1 and 2: no more stutter once a second with rewinding on. Each second's rewind copy was compared
+  with the one before on the emulation's own thread, which took longer than a frame; that now happens
+  alongside, and frames come out evenly.
+- InnoTab 2: backgrounds built from mirrored tiles draw right (Mickey's sky, the arch in Penguins'
+  dance game were jumbled): tiles may carry their own palette and flips.
+- InnoTab 2: the tilt sensor. Games steered by leaning the tablet (Mickey's Fly the Toon Plane) take the
+  tilt keys or the controller's stick, as on the LeapPad.
+- InnoTab 2: the camera. The shutter button (F5 by default) or Photo Fun opens the viewfinder, and photos
+  are taken and saved on the tablet. The camera sees the newest picture in Hopper's Camera folder (made
+  the first time the InnoTab starts; JPEG, PNG or GIF); with none there, it sees a test card.
+- InnoTab 2: save states, Continue and the save slots work. A state keeps the tablet's storage as it
+  was then too, so loading one also brings back the profiles and saved games of that moment.
+- iXL: touches land where you tap. The play window converted them as if the screen were 480 x 272, so a
+  tap on a title's buttons hit somewhere else (often the arrows), and games seemed not to start.
+- InnoTab 2: a game with unexpected graphics settings can no longer stop the tablet with an internal
+  error.
+
 ## 0.23.0 (1 December 2026)
 - New console: the VTech InnoTab 2 (first version). From a dump of the tablet's built-in memory
   (userdata.bin, about 2 GB; drop it on Hopper or use its Set up card) Hopper starts the tablet's own

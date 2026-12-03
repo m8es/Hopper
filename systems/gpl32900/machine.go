@@ -34,14 +34,20 @@ type Machine struct {
 	NowNS    uint64
 	NSPerIns uint64 // virtual ns per instruction (x1024)
 	nsFrac   uint64
+	// delaySkipped: instructions of game delay loops skipped (delay.go),
+	// still to be added to the clock
+	delaySkipped uint64
+	runs         uint32
 
-	vic    [2]vic
-	timers [5]timer
-	uarts  [2]uart // UART2 (ttyS0, the console) and UART0
-	disp   disp
-	sd     [2]sdc
-	apbC   apbdma // SD
-	apbA   apbdma // sound
+	vic     [2]vic
+	timers  [5]timer
+	uarts   [2]uart // UART2 (ttyS0, the console) and UART0
+	disp    disp
+	sd      [2]sdc
+	apbC    apbdma // SD
+	apbA    apbdma // sound
+	spu     spu    // the sound unit (game sound effects and music)
+	gsensor kxtf9  // the tilt sensor
 	// SoundRate is the rate the sound plays at (default 48000 Hz, as
 	// VTech's mixer sets it).
 	SoundRate  int
@@ -82,13 +88,19 @@ type Machine struct {
 	Clock       time.Time
 	kernelEntry uint32
 	vsyncNext   uint64
-	Vsyncs      uint64
-	audioAt     uint64
+	// Camera, if set, fills pix (w x h, 0xRRGGBB) with the camera's
+	// picture and reports whether it did; otherwise a test card shows.
+	Camera  func(w, h int, pix []uint32) bool
+	camPix  []uint32
+	camCell []uint32
+	Vsyncs  uint64
+	audioAt uint64
 }
 
 func New() *Machine {
 	m := &Machine{RAM: make([]byte, RAMSize), SRAM: make([]byte, sramSize), regs: map[uint32]uint32{}, seen: map[uint32]bool{}}
 	m.CPU = arm.New(m.RAM, 0, m)
+	m.CPU.OnUndef = m.delayTrapped
 	m.CPU.V6 = true
 	m.CPU.MIDR = 0x410FB767 // ARM1176JZF-S (the kernel is built for ARMv6)
 	m.SetSpeed(400)
@@ -107,7 +119,7 @@ func New() *Machine {
 	// (0xA3), or the driver resets it to 1970 and the console asks for the
 	// date at every start.
 	m.rtc.macro[2] = 0xa3
-	m.i2c.devs = map[byte]i2cDevice{0x3e: &m.mcu}
+	m.i2c.devs = map[byte]i2cDevice{0x3e: &m.mcu, 0x1e: &m.gsensor}
 	for i := range m.gpio.In {
 		m.gpio.In[i] = 0xffffffff // pulled up
 	}
@@ -267,8 +279,12 @@ func (m *Machine) Run(ns uint64) {
 			}
 			m.NowNS = next
 		} else {
-			n := m.CPU.Run(2000)
-			m.nsFrac += uint64(n) * m.NSPerIns
+			n := uint64(m.CPU.Run(2000)) + m.delaySkipped
+			m.delaySkipped = 0
+			if m.runs++; m.runs&63 == 0 {
+				m.delayFind()
+			}
+			m.nsFrac += n * m.NSPerIns
 			m.NowNS += m.nsFrac >> 10
 			m.nsFrac &= 1023
 		}
@@ -281,12 +297,16 @@ func (m *Machine) Run(ns uint64) {
 		m.adcTick()
 		if m.NowNS > m.audioAt {
 			m.audioTick(m.NowNS - m.audioAt)
+			m.spuTick(m.NowNS - m.audioAt)
 		}
 		m.audioAt = m.NowNS
 		if m.NowNS >= m.vsyncNext {
 			m.vsyncNext = m.NowNS + 16666667
 			m.Vsyncs++
 			m.dispFrame()
+			if m.Vsyncs&1 == 0 {
+				m.csiFrame()
+			}
 		}
 	}
 }
@@ -333,6 +353,8 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 		return m.dmaRead(&m.apbC, addr&0xff)
 	case addr-0x93010000 < 0x80:
 		return m.dmaRead(&m.apbA, addr&0xff)
+	case addr-spuCtrlBase < 0x100, addr-spuChBase < 0x1000:
+		return m.spuRead(addr)
 	case addr-0x92B06000 < 0x100:
 		return m.uarts[0].read(addr & 0xff)
 	case addr-0x92B04000 < 0x100:
@@ -423,6 +445,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 		return
 	case addr-0x93010000 < 0x80:
 		m.dmaWrite(&m.apbA, addr&0xff, v)
+		return
+	case addr-spuCtrlBase < 0x100, addr-spuChBase < 0x1000:
+		m.spuWrite(addr, v)
 		return
 	case addr-0x92B06000 < 0x100:
 		m.uarts[0].write(addr&0xff, v)

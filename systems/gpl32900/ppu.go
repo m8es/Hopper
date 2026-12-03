@@ -16,6 +16,7 @@ type ppu struct {
 	// the last picture drawn (0xRRGGBB) and where it went, so the display
 	// can show it without the trip through YUYV
 	pix       []uint32
+	w, h      int // its size
 	lastFB    uint32
 	haveFrame bool
 	pending   bool // a frame is drawn and waits for the display's refresh

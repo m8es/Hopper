@@ -187,6 +187,16 @@ func (m *Machine) TakeAudio() ([]int16, int) {
 	out := m.audio
 	m.audio = m.audioSpare[:0]
 	m.audioSpare = out
+	if sp := m.spu.out; len(sp) != 0 {
+		// the sound unit's mix over the DMA's (both at 48 kHz)
+		for len(out) < len(sp) {
+			out = append(out, 0)
+		}
+		for i, v := range sp {
+			out[i] = int16(max(-32768, min(32767, int32(out[i])+int32(v))))
+		}
+		m.spu.out = sp[:0]
+	}
 	rate := m.SoundRate
 	if rate == 0 {
 		rate = 48000

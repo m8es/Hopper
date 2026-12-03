@@ -51,7 +51,7 @@ func TestSpriteQuarterMatchesGeneral(t *testing.T) {
 						}
 						for i := range fast {
 							if fast[i] != m.ppu.pix[i] {
-								t.Fatalf("rot %d flip %d size %x color %d large %v: pixel %d,%d differs", rot, flip, size, color, large, i%ppuW, i/ppuW)
+								t.Fatalf("rot %d flip %d size %x color %d large %v: pixel %d,%d differs", rot, flip, size, color, large, i%ScreenW, i/ScreenW)
 							}
 						}
 					}

@@ -1185,7 +1185,7 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 		return s.vreaderSave(path, version, done)
 	}
 	if s.it != nil {
-		return false // save states: not ready for the InnoTab 2
+		return s.innotabSave(path, version, done)
 	}
 	if s.dj != nil {
 		return s.didjSave(path, version, done)
@@ -1338,6 +1338,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 		return nil, err
 	}
 	defer f.Close()
+	if info, ok, err := readITStateHead(bufio.NewReader(f)); ok {
+		return info, err // an InnoTab 2 state
+	}
+	f.Seek(0, 0)
 	st, err := lf2000.ReadState(f, true)
 	if err != nil {
 		// Not a LeapPad2 state: a ClickStart one?
@@ -1396,7 +1400,7 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 		return s.vreaderLoad(path)
 	}
 	if s.it != nil {
-		return "", errors.New("save states are not ready for the InnoTab 2 yet")
+		return s.innotabLoad(path, cartDir)
 	}
 	if s.dj != nil {
 		return s.didjLoad(path)
@@ -1493,10 +1497,16 @@ func (s *Session) SetHD(n int) {
 // SetTilt leans the tablet: right and toward run from -1 to 1 (full lean
 // about 35 degrees) and are relative to the screen's own landscape edges.
 func (s *Session) SetTilt(right, toward float64) {
+	const full = 0.574 // sin 35 degrees
+	if s.it != nil {   // the InnoTab's sensor
+		s.mu.Lock()
+		s.it.m.SetTilt(right*full, toward*full)
+		s.mu.Unlock()
+		return
+	}
 	if s.small() {
 		return
 	}
-	const full = 0.574 // sin 35 degrees
 	s.mu.Lock()
 	s.tiltWant = [2]float64{right * full, toward * full}
 	s.mu.Unlock()
@@ -1505,6 +1515,9 @@ func (s *Session) SetTilt(right, toward float64) {
 // NativeSize is the tablet screen's own resolution (the picture returned by
 // Frame can be larger when HD rendering is on).
 func (s *Session) NativeSize() (w, h int) {
+	if s.IsIXL() {
+		return 320, 240
+	}
 	if s.vr != nil || s.it != nil {
 		return 480, 272
 	}
