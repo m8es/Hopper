@@ -138,12 +138,17 @@ func (c *CPU) cp15Write(crn, op1, crm, op2, v uint32) bool {
 	case 1:
 		switch op2 {
 		case 0:
+			// Only the bits that change translations or permissions need the
+			// cached translations forgotten: M (MMU on), S and R (bits 8, 9),
+			// XP (23), TRE (28) and AFE (29). The InnoTab 2's kernel rewrites
+			// SCTLR over a hundred thousand times a second (alignment
+			// checking on and off), which made flushing a tenth of the work.
+			changed := c.SCTLR ^ v
 			c.SCTLR = v
-			on := v&1 != 0
-			if on != c.mmuOn {
-				c.mmuOn = on
+			c.mmuOn = v&1 != 0
+			if changed&(1|1<<8|1<<9|1<<23|1<<28|1<<29) != 0 {
+				c.FlushTLB()
 			}
-			c.FlushTLB()
 		case 1:
 			c.ACTLR = v
 		case 2:

@@ -4,6 +4,11 @@
 - LeapPad2: the cameras. Both the front and the rear camera work: the About Me photo, the camera widget
   and the programs that take pictures show the viewfinder, take photos and save them on the tablet. Like
   the InnoTab's, the camera sees the newest picture in Hopper's Camera folder, or a test card.
+- Faster LeapPad2, InnoTab 2, iXL and Didj: about a quarter less work in InnoTab cartridge games and up to
+  a tenth less on the LeapPad2. The InnoTab's system turns the processor's alignment checking on and off
+  over a hundred thousand times a second, and each time Hopper threw away all its memory translations;
+  now only changes that matter do that. Block loads and stores and single word loads also take shorter
+  paths.
 - InnoTab 2: the camera screen's buttons (the picture frame choice, the effects wand) draw in their own
   colours instead of bright green squares: they are 16-bit pictures with 4-bit transparency.
 
