@@ -287,6 +287,18 @@ func main() {
 		for _, e := range l[:min(25, len(l))] {
 			fmt.Printf("pc %08x %5.2f%%\n", e.pc, float64(e.n)*100/float64(total))
 		}
+		pages := map[uint32]int{}
+		for k, v := range hist {
+			pages[k>>12] += v
+		}
+		var pl []kv
+		for k, v := range pages {
+			pl = append(pl, kv{k << 12, v})
+		}
+		sort.Slice(pl, func(i, j int) bool { return pl[i].n > pl[j].n })
+		for _, e := range pl[:min(15, len(pl))] {
+			fmt.Printf("page %08x %5.2f%%\n", e.pc, float64(e.n)*100/float64(total))
+		}
 	}
 	if *dump != "" {
 		var va, n uint32

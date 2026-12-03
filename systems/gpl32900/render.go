@@ -442,6 +442,10 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 		cols, rows = 512/tw, 256/th
 	}
 	tileBytes := uint32(tw * th * bpp / 8)
+	// control bit 1 clear: each tile has its own attributes, a byte each
+	// in the attribute map (numbered maps only)
+	perTile := ctrl&2 == 0 && seg != 0
+	ap := r[t.attrPtr]
 	lw, lh := cols*tw, rows*th
 	num := r[t.num]
 	xpos, ypos := int(int32(r[t.x]<<20)>>20), int(int32(r[t.y]<<20)>>20)
@@ -461,6 +465,7 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 		fx := xpos<<11 + cs + sn*(2*sy+1)
 		fy := ypos<<11 - sn + cs*(2*sy+1)
 		lastKey, tile := -1, uint32(0)
+		flipX, flipY := attr&4 != 0, attr&8 != 0
 		for sx := 0; sx < m.ppu.w; sx++ {
 			lx, ly := (fx>>11)&(lw-1), (fy>>11)&(lh-1)
 			fx += 2 * cs
@@ -475,11 +480,29 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 						tile = seg + n*tileBytes
 					}
 				}
+				if perTile {
+					// the tile's own attribute byte: palette bank (bits
+					// 0-3) and flips (bits 4-5), as the GPL16250 has it
+					var ex byte
+					if a := ap + uint32(key); a < uint32(len(m.RAM)) {
+						ex = m.RAM[a]
+					}
+					flipX, flipY = ex&0x10 != 0, ex&0x20 != 0
+					if bpp < 8 {
+						sp.palOff = uint32(ex&0xf) << 4
+					}
+				}
 			}
 			if tile == 0 {
 				continue
 			}
 			tx, ty := lx&(tw-1), ly&(th-1)
+			if flipX {
+				tx = tw - 1 - tx
+			}
+			if flipY {
+				ty = th - 1 - ty
+			}
 			if bpp == 8 {
 				a := tile + uint32(ty*tw+tx)
 				if a >= uint32(len(m.RAM)) {

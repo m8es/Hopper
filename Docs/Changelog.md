@@ -12,6 +12,8 @@
 - MobiGo 1 and 2: no more stutter once a second with rewinding on. Each second's rewind copy was compared
   with the one before on the emulation's own thread, which took longer than a frame; that now happens
   alongside, and frames come out evenly.
+- InnoTab 2: backgrounds built from mirrored tiles draw right (Mickey's sky, the arch in Penguins'
+  dance game were jumbled): tiles may carry their own palette and flips.
 - InnoTab 2: a game with unexpected graphics settings can no longer stop the tablet with an internal
   error.
 
