@@ -4,6 +4,8 @@
 - LeapPad2: the cameras. Both the front and the rear camera work: the About Me photo, the camera widget
   and the programs that take pictures show the viewfinder, take photos and save them on the tablet. Like
   the InnoTab's, the camera sees the newest picture in Hopper's Camera folder, or a test card.
+- InnoTab 2: the camera screen's buttons (the picture frame choice, the effects wand) draw in their own
+  colours instead of bright green squares: they are 16-bit pictures with 4-bit transparency.
 
 ## 0.24.0 (3 December 2026)
 - InnoTab 2: TMNT's levels play. Their scrolling backgrounds (tile layers) and all the game's sprites
