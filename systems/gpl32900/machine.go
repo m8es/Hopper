@@ -39,14 +39,15 @@ type Machine struct {
 	delaySkipped uint64
 	runs         uint32
 
-	vic    [2]vic
-	timers [5]timer
-	uarts  [2]uart // UART2 (ttyS0, the console) and UART0
-	disp   disp
-	sd     [2]sdc
-	apbC   apbdma // SD
-	apbA   apbdma // sound
-	spu    spu    // the sound unit (game sound effects and music)
+	vic     [2]vic
+	timers  [5]timer
+	uarts   [2]uart // UART2 (ttyS0, the console) and UART0
+	disp    disp
+	sd      [2]sdc
+	apbC    apbdma // SD
+	apbA    apbdma // sound
+	spu     spu    // the sound unit (game sound effects and music)
+	gsensor kxtf9  // the tilt sensor
 	// SoundRate is the rate the sound plays at (default 48000 Hz, as
 	// VTech's mixer sets it).
 	SoundRate  int
@@ -113,7 +114,7 @@ func New() *Machine {
 	// (0xA3), or the driver resets it to 1970 and the console asks for the
 	// date at every start.
 	m.rtc.macro[2] = 0xa3
-	m.i2c.devs = map[byte]i2cDevice{0x3e: &m.mcu}
+	m.i2c.devs = map[byte]i2cDevice{0x3e: &m.mcu, 0x1e: &m.gsensor}
 	for i := range m.gpio.In {
 		m.gpio.In[i] = 0xffffffff // pulled up
 	}

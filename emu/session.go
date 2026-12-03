@@ -1493,10 +1493,16 @@ func (s *Session) SetHD(n int) {
 // SetTilt leans the tablet: right and toward run from -1 to 1 (full lean
 // about 35 degrees) and are relative to the screen's own landscape edges.
 func (s *Session) SetTilt(right, toward float64) {
+	const full = 0.574 // sin 35 degrees
+	if s.it != nil { // the InnoTab's sensor
+		s.mu.Lock()
+		s.it.m.SetTilt(right*full, toward*full)
+		s.mu.Unlock()
+		return
+	}
 	if s.small() {
 		return
 	}
-	const full = 0.574 // sin 35 degrees
 	s.mu.Lock()
 	s.tiltWant = [2]float64{right * full, toward * full}
 	s.mu.Unlock()

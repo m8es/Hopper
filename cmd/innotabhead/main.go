@@ -38,6 +38,7 @@ func main() {
 	pcHist := flag.Float64("pchist", 0, "from this second, count where the processor runs (top 25 at the end)")
 	wav := flag.String("wav", "", "write the sound played to this WAV file")
 	cart := flag.String("cart", "", "cartridge dump to put in the slot")
+	tilts := flag.String("tilts", "", "lean the tablet: second:right,toward;... (sines, -0.6 to 0.6), held until the next")
 	keys := flag.String("keys", "", "buttons: second:n;... held 0.2 s (0 Exit, 1 Help, 2 Vol-, 3 Vol+, 4 Bright-, 5 Shutter, 6 Bright+, 7 Power)")
 	taps := flag.String("taps", "", "touches: second:x,y;second:x,y (each held 0.15 s)")
 	shotsAt := flag.String("shotsat", "", "also save pictures at these seconds (comma-separated), as -shots_N.png")
@@ -204,6 +205,12 @@ func main() {
 		if *pcHist > 0 && hist == nil && float64(m.NowNS)/1e9 >= *pcHist {
 			hist = map[uint32]int{}
 			m.CPU.Trace = func(c *arm.CPU, pc, insn uint32, thumb bool) { hist[pc]++ }
+		}
+		for _, tl := range strings.Split(*tilts, ";") { // the latest that has come
+			var at, r, tw float64
+			if _, err := fmt.Sscanf(tl, "%g:%g,%g", &at, &r, &tw); err == nil && float64(m.NowNS)/1e9 >= at {
+				m.SetTilt(r, tw)
+			}
 		}
 		m.Run(10000000)
 		now := float64(m.NowNS) / 1e9
