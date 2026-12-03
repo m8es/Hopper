@@ -130,6 +130,9 @@ func (k *kxtf9) write(b byte) {
 		k.Ptr, k.first = b, false
 		return
 	}
+	if k.Ptr == 0x1d {
+		b &^= 0x80 // SRST: the reset is over at once
+	}
 	k.Reg[k.Ptr] = b
 	k.Ptr++
 }
