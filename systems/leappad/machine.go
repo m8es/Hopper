@@ -236,6 +236,8 @@ func (m *Machine) writeReg(r byte, v byte) {
 			m.soundStart(int(v & 7))
 		case v&0x40 != 0: // stop
 			m.snd.v[v&7].on = false
+		case v&0xF8 == 0x10 || v == 0x25 || v&0xF8 == 0x20: // release
+			m.soundRelease(int(v & 7))
 		}
 		m.Cmds = append(m.Cmds, v)
 		if m.CmdTrace != nil {

@@ -31,10 +31,11 @@ const (
 type voice struct {
 	on       bool
 	addr     uint32 // physical address of the start
-	pos      uint64 // position in 1/65536 samples, from addr
-	loopS    uint32 // physical addresses
+	pos      uint64 // voices 0-4: index in the start's 64 KB page, 16.16; 5-6: samples from addr, 16.16
+	loopS    uint32 // voices 0-4: loop and end indexes; 5-6: absolute end in loopE
 	loopE    uint32
-	cur      int32   // current level, 0-0x7FFF
+	cur      int32   // release level, 0-0x8000 (0x8000 until released)
+	rel      bool    // released: plays out to its end, fading
 	speechTo uint64  // channel 7: sample count when the clip ends
 	pcm      []int16 // channel 7: the clip decoded (SpeechGuess)
 }
@@ -77,14 +78,31 @@ func (m *Machine) mem(a uint32) byte {
 	return m.Cart[a-c]
 }
 
+// The sound unit is the Leapster's voice engine (or its ancestor): the
+// layout below follows MAME's Leapster sound device (leapster_a.cpp, BSD-3-
+// Clause, Alice Shelton and Peter Wilhelmsen) and the LeapPad's kernel.
+//
+//   - voices 0-4: pitched A-law. The start is a physical address; the end
+//     and loop are indexes in the start's 64 KB page (F482/F484); the pitch
+//     (F4AE) is in 1/0x8000 samples per 8 kHz output sample. An end less
+//     than two samples after the loop plays once.
+//   - voices 5-6: plain 8 kHz A-law from the start to an absolute end
+//     (F482/F484 for those voices hold it, high word first).
+//   - voice 7: speech.
+//   - F4D2 is a voice's current volume (the kernel's fades rewrite it while
+//     it plays); 10h|n (25h for voice 5) releases a voice: it leaves its
+//     loop and plays to its end while its level falls by F4B8/32768 every 25
+//     samples; 40h|n stops it.
 func (m *Machine) soundStart(ch int) {
 	v := &m.snd.v[ch]
 	hi := uint32(m.le16(0xF462 + uint16(4*ch)))
 	lo := uint32(m.le16(0xF464 + uint16(4*ch)))
 	v.addr = hi<<16 | lo
-	v.pos = 0
 	v.on = true
+	v.rel = false
+	v.cur = 0x8000
 	if ch == 7 {
+		v.pos = 0
 		v.speechTo = m.snd.samples + uint64(m.speechSamples(v.addr))
 		v.pcm = nil
 		if m.SpeechGuess > 0 {
@@ -93,16 +111,22 @@ func (m *Machine) soundStart(ch int) {
 		}
 		return
 	}
-	le := uint32(m.le16(0xF482 + uint16(4*ch)))
-	ls := uint32(m.le16(0xF484 + uint16(4*ch)))
-	v.loopE, v.loopS = hi<<16|le, hi<<16|ls
-	if v.loopE < v.addr {
-		v.loopE += 0x10000
+	e1 := uint32(m.le16(0xF482 + uint16(4*ch)))
+	e2 := uint32(m.le16(0xF484 + uint16(4*ch)))
+	if ch < 5 {
+		v.pos = uint64(lo) << 16
+		v.loopE, v.loopS = e1, e2
+	} else {
+		v.pos = 0
+		v.loopE = e1<<16 | e2
 	}
-	if v.loopS < v.addr {
-		v.loopS += 0x10000
+}
+
+// soundRelease is a voice's key-off.
+func (m *Machine) soundRelease(ch int) {
+	if ch < 7 && m.snd.v[ch].on {
+		m.snd.v[ch].rel = true
 	}
-	v.cur = int32(m.le16(0xF4D2 + uint16(2*ch)))
 }
 
 // speechSamples is the length of the speech clip at a: 30 ms for each of
@@ -222,36 +246,47 @@ func (m *Machine) soundSample() int32 {
 		if !v.on {
 			continue
 		}
-		target := int32(m.le16(0xF49E+uint16(2*ch))) & 0x7FFF
-		switch {
-		case v.cur < target:
-			v.cur += 64
-			if v.cur > target {
-				v.cur = target
+		var a, b uint32
+		if ch < 5 {
+			idx := uint32(v.pos >> 16)
+			if idx >= v.loopE {
+				if v.loopE < v.loopS+2 || v.rel {
+					v.on = false
+					continue
+				}
+				idx = idx - v.loopE + v.loopS
+				v.pos = uint64(idx)<<16 | v.pos&0xFFFF
 			}
-		case v.cur > target:
-			v.cur -= 64
-			if v.cur < target {
-				v.cur = target
+			page := v.addr &^ 0xFFFF
+			a, b = page|idx&0xFFFF, page|(idx+1)&0xFFFF
+			if idx+1 >= v.loopE && v.loopE >= v.loopS+2 && !v.rel {
+				b = page | v.loopS
 			}
-		}
-		a := v.addr + uint32(v.pos>>16)
-		if a > v.loopE && v.loopE > v.loopS {
-			a = v.loopS + (a-v.loopS)%(v.loopE-v.loopS+1)
-			v.pos = uint64(a-v.addr)<<16 | v.pos&0xFFFF
+			v.pos += uint64(m.le16(0xF4AE+uint16(2*ch))) << 1 // 1/0x8000 → 16.16
+		} else {
+			a = v.addr + uint32(v.pos>>16)
+			if a >= v.loopE {
+				v.on = false
+				continue
+			}
+			b = a
+			v.pos += 1 << 16
 		}
 		// straight-line between neighbouring samples (smoother than taking
 		// the nearest one when the pitch step isn't whole)
-		b := a + 1
-		if b > v.loopE && v.loopE > v.loopS {
-			b = v.loopS
-		}
 		fr := int64(v.pos & 0xFFFF)
 		smp := (int64(alaw(m.mem(a)))*(0x10000-fr) + int64(alaw(m.mem(b)))*fr) >> 16
-		gain := int64(m.le16(0xF4B8+uint16(2*ch))) & 0x7FFF
-		mix += smp * int64(v.cur) / 32768 * gain / 1024
-		step := uint64(m.le16(0xF4AE + uint16(2*ch)))
-		v.pos += step
+		vol := int64(m.le16(0xF4D2+uint16(2*ch))) & 0x7FFF
+		if v.rel {
+			if s.samples%25 == 0 {
+				v.cur -= int32(m.le16(0xF4B8 + uint16(2*ch)))
+			}
+			if v.cur <= 0 {
+				v.on = false
+				continue
+			}
+		}
+		mix += smp * vol / 0x4000 * int64(v.cur) / 0x8000
 	}
 	if v := &s.v[7]; v.on {
 		if i := len(v.pcm) - int(v.speechTo-s.samples); v.pcm != nil && i >= 0 && i < len(v.pcm) {

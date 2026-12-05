@@ -21,6 +21,7 @@ type voiceState struct {
 	LoopS, LoopE uint32
 	Cur          int32
 	SpeechTo     uint64
+	Rel          bool
 }
 
 type eeState struct {
@@ -62,7 +63,7 @@ func (m *Machine) CaptureState() *State {
 		AdcCmd: append([]byte(nil), m.adcCmd...), AdcOut: append([]uint16(nil), m.adcOut...),
 		Samples: m.snd.samples, Last: m.snd.last, Acc: m.snd.acc, PenSeen: m.penSeen, Spread: m.Spread}
 	for i, v := range m.snd.v {
-		s.Voices[i] = voiceState{v.on, v.addr, v.pos, v.loopS, v.loopE, v.cur, v.speechTo}
+		s.Voices[i] = voiceState{v.on, v.addr, v.pos, v.loopS, v.loopE, v.cur, v.speechTo, v.rel}
 	}
 	e := m.EE
 	s.EE = eeState{append([]byte(nil), e.Data...), e.scl, e.sda, e.out, e.state, e.bits, e.sr, e.addr, e.read, e.ack, e.sendb, e.mack}
@@ -83,7 +84,7 @@ func (m *Machine) RestoreState(s *State) error {
 	m.delayAt, m.t0acc, m.t1acc, m.ackAt, m.adcAt = s.DelayAt, s.T0acc, s.T1acc, s.AckAt, s.AdcAt
 	m.adcCmd, m.adcOut = append([]byte(nil), s.AdcCmd...), append([]uint16(nil), s.AdcOut...)
 	for i, v := range s.Voices {
-		m.snd.v[i] = voice{on: v.On, addr: v.Addr, pos: v.Pos, loopS: v.LoopS, loopE: v.LoopE, cur: v.Cur, speechTo: v.SpeechTo}
+		m.snd.v[i] = voice{on: v.On, addr: v.Addr, pos: v.Pos, loopS: v.LoopS, loopE: v.LoopE, cur: v.Cur, speechTo: v.SpeechTo, rel: v.Rel}
 	}
 	m.snd.samples, m.snd.last, m.snd.acc, m.snd.out = s.Samples, s.Last, s.Acc, nil
 	e := m.EE

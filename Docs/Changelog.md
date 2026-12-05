@@ -4,7 +4,8 @@
 - LeapPad (original): new console (early). Book cartridges (.bin) go in Cartridges\LeapPad, with
   pictures of the book's pages (png or jpg, one per open spread, in file name order) in a folder with
   the cartridge's name next to it. The book's own program runs: touch GO in the margin to start a page,
-  then touch the pictures; music and sound effects play. The book's spoken words can't be decoded exactly
+  then touch the pictures; music and sound effects play at the right pitch, and notes fade out when released
+  (the sound unit is the Leapster's voice engine; its layout follows MAME's Leapster sound device). The book's spoken words can't be decoded exactly
   (the decoder is inside the LeapPad's chip): a speaker badge shows at the top while the book is
   talking, and Voice on the play bar plays Hopper's guess at the voice as a whisper
   or a robot voice. The pen lines up with flat scans of whole
