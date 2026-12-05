@@ -291,6 +291,9 @@ const (
 
 // enterException: retAddr is the value placed into LR of the target mode.
 func (c *CPU) enterException(kind int, retAddr uint32) {
+	if kind == excSVC && c.svcHook(retAddr) {
+		return
+	}
 	old := c.CPSR()
 	var mode, vec uint32
 	switch kind {

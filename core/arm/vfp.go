@@ -422,18 +422,58 @@ func (c *CPU) vfpXfer(insn uint32) {
 		}
 		return
 	}
-	// scalar <-> core (32-bit lane only)
-	if a&6 == 0 && (insn>>5)&3 == 0 {
-		dn := N<<4 | vn
-		sh := (a & 1) * 32
-		if l {
-			c.R[rt] = uint32(c.D[dn] >> sh)
-		} else {
-			c.D[dn] = c.D[dn]&^(uint64(0xffffffff)<<sh) | uint64(c.R[rt])<<sh
+	dn := N<<4 | vn
+	opc1 := (insn >> 21) & 3
+	opc2 := (insn >> 5) & 3
+	// VDUP from a core register
+	if insn&(1<<23) != 0 && !l {
+		be := (insn>>21)&2 | (insn>>5)&1
+		q := insn&(1<<21) != 0
+		var size uint32
+		switch be {
+		case 0:
+			size = 2
+		case 1:
+			size = 1
+		case 2:
+			size = 0
+		default:
+			c.undef(insn)
+			return
+		}
+		regs := uint32(1)
+		if q {
+			regs = 2
+		}
+		for r := uint32(0); r < regs; r++ {
+			for i := uint32(0); i < 64>>(3+size); i++ {
+				c.nSet(dn+r, size, i, uint64(c.R[rt])&(1<<(8<<size)-1))
+			}
 		}
 		return
 	}
-	c.undef(insn)
+	// scalar <-> core: 8-, 16- and 32-bit lanes
+	var size, idx uint32
+	switch {
+	case opc1&2 != 0:
+		size, idx = 0, (opc1&1)<<2|opc2
+	case opc2&1 != 0:
+		size, idx = 1, (opc1&1)<<1|opc2>>1
+	case opc2&2 == 0:
+		size, idx = 2, opc1&1
+	default:
+		c.undef(insn)
+		return
+	}
+	if l {
+		v := c.nGet(dn, size, idx)
+		if insn&(1<<23) == 0 && size < 2 { // signed
+			v = uint64(sext(v, 8<<size))
+		}
+		c.R[rt] = uint32(v)
+	} else {
+		c.nSet(dn, size, idx, uint64(c.R[rt])&(1<<(8<<size)-1))
+	}
 }
 
 func (c *CPU) vfpMem(insn uint32, dbl bool, d uint32) {

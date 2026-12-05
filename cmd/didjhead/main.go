@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"image"
@@ -32,6 +33,9 @@ func main() {
 	gl := flag.Bool("gl", true, "replace the system's OpenGL library with Hopper's stand-in")
 	gltrace := flag.Bool("gltrace", false, "log OpenGL calls")
 	prof := flag.String("cpuprofile", "", "write a CPU profile here")
+	mach := flag.Uint("mach", 0, "machine number for the kernel (0: the Didj's; 2028: the Leapster Explorer's)")
+	saveNand := flag.String("savenand", "", "write the flash here at the end (Hopper's storage format; -nand reads it back)")
+	ramDump := flag.String("ramdump", "", "write the RAM here at the end")
 	flag.Parse()
 	if *prof != "" {
 		f, _ := os.Create(*prof)
@@ -42,6 +46,9 @@ func main() {
 		lf1000.TraceRegs = func(off uint32) bool { return lf1000.BlockName(off) == *trace }
 	}
 	m := lf1000.New()
+	if *mach == lf1000.ExplorerMachID {
+		m = lf1000.NewRAM(lf1000.ExplorerRAMSize)
+	}
 	m.Console = os.Stdout
 	if *io {
 		m.Debug = os.Stderr
@@ -54,7 +61,21 @@ func main() {
 		fmt.Println(err)
 		os.Exit(1)
 	}
-	m.Flash = lf2000.NewNANDImage([]byte{0x2C, 0xDA, 0x80, 0x15, 0x50}, 2048, 64, 64, img)
+	id := []byte{0x2C, 0xDA, 0x80, 0x15, 0x50}
+	if len(img) == 2*276824064 {
+		id = []byte{0x2C, 0xDC, 0x90, 0x95, 0x56} // a 512 MB Micron chip
+	}
+	if len(img) > 2 && img[0] == 0x1f && img[1] == 0x8b { // saved with -savenand
+		id = []byte{0x2C, 0xDC, 0x90, 0x95, 0x56}
+		m.Flash = lf2000.NewNANDImage(id, 2048, 64, 64, nil)
+		m.Flash.Pages = 262144
+		if err := m.Flash.Load(bytes.NewReader(img)); err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+	} else {
+		m.Flash = lf2000.NewNANDImage(id, 2048, 64, 64, img)
+	}
 	if *gl {
 		if ch, err := lf1000.InstallGL(m.Flash); err != nil {
 			fmt.Println("installing the OpenGL stand-in:", err)
@@ -81,15 +102,27 @@ func main() {
 	if *cart != "" {
 		b, err := os.ReadFile(*cart)
 		if err == nil {
-			var c *lf1000.CartNAND
-			if c, err = lf1000.NewCartNAND(b); err == nil {
-				m.InsertCart(c)
+			if *mach == lf1000.ExplorerMachID {
+				var c *lf2000.NAND
+				if c, err = lf1000.NewExplorerCart(b); err == nil {
+					m.InsertExplorerCart(c)
+				}
+			} else {
+				var c *lf1000.CartNAND
+				if c, err = lf1000.NewCartNAND(b); err == nil {
+					m.InsertCart(c)
+				}
 			}
 		}
 		if err != nil {
 			fmt.Println(err)
 			os.Exit(1)
 		}
+	}
+	m.MachID = uint64(*mach)
+	if *mach == lf1000.ExplorerMachID {
+		m.CPU.SetStaleSection(0xfc000000, 0xc0000000)
+		m.CPU.SetRAMMirror(0x80000000)
 	}
 	m.Boot()
 	hist := map[uint32]int{}
@@ -128,6 +161,14 @@ func main() {
 		}
 	}
 	m.DumpDisplayRegs(os.Stderr)
+	if *saveNand != "" {
+		f, _ := os.Create(*saveNand)
+		m.Flash.Save(f)
+		f.Close()
+	}
+	if *ramDump != "" {
+		os.WriteFile(*ramDump, m.RAM, 0o644)
+	}
 	c := m.CPU
 	fmt.Fprintf(os.Stderr, "\n--- %.2fs, %d instructions, pc=%08x lr=%08x mode=%x halted=%v irq=%v\n", float64(m.NowNS)/1e9, c.Insns, c.R[15], c.R[14], c.Mode, c.Halted, c.IRQLine)
 }

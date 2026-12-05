@@ -209,6 +209,12 @@ func (a *App) drawDump(c *Canvas, x, y, w int) {
 		if len(acts) == 0 {
 			state = "not possible yet"
 		}
+		if sys.ID == "ios" {
+			state = "nothing to copy"
+		}
+		if sys.ID == "leappad1" {
+			state = "no USB link"
+		}
 		sx := x + pad + a.F.Strong.Width(sys.Name) + a.px(14)
 		c.Text(a.F.Small, sx, y+a.px(19), state, cMuted)
 		a.info(c, sx+a.F.Small.Width(state)+a.px(10), y+a.px(16), "dump:"+sys.ID)

@@ -64,19 +64,19 @@ var actions = []action{
 	{"tiltup", "Tilt away from you", "Tablet", 'W', -1, true},
 	{"tiltdown", "Tilt toward you", "Tablet", 'S', -1, true},
 	{"tiltmod", "Left stick tilts (hold)", "Tablet", 0, padLT, true},
-	{"btn_a", "A button (Didj)", "Handheld", 'Z', padA, true},
-	{"btn_b", "B button (Didj)", "Handheld", 'X', padB, true},
-	{"btn_l", "Left shoulder (Didj)", "Handheld", 'Q', padLB, true},
-	{"btn_r", "Right shoulder (Didj)", "Handheld", 'E', padRB, true},
-	{"btn_hint", "Hint (Didj)", "Handheld", 'H', -1, true},
-	{"btn_pause", "Pause button (Didj)", "Handheld", 'P', padStart, true},
+	{"btn_a", "A button", "Didj and Explorer", 'Z', padA, true},
+	{"btn_b", "B button", "Didj and Explorer", 'X', padB, true},
+	{"btn_l", "Left shoulder", "Didj and Explorer", 'Q', padLB, true},
+	{"btn_r", "Right shoulder", "Didj and Explorer", 'E', padRB, true},
+	{"btn_hint", "Hint", "Didj and Explorer", 'H', -1, true},
+	{"btn_pause", "Pause button", "Didj and Explorer", 'P', padStart, true},
 	{"quicksave", "Quick save", "Emulator", 0x74, -1, false},
 	{"quickload", "Quick load", "Emulator", 0x76, -1, false},
 	{"pause", "Pause / resume", "Emulator", 0x75, -1, false},
 	{"fast", "Fast-forward (hold)", "Emulator", 0x09, padRT, true},
 	{"rewind", "Rewind (hold)", "Emulator", 0x79, -1, true},
-	{"slow", "Slow motion (half, quarter, off)", "Emulator", 0xDB, -1, false},
-	{"framestep", "Pause, then one frame at a time", "Emulator", 0xDD, -1, false},
+	{"slow", "Slow motion", "Emulator", 0xDB, -1, false},
+	{"framestep", "Step one frame", "Emulator", 0xDD, -1, false},
 	{"rotate", "Rotate the picture", "Emulator", 0x78, padY, false},
 	{"fullscreen", "Full screen", "Emulator", 0x7A, -1, false},
 	{"screenshot", "Screenshot", "Emulator", 0x7B, -1, false},
@@ -189,6 +189,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 		return true
 	}
 	if a.innotabKey(vk, down) {
+		return true
+	}
+	if a.leappadKey(vk, down) {
 		return true
 	}
 	if a.vreaderKey(vk, down) {
@@ -626,6 +629,21 @@ func (a *App) drawPointer(c *Canvas) {
 
 // ---- Controls page ----
 
+// fitText cuts s short with "…" so it is at most w pixels wide in f.
+func fitText(f *Font, s string, w int) string {
+	if f.Width(s) <= w {
+		return s
+	}
+	r := []rune(s)
+	for len(r) > 0 && f.Width(string(r)+"…") > w {
+		r = r[:len(r)-1]
+	}
+	for len(r) > 0 && r[len(r)-1] == ' ' {
+		r = r[:len(r)-1]
+	}
+	return string(r) + "…"
+}
+
 func (a *App) drawControls(c *Canvas, x, y, w int) {
 	a.padMu.Lock()
 	padOn, capPad := a.padOn, a.capPad
@@ -637,37 +655,54 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 	sub := "Click a key or controller button to change it, then press the new one (Esc keeps the old one, Delete clears a key). The mouse touches the screen; on a controller the left stick is also the direction pad and the right stick moves a pointer."
 	y -= a.px(8)
 	y = a.heading(c, x, y, w, "Controls", sub)
-	// Two columns: the tablet's controls on the left, the emulator's on the right.
+	// Two columns: the tablet's and the handhelds' controls on the left, the
+	// emulator's on the right with the notes on each console's keys below.
 	w = min(w, a.px(940))
 	y += a.ownBanner(c, x, y, w, "keys and controller buttons")
-	x0, yTop, yEnd := x, y, y
-	colW := (w - a.px(28)) / 2
-	cw := a.px(128)
-	colK, colP := x+colW-2*cw-a.px(6), x+colW-cw
+	x0, yTop := x, y
+	gap := a.px(28)
+	colW := (w - gap) / 2
+	single := colW < a.px(420) // a narrow window: one column, the notes last
+	if single {
+		colW = min(w, a.px(560))
+	}
+	cw := min(a.px(128), (colW-a.px(16))/3) // label, keyboard and controller share the column
 	rh := a.px(27)
 	padState := "No controller"
 	if padOn {
 		padState = "Controller on"
 	}
+	var colK, colP int
+	place := func(cx int) { x, colK, colP = cx, cx+colW-2*cw-a.px(6), cx+colW-cw }
+	place(x0)
+	yLeft := y
 	group := ""
 	for _, ac := range actions {
 		if ac.group != group {
-			if group != "" { // second column
-				yEnd = y
-				x, y = x0+colW+a.px(28), yTop
-				colK, colP = x+colW-2*cw-a.px(6), x+colW-cw
+			if ac.group == "Emulator" && !single { // the right column
+				yLeft = y
+				place(x0 + colW + gap)
+				y = yTop
+			} else if group != "" {
+				y += a.px(14)
 			}
 			group = ac.group
-			c.Text(a.F.Strong, x, y, group, cInk)
+			c.Text(a.F.Strong, x, y, fitText(a.F.Strong, group, colK-x-a.px(8)), cInk)
 			c.Text(a.F.Small, colK+a.px(10), y+a.px(3), "Keyboard", cMuted)
 			lbl := "Controller"
 			if group == "Tablet" {
 				lbl = padState
 			}
-			c.Text(a.F.Small, colP+a.px(10), y+a.px(3), lbl, cMuted)
+			c.Text(a.F.Small, colP+a.px(10), y+a.px(3), fitText(a.F.Small, lbl, cw-a.px(10)), cMuted)
 			y += a.px(26)
 		}
-		c.Text(a.F.Body, x+a.px(4), y+(rh-a.F.Body.Height())/2, ac.label, cInk)
+		// the action's name: smaller type, then cut short, when it is too long
+		room := colK - x - a.px(12)
+		f := a.F.Body
+		if f.Width(ac.label) > room {
+			f = a.F.Small
+		}
+		c.Text(f, x+a.px(4), y+(rh-f.Height())/2, fitText(f, ac.label, room), cInk)
 		id := ac.id
 		cell := func(cx int, text string, active bool, fn func()) {
 			line, bg, fg := cLine, cCard, cInk
@@ -677,7 +712,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 				fg = cMuted
 			}
 			c.Outline(cx, y+a.px(2), cw, rh-a.px(4), a.px(6), 1, line, bg)
-			c.Text(a.F.Small, cx+a.px(10), y+(rh-a.F.Small.Height())/2, text, fg)
+			c.Text(a.F.Small, cx+a.px(10), y+(rh-a.F.Small.Height())/2, fitText(a.F.Small, text, cw-a.px(16)), fg)
 			a.hits = append(a.hits, hit{cx, y, cw, rh, fn})
 		}
 		if ac.id != "touch" && ac.id != "tiltmod" {
@@ -692,7 +727,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 				}
 			})
 		} else {
-			c.Text(a.F.Small, colK+a.px(10), y+(rh-a.F.Small.Height())/2, map[string]string{"touch": "Mouse click", "tiltmod": "Controller only"}[ac.id], cMuted)
+			c.Text(a.F.Small, colK+a.px(10), y+(rh-a.F.Small.Height())/2, fitText(a.F.Small, map[string]string{"touch": "Mouse click", "tiltmod": "Controller only"}[ac.id], cw-a.px(10)), cMuted)
 		}
 		cell(colP, padName(a.padFor(id)), capPad == id, func() {
 			a.capKey = ""
@@ -706,23 +741,29 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		})
 		y += rh
 	}
+	yEnd := yLeft
+	if single {
+		yEnd = y
+	}
 	// the right column ends sooner: the notes on each console's keys go there
 	ny := y + a.px(14)
 	for _, note := range []string{
 		"Esc always leaves full screen. Tablet keys act while the game window is open.",
+		"Slow motion steps through half speed, quarter speed and normal. Step one frame pauses the game, then moves it on one frame each time.",
 		"ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.",
 		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc is Exit, F2 is Help, [ and ] are its arrow keys, / is ?. The tilt keys above (W, A, S, D unless changed), Home, End, Page Up and Page Down tilt it; the tilt keys do not type.",
 		"V.Reader: click or drag to touch; letters, digits, Space and Backspace type; Enter is OK, the arrows are its arrows, Esc is Exit, F2 Help, = and - volume, F3 brightness, F4 music, Insert Backpack, Home Game; hold End for power.",
-		"Didj: the arrows are its direction pad, Z and X are A and B, Q and E its shoulder buttons, P Pause, H Hint, Home its Home.",
+		"Didj and Leapster Explorer: the arrows are the direction pad, Z and X are A and B, Q and E the shoulder buttons, P Pause, H Hint, Home the Home button, Page Up and Page Down volume.",
 		"InnoTab 2: click or drag to touch; Esc or Home is its Home button, F1 Help, = and - volume, F3 and F4 brightness, F5 the camera's shutter, End power. Its menus are drawn for holding it upright: Rotate (F9) turns the picture.",
 		"iXL: click or drag to touch; Home is its Home button, Page Up and Page Down its volume. Stories are read with the iXL on its side: Rotate (F9) turns the picture.",
+		"LeapPad: click the page pictures to touch them with the pen; Left and Right (or Page Up and Page Down) turn the pictures, G touches GO for the page shown, End is the power button.",
 	} {
 		ny = a.wrap(c, a.F.Small, x, ny, colW, note, cMuted) + a.px(6)
 	}
-	if y > yEnd {
-		yEnd = y
+	if single {
+		yEnd = ny // after the notes
 	}
-	x, y = x0, yEnd+a.px(14)
+	x, y = x0, yEnd+a.px(18)
 	bw := a.button(c, x, y, 0, "Restore defaults", false, func() {
 		a.padMu.Lock()
 		a.Set.Keys, a.Set.Pad, a.capPad = nil, nil, ""
@@ -774,6 +815,10 @@ func (a *App) SaveSlot(slot int) {
 		a.saveDone = &saveResult{slot: slot, err: err}
 		a.padMu.Unlock()
 	})
+	if !ok && a.Sess.IsIOS() {
+		a.toast("Save states are not available for iOS apps yet")
+		return
+	}
 	if !ok {
 		a.toast("The tablet cannot be saved while it is being set up")
 		return
@@ -962,6 +1007,35 @@ func (a *App) stateFolderName() string {
 // innotabKey passes the PC keyboard to a running InnoTab 2's buttons:
 // Esc or Home is its Home button, F1 Help, + and - the volume, F3 and F4
 // the brightness, F5 the camera's shutter, End the power button.
+// leappadKey turns the original LeapPad's book: Left/Page Up back, Right/
+// Page Down on. G touches GO for the page shown; End is the power button.
+func (a *App) leappadKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsLeapPad() || !a.PlayOpen {
+		return false
+	}
+	switch vk {
+	case 0x25, 0x21: // Left, Page Up
+		if down {
+			a.Sess.TurnPage(-1)
+		}
+	case 0x27, 0x22: // Right, Page Down
+		if down {
+			a.Sess.TurnPage(1)
+		}
+	case 0x23: // End
+		if down {
+			a.Sess.PadPower()
+		}
+	case 'G':
+		if down {
+			a.Sess.PadGo()
+		}
+	default:
+		return false
+	}
+	return true
+}
+
 func (a *App) innotabKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsInnoTab() || !a.PlayOpen {
 		return false

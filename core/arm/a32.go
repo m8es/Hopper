@@ -916,6 +916,14 @@ func (c *CPU) srs(p, u, w bool, mode uint32) {
 
 func (c *CPU) execARMUncond(insn uint32) {
 	switch {
+	case insn&0xfe000000 == 0xf2000000: // Advanced SIMD data processing
+		if !c.neonData(insn) {
+			c.undef(insn)
+		}
+	case insn&0xff100000 == 0xf4000000: // Advanced SIMD loads and stores
+		if !c.neonMem(insn) {
+			c.undef(insn)
+		}
 	case insn&0x0ff10020 == 0x01000000: // CPS
 		c.cps((insn>>18)&3, insn&0x100 != 0, insn&0x80 != 0, insn&0x40 != 0, insn&(1<<17) != 0, insn&31)
 	case insn&0x0fff00ff == 0x01010000: // SETEND

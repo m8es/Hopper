@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.26.0 (5 December 2026)
+- LeapPad (original): new console (early). Book cartridges (.bin) go in Cartridges\LeapPad, with
+  pictures of the book's pages (png or jpg, one per open spread, in file name order) in a folder with
+  the cartridge's name next to it. The book's own program runs: touch GO in the margin to start a page,
+  then touch the pictures; music and sound effects play at the right pitch, and notes fade out when
+  released (the sound unit is the Leapster's voice engine; its layout follows MAME's Leapster sound
+  device). The books' speech (LeapFrog's LFC format, the Leapster's) plays through a decoder translated
+  from MAME's when a dump of your LeapPad base unit's ROM is in Firmware\LeapPad (it holds the codebook,
+  and the base unit's own sounds and instruments, which then play too); without it, Voice on the play
+  bar plays it with a stand-in codebook (right timing, blurred sound), and a speaker badge shows while
+  the book talks. The pen lines up with flat scans of whole spreads, margins included; for scans framed
+  differently, an align.txt in the pictures folder can move the touch areas. Save states work (Save and
+  Load on the play bar), and remember the page picture shown. Show touch areas (play bar) outlines the
+  words and pictures the book answers to on the open spread, to check the scans line up. Touches are
+  answered in about half a second (they took over a second). The book's volume buttons work. GO on the
+  play bar (or the G key) touches the margin's GO for the page picture shown. When the book turns to a
+  spread (touching GO), the matching page picture is shown, found by the first number in the file names
+  ("Pages 10-11.png").
+- iOS apps (new, early): 32-bit iPad apps run without Apple's firmware; Hopper supplies the parts of iOS
+  they use (Objective-C runtime, Foundation, UIKit, Core Animation, OpenGL ES 1.1 drawn in software,
+  Interface Builder files). Put decrypted .ipa files in Cartridges\iOS; each app's card shows how far it
+  has been tried, and the full list is on the Dump page under iOS apps. The Princess and the Frog, Cars 2
+  and Frozen Story Theater start and show their menus. Text is drawn: story text (Core Text), labels and strings, in the app's own
+  fonts or, for Apple's, the Liberation fonts with the same letter widths. Sound and save states are still to come.
+- Controls page: laid out cleanly. The Didj and Explorer buttons have their own group under the tablet's,
+  the emulator's keys and the notes share the right column, long names shrink or end in "…" inside their
+  boxes, and a narrow window shows one column.
+- Games page: the console tabs scroll sideways with the mouse wheel (or the arrows at their ends) when
+  they don't all fit. Long game names and console details stay inside their cards.
+- MobiGo: the bad-dump warning also catches dumps with words misread at the same spot of every 128-byte
+  block. Madagascar 3's dump has thousands of these, which made the MobiGo 2 restart when the game was
+  started; a fresh dump is needed.
+- iXL: titles can also be zips of a title's folder (title.xml with its games, stories and pictures),
+  as well as PC discs. Put them in Cartridges\iXL.
+- iXL: Mickey's Clubhouse's games start (they stopped at their loading picture): Hopper's folder for a
+  title no longer keeps the apostrophe in its name, which the iXL's Flash player cannot open.
+- Leapster Explorer: new console (early). Hopper builds the console's memory from the packages LeapFrog
+  Connect downloads for it (Firmware Base, Firmware Bulk Empty and the two language packs; Set up,
+  Leapster Explorer, Choose folder) and starts LeapFrog's own system: it reaches the first-run language
+  screen and the buttons work. Sound and save states are still to come.
+- Leapster Explorer: the touch screen works (click or drag on the picture). The console's kernel now
+  finds the panel, so the first start asks for the screen to be calibrated: touch each target dot. After
+  that, signing in, the Connect notice and the settings respond to touch. Cartridges are recognised and
+  shown on the home screen, but starting one doesn't work yet.
+
 ## 0.25.0 (4 December 2026)
 - MobiGo 2: the child's name can be chosen in Hopper (Set up, MobiGo 2, Name…). The console and its
   games use it in place of the name in the MobiGo's own memory; leave it empty to keep that one.

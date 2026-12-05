@@ -32,6 +32,7 @@ type game struct {
 	aw, ah   int
 	boxArt   bool // a picture supplied next to the file (not the cartridge's own small icon)
 	readable bool
+	status   string // iOS apps: how far the app has been tried
 }
 
 func (a *App) cartDirOf(sys emu.System) string {
@@ -92,6 +93,26 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.title = emu.DidjCartTitle(p)
+			} else if sys.ID == "ios" {
+				if ext != ".ipa" {
+					continue
+				}
+				info, err := emu.IOSAppInfo(p)
+				if err != nil {
+					continue
+				}
+				g.title, g.version, g.readable, g.status, icon = info.Title, info.Version, info.Playable, info.Status, info.Icon
+			} else if sys.ID == "leappad1" {
+				if ext != ".bin" {
+					continue
+				}
+				g.readable = emu.LeapPadCartOK(p)
+			} else if sys.ID == "explorer" {
+				if ext != ".bin" && ext != ".img" {
+					continue
+				}
+				g.readable = emu.ExplorerCartOK(p)
+				g.title = emu.VReaderCartTitle(e.Name())
 			} else if sys.ID == "innotab2" {
 				if ext != ".bin" {
 					continue
@@ -99,7 +120,7 @@ func (a *App) scanGames(force bool) {
 				g.readable = emu.InnoTabCartOK(p)
 				g.title = emu.VReaderCartTitle(e.Name())
 			} else if sys.ID == "ixl" {
-				if ext != ".iso" && ext != ".bin" {
+				if ext != ".iso" && ext != ".bin" && ext != ".zip" {
 					continue
 				}
 				g.readable = emu.IXLDiscOK(p)
@@ -332,8 +353,19 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 			a.OpenFolder(dir)
 		}
 	})
-	// console tabs
-	tx, ty := x, y+a.px(58)
+	// console tabs, on a strip of their own: when they are wider than the
+	// page they scroll sideways (mouse wheel over them, or the edge arrows)
+	ty := y + a.px(58)
+	sh := a.px(40)
+	if a.tabStrip == nil || a.tabStrip.W != c.W || a.tabStrip.H != sh {
+		a.tabStrip = NewCanvas(c.W, sh)
+	}
+	st := a.tabStrip
+	st.Fill(0, 0, st.W, st.H, cPaper)
+	a.tabArea = [4]int{x, ty - a.px(4), w, sh}
+	tabsW := 0
+	var tabHits []hit
+	tx := x - a.tabScroll
 	tab := func(id, name string, n int, enabled bool) {
 		label := name
 		cnt := fmt.Sprintf("%d", n)
@@ -341,23 +373,87 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 		col := Color(cMuted)
 		if a.sysTab == id {
 			col = cInk
-			c.RoundRect(tx, ty+a.px(30), tw, a.px(3), a.px(1), cSun)
-		} else if a.hover(tx, ty-a.px(4), tw, a.px(36)) {
+			st.RoundRect(tx, a.px(34), tw, a.px(3), a.px(1), cSun)
+		} else if a.hover(tx, ty-a.px(4), tw, a.px(36)) && a.hover(x, ty-a.px(4), w, a.px(36)) {
 			col = cInk
 		}
 		f := a.F.Body
 		if a.sysTab == id {
 			f = a.F.Strong
 		}
-		c.Text(f, tx, ty, label, col)
-		c.Text(a.F.Small, tx+a.F.Strong.Width(label)+a.px(8), ty+a.px(4), cnt, cMuted)
-		a.hits = append(a.hits, hit{tx, ty - a.px(4), tw, a.px(40), func() { a.sysTab, a.libScroll = id, 0 }})
+		st.Text(f, tx, a.px(4), label, col)
+		st.Text(a.F.Small, tx+a.F.Strong.Width(label)+a.px(8), a.px(8), cnt, cMuted)
+		// only the part of the tab inside the page can be clicked
+		hx0, hx1 := max(tx, x), min(tx+tw, x+w)
+		if hx1 > hx0 {
+			tabHits = append(tabHits, hit{hx0, ty - a.px(4), hx1 - hx0, a.px(40), func() { a.sysTab, a.libScroll = id, 0 }})
+		}
 		tx += tw + a.px(28)
+		tabsW += tw + a.px(28)
 	}
 	tab("", "All games", a.countGames(""), true)
 	for _, s := range emu.Systems {
 		tab(s.ID, s.Name, a.countGames(s.ID), s.Supported)
 	}
+	tabsW -= a.px(28)
+	a.tabMax = max(0, tabsW-w)
+	if a.tabScroll > a.tabMax {
+		a.tabScroll = a.tabMax
+	}
+	// copy the visible part of the strip onto the page, fading the edges
+	// where more tabs are hidden
+	fade := a.px(36)
+	for row := 0; row < sh; row++ {
+		dy := ty - a.px(4) + row
+		if dy < 0 || dy >= c.H {
+			continue
+		}
+		x0, x1 := max(x, 0), min(x+w, c.W)
+		if x1 > x0 {
+			copy(c.Pix[(dy*c.W+x0)*4:(dy*c.W+x1)*4], st.Pix[(row*st.W+x0)*4:(row*st.W+x1)*4])
+		}
+	}
+	edge := func(ex int, dir int) { // dir +1: fade grows to the right
+		for i := 0; i < fade; i++ {
+			al := 255 * (i + 1) / fade
+			col := ex + i
+			if dir < 0 {
+				col = ex - i
+			}
+			for row := 0; row < sh; row++ {
+				c.blend(col, ty-a.px(4)+row, cPaper, al)
+			}
+		}
+	}
+	arrow := func(ax int, left bool) {
+		r := a.px(13)
+		cy := ty + a.px(12)
+		c.RoundRect(ax-r, cy-r, 2*r, 2*r, r, cCard)
+		// a small triangle pointing the way the tabs go
+		th := a.px(5)
+		for i := -th; i <= th; i++ {
+			l := (th - abs(i)) * 6 / 5
+			if left {
+				c.Fill(ax+a.px(3)-l, cy+i, l+1, 1, cInk)
+			} else {
+				c.Fill(ax-a.px(3), cy+i, l+1, 1, cInk)
+			}
+		}
+		step := w * 2 / 3
+		if left {
+			step = -step
+		}
+		tabHits = append(tabHits, hit{ax - r, cy - r, 2 * r, 2 * r, func() { a.tabScroll = max(0, min(a.tabMax, a.tabScroll+step)) }})
+	}
+	if a.tabScroll < a.tabMax {
+		edge(x+w-fade, +1)
+		arrow(x+w-a.px(13), false)
+	}
+	if a.tabScroll > 0 {
+		edge(x+fade-1, -1)
+		arrow(x+a.px(13), true)
+	}
+	a.hits = append(a.hits, tabHits...)
 	c.Fill(x, ty+a.px(40), w, 1, cLine)
 }
 
@@ -398,8 +494,8 @@ func (a *App) drawSystemCard(c *Canvas, x, y, w, h, artH int, sys emu.System, to
 		c.RoundRect(bx+bw-bw*8/100-d, by+(bh-d)/2, d, d, d/2, cShell2)
 	}
 	ty := ay + artH + a.px(12)
-	c.Text(a.F.Strong, ax, ty, sys.Name, cInk)
-	c.Text(a.F.Small, ax, ty+a.px(24), sys.Screen+", "+sys.Chip, cMuted)
+	c.Text(a.F.Strong, ax, ty, fitText(a.F.Strong, sys.Name, aw), cInk)
+	c.Text(a.F.Small, ax, ty+a.px(24), fitText(a.F.Small, sys.Screen+", "+sys.Chip, aw+a.px(8)), cMuted)
 	by := y + h - a.px(50)
 	if !sys.Supported {
 		pw := a.F.Small.Width("Planned") + a.px(20)
@@ -457,25 +553,7 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 	}
 	ty := ay + artH + a.px(12)
 	// title, up to two lines
-	words := strings.Fields(g.title)
-	line, lines := "", []string{}
-	for _, wd := range words {
-		t := strings.TrimSpace(line + " " + wd)
-		if a.F.Strong.Width(t) > aw && line != "" {
-			lines = append(lines, line)
-			line = wd
-		} else {
-			line = t
-		}
-	}
-	lines = append(lines, line)
-	if len(lines) > 2 {
-		l := lines[1]
-		for a.F.Strong.Width(l+"…") > aw && len(l) > 2 {
-			l = l[:len(l)-1]
-		}
-		lines = []string{lines[0], l + "…"}
-	}
+	lines := wrapTitle(a.F.Strong, g.title, aw, 2)
 	for i, l := range lines {
 		c.Text(a.F.Strong, ax, ty+i*a.px(22), l, cInk)
 	}
@@ -518,6 +596,9 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		c.Text(a.F.Small, ax, by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, t, cMuted)
 	} else {
 		badge := "Cartridge"
+		if g.sys.ID == "ios" {
+			badge = "App"
+		}
 		if !playable {
 			badge = g.sys.Name
 		}
@@ -526,6 +607,8 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		c.Text(a.F.Small, ax+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, badge, cInk)
 		meta := ""
 		switch {
+		case g.sys.ID == "ios" && playable:
+			meta = g.status
 		case !playable:
 			meta = "not playable yet"
 		case g.version != "":
@@ -590,6 +673,15 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
+	case "explorer":
+		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
+			_, err := emu.ExplorerFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
+			if a.mgFwAt == nil {
+				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
+			}
+			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
+		}
+		return a.mgFwOK[sys.ID]
 	case "ixl":
 		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
 			_, err := emu.IXLFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
@@ -617,6 +709,8 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
+	case "ios", "leappad1":
+		return true // no firmware: Hopper supplies iOS itself; LeapPad books carry their own
 	case "clickstart":
 	default:
 		return a.fwOK
@@ -711,4 +805,40 @@ func (a *App) DropFile(path string, x, y int) {
 	a.scanGames(true)
 	a.recGen++
 	a.toast("Picture set for " + g.title)
+}
+
+// wrapTitle breaks s into at most n lines no wider than w: at spaces, or
+// inside a word too long for a line (file names often have no spaces), and
+// ends the last line with "…" when the rest does not fit.
+func wrapTitle(f *Font, s string, w, n int) []string {
+	var lines []string
+	line := ""
+	for _, wd := range strings.Fields(s) {
+		t := strings.TrimSpace(line + " " + wd)
+		if f.Width(t) <= w {
+			line = t
+			continue
+		}
+		if line != "" {
+			lines = append(lines, line)
+		}
+		line = ""
+		for f.Width(wd) > w { // a word longer than a line: split it
+			r := []rune(wd)
+			k := len(r)
+			for k > 1 && f.Width(string(r[:k])) > w {
+				k--
+			}
+			lines = append(lines, string(r[:k]))
+			wd = string(r[k:])
+		}
+		line = wd
+	}
+	if line != "" || len(lines) == 0 {
+		lines = append(lines, line)
+	}
+	if len(lines) > n {
+		lines = append(lines[:n-1], fitText(f, strings.Join(lines[n-1:], " "), w))
+	}
+	return lines
 }

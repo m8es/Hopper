@@ -457,7 +457,9 @@ func (c *CPU) execThumb32(hw1, hw2 uint32) {
 			c.t32LoadStore(hw1, hw2)
 		case hw1&0x0600 == 0:
 			if hw1&0x0110 == 0x0100 { // NEON element/structure load/store
-				c.undef(insn)
+				if !c.neonMem(insn&0x00ffffff | 0xf4000000) {
+					c.undef(insn)
+				}
 				return
 			}
 			c.t32LoadStore(hw1, hw2)
@@ -476,7 +478,9 @@ func (c *CPU) execThumb32(hw1, hw2 uint32) {
 func (c *CPU) t32Coproc(insn uint32) {
 	cp := (insn >> 8) & 15
 	if insn&0xef000000 == 0xef000000 { // NEON data processing
-		c.undef(insn)
+		if !c.neonData(insn&0x00ffffff | 0xf2000000 | (insn>>28&1)<<24) {
+			c.undef(insn)
+		}
 		return
 	}
 	if cp == 10 || cp == 11 {

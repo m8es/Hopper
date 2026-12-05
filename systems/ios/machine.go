@@ -1,0 +1,492 @@
+package ios
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"leapemu/ttf"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	"leapemu/core/arm"
+)
+
+// Guest memory layout. The CPU runs with its MMU off, so guest addresses are
+// RAM offsets.
+const (
+	ramSize    = 256 << 20
+	stubBase   = 0x01000000 // one 8-byte stub per imported function
+	stubLimit  = 0x01400000
+	heapBase   = 0x02000000
+	heapLimit  = 0x0d000000
+	stackTop   = 0x0f000000 // the main thread's stack grows down from here
+	stackSize  = 8 << 20
+	threadArea = 0x0d000000 // other threads' stacks (1 MB each)
+
+	svcCall   = 0       // stub: call import n (n in r12)
+	svcReturn = 0xfffff // return trap for calls from Go into guest code
+)
+
+// HostFunc implements an imported function. It reads its arguments with
+// m.Arg and returns through m.Ret (or Jumps to guest code).
+type HostFunc func(m *Machine)
+
+// Machine is a running app.
+type Machine struct {
+	fontsByName   map[string]*ttf.Font                   // the app's own fonts (fonts.go)
+	mkFont        func(name uint32, size float32) uint32 // makes a UIFont (widgets.go)
+	inDisplay     map[uint32]bool                        // layers whose -display is running
+	caAnims       map[uint32][]*runningAnim              // layer -> its running animations
+	audioEnds     []audioEnd
+	finishAudio   func()
+	appeared      map[uint32]bool // view controllers that have had viewDidAppear:
+	loadNib       func(name string, owner, ext uint32) uint32
+	skew          float64 // emulated time a nested run loop let pass
+	touchEndHooks []func(t *touchState)
+	glCrop        func(t *glTex) ([4]float32, bool)
+	logged        map[string]bool
+	CPU           *arm.CPU
+	RAM           []byte
+	App           *App
+	Exe           *MachO
+	Log           func(format string, a ...any)
+	Halt          string // set when the app stops: why
+
+	imports   []importSlot
+	importIdx map[string]int
+	heap      allocator
+	retHit    int    // return traps seen
+	retDone   []bool // per active Call: its return trap was hit
+	depth     int    // nested calls from Go into guest code
+	Trace     bool
+	Lenient   bool           // unimplemented calls return 0 instead of stopping (for surveying an app)
+	calls     map[string]int // how often each import was called
+	missing   map[string]int // imports called that have no implementation
+
+	objc *objcRuntime
+
+	StorageDir       string // where the app's Documents, Library and tmp live
+	stretBuf         uint32 // struct result buffer while a host method runs
+	postNotification func(name string, object uint32)
+	timers           []uint32  // scheduled NSTimers
+	later            []delayed // performSelector:...afterDelay: and friends
+	uniq             uint32
+	start            time.Time
+	files            map[uint32]*cFile
+	nextFile         uint32
+	ui               uiState
+	frames           int
+	mainParked       bool // UIApplicationMain has taken over the main thread
+	parkNow          bool
+	imageCache       map[string]uint32
+	ctxStack         []uint32 // UIGraphics context stack
+	imageCtx         []bool
+	screen           *bitmap
+	laterBlocks      []uint32 // animation completion blocks to call next frame
+}
+
+type delayed struct {
+	at          float64
+	target, arg uint32
+	arg2, arg3  uint32
+	nargs       int // 0/1: one argument; 2 or 3: more
+	sel         string
+}
+
+// clock is seconds since the app started: emulated time, advanced by
+// each frame, so runs repeat exactly and timers keep pace with frames.
+func (m *Machine) clock() float64 {
+	return float64(m.frames)/60 + float64(m.CPU.Insns)*1e-9 + m.skew
+}
+
+// Now is the emulated wall clock: the start time plus emulated time, so
+// every clock an app reads agrees with the frames it has been given.
+func (m *Machine) Now() time.Time {
+	return m.start.Add(time.Duration(m.clock() * float64(time.Second)))
+}
+
+type importSlot struct {
+	name string
+	fn   HostFunc
+	stub uint32
+}
+
+// NewMachine loads an app's executable, ready to start.
+func NewMachine(app *App) (*Machine, error) {
+	b, err := app.ReadFile(app.Executable)
+	if err != nil {
+		return nil, err
+	}
+	exe, err := ParseMachO(b)
+	if err != nil {
+		return nil, err
+	}
+	m := &Machine{App: app, Exe: exe, RAM: make([]byte, ramSize), importIdx: map[string]int{},
+		calls: map[string]int{}, missing: map[string]int{}, Log: func(string, ...any) {}, start: time.Now()}
+	m.heap.init(heapBase, heapLimit)
+	for _, s := range exe.Segments {
+		if s.VMSize == 0 || s.Name == "__PAGEZERO" {
+			continue
+		}
+		if uint64(s.VMAddr)+uint64(s.VMSize) > stubBase {
+			return nil, fmt.Errorf("the app is too large (%s ends at %#x)", s.Name, s.VMAddr+s.VMSize)
+		}
+		n := min(s.FileSize, s.VMSize)
+		if uint64(s.FileOff)+uint64(n) > uint64(len(exe.data)) {
+			return nil, fmt.Errorf("segment %s runs past the end of the file", s.Name)
+		}
+		copy(m.RAM[s.VMAddr:], exe.data[s.FileOff:s.FileOff+n])
+	}
+	c := arm.New(m.RAM, 0, nullBus{})
+	c.Reset()
+	c.SetCPSR(arm.ModeUSR, 0x1f)
+	// VFP on, as iOS leaves it
+	c.CPACR = 0xf << 20
+	c.FPEXC = 1 << 30
+	c.SetSVCHook(m.svc)
+	c.OnUndef = func(c *arm.CPU, pc, insn uint32) bool {
+		m.stop(fmt.Sprintf("unknown instruction %08x at %#x", insn, pc))
+		return true
+	}
+	m.CPU = c
+	// the return trap
+	m.w32(stubLimit-8, 0xef000000|svcReturn) // svc #svcReturn
+	m.w32(stubLimit-4, 0xe12fff1e)           // bx lr
+	m.objc = newObjC(m)
+	registerAll(m)
+	if err := m.bindImports(); err != nil {
+		return nil, err
+	}
+	if err := m.objc.loadImage(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+type nullBus struct{}
+
+func (nullBus) Read(addr uint32, size int) uint32     { return 0 }
+func (nullBus) Write(addr uint32, size int, v uint32) {}
+
+// stop halts the app with a reason.
+func (m *Machine) stop(why string) {
+	if m.Halt == "" {
+		m.Halt = why
+		m.Log("ios: stopped: %s", why)
+	}
+	m.CPU.Halted = true
+}
+
+// ---- imports ----
+
+// Register implements an imported function by name (with its leading
+// underscore, as the executable names it).
+func (m *Machine) Register(name string, fn HostFunc) {
+	if i, ok := m.importIdx[name]; ok {
+		m.imports[i].fn = fn
+		return
+	}
+	stub := stubBase + uint32(len(m.imports))*8
+	m.importIdx[name] = len(m.imports)
+	m.imports = append(m.imports, importSlot{name: name, fn: fn, stub: stub})
+	idx := uint32(len(m.imports) - 1)
+	// svc #(index+1); bx lr — index 0 is never used so a stray "svc #0" stops
+	m.w32(stub, 0xef000000|(idx+1))
+	m.w32(stub+4, 0xe12fff1e)
+}
+
+// stubFor returns the address guest code calls for an import, creating an
+// unimplemented stub if needed.
+func (m *Machine) stubFor(name string) uint32 {
+	if i, ok := m.importIdx[name]; ok {
+		return m.imports[i].stub
+	}
+	m.Register(name, nil)
+	return m.imports[len(m.imports)-1].stub
+}
+
+// data symbols: imports that are variables or constants, not functions
+var dataSymbols = map[string]func(m *Machine) uint32{}
+
+func (m *Machine) bindImports() error {
+	lazy := map[string]bool{}
+	for _, b := range m.Exe.Binds {
+		if b.Lazy {
+			lazy[b.Symbol] = true
+		}
+	}
+	resolved := map[string]uint32{}
+	for _, b := range m.Exe.Binds {
+		v, ok := resolved[b.Symbol]
+		if !ok {
+			_, isFunc := m.importIdx[b.Symbol]
+			own, defined := m.Exe.Symbols[b.Symbol]
+			switch {
+			case defined && own != 0 && m.importIdx[b.Symbol] == 0 && dataSymbols[b.Symbol] == nil:
+				v = own // the app defines it itself (weak definitions, C++ templates)
+			case dataSymbols[b.Symbol] != nil:
+				v = dataSymbols[b.Symbol](m)
+			case strings.HasPrefix(b.Symbol, "_OBJC_CLASS_$_") || strings.HasPrefix(b.Symbol, "_OBJC_METACLASS_$_"):
+				v = m.objc.classSymbol(b.Symbol)
+			case lazy[b.Symbol] || isFunc:
+				v = m.stubFor(b.Symbol)
+			case constants[b.Symbol] != nil || isDataName(b.Symbol) || looksLikeStringConstant(b.Symbol):
+				v = m.objc.constant(b.Symbol)
+			default:
+				v = m.stubFor(b.Symbol)
+			}
+			resolved[b.Symbol] = v
+		}
+		m.w32(b.Addr, v+uint32(b.Addend))
+	}
+	if uint32(len(m.imports))*8 >= stubLimit-stubBase-8 {
+		return errors.New("too many imports")
+	}
+	return nil
+}
+
+// isDataName guesses that an import is a variable: constants (kCF..., NS...Key,
+// UI...Notification) and C++ vtables.
+func isDataName(s string) bool {
+	if strings.HasPrefix(s, "__ZTV") || strings.HasPrefix(s, "__ZTI") || strings.HasPrefix(s, "_k") {
+		return true
+	}
+	for _, suf := range []string{"Key", "Notification", "Identity", "Mode", "Category", "Constant", "Name", "Type", "Domain", "Attribute", "AttributeName"} {
+		if strings.HasSuffix(s, suf) && !strings.HasPrefix(s, "_CF") && !strings.HasPrefix(s, "_CG") && !strings.HasPrefix(s, "_gl") {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Machine) svc(c *arm.CPU, imm uint32) {
+	switch {
+	case imm == svcReturn:
+		m.retHit++
+		// calls nest strictly, so the trap belongs to the innermost Call
+		if n := len(m.retDone); n > 0 {
+			m.retDone[n-1] = true
+		}
+		c.Halted = true
+		return
+	case imm == 0 || int(imm) > len(m.imports):
+		m.stop(fmt.Sprintf("stray SVC #%d at %#x", imm, c.R[15]))
+		return
+	}
+	s := &m.imports[imm-1]
+	m.calls[s.name]++
+	if m.Trace {
+		if s.name == "_objc_msgSend" && c.R[0] != 0 {
+			m.Log("ios: [%s %s] (%#x, %#x) from %#x self %#x", m.objc.className(m.objc.isa(c.R[0])), m.objc.selName(c.R[1]), c.R[2], c.R[3], c.R[14], c.R[0])
+		} else {
+			m.Log("ios: %s(%#x, %#x, %#x, %#x) from %#x", s.name, c.R[0], c.R[1], c.R[2], c.R[3], c.R[14])
+		}
+	}
+	if s.fn == nil {
+		m.missing[s.name]++
+		if m.Lenient {
+			if m.missing[s.name] == 1 {
+				m.Log("ios: missing %s (returning 0)", s.name)
+			}
+			c.R[0], c.R[1] = 0, 0
+			return
+		}
+		m.stop(fmt.Sprintf("%s is not implemented (called from %#x)", s.name, c.R[14]&^1))
+		return
+	}
+	s.fn(m)
+}
+
+// Missing lists the unimplemented imports the app has called.
+func (m *Machine) Missing() []string {
+	var out []string
+	for k := range m.missing {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ---- arguments and results (AAPCS) ----
+
+// Arg returns 32-bit argument i: r0-r3, then the stack.
+func (m *Machine) Arg(i int) uint32 {
+	if i < 4 {
+		return m.CPU.R[i]
+	}
+	return m.r32(m.CPU.R[13] + uint32(i-4)*4)
+}
+
+// ArgF returns a float argument passed in core registers (iOS armv7 uses
+// the soft-float calling convention).
+func (m *Machine) ArgF(i int) float32 { return math.Float32frombits(m.Arg(i)) }
+
+// ArgD returns a double from argument words i and i+1 (callers align
+// doubles to even words).
+func (m *Machine) ArgD(i int) float64 {
+	return math.Float64frombits(uint64(m.Arg(i)) | uint64(m.Arg(i+1))<<32)
+}
+
+// Ret sets the 32-bit result.
+func (m *Machine) Ret(v uint32) { m.CPU.R[0] = v }
+
+// Ret64 sets a 64-bit result (r0:r1).
+func (m *Machine) Ret64(v uint64) { m.CPU.R[0], m.CPU.R[1] = uint32(v), uint32(v>>32) }
+
+// RetF and RetD return floating point values in core registers.
+func (m *Machine) RetF(v float32) { m.CPU.R[0] = math.Float32bits(v) }
+func (m *Machine) RetD(v float64) { m.Ret64(math.Float64bits(v)) }
+
+// Call runs a guest function and returns r0 (r1 in the second result).
+// Arguments beyond the fourth go on the stack.
+func (m *Machine) Call(fn uint32, args ...uint32) (uint32, uint32) {
+	c := m.CPU
+	saved := c.Save()
+	sp := c.R[13]
+	if len(args) > 4 {
+		extra := args[4:]
+		sp -= uint32(len(extra)) * 4
+		sp &^= 7
+		for i, a := range extra {
+			m.w32(sp+uint32(i)*4, a)
+		}
+	} else {
+		sp &^= 7
+	}
+	for i := 0; i < 4; i++ {
+		if i < len(args) {
+			c.R[i] = args[i]
+		} else {
+			c.R[i] = 0
+		}
+	}
+	c.R[13] = sp
+	c.R[14] = stubLimit - 8 // the return trap (ARM code)
+	c.Enter(fn)
+	c.Halted = false
+	m.depth++
+	m.retDone = append(m.retDone, false)
+	me := len(m.retDone) - 1
+	for !m.retDone[me] && m.Halt == "" {
+		if m.parkNow {
+			m.parkNow = false
+			break
+		}
+		c.Halted = false
+		c.Run(1 << 20)
+		if m.depth > 200 {
+			m.stop("calls nested too deeply")
+		}
+	}
+	m.depth--
+	m.retDone = m.retDone[:me]
+	r0, r1 := c.R[0], c.R[1]
+	c.Restore(saved)
+	if m.Halt != "" {
+		c.Halted = true
+	} else {
+		c.Halted = false
+	}
+	return r0, r1
+}
+
+// ---- memory ----
+
+func (m *Machine) ok(a, n uint32) bool {
+	return uint64(a)+uint64(n) <= uint64(len(m.RAM)) && a >= 0x1000
+}
+
+func (m *Machine) r8(a uint32) byte {
+	if !m.ok(a, 1) {
+		m.stop(fmt.Sprintf("read from %#x", a))
+		return 0
+	}
+	return m.RAM[a]
+}
+func (m *Machine) r16(a uint32) uint16 {
+	if !m.ok(a, 2) {
+		m.stop(fmt.Sprintf("read from %#x", a))
+		return 0
+	}
+	return binary.LittleEndian.Uint16(m.RAM[a:])
+}
+func (m *Machine) r32(a uint32) uint32 {
+	if !m.ok(a, 4) {
+		m.stop(fmt.Sprintf("read from %#x", a))
+		return 0
+	}
+	return binary.LittleEndian.Uint32(m.RAM[a:])
+}
+func (m *Machine) w8(a uint32, v byte) {
+	if !m.ok(a, 1) {
+		m.stop(fmt.Sprintf("write to %#x", a))
+		return
+	}
+	m.RAM[a] = v
+}
+func (m *Machine) w16(a uint32, v uint16) {
+	if !m.ok(a, 2) {
+		m.stop(fmt.Sprintf("write to %#x", a))
+		return
+	}
+	binary.LittleEndian.PutUint16(m.RAM[a:], v)
+}
+func (m *Machine) w32(a uint32, v uint32) {
+	if !m.ok(a, 4) {
+		m.stop(fmt.Sprintf("write to %#x", a))
+		return
+	}
+	binary.LittleEndian.PutUint32(m.RAM[a:], v)
+}
+func (m *Machine) r64(a uint32) uint64 { return uint64(m.r32(a)) | uint64(m.r32(a+4))<<32 }
+func (m *Machine) w64(a uint32, v uint64) {
+	m.w32(a, uint32(v))
+	m.w32(a+4, uint32(v>>32))
+}
+
+// bytes returns guest memory [a, a+n) (nil if out of range).
+func (m *Machine) bytes(a, n uint32) []byte {
+	if n == 0 {
+		return nil
+	}
+	if !m.ok(a, n) {
+		m.stop(fmt.Sprintf("access to %#x+%d", a, n))
+		return nil
+	}
+	return m.RAM[a : a+n]
+}
+
+// cstring reads a NUL-terminated string.
+func (m *Machine) cstring(a uint32) string {
+	if a == 0 || !m.ok(a, 1) {
+		return ""
+	}
+	e := a
+	for e < uint32(len(m.RAM)) && m.RAM[e] != 0 {
+		e++
+	}
+	return string(m.RAM[a:e])
+}
+
+// newCString copies a string into a new heap block.
+func (m *Machine) newCString(s string) uint32 {
+	p := m.malloc(uint32(len(s) + 1))
+	copy(m.RAM[p:], s)
+	m.RAM[p+uint32(len(s))] = 0
+	return p
+}
+
+// logOnce logs a message the first time it is seen.
+func (m *Machine) logOnce(s string) {
+	if m.logged == nil {
+		m.logged = map[string]bool{}
+	}
+	if !m.logged[s] && m.Log != nil {
+		m.logged[s] = true
+		m.Log("ios: %s", s)
+	}
+}
+
+func fmtSprintf(f string, a ...any) string { return fmt.Sprintf(f, a...) }

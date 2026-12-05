@@ -24,7 +24,7 @@ var stateCodec = &snap.Codec{
 		"GL.vs": true, "GL.fronts": true, "GL.NoFastPath": true,
 	},
 	SkipTypes: map[string]bool{"lf1000.Machine": true},
-	Transient: map[string]bool{"GL.scratch": true, "GL.nrm": true},
+	Transient: map[string]bool{"GL.scratch": true, "GL.nrm": true, "Machine.MachID": true, "Machine.ECart": true},
 }
 
 const stateMagic = "HOPDIDJ1"
@@ -211,7 +211,7 @@ func ReadState(src io.Reader, headerOnly bool) (*State, error) {
 	for i := 0; i+4 <= len(idx); i += 4 {
 		st.ramIdx = append(st.ramIdx, binary.LittleEndian.Uint32(idx[i:]))
 	}
-	if st.ramData, err = get(RAMSize); err != nil {
+	if st.ramData, err = get(ExplorerRAMSize); err != nil {
 		return nil, err
 	}
 	if st.flash, err = get(1 << 30); err != nil {

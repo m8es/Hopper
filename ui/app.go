@@ -12,7 +12,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.25.0"
+const Version = "0.26.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -76,6 +76,9 @@ type Settings struct {
 	NoAutoGame bool `json:"dontStartCartridgeGames"`
 	KeepNag    bool `json:"keepConnectReminder"`
 	SignInSlot int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
+	// LeapPad without its base ROM: play the books' speech with Hopper's
+	// stand-in codebook (0 off, 1 on)
+	PadVoice int `json:"leappadVoice"`
 	// Updates
 	NoUpdateCheck   bool              `json:"noUpdateCheck"`
 	LastUpdateCheck time.Time         `json:"lastUpdateCheck"`
@@ -129,6 +132,9 @@ type App struct {
 	selAt          time.Time
 	libScroll      int
 	libMax         int
+	tabScroll      int    // how far the console tabs are scrolled sideways
+	tabMax         int    // their furthest scroll
+	tabArea        [4]int // where the tabs are drawn: x, y, w, h
 	playTitle      string
 	tiltKeys       [4]bool // up right down left, as seen on screen
 	tiltStick      [2]float64
@@ -174,6 +180,7 @@ type App struct {
 	touchSent      bool // the last touch passed on was a press
 	tiltLogged     [2]int
 	ixlName        nameEdit
+	tabStrip       *Canvas // the console tabs are drawn here, then the part in view copied
 	tall           *Canvas // scrap canvas pages are drawn on before the part in view is shown
 	tallNeed       int     // how tall it must be for the longest page seen
 	fxCols         []int32 // the LCD effect's dot edges (reused)
@@ -470,6 +477,52 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
+	case "ios":
+		if cart == "" {
+			a.toast("Choose an app from the iOS list (put .ipa files in Cartridges\\iOS)")
+			return
+		}
+		s, err := emu.StartIOS(filepath.Join(a.cartDirOf(sys), cart), filepath.Join(a.Dir, "Storage", sys.Folder))
+		if err != nil {
+			a.fail("starting the app", "iOS: "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+	case "leappad1":
+		if cart == "" {
+			a.toast("Choose a book from the LeapPad list (put cartridge .bin files in Cartridges\\LeapPad)")
+			return
+		}
+		cp := filepath.Join(a.cartDirOf(sys), cart)
+		s, err := emu.StartLeapPad(cp, filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.Dir, "Firmware", sys.Folder))
+		if err != nil {
+			a.fail("starting the book", "LeapPad: "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		s.PadVoiceGuess(a.Set.PadVoice)
+		a.Sess = s
+		if _, _, n, dir := s.PageInfo(); n == 0 {
+			a.toast("No page pictures yet: put them in " + dir)
+		} else if !s.PadRealVoice() {
+			a.toast("For the book's real voice, put your LeapPad base unit ROM dump in Firmware\\LeapPad. Turn pages with Page or the arrow keys, then touch GO")
+		} else {
+			a.toast("Turn pages with the Page buttons or the arrow keys, then touch GO")
+		}
+	case "explorer":
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartExplorer(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path)
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
 	case "ixl":
 		path := ""
 		if cart != "" {
@@ -645,6 +698,11 @@ func (a *App) MouseMove(x, y int) {
 
 // Wheel scrolls the games list; delta is positive when rolled away.
 func (a *App) Wheel(delta int) {
+	if t := a.tabArea; a.page == pgLibrary && a.mx >= t[0] && a.mx < t[0]+t[2] && a.my >= t[1] && a.my < t[1]+t[3] {
+		// over the console tabs: they scroll sideways
+		a.tabScroll = max(0, min(a.tabMax, a.tabScroll-delta*a.px(90)/120))
+		return
+	}
 	if a.page != pgLibrary {
 		// the other pages: drawScrolled keeps the position within the page
 		a.pgScroll[a.page] = max(0, a.pgScroll[a.page]-delta*a.px(90)/120)
@@ -1434,6 +1492,37 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 		if a.Sess.IsIXL() { // Home, and stories are read with the iXL turned on its side
 			bar = append([]barButton{{"Home", a.tapHome}, {"Rotate", a.rotate}}, bar...)
+		}
+		if a.Sess.IsLeapPad() { // turning pages is the book's own
+			voice := "Voice: off"
+			if a.Set.PadVoice > 0 {
+				voice = "Voice: guess"
+			}
+			areas := "Show touch areas"
+			if a.Sess.PadAreasShown() {
+				areas = "Hide touch areas"
+			}
+			bar = []barButton{{"< Page", func() { a.Sess.TurnPage(-1) }}, {"Page >", func() { a.Sess.TurnPage(1) }},
+				{"GO", a.Sess.PadGo}, {"Power", a.Sess.PadPower}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
+				{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {areas, func() {
+					on := !a.Sess.PadAreasShown()
+					a.Sess.PadShowAreas(on)
+					if on {
+						a.toast("Red boxes are words and buttons, green outlines pictures. Touch GO on a page to see its areas.")
+					}
+				}},
+				{"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+			if !a.Sess.PadRealVoice() { // the voice guess, before Full screen and Controls
+				vb := barButton{voice, func() {
+					a.Set.PadVoice = 1 - min(1, a.Set.PadVoice)
+					a.Sess.PadVoiceGuess(a.Set.PadVoice)
+					a.save()
+					if a.Set.PadVoice > 0 {
+						a.toast("Speech plays through Hopper's stand-in codebook: right timing, blurred sound. Your LeapPad base ROM in Firmware\\LeapPad gives the real voice")
+					}
+				}}
+				bar = append(bar[:len(bar)-2], vb, bar[len(bar)-2], bar[len(bar)-1])
+			}
 		}
 	}
 	barEnd := x + w - a.px(8)
