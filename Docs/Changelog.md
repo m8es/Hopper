@@ -1,6 +1,9 @@
 # Changelog
 
 ## Next
+- MobiGo: the bad-dump warning also catches dumps with words misread at the same spot of every 128-byte
+  block. Madagascar 3's dump has thousands of these, which made the MobiGo 2 restart when the game was
+  started; a fresh dump is needed.
 - iXL: titles can also be zips of a title's folder (title.xml with its games, stories and pictures),
   as well as PC discs. Put them in Cartridges\iXL.
 - iXL: Mickey's Clubhouse's games start (they stopped at their loading picture): Hopper's folder for a

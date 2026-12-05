@@ -33,13 +33,21 @@ import (
 // partition of Hopper's own at the end of the flash; on first start the
 // console's shell unpacks them into place.
 
-const explorerSetupFile = "setup.ok"
+// explorerSetupFile records in storage that the setup ran ("setup.ok" was
+// an earlier version's, which left the "doom" marks in place).
+const explorerSetupFile = "setup2.ok"
 
-// explorerSetupScript runs once on the console's serial shell. It prints
-// HOPPER-SETUP-42 (computed, so the echoed command does not match) when done,
-// then restarts the menu program so that it starts with the language packs.
-const explorerSetupScript = "cd /LF/Bulk && tar -xf /dev/mtd5 2>/dev/null; " +
-	"cp .hopper/libopengles_lite.so /LF/Base/Brio/lib/ && rm -r .hopper && sync && cd / && " +
+// explorerSetupScript runs on the console's serial shell until it has
+// succeeded once. It unpacks Hopper's partition (the language packs and the
+// OpenGL stand-in) unless that was done, and removes the "doom" marks the
+// menu program leaves on packages it found missing on its first start (it
+// starts before the packs are in place); with them, a game that needs a
+// language pack asks for it to be downloaded. It prints HOPPER-SETUP-42
+// (computed, so the echoed command does not match) when done, then restarts
+// the menu program.
+const explorerSetupScript = "cd /LF/Bulk && { [ -d LanguagePack_en/Audio ] || tar -xf /dev/mtd5 2>/dev/null; }; " +
+	"if [ -d .hopper ]; then cp .hopper/libopengles_lite.so /LF/Base/Brio/lib/ && rm -r .hopper; fi; " +
+	"rm -f /LF/doom /LF/Bulk/*/doom; sync; cd / && " +
 	"echo HOPPER-SETUP-$((40+2)) && killall AppManager\n"
 
 // explorerSetupAt is when (console time) the setup script is typed: the
@@ -310,6 +318,7 @@ func explorerFlash(fwDir, storageDir string) (n *lf2000.NAND, live string, fresh
 		return nil, "", false, fmt.Errorf("preparing the Leapster Explorer's flash: %v", err)
 	}
 	os.Remove(filepath.Join(storageDir, explorerSetupFile))
+	os.Remove(filepath.Join(storageDir, "setup.ok"))
 	n.Dirty = true
 	return n, live, true, nil
 }
@@ -402,6 +411,7 @@ func (c *didjCore) explorerStep() {
 	if c.setupSeen {
 		c.setupPending = false
 		os.WriteFile(filepath.Join(c.setupDir, explorerSetupFile), []byte("language packs and OpenGL stand-in installed\r\n"), 0o644)
+		os.Remove(filepath.Join(c.setupDir, "setup.ok"))
 		c.saveTo(false)
 	}
 }

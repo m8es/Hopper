@@ -39,7 +39,7 @@ func (a *App) addExplorer(src string, say func(string)) (string, error) {
 	}
 	// a new firmware: the console's storage is made again from it
 	store := filepath.Join(a.Dir, "Storage", "LeapsterExplorer")
-	for _, n := range []string{"flash.nand", "setup.ok"} {
+	for _, n := range []string{"flash.nand", "setup.ok", "setup2.ok"} {
 		os.Remove(filepath.Join(store, n))
 	}
 	return "Leapster Explorer firmware added.", nil
