@@ -38,7 +38,9 @@ func registerPageVC(m *Machine) {
 		}
 		m.Ret(r)
 	}
-	get := func(f func(p *pageVC) uint32) Method { return func(m *Machine, self, sel uint32) { m.Ret(f(st(self))) } }
+	get := func(f func(p *pageVC) uint32) Method {
+		return func(m *Machine, self, sel uint32) { m.Ret(f(st(self))) }
+	}
 	pvc.inst["dataSource"] = get(func(p *pageVC) uint32 { return p.dataSource })
 	pvc.inst["delegate"] = get(func(p *pageVC) uint32 { return p.delegate })
 	pvc.inst["setDataSource:"] = func(m *Machine, self, sel uint32) { st(self).dataSource = m.Arg(2) }

@@ -34,16 +34,16 @@ type HostFunc func(m *Machine)
 
 // Machine is a running app.
 type Machine struct {
-	skew float64 // emulated time a nested run loop let pass
+	skew          float64 // emulated time a nested run loop let pass
 	touchEndHooks []func(t *touchState)
-	glCrop func(t *glTex) ([4]float32, bool)
-	logged map[string]bool
-	CPU    *arm.CPU
-	RAM    []byte
-	App    *App
-	Exe    *MachO
-	Log    func(format string, a ...any)
-	Halt   string // set when the app stops: why
+	glCrop        func(t *glTex) ([4]float32, bool)
+	logged        map[string]bool
+	CPU           *arm.CPU
+	RAM           []byte
+	App           *App
+	Exe           *MachO
+	Log           func(format string, a ...any)
+	Halt          string // set when the app stops: why
 
 	imports   []importSlot
 	importIdx map[string]int
