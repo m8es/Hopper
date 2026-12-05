@@ -1487,9 +1487,10 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		if a.Sess.IsIXL() { // Home, and stories are read with the iXL turned on its side
 			bar = append([]barButton{{"Home", a.tapHome}, {"Rotate", a.rotate}}, bar...)
 		}
-		if a.Sess.IsLeapPad() { // no save states yet; turning pages is the book's own
+		if a.Sess.IsLeapPad() { // turning pages is the book's own
 			bar = []barButton{{"< Page", func() { a.Sess.TurnPage(-1) }}, {"Page >", func() { a.Sess.TurnPage(1) }},
-				{"Power", a.Sess.PadPower}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+				{"Power", a.Sess.PadPower}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
+				{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 		}
 	}
 	barEnd := x + w - a.px(8)

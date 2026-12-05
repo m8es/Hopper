@@ -1261,7 +1261,7 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 		return false // not yet for iOS apps
 	}
 	if s.lp != nil {
-		return false // not yet for the LeapPad
+		return s.padSave(path, version, done)
 	}
 	if s.it != nil {
 		return s.innotabSave(path, version, done)
@@ -1421,6 +1421,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 		return info, err // an InnoTab 2 state
 	}
 	f.Seek(0, 0)
+	if info, ok := readPadStateInfo(f); ok {
+		return info, nil // an original LeapPad state
+	}
+	f.Seek(0, 0)
 	st, err := lf2000.ReadState(f, true)
 	if err != nil {
 		// Not a LeapPad2 state: a ClickStart one?
@@ -1482,7 +1486,7 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 		return "", errors.New("save states are not available for iOS apps yet")
 	}
 	if s.lp != nil {
-		return "", errors.New("save states are not available for the LeapPad yet")
+		return s.padLoad(path)
 	}
 	if s.it != nil {
 		return s.innotabLoad(path, cartDir)
