@@ -710,6 +710,11 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	y += card(x, w, 0, "Didj", djOK, st(djOK),
 		"Needs a dump of your Didj's flash chip (256 MB with spare bytes: 276,824,064 bytes). Hopper starts LeapFrog's own system from it and keeps its own copy in Storage\\Didj, so profiles and progress stay.",
 		[]btn{{"Choose flash dump…", a.chooseDidjDump}}) + gap
+	exSys, _ := emu.SystemByID("explorer")
+	exOK := a.systemReady(exSys)
+	y += card(x, w, 0, "Leapster Explorer", exOK, st(exOK),
+		"Needs the packages LeapFrog Connect downloads for the Leapster Explorer: Firmware Base.lfp, Firmware Bulk Empty.lfp and the language packs (Language Pack.lf2 and Language Pack EN.lf2). Choose the folder that holds them. Hopper builds the console's memory from them on first start and keeps it in Storage\\LeapsterExplorer.",
+		[]btn{{"Choose folder…", a.chooseExplorerFolder}}) + gap
 	ixSys, _ := emu.SystemByID("ixl")
 	ixOK := a.systemReady(ixSys)
 	y += card(x, w, 0, "iXL", ixOK, st(ixOK),

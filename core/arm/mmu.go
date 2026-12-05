@@ -1,6 +1,9 @@
 package arm
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"sync"
+)
 
 const (
 	accRead = iota
@@ -57,6 +60,9 @@ func (c *CPU) translate(va uint32, acc int, priv bool) (pa uint32, fsr uint32, o
 	var xn, page bool
 	switch d & 3 {
 	case 0, 3:
+		if pa, ok := c.staleSection(va, priv); ok {
+			return pa, 0, true
+		}
 		return 0, 0x5, false
 	case 1:
 		dom = (d >> 5) & 0xf
@@ -173,6 +179,11 @@ func (c *CPU) fill(tlb *[2][tlbSize]tlbEnt, va uint32, acc int) *tlbEnt {
 	o := ppage - c.RamBase
 	if c.RamAlias != 0 && o >= c.RamAlias && o-c.RamAlias < uint32(len(c.Ram)) {
 		o -= c.RamAlias // second view of the same memory
+	}
+	if o >= uint32(len(c.Ram)) {
+		if m, ok := c.mirrorOffset(ppage); ok {
+			o = m
+		}
 	}
 	if o < uint32(len(c.Ram)) {
 		e.ram = true
@@ -378,8 +389,8 @@ func (c *CPU) PeekVirt(va uint32) (byte, bool) {
 	if !ok {
 		return 0, false
 	}
-	pa -= c.RamBase
-	if int64(pa) >= int64(len(c.Ram)) {
+	pa, ok = c.ramOffsetOf(pa)
+	if !ok {
 		return 0, false
 	}
 	return c.Ram[pa], true
@@ -392,9 +403,74 @@ func (c *CPU) RamOffset(va uint32) (uint32, bool) {
 	if !ok {
 		return 0, false
 	}
-	pa -= c.RamBase
-	if int64(pa) >= int64(len(c.Ram)) {
+	return c.ramOffsetOf(pa)
+}
+
+// staleWindows holds, per processor, a 1 MB section whose translation a
+// real ARM926 keeps in its TLB after the kernel clears the page-table entry
+// (until the next TLB flush). The Leapster Explorer's kernel reads its NAND
+// controller through the early debug mapping at 0xFC000000 in map_io, after
+// clearing that entry and before flushing the TLB; Hopper's TLB does not
+// keep the old translation, so the machine names the window here.
+var staleWindows sync.Map // *CPU -> [2]uint32{va, pa} (1 MB aligned)
+
+// SetStaleSection makes privileged accesses to the 1 MB section at va that
+// find no page-table entry go to pa, as a translation left in the TLB would.
+func (c *CPU) SetStaleSection(va, pa uint32) {
+	staleWindows.Store(c, [2]uint32{va &^ 0xfffff, pa &^ 0xfffff})
+}
+
+func (c *CPU) staleSection(va uint32, priv bool) (uint32, bool) {
+	if !priv {
 		return 0, false
 	}
-	return pa, true
+	w, ok := staleWindows.Load(c)
+	if !ok {
+		return 0, false
+	}
+	win := w.([2]uint32)
+	if va&^0xfffff != win[0] {
+		return 0, false
+	}
+	return win[1] | va&0xfffff, true
+}
+
+// ramOffsetOf is the offset into Ram of physical address pa, through the
+// second view (RamAlias) and a mirror (SetRAMMirror) too.
+func (c *CPU) ramOffsetOf(pa uint32) (uint32, bool) {
+	o := pa - c.RamBase
+	if c.RamAlias != 0 && o >= c.RamAlias && o-c.RamAlias < uint32(len(c.Ram)) {
+		o -= c.RamAlias
+	}
+	if o < uint32(len(c.Ram)) {
+		return o, true
+	}
+	return c.mirrorOffset(pa)
+}
+
+// ramMirrors holds, per processor, address bits that the memory decoder
+// ignores: the LF1000 also shows its memory with bit 31 set (the Leapster
+// Explorer's software reaches its frame buffers at 0x82E00000 and its
+// video planes at 0xA3F00000). Kept out of the processor's state, and only
+// looked up for addresses that are not plain RAM.
+var ramMirrors sync.Map // *CPU -> uint32 (bits to clear)
+
+// SetRAMMirror makes physical addresses with the bits in mask set reach the
+// same memory as with them clear.
+func (c *CPU) SetRAMMirror(mask uint32) { ramMirrors.Store(c, mask) }
+
+func (c *CPU) mirrorOffset(pa uint32) (uint32, bool) {
+	v, ok := ramMirrors.Load(c)
+	if !ok {
+		return 0, false
+	}
+	mask := v.(uint32)
+	if pa&mask == 0 {
+		return 0, false
+	}
+	o := pa&^mask - c.RamBase
+	if c.RamAlias != 0 && o >= c.RamAlias && o-c.RamAlias < uint32(len(c.Ram)) {
+		o -= c.RamAlias
+	}
+	return o, o < uint32(len(c.Ram))
 }

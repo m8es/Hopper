@@ -1,5 +1,11 @@
 # Changelog
 
+## Next
+- Leapster Explorer: new console (early). Hopper builds the console's memory from the packages LeapFrog
+  Connect downloads for it (Firmware Base, Firmware Bulk Empty and the two language packs; Set up,
+  Leapster Explorer, Choose folder) and starts LeapFrog's own system: it reaches the first-run language
+  screen and the buttons work. Touch, sound, cartridges and save states are still to come.
+
 ## 0.25.0 (4 December 2026)
 - MobiGo 2: the child's name can be chosen in Hopper (Set up, MobiGo 2, Name…). The console and its
   games use it in place of the name in the MobiGo's own memory; leave it empty to keep that one.

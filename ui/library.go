@@ -590,6 +590,15 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
+	case "explorer":
+		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
+			_, err := emu.ExplorerFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
+			if a.mgFwAt == nil {
+				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
+			}
+			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
+		}
+		return a.mgFwOK[sys.ID]
 	case "ixl":
 		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
 			_, err := emu.IXLFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))

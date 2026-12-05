@@ -227,10 +227,14 @@ func (m *Machine) InsertCart(c *CartNAND) {
 		m.GPIOIn[0] &^= 1 << cartDetect
 		// the boot loader leaves the cartridge type in the always-on
 		// scratch register, bits 10-13: 7 is a production cartridge (no ECC)
-		m.regs[offALIVE+0x18] = m.regs[offALIVE+0x18]&^(0xf<<10) | 0x7<<10
+		if m.MachID != ExplorerMachID {
+			m.regs[offALIVE+0x18] = m.regs[offALIVE+0x18]&^(0xf<<10) | 0x7<<10
+		}
 	} else {
 		m.GPIOIn[0] |= 1 << cartDetect
-		m.regs[offALIVE+0x18] |= 0xf << 10
+		if m.MachID != ExplorerMachID {
+			m.regs[offALIVE+0x18] |= 0xf << 10
+		}
 	}
 	m.gpioDetect(0, m.pad(0)^1<<cartDetect)
 }

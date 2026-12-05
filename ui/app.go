@@ -470,6 +470,18 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
+	case "explorer":
+		s, err := emu.StartExplorer(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), "")
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		if cart != "" {
+			defer a.toast("Leapster Explorer cartridges are not ready yet: the console starts on its own menu")
+		}
 	case "ixl":
 		path := ""
 		if cart != "" {

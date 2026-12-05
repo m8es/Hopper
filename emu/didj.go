@@ -40,6 +40,10 @@ type didjCore struct {
 	vol     float64
 	fwDir   string
 	base    *lf2000.NAND // the flash as first prepared from the dump (states are taken against it)
+	// a Leapster Explorer (explorer.go) and its one-time setup
+	explorer                            bool
+	setupDir                            string
+	setupPending, setupTyped, setupSeen bool
 }
 
 // DidjFirmware finds the flash dump in dir: a file of exactly the size of
@@ -253,6 +257,9 @@ func (s *Session) didjLoop() {
 			if time.Since(c.last) > 30*time.Second {
 				c.saveTo(false)
 			}
+			if c.explorer {
+				c.explorerStep()
+			}
 			s.frameDone()
 			select {
 			case s.frameCh <- struct{}{}:
@@ -355,13 +362,13 @@ func (s *Session) didjInsert(path string) error {
 	defer s.mu.Unlock()
 	d := s.dj
 	d.saveTo(true)
-	m := lf1000.New()
-	m.Flash = d.m.Flash
-	m.Console, m.AudioOut = d.m.Console, d.m.AudioOut
-	m.InsertCart(c)
-	if err := m.LoadKernel(m.FlashData(0x200000, 0x200000)); err != nil {
+	m, err := d.newMachine(d.m.Flash, "")
+	if err != nil {
 		return err
 	}
+	m.Console, m.AudioOut = d.m.Console, d.m.AudioOut
+	m.InsertCart(c)
+	m.SetVolume(d.vol)
 	m.Boot()
 	d.m = m
 	d.cart = path
@@ -385,6 +392,9 @@ func DidjCartTitle(path string) string {
 // stateBase is the flash save states are taken against: the dump with the
 // OpenGL stand-in put in, made when first needed.
 func (c *didjCore) stateBase() (*lf2000.NAND, error) {
+	if c.explorer {
+		return nil, errors.New("save states are not ready for the Leapster Explorer yet")
+	}
 	if c.base != nil {
 		return c.base, nil
 	}

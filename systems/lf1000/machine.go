@@ -17,13 +17,22 @@ import (
 )
 
 const (
-	RAMSize   = 32 << 20
-	KernelPhy = 0x8000
-	ATAGPhy   = 0x3000 // the machine description's boot_params
-	MachID    = 1235   // ARM-LF1000 (the Didj kernel's machine number)
-	IOBase    = 0xC0000000
-	IOSize    = 0x00020000
-	Crystal   = 27000000
+	RAMSize = 32 << 20 // the Didj's
+	// ExplorerRAMSize is the Leapster Explorer's memory: 46 MB for Linux and
+	// 18 MB from 0x02E00000 for pictures and video.
+	ExplorerRAMSize = 64 << 20
+	KernelPhy       = 0x8000
+	ATAGPhy         = 0x3000 // the machine description's boot_params
+	MachID          = 1235   // ARM-LF1000 (the Didj kernel's machine number)
+	// ExplorerMachID is the Leapster Explorer kernel's number for the same
+	// board (ARM-LF1000 too, registered later).
+	ExplorerMachID = 2028
+	// ExplorerBoardID is the board ID Hopper gives a Leapster Explorer: one
+	// of those its start-up script takes for "Emerald" (1, 2, 6, 7, A).
+	ExplorerBoardID = 0xA
+	IOBase          = 0xC0000000
+	IOSize          = 0x00020000
+	Crystal         = 27000000
 
 	// DefaultCmdline is what the Didj's boot loader (lightning-boot) passes:
 	// 18 MB for Linux, the rest of the 32 MB for pictures and 3D.
@@ -75,6 +84,7 @@ type Machine struct {
 	Console io.Writer
 	Debug   io.Writer
 	Cmdline string
+	MachID  uint64 // machine number given to the kernel (MachID unless set)
 
 	conQ      []byte
 	conNext   uint64
@@ -90,8 +100,12 @@ type Machine struct {
 	ResetRequested    bool
 }
 
-func New() *Machine {
-	m := &Machine{RAM: make([]byte, RAMSize), regs: map[uint32]uint32{}, seen: map[uint32]bool{}}
+func New() *Machine { return NewRAM(RAMSize) }
+
+// NewRAM makes a machine with ramSize bytes of memory (RAMSize for a Didj,
+// ExplorerRAMSize for a Leapster Explorer).
+func NewRAM(ramSize int) *Machine {
+	m := &Machine{RAM: make([]byte, ramSize), regs: map[uint32]uint32{}, seen: map[uint32]bool{}}
 	m.CPU = arm.New(m.RAM, 0, m)
 	m.CPU.V5 = true
 	m.CPU.MIDR = 0x41069265     // ARM926EJ-S r0p5
@@ -158,7 +172,7 @@ func (m *Machine) LoadKernel(img []byte) error {
 			}
 		}
 	}
-	if len(img) > RAMSize-KernelPhy {
+	if len(img) > len(m.RAM)-KernelPhy {
 		return fmt.Errorf("kernel too large")
 	}
 	copy(m.RAM[KernelPhy:], img)
@@ -178,7 +192,7 @@ func (m *Machine) Boot() {
 	put(0)
 	put(4)
 	put(0x54410002) // ATAG_MEM
-	put(RAMSize)
+	put(uint32(len(m.RAM)))
 	put(0)
 	if m.Cmdline != "" {
 		b := append([]byte(m.Cmdline), 0)
@@ -192,8 +206,24 @@ func (m *Machine) Boot() {
 	}
 	put(0)
 	put(0)
+	if m.MachID == ExplorerMachID && m.regs[offALIVE+0x18] == 0 {
+		// what the Explorer's boot loader leaves in the always-on scratch
+		// word: boot image PLAY (bits 6-7 = 1), request PLAY (bits 3-5 = 0)
+		// and the board ID (bits 8-12), one the system takes for an
+		// Explorer ("Emerald")
+		m.regs[offALIVE+0x18] = 1<<6 | ExplorerBoardID<<8
+	}
+	if m.MachID == ExplorerMachID {
+		// ADC channel 3 tells the Explorer's power driver what powers it:
+		// low (up to 278) is AA batteries; Hopper's default reads as an
+		// adapter, which the system takes for a USB cable to a PC
+		m.adc.Channel[3] = 0x80
+	}
 	c.R[0] = 0
 	c.R[1] = MachID
+	if m.MachID != 0 {
+		c.R[1] = uint32(m.MachID)
+	}
 	c.R[2] = ATAGPhy
 	c.R[15] = KernelPhy
 }
@@ -322,6 +352,9 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 		switch off &^ 3 {
 		case nfControl:
 			v |= 1<<15 | 1<<9 // ready event pending, chip ready
+			if m.MachID == ExplorerMachID {
+				v |= 1 << 5 // booted from NAND (the Explorer's kernel asks)
+			}
 		case nfECCStatus:
 			v = 3 // encode and decode finished, no errors
 		case offCLKPWR + 0x7c: // PWRMODE: PLL change done at once
@@ -391,6 +424,15 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 			}
 			m.regs[offDPC+0x8c] = m.regs[offDPC+0x8c]&^0xffff | v&0xfbff | pend
 			m.SetIRQ(0, m.regs[offDPC+0x8c]&0xc00 == 0xc00)
+			return
+		}
+		if m.MachID == ExplorerMachID && (off == offALIVE+0x10 || off == offALIVE+0x14) && size == 4 {
+			// the always-on scratch word: +0x10 clears bits, +0x14 sets them
+			if off == offALIVE+0x10 {
+				m.regs[offALIVE+0x18] &^= v
+			} else {
+				m.regs[offALIVE+0x18] |= v
+			}
 			return
 		}
 		if off&^3 == nfControl {
@@ -508,4 +550,37 @@ func (m *Machine) FlashData(off, n int) []byte {
 		copy(out[i:], d[:ps])
 	}
 	return out
+}
+
+// ExplorerCmdline is the kernel command line Hopper gives a Leapster
+// Explorer: 46 MB for Linux (the rest holds pictures and video), the root
+// file system on the RFS partition's UBI volume, and the flash partitions
+// of the kernel's own table with Bulk ending at 448 MB, where Hopper keeps
+// a "Hopper" partition for files it puts on the console (a 512 MB chip).
+const ExplorerCmdline = "mem=46M console=ttyS0,115200 ubi.mtd=RFS root=ubi0:ubi_rfs rootfstype=ubifs rw init=/sbin/init " +
+	"mtdparts=lf1000-base:1M(Emerald_Boot),1M(I18n_Screens),8M(Kernel),86M(RFS),352M(Bulk),-(Hopper)"
+
+// Explorer flash layout (the kernel's partition table, and Hopper's own).
+const (
+	ExplorerScreens = 0x00100000
+	ExplorerKernel  = 0x00200000
+	ExplorerRFS     = 0x00a00000
+	ExplorerBulk    = 0x06000000
+	ExplorerHopper  = 0x1c000000
+	ExplorerFlash   = 0x20000000 // 512 MB
+)
+
+// ExplorerFlashID is a 512 MB Micron chip (2K pages, 1-bit ECC).
+var ExplorerFlashID = []byte{0x2C, 0xDC, 0x90, 0x95, 0x56}
+
+// NewExplorer makes a Leapster Explorer: the LF1000 board with 64 MB, the
+// Explorer kernel's machine number, the boot loader's status word and the
+// quirks its kernel relies on.
+func NewExplorer() *Machine {
+	m := NewRAM(ExplorerRAMSize)
+	m.MachID = ExplorerMachID
+	m.Cmdline = ExplorerCmdline
+	m.CPU.SetStaleSection(0xfc000000, 0xc0000000)
+	m.CPU.SetRAMMirror(0x80000000)
+	return m
 }

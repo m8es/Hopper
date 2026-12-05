@@ -17,6 +17,13 @@ func (m *Machine) DisplayState() lf2000.DisplayState {
 	for i := range r {
 		r[i] = m.regs[offMLC+uint32(i)*4]
 	}
+	if m.MachID == ExplorerMachID {
+		// the Explorer's software gives addresses in the memory's mirror
+		// with bit 31 set (0x82E00000 for 0x02E00000)
+		for _, o := range []uint32{0x38, 0x34 + 0x38, 0x8c, 0x90, 0x94} {
+			r[o/4] &^= 0x80000000
+		}
+	}
 	return lf2000.NewDisplayState(r[:], m.RAM, 0)
 }
 

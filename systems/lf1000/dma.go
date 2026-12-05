@@ -124,7 +124,7 @@ func (m *Machine) dmaIRQ() {
 }
 
 func (m *Machine) ramAt(phys uint32, n int) []byte {
-	if phys >= RAMSize || int(phys)+n > RAMSize {
+	if phys >= uint32(len(m.RAM)) || int(phys)+n > len(m.RAM) {
 		return nil
 	}
 	return m.RAM[phys : int(phys)+n]

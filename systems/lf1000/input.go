@@ -12,11 +12,22 @@ var Buttons = map[string]int{
 	"A": 8, "B": 9, "Home": 10, "Hint": 11, "Pause": 12, "Brightness": 13,
 }
 
+// ExplorerButtons are the Leapster Explorer's, also port C but wired
+// otherwise (its kernel's pin table for the Emerald board).
+var ExplorerButtons = map[string]int{
+	"Down": 0, "Right": 1, "VolumeDown": 2, "A": 3, "Pause": 4, "Hint": 5, "R": 6,
+	"VolumeUp": 7, "Left": 8, "Up": 9, "Brightness": 10, "B": 11, "Home": 12, "L": 13,
+}
+
 const buttonPort = 2 // port C
 
 // SetButton presses or releases a button.
 func (m *Machine) SetButton(name string, down bool) {
-	pin, ok := Buttons[name]
+	table := Buttons
+	if m.MachID == ExplorerMachID {
+		table = ExplorerButtons
+	}
+	pin, ok := table[name]
 	if !ok {
 		return
 	}

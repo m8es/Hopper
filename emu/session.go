@@ -235,6 +235,9 @@ func patchCopy() string {
 }
 
 func (s *Session) watch(line string) {
+	if s.dj != nil && s.dj.explorer && strings.TrimSpace(line) == "HOPPER-SETUP-42" {
+		s.dj.setupSeen = true
+	}
 	if s.stage == StageFailed || s.dj != nil {
 		return
 	}
@@ -857,6 +860,10 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 	if s.dj != nil {
 		switch b {
 		case lf2000.BtnVolUp, lf2000.BtnVolDown:
+			if s.dj.explorer { // the Explorer has volume buttons, not a wheel
+				s.DidjButton(map[lf2000.Button]string{lf2000.BtnVolUp: "VolumeUp", lf2000.BtnVolDown: "VolumeDown"}[b], down)
+				return
+			}
 			if down {
 				s.DidjVolume(map[lf2000.Button]int{lf2000.BtnVolUp: 1, lf2000.BtnVolDown: -1}[b])
 			}
