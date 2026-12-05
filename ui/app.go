@@ -452,6 +452,11 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		s.SetRewindEnabled(!a.Set.NoRewind)
 		a.Sess = s
+		if path != "" {
+			if why := emu.FileDumpProblem(path); why != "" {
+				defer a.toast(why) // after the launch's own messages
+			}
+		}
 	case "didj":
 		path := ""
 		if cart != "" {
@@ -1010,7 +1015,7 @@ func (a *App) Stamp() uint64 {
 		}
 	}
 	for _, b := range []bool{a.Sess != nil, a.Set.Fill, a.Set.Shell, a.Set.Turbo, a.Set.Mute, a.Set.TiltFlipX, a.Set.TiltFlipY, a.fwOK, a.Set.NoAutoGame, a.Set.KeepNag, a.Set.OneRotate, a.gameView(),
-		a.note != "" && time.Since(a.noteAt) < 4*time.Second} {
+		a.noteLive()} {
 		h <<= 1
 		if b {
 			h |= 1
@@ -1057,7 +1062,7 @@ func (a *App) PlayStamp() uint64 {
 		st, el := a.Sess.Setup()
 		mix(uint64(st)<<32 | uint64(el/time.Second))
 	}
-	for _, b := range []bool{a.Fullscreen, a.Set.Fill, a.Set.Shell, a.note != "" && time.Since(a.noteAt) < 4*time.Second, time.Since(a.fsHintAt) < 3*time.Second} {
+	for _, b := range []bool{a.Fullscreen, a.Set.Fill, a.Set.Shell, a.noteLive(), time.Since(a.fsHintAt) < 3*time.Second} {
 		h <<= 1
 		if b {
 			h |= 1
@@ -1201,12 +1206,38 @@ func (a *App) Draw(c *Canvas) {
 }
 
 func (a *App) drawToast(c *Canvas, left int) {
-	if a.note != "" && time.Since(a.noteAt) < 4*time.Second {
-		tw := a.F.Body.Width(a.note) + a.px(40)
-		tx := left + (c.W-left-tw)/2
-		c.Outline(tx, c.H-a.px(64), tw, a.px(40), a.px(20), 1, cLine, cToast)
-		c.Text(a.F.Body, tx+a.px(20), c.H-a.px(64)+(a.px(40)-a.F.Body.Height())/2, a.note, 0xFFFFFF)
+	if !a.noteLive() {
+		return
 	}
+	// one line when it fits; otherwise wrapped to most of the window
+	maxW := min(c.W-left-a.px(80), a.px(640))
+	lines := toastLines(a.F.Body, a.note, maxW)
+	tw := 0
+	for _, l := range lines {
+		tw = max(tw, a.F.Body.Width(l))
+	}
+	tw += a.px(40)
+	lh := a.F.Body.Height() + a.px(3)
+	th := a.px(40) - a.F.Body.Height() + lh*len(lines) - a.px(3)
+	tx := left + (c.W-left-tw)/2
+	ty := c.H - a.px(24) - th
+	c.Outline(tx, ty, tw, th, min(a.px(20), th/2), 1, cLine, cToast)
+	for i, l := range lines {
+		c.Text(a.F.Body, tx+a.px(20), ty+(a.px(40)-a.F.Body.Height())/2+i*lh, l, 0xFFFFFF)
+	}
+}
+
+// noteLive reports whether the toast is still showing: four seconds, and
+// longer for a long message so that it can be read.
+func (a *App) noteLive() bool {
+	if a.note == "" {
+		return false
+	}
+	d := 4 * time.Second
+	if long := time.Duration(len(a.note)) * 60 * time.Millisecond; long > d {
+		d = long
+	}
+	return time.Since(a.noteAt) < d
 }
 
 // DrawPlay draws the play window: the tablet's picture and its control bar,

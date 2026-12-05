@@ -1,6 +1,10 @@
 # Changelog
 
 ## Next
+- MobiGo: Hopper warns when a cartridge file looks badly dumped, where one data line lost contact
+  while the cartridge was read, so a bit is almost always 0 (or 1). Such a dump freezes or glitches;
+  dumping the cartridge again fixes it. Long messages at the bottom of the window now wrap and stay
+  up long enough to read.
 - LeapPad2: the cameras. Both the front and the rear camera work: the About Me photo, the camera widget
   and the programs that take pictures show the viewfinder, take photos and save them on the tablet. Like
   the InnoTab's, the camera sees the newest picture in Hopper's Camera folder, or a test card.

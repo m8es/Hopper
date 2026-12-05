@@ -26,6 +26,12 @@ func main() {
 	c := ui.NewCanvas(int(1180*scale), int(740*scale))
 	a.MouseMove(int(520*scale), int(330*scale)) // hover a card
 	a.Draw(c)
+	if len(os.Args) > 4 && os.Args[4] == "toast" {
+		a.Toast("This cartridge file looks badly dumped: data bit 7 is almost always 0, so the game will likely freeze or glitch. Clean the cartridge's contacts and dump it again.")
+		a.Draw(c)
+		os.WriteFile(out+"/toast.png", c.PNG(), 0o644)
+		return
+	}
 	if len(os.Args) > 4 && os.Args[4] == "clickstart" {
 		// Play window with a ClickStart: pointer onto the picture, a key, a click.
 		a.Launch("clickstart", "Learning Carnival (UK).zip", "Learning Carnival (UK)")
