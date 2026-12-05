@@ -1,6 +1,6 @@
 # Changelog
 
-## Next
+## 0.26.0 (5 December 2026)
 - LeapPad (original): new console (early). Book cartridges (.bin) go in Cartridges\LeapPad, with
   pictures of the book's pages (png or jpg, one per open spread, in file name order) in a folder with
   the cartridge's name next to it. The book's own program runs: touch GO in the margin to start a page,
