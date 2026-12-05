@@ -31,7 +31,7 @@ func registerExtAudio(m *Machine) {
 	const (
 		propFileFormat    = 0x66666d74 // 'ffmt'
 		propClientFormat  = 0x63666d74 // 'cfmt'
-		propFileLength    = 0x666c656e // 'flen'
+		propFileLength    = 0x2366726d // '#frm'
 		propChannelLayout = 0x636c6f74
 		errNoFile         = 0x77686174 // 'what'
 	)
