@@ -27,8 +27,9 @@ type Machine struct {
 	Base []byte  // base unit ROM at address 0 (chip select 0)
 	Geom PenGeom // where the book sits on the page pictures
 	// SpeechGuess plays the book's speech through Hopper's approximate
-	// decoder (a whisper); off, speech is silent.
-	SpeechGuess bool
+	// decoder: 0 silent, 1 as a whisper, 2 with a steady buzz for voiced
+	// sounds (a robot voice).
+	SpeechGuess int
 	EE          *i2cEEPROM
 	XRAM        [0x10000]byte // external data (registers live in FC00-FCFF)
 	Bank        [3]uint16     // lower code window, upper code window, data window

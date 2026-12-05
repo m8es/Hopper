@@ -576,14 +576,15 @@ func (s *Session) PadShowAreas(on bool) {
 	s.fmu.Unlock()
 }
 
-// PadVoiceGuess turns the approximate speech decoder on or off.
-func (s *Session) PadVoiceGuess(on bool) {
+// PadVoiceGuess sets how speech plays: 0 silent, 1 whisper, 2 robot voice
+// (see leappad.Machine.SpeechGuess).
+func (s *Session) PadVoiceGuess(mode int) {
 	if s.lp == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.lp.m.SpeechGuess = on
+	s.lp.m.SpeechGuess = mode
 }
 
 // PadAreasShown reports whether the touch-area outlines are on.

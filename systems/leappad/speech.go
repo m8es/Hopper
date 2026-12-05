@@ -24,7 +24,7 @@ var lspGapStep = [10]float64{0, 40, 40, 80, 80, 80, 80, 80, 150, 150}
 const lspScale = 0.85
 
 // decodeSpeech makes 8 kHz samples for the clip at a.
-func (m *Machine) decodeSpeech(a uint32) []int16 {
+func (m *Machine) decodeSpeech(a uint32, voiced bool) []int16 {
 	end := m.nextClip(a)
 	rate := m.mem(a)
 	full, sub := 15, 32
@@ -43,6 +43,7 @@ func (m *Machine) decodeSpeech(a uint32) []int16 {
 	var lastLSP [10]float64
 	var lastAtt [6]int
 	have, fade := false, 0
+	phase := 0
 	bits := make([]byte, 16*full)
 	for p := a + 2; p+6 <= end; {
 		mask := word(p)
@@ -99,10 +100,22 @@ func (m *Machine) decodeSpeech(a uint32) []int16 {
 			out = append(out, make([]int16, 240)...)
 		} else {
 			lpc := lspToLPC(lastLSP)
+			// loud subframes whose shape isn't all hiss are taken as voiced
+			// and get a buzz at a steady pitch when asked for; others noise
+			shaped := voiced && lowShare(lpc) > 0.15
 			for k := 0; k < 6; k++ {
+				buzz := shaped && lastAtt[k]+fade <= 13
 				amp := math.Pow(10, -float64(lastAtt[k]+fade)*0.1) * 2500
 				for i := 0; i < 40; i++ {
 					v := noise() * amp
+					if buzz {
+						phase++
+						v *= 0.15
+						if phase >= pitchPeriod {
+							phase = 0
+							v += amp * 6
+						}
+					}
 					for j := 0; j < 10; j++ {
 						v -= lpc[j+1] * mem[j]
 					}
@@ -128,6 +141,28 @@ func (m *Machine) decodeSpeech(a uint32) []int16 {
 		out[i] = int16(int(v) * 9000 / peak)
 	}
 	return out
+}
+
+// pitchPeriod is the robot voice's pitch: 8000/40 = 200 Hz.
+const pitchPeriod = 40
+
+// lowShare is the part of the filter 1/A's power below 1 kHz.
+func lowShare(a [11]float64) float64 {
+	var lo, all float64
+	for i := 0; i < 32; i++ {
+		w := math.Pi * (float64(i) + 0.5) / 32
+		var re, im float64
+		for j := 0; j <= 10; j++ {
+			re += a[j] * math.Cos(w*float64(j))
+			im -= a[j] * math.Sin(w*float64(j))
+		}
+		p := 1 / (re*re + im*im + 1e-12)
+		all += p
+		if i < 8 {
+			lo += p
+		}
+	}
+	return lo / all
 }
 
 // lspToLPC turns ten line spectral frequencies (Hz at 8 kHz) into the

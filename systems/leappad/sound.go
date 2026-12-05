@@ -87,8 +87,8 @@ func (m *Machine) soundStart(ch int) {
 	if ch == 7 {
 		v.speechTo = m.snd.samples + uint64(m.speechSamples(v.addr))
 		v.pcm = nil
-		if m.SpeechGuess {
-			v.pcm = m.decodeSpeech(v.addr)
+		if m.SpeechGuess > 0 {
+			v.pcm = m.decodeSpeech(v.addr, m.SpeechGuess == 2)
 			v.speechTo = m.snd.samples + uint64(len(v.pcm))
 		}
 		return
