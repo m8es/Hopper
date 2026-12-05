@@ -529,6 +529,9 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 		return
 	}
 	d := g.drawSetup2(fp)
+	if gl2Debug != nil {
+		gl2Debug(g, fp, d, len(idx))
+	}
 	if d == nil {
 		return
 	}
@@ -716,3 +719,6 @@ func (fp *fragProg) eval(tex, col [4]float32) [4]float32 {
 	}
 	return out
 }
+
+// gl2Debug, when set (by tests), sees every ES 2 draw.
+var gl2Debug func(g *glCtx, fp *fragProg, d *drawState, n int)

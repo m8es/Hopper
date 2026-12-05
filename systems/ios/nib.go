@@ -500,6 +500,9 @@ func registerNIB(m *Machine) {
 		if x, ok := has(coder, "UIAlpha"); ok {
 			l.opacity = float32(fval(x))
 		}
+		if x, ok := has(coder, "UIOpaque"); ok {
+			l.notOpaque = x.i == 0
+		}
 		if x, ok := has(coder, "UIClipsToBounds"); ok {
 			l.clips = x.i != 0
 		}
