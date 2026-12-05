@@ -99,16 +99,41 @@ func (m *Machine) soundStart(ch int) {
 	v.cur = int32(m.le16(0xF4D2 + uint16(2*ch)))
 }
 
-// speechSamples is the length of the speech clip at a: its frames (15 or 21
-// words each, by the clip's first word) up to the next clip.
+// speechSamples is the length of the speech clip at a: 30 ms for each of
+// its frames up to the next clip. Frames vary in size with their first
+// (mask) word; sizes not yet known are found by looking for the next mask.
 func (m *Machine) speechSamples(a uint32) int {
 	end := m.nextClip(a)
-	words := int(end-a) / 2
-	fw := 15
-	if m.mem(a) == 1 {
-		fw = 21
+	rate := m.mem(a)
+	full := 15
+	if rate == 1 {
+		full = 21
 	}
-	return words / fw * int(frameSec*SoundRate)
+	word := func(p uint32) int { return int(m.mem(p)) | int(m.mem(p+1))<<8 }
+	sizes := speechFrameWords[rate&1]
+	frames := 0
+	for p := a + 2; p+6 <= end; frames++ {
+		mask := word(p)
+		n, ok := sizes[mask]
+		if !ok {
+			n = full
+			for k := 3; k < full; k++ {
+				if q := word(p + uint32(2*k)); q == 0x0FFF {
+					n = k
+					break
+				}
+			}
+		}
+		p += uint32(2 * n)
+	}
+	return frames * int(frameSec*SoundRate)
+}
+
+// speechFrameWords is the size in words of a speech frame by its mask word,
+// at rate 0 and rate 1 (as measured in Finding Nemo).
+var speechFrameWords = [2]map[int]int{
+	{0xFFF: 15, 0x3CF: 14, 0x2CF: 13, 0x1CF: 13, 0x1C7: 12, 0x0C7: 11, 0x0C3: 10, 0x0FF: 15},
+	{0xFFF: 21, 0x3CF: 18, 0x2CF: 16, 0x1CF: 16, 0x1C7: 15, 0x0C3: 12, 0x07F: 20, 0x03F: 18, 0x0CF: 14},
 }
 
 // nextClip finds where the clip starting at a ends: the next start in the
