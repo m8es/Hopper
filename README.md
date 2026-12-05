@@ -56,6 +56,10 @@ Haywood. Its hardware notes (DISCOVERY.md) are the source for how the MobiGo wor
 The ClickStart's sound formats, keyboard layout and several hardware details were learned from the notes and
 source of the Ribbit emulator (github.com/MotifMixes/ribbit). No Ribbit code is used.
 
+The iOS support draws Apple's system fonts with the Liberation fonts (Sans and Serif; SIL Open Font License
+1.1, copyright Google and Red Hat), embedded from systems/ios/fonts with their licence in
+systems/ios/fonts/LICENSE-Liberation.txt.
+
 The original LeapPad's sound follows MAME's Leapster sound device (src/mame/leapfrog/leapster_a.cpp, BSD-3-Clause,
 copyright Alice Shelton and Peter Wilhelmsen): Hopper's LFC speech decoder is a Go translation of its decoder,
 and the voice engine's layout follows it. The finding that the LeapPad's sound unit is the Leapster's voice

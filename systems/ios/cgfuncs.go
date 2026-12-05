@@ -30,7 +30,8 @@ type cgContext struct {
 	stack   []gstate
 	path    [][]Point // subpaths, in device space
 	cur     Point
-	flipped bool // UIKit contexts have the origin at the top left
+	flipped bool  // UIKit contexts have the origin at the top left
+	textPos Point // where CTLineDraw and CTRunDraw put a line's origin
 }
 
 type cgPath struct{ subs [][]Point }
@@ -493,12 +494,21 @@ func registerCG(m *Machine) {
 	for _, n := range []string{"_CGContextSetBlendMode", "_CGContextSetFlatness", "_CGContextSetInterpolationQuality",
 		"_CGContextSetLineCap", "_CGContextSetLineDash", "_CGContextSetLineJoin", "_CGContextSetShadowWithColor",
 		"_CGContextSetShadow", "_CGContextSetShouldAntialias", "_CGContextSetStrokeColorSpace", "_CGContextSetFillColorSpace",
-		"_CGContextSetTextDrawingMode", "_CGContextSetTextMatrix", "_CGContextSetTextPosition", "_CGContextSetAllowsAntialiasing",
+		"_CGContextSetTextDrawingMode", "_CGContextSetTextMatrix", "_CGContextSetAllowsAntialiasing",
 		"_CGContextBeginTransparencyLayer", "_CGContextEndTransparencyLayer", "_CGContextSetMiterLimit", "_CGContextFlush",
 		"_CGContextSetCharacterSpacing", "_CGContextSetFont", "_CGContextSetFontSize"} {
 		reg(n, func(m *Machine) {})
 	}
 	reg("_CGContextSelectFont", cx(func(m *Machine, c *cgContext) { c.gs.fontSize = m.ArgF(2) }))
+	reg("_CGContextSetTextPosition", cx(func(m *Machine, c *cgContext) { c.textPos = Point{m.ArgF(1), m.ArgF(2)} }))
+	reg("_CGContextGetTextPosition", func(m *Machine) {
+		c := o.ctx(m.Arg(0))
+		if c == nil {
+			m.Ret64(0)
+			return
+		}
+		m.Ret64(uint64(math.Float32bits(c.textPos.X)) | uint64(math.Float32bits(c.textPos.Y))<<32)
+	})
 	deviceClip := func(c *cgContext, r Rect) Rect {
 		t := c.gs.ctm
 		a, b := t.apply(Point{r.X, r.Y}), t.apply(Point{r.X + r.W, r.Y + r.H})

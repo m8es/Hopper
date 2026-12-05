@@ -22,7 +22,8 @@
   they use (Objective-C runtime, Foundation, UIKit, Core Animation, OpenGL ES 1.1 drawn in software,
   Interface Builder files). Put decrypted .ipa files in Cartridges\iOS; each app's card shows how far it
   has been tried, and the full list is on the Dump page under iOS apps. The Princess and the Frog, Cars 2
-  and Frozen Story Theater start and show their menus; story text, sound and save states are still to come.
+  and Frozen Story Theater start and show their menus. Text is drawn: story text (Core Text), labels and strings, in the app's own
+  fonts or, for Apple's, the Liberation fonts with the same letter widths. Sound and save states are still to come.
 - Controls page: laid out cleanly. The Didj and Explorer buttons have their own group under the tablet's,
   the emulator's keys and the notes share the right column, long names shrink or end in "…" inside their
   boxes, and a narrow window shows one column.

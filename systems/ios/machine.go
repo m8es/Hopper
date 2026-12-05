@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"leapemu/ttf"
 	"math"
 	"sort"
 	"strings"
@@ -34,8 +35,10 @@ type HostFunc func(m *Machine)
 
 // Machine is a running app.
 type Machine struct {
-	inDisplay     map[uint32]bool           // layers whose -display is running
-	caAnims       map[uint32][]*runningAnim // layer -> its running animations
+	fontsByName   map[string]*ttf.Font                   // the app's own fonts (fonts.go)
+	mkFont        func(name uint32, size float32) uint32 // makes a UIFont (widgets.go)
+	inDisplay     map[uint32]bool                        // layers whose -display is running
+	caAnims       map[uint32][]*runningAnim              // layer -> its running animations
 	audioEnds     []audioEnd
 	finishAudio   func()
 	appeared      map[uint32]bool // view controllers that have had viewDidAppear:

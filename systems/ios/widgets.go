@@ -17,6 +17,9 @@ type control struct {
 	font     uint32
 	color    uint32
 	align    uint32
+	lines    int  // UILabel numberOfLines (0 = as many as fit)
+	lbMode   int  // UILabel lineBreakMode
+	linesSet bool // numberOfLines was set (the default is 1)
 	image    uint32 // UIImageView image
 	anims    uint32 // animation images
 	value    float32
@@ -283,12 +286,20 @@ func registerWidgets(m *Machine) {
 		c.text = v
 		o.viewOf(self).l.needsDraw = true
 	}
-	lbl.inst["font"] = func(m *Machine, self, sel uint32) { m.Ret(ctlOf(self).font) }
+	redraw := func(self uint32) { o.viewOf(self).l.needsDraw = true }
+	lbl.inst["font"] = func(m *Machine, self, sel uint32) {
+		c := ctlOf(self)
+		if c.font == 0 {
+			c.font = o.retain(m.mkFont(auto(o.newString("Helvetica")), 17))
+		}
+		m.Ret(c.font)
+	}
 	lbl.inst["setFont:"] = func(m *Machine, self, sel uint32) {
 		c := ctlOf(self)
 		o.retain(m.Arg(2))
 		o.release(c.font)
 		c.font = m.Arg(2)
+		redraw(self)
 	}
 	lbl.inst["textColor"] = func(m *Machine, self, sel uint32) { m.Ret(ctlOf(self).color) }
 	lbl.inst["setTextColor:"] = func(m *Machine, self, sel uint32) {
@@ -296,10 +307,74 @@ func registerWidgets(m *Machine) {
 		o.retain(m.Arg(2))
 		o.release(c.color)
 		c.color = m.Arg(2)
+		redraw(self)
 	}
 	lbl.inst["textAlignment"] = func(m *Machine, self, sel uint32) { m.Ret(ctlOf(self).align) }
-	lbl.inst["setTextAlignment:"] = func(m *Machine, self, sel uint32) { ctlOf(self).align = m.Arg(2) }
-	for _, s := range []string{"setNumberOfLines:", "setLineBreakMode:", "setAdjustsFontSizeToFitWidth:", "setMinimumFontSize:",
+	lbl.inst["setTextAlignment:"] = func(m *Machine, self, sel uint32) { ctlOf(self).align = m.Arg(2); redraw(self) }
+	lbl.inst["numberOfLines"] = func(m *Machine, self, sel uint32) {
+		c := ctlOf(self)
+		if !c.linesSet {
+			m.Ret(1)
+			return
+		}
+		m.Ret(uint32(c.lines))
+	}
+	lbl.inst["setNumberOfLines:"] = func(m *Machine, self, sel uint32) {
+		c := ctlOf(self)
+		c.lines, c.linesSet = int(m.Arg(2)), true
+		redraw(self)
+	}
+	lbl.inst["lineBreakMode"] = func(m *Machine, self, sel uint32) { m.Ret(uint32(ctlOf(self).lbMode)) }
+	lbl.inst["setLineBreakMode:"] = func(m *Machine, self, sel uint32) { ctlOf(self).lbMode = int(m.Arg(2)) + 1; redraw(self) }
+	// drawRect: the text in the label's font and colour, centred vertically
+	lbl.inst["drawRect:"] = func(m *Machine, self, sel uint32) {
+		c := ctlOf(self)
+		cx := m.currentContext()
+		if cx == nil || c.text == 0 {
+			return
+		}
+		fc, size := m.fontOf(c.font)
+		col := [4]float32{0, 0, 0, 1}
+		if c.color != 0 {
+			col, _ = colorOf(o, c.color)
+		}
+		lines := 1
+		if c.linesSet {
+			lines = c.lines
+		}
+		mode := breakTail
+		if c.lbMode > 0 {
+			mode = c.lbMode - 1
+		}
+		b := o.viewOf(self).l.bounds
+		s := string(utf16Runes(o.strU(c.text)))
+		_, h := measureText(fc, size, s, b.W, mode, lines)
+		if h > b.H {
+			h = b.H
+		}
+		r := Rect{b.X, b.Y + (b.H-h)/2, b.W, b.H}
+		drawTextIn(cx, fc, size, s, r, mode, int(c.align), lines, col)
+	}
+	lbl.inst["textRectForBounds:limitedToNumberOfLines:"] = func(m *Machine, self, sel uint32) {
+		c := ctlOf(self)
+		fc, size := m.fontOf(c.font)
+		w, h := measureText(fc, size, string(utf16Runes(o.strU(c.text))), m.ArgF(4), breakWord, int(m.Arg(6)))
+		m.retFloats(m.ArgF(2), m.ArgF(3), w, h)
+	}
+	lbl.inst["sizeThatFits:"] = func(m *Machine, self, sel uint32) {
+		c := ctlOf(self)
+		fc, size := m.fontOf(c.font)
+		lines := 1
+		if c.linesSet {
+			lines = c.lines
+		}
+		wd := m.ArgF(2)
+		if lines == 1 {
+			wd = 0
+		}
+		m.retSize(measureText(fc, size, string(utf16Runes(o.strU(c.text))), wd, breakWord, lines))
+	}
+	for _, s := range []string{"setAdjustsFontSizeToFitWidth:", "setMinimumFontSize:",
 		"setShadowColor:", "setShadowOffset:", "setHighlightedTextColor:", "setBaselineAdjustment:", "setMinimumScaleFactor:"} {
 		lbl.inst[s] = func(m *Machine, self, sel uint32) {}
 	}
@@ -365,71 +440,122 @@ func registerWidgets(m *Machine) {
 	acc.inst["setDelegate:"] = func(m *Machine, self, sel uint32) {}
 	acc.inst["setUpdateInterval:"] = func(m *Machine, self, sel uint32) {}
 
-	// UIFont: size kept; drawing text comes later
+	// UIFont: a face (the app's own font by name, or a stand-in for
+	// Apple's) and a size
 	font := o.hosts["UIFont"]
-	type fontState struct {
-		name uint32
-		size float32
-	}
 	mkFont := func(name uint32, size float32) uint32 {
 		p := o.alloc(font.cls)
 		o.retain(name)
-		o.state[p] = &fontState{name, size}
+		o.state[p] = &fontState{name: name, size: size, face: m.faceFor(o.str(name))}
 		return p
 	}
+	m.mkFont = mkFont
 	font.class["fontWithName:size:"] = func(m *Machine, self, sel uint32) { m.Ret(auto(mkFont(m.Arg(2), m.ArgF(3)))) }
-	sys := func(m *Machine, self, sel uint32) { m.Ret(auto(mkFont(auto(o.newString("Helvetica")), m.ArgF(2)))) }
-	font.class["systemFontOfSize:"] = sys
-	font.class["boldSystemFontOfSize:"] = sys
-	font.class["italicSystemFontOfSize:"] = sys
+	sysFont := func(name string) func(m *Machine, self, sel uint32) {
+		return func(m *Machine, self, sel uint32) { m.Ret(auto(mkFont(auto(o.newString(name)), m.ArgF(2)))) }
+	}
+	font.class["systemFontOfSize:"] = sysFont("Helvetica")
+	font.class["boldSystemFontOfSize:"] = sysFont("Helvetica-Bold")
+	font.class["italicSystemFontOfSize:"] = sysFont("Helvetica-Oblique")
 	font.class["systemFontSize"] = func(m *Machine, self, sel uint32) { m.RetF(14) }
 	font.class["labelFontSize"] = func(m *Machine, self, sel uint32) { m.RetF(17) }
 	font.class["buttonFontSize"] = func(m *Machine, self, sel uint32) { m.RetF(18) }
+	font.class["smallSystemFontSize"] = func(m *Machine, self, sel uint32) { m.RetF(12) }
 	font.class["familyNames"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newArray(nil, false))) }
 	font.class["fontNamesForFamilyName:"] = font.class["familyNames"]
 	fs := func(self uint32) *fontState {
 		if f, ok := o.state[self].(*fontState); ok {
 			return f
 		}
-		return &fontState{size: 12}
+		return &fontState{size: 12, face: face{f: builtins()[0]}}
 	}
 	font.inst["pointSize"] = func(m *Machine, self, sel uint32) { m.RetF(fs(self).size) }
 	font.inst["fontName"] = func(m *Machine, self, sel uint32) { m.Ret(fs(self).name) }
 	font.inst["familyName"] = font.inst["fontName"]
-	font.inst["lineHeight"] = func(m *Machine, self, sel uint32) { m.RetF(fs(self).size * 1.2) }
-	font.inst["ascender"] = func(m *Machine, self, sel uint32) { m.RetF(fs(self).size * 0.9) }
-	font.inst["descender"] = func(m *Machine, self, sel uint32) { m.RetF(-fs(self).size * 0.25) }
+	font.inst["lineHeight"] = func(m *Machine, self, sel uint32) { f := fs(self); m.RetF(f.face.lineHeight(f.size)) }
+	font.inst["ascender"] = func(m *Machine, self, sel uint32) { f := fs(self); m.RetF(f.face.ascender(f.size)) }
+	font.inst["descender"] = func(m *Machine, self, sel uint32) { f := fs(self); m.RetF(f.face.descender(f.size)) }
 	font.inst["leading"] = font.inst["lineHeight"]
 	font.inst["capHeight"] = func(m *Machine, self, sel uint32) { m.RetF(fs(self).size * 0.7) }
 	font.inst["xHeight"] = func(m *Machine, self, sel uint32) { m.RetF(fs(self).size * 0.5) }
 	font.inst["fontWithSize:"] = func(m *Machine, self, sel uint32) { m.Ret(auto(mkFont(fs(self).name, m.ArgF(2)))) }
 
-	// text measuring (until real fonts): about half the size per character
+	// measuring and drawing strings (NSString UIKit additions)
 	str := o.hosts["NSString"]
-	measure := func(m *Machine, self, fontObj uint32) (float32, float32) {
-		size := fs(fontObj).size
-		if size == 0 {
-			size = 17
-		}
-		n := float32(len(o.strU(self)))
-		return n * size * 0.5, size * 1.2
+	text := func(self uint32) string { return string(utf16Runes(o.strU(self))) }
+	str.inst["sizeWithFont:"] = func(m *Machine, self, sel uint32) {
+		fc, size := m.fontOf(m.Arg(2))
+		m.retSize(measureText(fc, size, text(self), 0, breakWord, 0))
 	}
-	str.inst["sizeWithFont:"] = func(m *Machine, self, sel uint32) { w, h := measure(m, self, m.Arg(2)); m.retSize(w, h) }
 	str.inst["sizeWithFont:constrainedToSize:"] = func(m *Machine, self, sel uint32) {
-		w, h := measure(m, self, m.Arg(2))
-		cw := m.ArgF(3)
-		if cw > 0 && w > cw {
-			lines := float32(int(w/cw) + 1)
-			w, h = cw, h*lines
+		fc, size := m.fontOf(m.Arg(2))
+		w, h := measureText(fc, size, text(self), m.ArgF(3), breakWord, 0)
+		if mh := m.ArgF(4); mh > 0 && h > mh {
+			lh := fc.lineHeight(size)
+			h = float32(int(mh/lh)) * lh
 		}
 		m.retSize(w, h)
 	}
 	str.inst["sizeWithFont:constrainedToSize:lineBreakMode:"] = str.inst["sizeWithFont:constrainedToSize:"]
-	str.inst["sizeWithFont:forWidth:lineBreakMode:"] = str.inst["sizeWithFont:"]
-	str.inst["sizeWithFont:minFontSize:actualFontSize:forWidth:lineBreakMode:"] = str.inst["sizeWithFont:"]
-	for _, s := range []string{"drawAtPoint:withFont:", "drawInRect:withFont:", "drawInRect:withFont:lineBreakMode:",
-		"drawInRect:withFont:lineBreakMode:alignment:", "drawAtPoint:forWidth:withFont:lineBreakMode:"} {
-		str.inst[s] = func(m *Machine, self, sel uint32) { m.retSize(0, 0) }
+	str.inst["sizeWithFont:forWidth:lineBreakMode:"] = func(m *Machine, self, sel uint32) {
+		fc, size := m.fontOf(m.Arg(2))
+		w, h := measureText(fc, size, text(self), m.ArgF(3), int(m.Arg(4)), 1)
+		m.retSize(min(w, m.ArgF(3)), h)
+	}
+	str.inst["sizeWithFont:minFontSize:actualFontSize:forWidth:lineBreakMode:"] = func(m *Machine, self, sel uint32) {
+		fc, size := m.fontOf(m.Arg(2))
+		if p := m.Arg(4); p != 0 {
+			m.w32(p, f32w(size))
+		}
+		w, h := measureText(fc, size, text(self), 0, breakWord, 1)
+		m.retSize(min(w, m.ArgF(5)), h)
+	}
+	ctxColor := func(m *Machine) (*cgContext, [4]float32) {
+		c := m.currentContext()
+		if c == nil {
+			return nil, [4]float32{}
+		}
+		return c, c.gs.fill
+	}
+	str.inst["drawAtPoint:withFont:"] = func(m *Machine, self, sel uint32) {
+		c, col := ctxColor(m)
+		fc, size := m.fontOf(m.Arg(4))
+		x, y := m.ArgF(2), m.ArgF(3)
+		w, h := measureText(fc, size, text(self), 0, breakWord, 1)
+		if c != nil {
+			drawTextIn(c, fc, size, text(self), Rect{x, y, 0, 0}, breakWord, alignLeft, 1, col)
+		}
+		m.retSize(w, h)
+	}
+	str.inst["drawAtPoint:forWidth:withFont:lineBreakMode:"] = func(m *Machine, self, sel uint32) {
+		c, col := ctxColor(m)
+		fc, size := m.fontOf(m.Arg(5))
+		x, y, wd := m.ArgF(2), m.ArgF(3), m.ArgF(4)
+		mode := int(m.Arg(6))
+		w, h := measureText(fc, size, text(self), wd, mode, 1)
+		if c != nil {
+			drawTextIn(c, fc, size, text(self), Rect{x, y, wd, 0}, mode, alignLeft, 1, col)
+		}
+		m.retSize(min(w, wd), h)
+	}
+	inRect := func(m *Machine, self uint32, fontArg int, mode, align int) {
+		c, col := ctxColor(m)
+		fc, size := m.fontOf(m.Arg(fontArg))
+		r := Rect{m.ArgF(2), m.ArgF(3), m.ArgF(4), m.ArgF(5)}
+		var w, h float32
+		if c != nil {
+			w, h = drawTextIn(c, fc, size, text(self), r, mode, align, 0, col)
+		} else {
+			w, h = measureText(fc, size, text(self), r.W, mode, 0)
+		}
+		m.retSize(w, h)
+	}
+	str.inst["drawInRect:withFont:"] = func(m *Machine, self, sel uint32) { inRect(m, self, 6, breakWord, alignLeft) }
+	str.inst["drawInRect:withFont:lineBreakMode:"] = func(m *Machine, self, sel uint32) {
+		inRect(m, self, 6, int(m.Arg(7)), alignLeft)
+	}
+	str.inst["drawInRect:withFont:lineBreakMode:alignment:"] = func(m *Machine, self, sel uint32) {
+		inRect(m, self, 6, int(m.Arg(7)), int(m.Arg(8)))
 	}
 
 	// navigation controller extras

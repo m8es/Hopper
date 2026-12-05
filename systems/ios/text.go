@@ -292,29 +292,291 @@ func registerText(m *Machine) {
 	reg("_CTFontCopyPostScriptName", m.importFn("_CTFontCopyFamilyName"))
 	reg("_CTFontCopyFullName", m.importFn("_CTFontCopyFamilyName"))
 	placeholder := o.defineHost("__CTObject", "NSObject", 4)
-	mk := func(m *Machine) { m.Ret(o.alloc(placeholder.cls)) }
-	for _, n := range []string{"_CTParagraphStyleCreate", "_CTFramesetterCreateWithAttributedString", "_CTLineCreateWithAttributedString",
-		"_CTTypesetterCreateWithAttributedString", "_CTFramesetterCreateFrame", "_CTRunDelegateCreate"} {
-		reg(n, mk)
+	newCT := func(state any) uint32 {
+		p := o.alloc(placeholder.cls)
+		o.state[p] = state
+		return p
 	}
-	for _, n := range []string{"_CTFrameDraw", "_CTLineDraw", "_CTRunDraw"} {
-		reg(n, func(m *Machine) {})
+	type framesetter struct{ as uint32 }
+	reg("_CTParagraphStyleCreate", func(m *Machine) {
+		ps := &ctParagraph{align: 4, lineHeightMult: 1}
+		for i := uint32(0); i < m.Arg(1); i++ {
+			e := m.Arg(0) + 12*i
+			spec, size, val := m.r32(e), m.r32(e+4), m.r32(e+8)
+			if val == 0 {
+				continue
+			}
+			f := func() float32 {
+				if size >= 4 {
+					return m.f32at(val)
+				}
+				return 0
+			}
+			switch spec {
+			case 0:
+				ps.align = int(m.r8(val))
+			case 1:
+				ps.firstIndent = f()
+			case 2:
+				ps.headIndent = f()
+			case 6:
+				ps.lineBreak = int(m.r8(val))
+			case 7:
+				if v := f(); v > 0 {
+					ps.lineHeightMult = v
+				}
+			case 8:
+				ps.maxLineHeight = f()
+			case 9:
+				ps.minLineHeight = f()
+			case 10, 15:
+				ps.lineSpacing = f()
+			case 11:
+				ps.paraSpacing = f()
+			case 12:
+				ps.paraBefore = f()
+			}
+		}
+		m.Ret(newCT(ps))
+	})
+	reg("_CTFramesetterCreateWithAttributedString", func(m *Machine) {
+		m.Ret(newCT(&framesetter{as: o.retain(m.Arg(0))}))
+	})
+	asOf := func(p uint32) *attrString {
+		if fs, ok := o.state[p].(*framesetter); ok {
+			p = fs.as
+		}
+		if a, ok := o.state[p].(*attrString); ok {
+			return a
+		}
+		return get(p)
 	}
-	reg("_CTFrameGetLines", func(m *Machine) { m.Ret(auto(o.newArray(nil, false))) })
-	reg("_CTLineGetGlyphRuns", m.importFn("_CTFrameGetLines"))
-	reg("_CTFrameGetLineOrigins", func(m *Machine) {})
+	pathRect := func(p uint32) Rect {
+		ps, ok := o.state[p].(*cgPath)
+		if !ok || len(ps.subs) == 0 {
+			return Rect{}
+		}
+		x0, y0 := float32(math.Inf(1)), float32(math.Inf(1))
+		x1, y1 := -x0, -y0
+		for _, sub := range ps.subs {
+			for _, q := range sub {
+				x0, y0, x1, y1 = min(x0, q.X), min(y0, q.Y), max(x1, q.X), max(y1, q.Y)
+			}
+		}
+		return Rect{x0, y0, x1 - x0, y1 - y0}
+	}
+	frameOf := func(p uint32) *ctFrame {
+		if f, ok := o.state[p].(*ctFrame); ok {
+			return f
+		}
+		return &ctFrame{}
+	}
+	lineOf := func(p uint32) *ctLine {
+		if l, ok := o.state[p].(*ctLine); ok {
+			return l
+		}
+		return &ctLine{}
+	}
+	lineObj := func(l *ctLine) uint32 {
+		if l.obj == 0 {
+			l.obj = newCT(l)
+			o.refs[l.obj] = 1 << 30
+		}
+		return l.obj
+	}
+	// (framesetter, CFRange{loc, len}, path, attributes)
+	reg("_CTFramesetterCreateFrame", func(m *Machine) {
+		r := pathRect(m.Arg(3))
+		m.Ret(newCT(m.ctLayout(asOf(m.Arg(0)), int(m.Arg(1)), int(m.Arg(2)), r)))
+	})
+	reg("_CTFrameDraw", func(m *Machine) {
+		fr, c := frameOf(m.Arg(0)), o.ctx(m.Arg(1))
+		if c == nil {
+			return
+		}
+		for _, l := range fr.lines {
+			ctDrawLine(c, l, Point{fr.rect.X + l.origin.X, fr.rect.Y + l.origin.Y})
+		}
+	})
+	reg("_CTFrameGetLines", func(m *Machine) {
+		fr := frameOf(m.Arg(0))
+		var items []uint32
+		for _, l := range fr.lines {
+			items = append(items, lineObj(l))
+		}
+		m.Ret(auto(o.newArray(items, false)))
+	})
+	// (frame, CFRange, CGPoint *origins)
+	reg("_CTFrameGetLineOrigins", func(m *Machine) {
+		fr := frameOf(m.Arg(0))
+		s, n, p := int(m.Arg(1)), int(m.Arg(2)), m.Arg(3)
+		if n == 0 {
+			n = len(fr.lines) - s
+		}
+		for i := 0; i < n && s+i < len(fr.lines); i++ {
+			if s+i >= 0 {
+				m.setF32(p+uint32(8*i), fr.lines[s+i].origin.X)
+				m.setF32(p+uint32(8*i)+4, fr.lines[s+i].origin.Y)
+			}
+		}
+	})
+	reg("_CTFrameGetVisibleStringRange", func(m *Machine) {
+		fr := frameOf(m.Arg(0))
+		m.Ret64(uint64(uint32(fr.start)) | uint64(uint32(fr.n))<<32)
+	})
+	reg("_CTFrameGetStringRange", m.importFn("_CTFrameGetVisibleStringRange"))
+	reg("_CTFrameGetPath", func(m *Machine) { m.Ret(0) })
 	reg("_CTFramesetterSuggestFrameSizeWithConstraints", func(m *Machine) {
 		// (result*, framesetter, CFRange{loc,len}, attrs, CGSize constraints, CFRange* fit)
 		p := m.Arg(0)
-		m.setF32(p, m.ArgF(5))
-		m.setF32(p+4, m.ArgF(6))
+		cw, chh := m.ArgF(5), m.ArgF(6)
+		if cw <= 0 || cw > 1e6 {
+			cw = 1e6
+		}
+		fr := m.ctLayout(asOf(m.Arg(1)), int(m.Arg(2)), int(m.Arg(3)), Rect{0, 0, cw, 1e6})
+		var w, h float32
+		for _, l := range fr.lines {
+			w = max(w, l.width)
+			h = max(h, 1e6-l.origin.Y+l.descent)
+		}
+		if chh > 0 && h > chh {
+			h = chh
+		}
+		m.setF32(p, float32(math.Ceil(float64(w))))
+		m.setF32(p+4, float32(math.Ceil(float64(h))))
+		if fit := m.r32(m.CPU.R[13] + 8); fit != 0 {
+			m.w32(fit, uint32(fr.start))
+			m.w32(fit+4, uint32(fr.n))
+		}
 		m.Ret(p)
 	})
-	reg("_CTLineGetTypographicBounds", func(m *Machine) { m.RetD(0) })
-	reg("_CTLineGetStringRange", func(m *Machine) { m.Ret64(0) })
-	reg("_CTLineGetStringIndexForPosition", func(m *Machine) { m.Ret(0) })
-	reg("_CTLineGetOffsetForStringIndex", func(m *Machine) { m.RetD(0) })
-	reg("_CTFrameGetVisibleStringRange", func(m *Machine) { m.Ret64(0) })
+	reg("_CTLineCreateWithAttributedString", func(m *Machine) {
+		fr := m.ctLayout(asOf(m.Arg(0)), 0, 0, Rect{0, 0, 1e9, 0})
+		l := &ctLine{}
+		if len(fr.lines) > 0 {
+			l = fr.lines[0]
+			for _, more := range fr.lines[1:] { // one line, whatever its newlines
+				for _, r := range more.runs {
+					r.x += l.width
+					l.runs = append(l.runs, r)
+				}
+				l.width += more.width
+				l.n += more.n
+			}
+			l.origin = Point{}
+		}
+		p := newCT(l)
+		l.obj = p
+		m.Ret(p)
+	})
+	reg("_CTLineDraw", func(m *Machine) {
+		l, c := lineOf(m.Arg(0)), o.ctx(m.Arg(1))
+		if c != nil {
+			ctDrawLine(c, l, c.textPos)
+		}
+	})
+	reg("_CTLineGetTypographicBounds", func(m *Machine) {
+		l := lineOf(m.Arg(0))
+		w, a, d, ld := ctLineBounds(l)
+		for i, v := range []float64{a, d, ld} {
+			if p := m.Arg(1 + i); p != 0 {
+				m.setF32(p, float32(v))
+			}
+		}
+		m.RetD(w)
+	})
+	reg("_CTLineGetStringRange", func(m *Machine) {
+		l := lineOf(m.Arg(0))
+		m.Ret64(uint64(uint32(l.start)) | uint64(uint32(l.n))<<32)
+	})
+	reg("_CTLineGetGlyphCount", func(m *Machine) {
+		n := 0
+		for _, r := range lineOf(m.Arg(0)).runs {
+			n += len(r.text)
+		}
+		m.Ret(uint32(n))
+	})
+	reg("_CTLineGetOffsetForStringIndex", func(m *Machine) {
+		l, idx := lineOf(m.Arg(0)), int(m.Arg(1))
+		var x float32
+		for _, r := range l.runs {
+			if idx >= r.start && idx < r.start+r.n && r.n > 0 {
+				x = r.x + r.w*float32(idx-r.start)/float32(r.n)
+				break
+			}
+			if idx >= r.start+r.n {
+				x = r.x + r.w
+			}
+		}
+		if p := m.Arg(2); p != 0 {
+			m.setF32(p, x)
+		}
+		m.RetD(float64(x))
+	})
+	reg("_CTLineGetStringIndexForPosition", func(m *Machine) {
+		l, x := lineOf(m.Arg(0)), m.ArgF(1)
+		idx := l.start
+		for _, r := range l.runs {
+			if x >= r.x && x < r.x+r.w && r.w > 0 {
+				idx = r.start + int(float32(r.n)*(x-r.x)/r.w)
+				break
+			}
+			if x >= r.x+r.w {
+				idx = r.start + r.n
+			}
+		}
+		m.Ret(uint32(idx))
+	})
+	reg("_CTLineGetGlyphRuns", func(m *Machine) {
+		l := lineOf(m.Arg(0))
+		if l.runObjs == nil {
+			for _, r := range l.runs {
+				p := newCT(r)
+				o.refs[p] = 1 << 30
+				l.runObjs = append(l.runObjs, p)
+			}
+		}
+		m.Ret(auto(o.newArray(l.runObjs, false)))
+	})
+	runOf := func(p uint32) *ctRun {
+		if r, ok := o.state[p].(*ctRun); ok {
+			return r
+		}
+		return &ctRun{}
+	}
+	reg("_CTRunGetAttributes", func(m *Machine) {
+		r := runOf(m.Arg(0))
+		if r.st.attrs == 0 {
+			d, _ := o.newDict(false)
+			m.Ret(auto(d))
+			return
+		}
+		m.Ret(r.st.attrs)
+	})
+	reg("_CTRunGetStringRange", func(m *Machine) {
+		r := runOf(m.Arg(0))
+		m.Ret64(uint64(uint32(r.start)) | uint64(uint32(r.n))<<32)
+	})
+	reg("_CTRunGetGlyphCount", func(m *Machine) { m.Ret(uint32(len(runOf(m.Arg(0)).text))) })
+	reg("_CTRunGetTypographicBounds", func(m *Machine) {
+		r := runOf(m.Arg(0))
+		vals := []float32{r.st.fc.ascender(r.st.size), -r.st.fc.descender(r.st.size), 0}
+		for i, v := range vals {
+			if p := m.Arg(3 + i); p != 0 {
+				m.setF32(p, v)
+			}
+		}
+		m.RetD(float64(r.w))
+	})
+	reg("_CTRunDraw", func(m *Machine) {
+		r, c := runOf(m.Arg(0)), o.ctx(m.Arg(1))
+		if c != nil && len(r.text) > 0 {
+			drawRunes(c, r.st.fc, r.st.size, r.text, Point{c.textPos.X + r.x, c.textPos.Y}, r.st.color)
+		}
+	})
+	for _, n := range []string{"_CTTypesetterCreateWithAttributedString", "_CTRunDelegateCreate"} {
+		reg(n, func(m *Machine) { m.Ret(newCT(nil)) })
+	}
 
 	// CALayer names and CATextLayer
 	cal := o.hosts["CALayer"]
