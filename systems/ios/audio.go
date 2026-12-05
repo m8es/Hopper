@@ -6,13 +6,15 @@ import (
 	"math"
 )
 
-// AVAudioPlayer, silent for now but keeping time: a sound "plays" for as
-// long as its file lasts, then tells its delegate it finished, so apps
-// that wait for narration or music to end carry on. NSMapTable and
+// AVAudioPlayer: a sound plays for as long as its file lasts, then tells
+// its delegate it finished, so apps that wait for narration or music to
+// end carry on; sounds Hopper can decode (mixer.go) are heard. NSMapTable and
 // +[NSBundle bundleForClass:] live here too.
 
 type audioPlayer struct {
 	url, delegate uint32
+	path          string // the file, for the mixer
+	snd           *sound // decoded data (initWithData:)
 	duration      float64
 	playing       bool
 	started       float64 // clock when play began
@@ -154,11 +156,32 @@ func registerAudio(m *Machine) {
 			return
 		}
 		p.duration = soundDuration(b)
+		p.path = o.str(pathObj)
 		m.Ret(self)
 	}
 	ap.inst["initWithData:error:"] = func(m *Machine, self, sel uint32) {
-		st(self).duration = soundDuration(o.dataBytes(m.Arg(2)))
+		b := o.dataBytes(m.Arg(2))
+		st(self).duration = soundDuration(b)
+		st(self).snd = decodeSound(b)
 		m.Ret(self)
+	}
+	// the player's voice in the mixer follows its state
+	voice := func(m *Machine, self uint32, p *audioPlayer) *mixVoice {
+		x := m.mix()
+		v := x.voices[self]
+		if v == nil {
+			snd := p.snd
+			if snd == nil && p.path != "" {
+				snd = m.soundFor(p.path)
+			}
+			if snd == nil {
+				return nil
+			}
+			v = &mixVoice{snd: snd}
+			x.voices[self] = v
+		}
+		v.vol, v.pan, v.loops = p.volume, p.pan, int(p.loops)
+		return v
 	}
 	ap.inst["url"] = func(m *Machine, self, sel uint32) { m.Ret(st(self).url) }
 	ap.inst["setDelegate:"] = func(m *Machine, self, sel uint32) { st(self).delegate = m.Arg(2) }
@@ -172,6 +195,10 @@ func registerAudio(m *Machine) {
 		}
 		p.playing, p.started = true, m.clock()
 		p.gen++
+		if v := voice(m, self, p); v != nil {
+			v.pos = p.offset * v.snd.rate
+			v.playing = true
+		}
 		if p.loops >= 0 && p.delegate != 0 {
 			left := p.duration*float64(p.loops+1) - p.offset
 			gen := p.gen
@@ -181,16 +208,23 @@ func registerAudio(m *Machine) {
 		m.Ret(1)
 	}
 	ap.inst["playAtTime:"] = ap.inst["play"]
+	silence := func(m *Machine, self uint32) {
+		if v := m.mix().voices[self]; v != nil {
+			v.playing = false
+		}
+	}
 	ap.inst["pause"] = func(m *Machine, self, sel uint32) {
 		p := st(self)
 		p.offset = position(m, p)
 		p.playing = false
 		p.gen++
+		silence(m, self)
 	}
 	ap.inst["stop"] = func(m *Machine, self, sel uint32) {
 		p := st(self)
 		p.playing = false
 		p.gen++
+		silence(m, self)
 	}
 	ap.inst["isPlaying"] = func(m *Machine, self, sel uint32) { m.Ret(b2w(st(self).playing)) }
 	ap.inst["playing"] = ap.inst["isPlaying"]
@@ -208,9 +242,19 @@ func registerAudio(m *Machine) {
 	ap.inst["numberOfLoops"] = func(m *Machine, self, sel uint32) { m.Ret(uint32(st(self).loops)) }
 	ap.inst["setNumberOfLoops:"] = func(m *Machine, self, sel uint32) { st(self).loops = int32(m.Arg(2)) }
 	ap.inst["volume"] = func(m *Machine, self, sel uint32) { m.RetF(st(self).volume) }
-	ap.inst["setVolume:"] = func(m *Machine, self, sel uint32) { st(self).volume = m.ArgF(2) }
+	ap.inst["setVolume:"] = func(m *Machine, self, sel uint32) {
+		st(self).volume = m.ArgF(2)
+		if v := m.mix().voices[self]; v != nil {
+			v.vol = m.ArgF(2)
+		}
+	}
 	ap.inst["pan"] = func(m *Machine, self, sel uint32) { m.RetF(st(self).pan) }
-	ap.inst["setPan:"] = func(m *Machine, self, sel uint32) { st(self).pan = m.ArgF(2) }
+	ap.inst["setPan:"] = func(m *Machine, self, sel uint32) {
+		st(self).pan = m.ArgF(2)
+		if v := m.mix().voices[self]; v != nil {
+			v.pan = m.ArgF(2)
+		}
+	}
 	for _, s := range []string{"setMeteringEnabled:", "updateMeters", "setEnableRate:", "setRate:"} {
 		ap.inst[s] = func(m *Machine, self, sel uint32) {}
 	}
@@ -222,6 +266,7 @@ func registerAudio(m *Machine) {
 			p.gen++
 			o.release(p.url)
 		}
+		delete(m.mix().voices, self)
 		delete(o.state, self)
 		m.free(self)
 	}

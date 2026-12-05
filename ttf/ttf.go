@@ -1,4 +1,5 @@
-// Package ttf reads TrueType fonts (glyf outlines) and draws their glyphs
+// Package ttf reads TrueType fonts (glyf outlines) and OpenType fonts
+// with CFF outlines, and draws their glyphs
 // as anti-aliased coverage masks. It covers what emulated systems need to
 // show text: character mapping (cmap formats 4, 6 and 12), advances, pair
 // kerning (kern format 0), simple and composite glyphs.
@@ -23,6 +24,8 @@ type Font struct {
 	longLoca   bool
 	cmap       func(r rune) int
 	kern       map[uint32]int16
+	cff        *cffFont // PostScript outlines, when the font has them
+	pairs      []pairSub
 	Name       string // full name from the name table, if any
 	Family     string
 	PSName     string
@@ -51,9 +54,9 @@ func Parse(data []byte) (f *Font, err error) {
 		return nil, errBad
 	}
 	switch tag := string(data[off : off+4]); tag {
-	case "\x00\x01\x00\x00", "true":
+	case "\x00\x01\x00\x00", "true", "OTTO":
 	default:
-		return nil, errBad // OpenType CFF ("OTTO") is not read
+		return nil, errBad
 	}
 	n := u16(data, off+4)
 	f = &Font{data: data, tables: map[string][]byte{}}
@@ -66,7 +69,14 @@ func Parse(data []byte) (f *Font, err error) {
 		}
 	}
 	head, hhea, maxp := f.tables["head"], f.tables["hhea"], f.tables["maxp"]
-	if head == nil || hhea == nil || maxp == nil || f.tables["glyf"] == nil || f.tables["loca"] == nil || f.tables["hmtx"] == nil {
+	if head == nil || hhea == nil || maxp == nil || f.tables["hmtx"] == nil {
+		return nil, errBad
+	}
+	if c := f.tables["CFF "]; c != nil {
+		if f.cff = parseCFF(c); f.cff == nil {
+			return nil, errBad
+		}
+	} else if f.tables["glyf"] == nil || f.tables["loca"] == nil {
 		return nil, errBad
 	}
 	f.UnitsPerEm = u16(head, 18)
@@ -81,6 +91,7 @@ func Parse(data []byte) (f *Font, err error) {
 	}
 	f.parseCmap()
 	f.parseKern()
+	f.parseGPOS()
 	f.parseName()
 	return f, nil
 }
@@ -272,10 +283,16 @@ func (f *Font) Advance(g int) int {
 
 // Kern is the pair adjustment between glyphs a and b, in font units.
 func (f *Font) Kern(a, b int) int {
-	if f.kern == nil {
-		return 0
+	if f.kern != nil {
+		if k, ok := f.kern[uint32(a)<<16|uint32(b)]; ok {
+			return int(k)
+		}
 	}
-	return int(f.kern[uint32(a)<<16|uint32(b)])
+	if f.pairs != nil {
+		k, _ := f.gposKern(a, b)
+		return k
+	}
+	return 0
 }
 
 type point struct {
@@ -287,6 +304,9 @@ type point struct {
 func (f *Font) outline(g int, depth int) [][]point {
 	if g < 0 || g >= f.numGlyphs || depth > 8 {
 		return nil
+	}
+	if f.cff != nil {
+		return f.cffOutline(g)
 	}
 	loca, glyf := f.tables["loca"], f.tables["glyf"]
 	var s, e int

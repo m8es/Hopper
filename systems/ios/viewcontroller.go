@@ -9,6 +9,7 @@ type vcState struct {
 	parent    uint32
 	nav       []uint32 // UINavigationController's stack
 	title     uint32
+	children  []uint32 // addChildViewController:, retained
 }
 
 func registerViewControllers(m *Machine) {
@@ -105,9 +106,46 @@ func registerViewControllers(m *Machine) {
 	vc.inst["presentedViewController"] = vc.inst["modalViewController"]
 	vc.inst["navigationItem"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	vc.inst["tabBarItem"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
-	vc.inst["childViewControllers"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newArray(nil, false))) }
-	vc.inst["addChildViewController:"] = func(m *Machine, self, sel uint32) { st(m.Arg(2)).parent = self }
-	vc.inst["removeFromParentViewController"] = func(m *Machine, self, sel uint32) { st(self).parent = 0 }
+	vc.inst["childViewControllers"] = func(m *Machine, self, sel uint32) {
+		m.Ret(auto(o.newArray(st(self).children, false)))
+	}
+	// The parent keeps its children alive, as UIKit's does: apps often
+	// release a child right after adding it.
+	vc.inst["addChildViewController:"] = func(m *Machine, self, sel uint32) {
+		c := m.Arg(2)
+		if c == 0 || c == self {
+			return
+		}
+		cs := st(c)
+		if cs.parent == self {
+			return
+		}
+		if cs.parent != 0 {
+			o.msgSend(c, "removeFromParentViewController")
+		}
+		o.msgSend(c, "willMoveToParentViewController:", self)
+		s := st(self)
+		s.children = append(s.children, o.retain(c))
+		cs.parent = self
+	}
+	vc.inst["removeFromParentViewController"] = func(m *Machine, self, sel uint32) {
+		s := st(self)
+		p := s.parent
+		if p == 0 {
+			return
+		}
+		s.parent = 0
+		if ps, ok := o.state[p].(*vcState); ok {
+			for i, c := range ps.children {
+				if c == self {
+					ps.children = append(ps.children[:i:i], ps.children[i+1:]...)
+					o.msgSend(self, "didMoveToParentViewController:", 0)
+					o.release(self)
+					return
+				}
+			}
+		}
+	}
 	present := func(m *Machine, self, other uint32, completion uint32) {
 		s := st(self)
 		if other == 0 {
@@ -164,6 +202,12 @@ func registerViewControllers(m *Machine) {
 				o.release(s.view)
 			}
 			o.release(s.title)
+			for _, c := range s.children {
+				if cs, ok := o.state[c].(*vcState); ok && cs.parent == self {
+					cs.parent = 0
+				}
+				o.release(c)
+			}
 		}
 		delete(o.state, self)
 		m.free(self)

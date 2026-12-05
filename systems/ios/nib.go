@@ -14,7 +14,7 @@ import (
 
 type nibValue struct {
 	key  string
-	kind byte // 0-3 ints, 4/5 true/false, 6 float, 7 double, 8 data, 9 nil, 10 object
+	kind byte // 0-3 ints, 4/5 false/true, 6 float, 7 double, 8 data, 9 nil, 10 object
 	i    int64
 	f    float64
 	data []byte
@@ -96,7 +96,7 @@ func parseNIB(b []byte) (*nibArchive, error) {
 			v.i = int64(int32(binary.LittleEndian.Uint32(b[p:])))
 		case 3:
 			v.i = int64(binary.LittleEndian.Uint64(b[p:]))
-		case 4:
+		case 5: // 4 is NO, 5 is YES
 			v.i = 1
 		case 6:
 			v.f = float64(math.Float32frombits(binary.LittleEndian.Uint32(b[p:])))
