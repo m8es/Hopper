@@ -756,6 +756,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"Didj and Leapster Explorer: the arrows are the direction pad, Z and X are A and B, Q and E the shoulder buttons, P Pause, H Hint, Home the Home button, Page Up and Page Down volume.",
 		"InnoTab 2: click or drag to touch; Esc or Home is its Home button, F1 Help, = and - volume, F3 and F4 brightness, F5 the camera's shutter, End power. Its menus are drawn for holding it upright: Rotate (F9) turns the picture.",
 		"iXL: click or drag to touch; Home is its Home button, Page Up and Page Down its volume. Stories are read with the iXL on its side: Rotate (F9) turns the picture.",
+		"LeapPad: click the page pictures to touch them with the pen; Left and Right (or Page Up and Page Down) turn the pictures, G touches GO for the page shown, End is the power button.",
 	} {
 		ny = a.wrap(c, a.F.Small, x, ny, colW, note, cMuted) + a.px(6)
 	}
@@ -1007,7 +1008,7 @@ func (a *App) stateFolderName() string {
 // Esc or Home is its Home button, F1 Help, + and - the volume, F3 and F4
 // the brightness, F5 the camera's shutter, End the power button.
 // leappadKey turns the original LeapPad's book: Left/Page Up back, Right/
-// Page Down on. End is the power button.
+// Page Down on. G touches GO for the page shown; End is the power button.
 func (a *App) leappadKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsLeapPad() || !a.PlayOpen {
 		return false
@@ -1024,6 +1025,10 @@ func (a *App) leappadKey(vk uint32, down bool) bool {
 	case 0x23: // End
 		if down {
 			a.Sess.PadPower()
+		}
+	case 'G':
+		if down {
+			a.Sess.PadGo()
 		}
 	default:
 		return false

@@ -50,6 +50,7 @@ type padCore struct {
 	areasBusy bool // being looked for
 	speaking  bool // the book is saying something (shown, as it can't be heard yet)
 	spreadSeq int  // the book's spread changes already followed
+	tapLeft   int  // frames left of a tap Hopper makes (PadGo)
 }
 
 // LeapPadPagesDir is where the page pictures of the cartridge at cartPath go.
@@ -250,16 +251,7 @@ func pageForSpread(names []string, spread string) int {
 		return -1
 	}
 	for i, n := range names {
-		n = strings.TrimSuffix(n, filepath.Ext(n))
-		j := strings.IndexAny(n, "0123456789")
-		if j < 0 {
-			continue
-		}
-		k := j
-		for k < len(n) && isDigit(n[k]) {
-			k++
-		}
-		if v, err := strconv.Atoi(n[j:k]); err == nil && v == want {
+		if firstNumber(n) == want {
 			return i
 		}
 	}
@@ -381,6 +373,11 @@ func (s *Session) padLoop() {
 		paused, turbo := s.paused, s.turbo
 		c := s.lp
 		if !paused && !s.off {
+			if c.tapLeft > 0 {
+				if c.tapLeft--; c.tapLeft == 0 {
+					c.m.PenDown = false
+				}
+			}
 			ok := s.guard(func() { c.m.Run(leappad.CPUHz / 60) })
 			if ok {
 				c.frames++
@@ -542,6 +539,51 @@ func (s *Session) TurnPage(d int) {
 		c.cur = (c.cur + d + n) % n
 		c.dirty = true
 	}
+}
+
+// PadGo touches GO for the page picture shown: the margin's GO zones go
+// down the left page in page order, one per spread (zone n for pages 2n
+// and 2n+1), at the spot the book's touch areas put them.
+func (s *Session) PadGo() {
+	if s.lp == nil {
+		return
+	}
+	s.fmu.Lock()
+	c := s.lp
+	zone := c.cur
+	if c.cur < len(c.names) {
+		if n := firstNumber(c.names[c.cur]); n >= 0 {
+			zone = n / 2
+		}
+	}
+	s.fmu.Unlock()
+	if zone > 11 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g := c.m.Geom
+	y := 86 + 83*float64(zone)
+	c.m.PenX, c.m.PenY, c.m.PenDown = g.AX*47+g.LeftX, g.AY*y+g.Y, true
+	c.tapLeft = 9 // about 0.15 s
+}
+
+// firstNumber is the first number in a file name, or -1.
+func firstNumber(name string) int {
+	name = strings.TrimSuffix(name, filepath.Ext(name))
+	j := strings.IndexAny(name, "0123456789")
+	if j < 0 {
+		return -1
+	}
+	k := j
+	for k < len(name) && isDigit(name[k]) {
+		k++
+	}
+	v, err := strconv.Atoi(name[j:k])
+	if err != nil {
+		return -1
+	}
+	return v
 }
 
 // PageInfo describes the page picture shown: its name, its number and how

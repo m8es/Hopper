@@ -1498,7 +1498,7 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 				areas = "Hide touch areas"
 			}
 			bar = []barButton{{"< Page", func() { a.Sess.TurnPage(-1) }}, {"Page >", func() { a.Sess.TurnPage(1) }},
-				{"Power", a.Sess.PadPower}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
+				{"GO", a.Sess.PadGo}, {"Power", a.Sess.PadPower}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
 				{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {areas, func() {
 					on := !a.Sess.PadAreasShown()
 					a.Sess.PadShowAreas(on)
