@@ -3,13 +3,20 @@ package ios
 import (
 	"encoding/binary"
 	"math"
+	"strings"
 )
 
 // Sound output: AVAudioPlayer and OpenAL voices are mixed into 32 kHz
 // stereo as emulated time passes (one frame's worth per RunFrame), for the
 // host to take with TakeAudio. Sounds are decoded whole when first played:
 // CAF and WAV files holding linear PCM or IMA ADPCM (Apple's IMA4 and
-// Microsoft's). Other formats (AAC, MP3) still keep time but are silent.
+// Microsoft's). Other formats (AAC, MP3) go to HostDecoder when the host
+// program provides one (the Windows build uses Media Foundation); without
+// it they keep time but are silent.
+
+// HostDecoder, when set, decodes sound formats Hopper has no decoder for,
+// returning interleaved float samples. ext is the file's extension.
+var HostDecoder func(data []byte, ext string) (pcm []float32, channels int, rate float64)
 
 // AudioRate is the output rate of TakeAudio (16-bit stereo).
 const AudioRate = 32000
@@ -133,9 +140,35 @@ func (m *Machine) soundFor(path string) *sound {
 	var s *sound
 	if b, err := m.readGuestFile(path); err == nil {
 		s = decodeSound(b)
+		if s == nil && HostDecoder != nil {
+			s = hostSound(b, path)
+		}
 	}
 	x.cache[path] = s
 	return s
+}
+
+// hostSound decodes through HostDecoder, into stereo.
+func hostSound(b []byte, path string) *sound {
+	ext := ""
+	if i := strings.LastIndexByte(path, '.'); i >= 0 && !strings.ContainsRune(path[i:], '/') {
+		ext = strings.ToLower(path[i:])
+	}
+	pcm, ch, rate := HostDecoder(b, ext)
+	if len(pcm) == 0 || ch <= 0 || rate <= 0 {
+		return nil
+	}
+	n := len(pcm) / ch
+	out := make([]float32, 2*n)
+	for i := 0; i < n; i++ {
+		l := pcm[i*ch]
+		r := l
+		if ch > 1 {
+			r = pcm[i*ch+1]
+		}
+		out[2*i], out[2*i+1] = l, r
+	}
+	return &sound{pcm: out, rate: rate}
 }
 
 // decodeSound decodes a CAF or WAV file, or returns nil.
