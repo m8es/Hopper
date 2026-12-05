@@ -27,4 +27,21 @@ func TestDumpProblem(t *testing.T) {
 	if DumpProblem(make([]byte, 1<<20)) != "" {
 		t.Fatal("empty dump flagged")
 	}
+	glitched := make([]byte, 1<<21) // code-like words with padding runs
+	for i := 0; i < len(glitched); i += 2 {
+		if (i/2)%512 < 384 {
+			glitched[i], glitched[i+1] = byte(r.Intn(256)&r.Intn(256)), byte(r.Intn(256)&r.Intn(256))
+		}
+	}
+	if p := DumpProblem(glitched); p != "" {
+		t.Fatalf("good padded dump flagged: %s", p)
+	}
+	for i := 32 * 2; i < len(glitched); i += 128 {
+		if r.Intn(10) == 0 {
+			glitched[i] |= 2
+		}
+	}
+	if p := DumpProblem(glitched); !strings.Contains(p, "same spot") {
+		t.Fatalf("glitched dump: %q", p)
+	}
 }
