@@ -37,6 +37,7 @@ type HostFunc func(m *Machine)
 type Machine struct {
 	fontsByName   map[string]*ttf.Font                   // the app's own fonts (fonts.go)
 	mkFont        func(name uint32, size float32) uint32 // makes a UIFont (widgets.go)
+	mixr          *mixer                                // sound output (mixer.go)
 	inDisplay     map[uint32]bool                        // layers whose -display is running
 	caAnims       map[uint32][]*runningAnim              // layer -> its running animations
 	audioEnds     []audioEnd

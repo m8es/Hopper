@@ -269,6 +269,7 @@ func (m *Machine) RunFrame() {
 	m.fireDisplayLinks()
 	m.objc.popPool(tok)
 	m.frames++
+	m.mixFrame()
 }
 
 // Frames is how many frames have run.

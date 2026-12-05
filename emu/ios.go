@@ -139,6 +139,9 @@ func (s *Session) iosLoop() {
 				s.crash = m.Halt
 			}
 			if ok && s.crash == "" {
+				if pcm := m.TakeAudio(); len(pcm) > 0 && !turbo {
+					s.audioIn(pcm)
+				}
 				s.fmu.Lock()
 				s.guard(func() { c.pix, c.w, c.h = m.Screen(c.pix) })
 				s.nativeW, s.nativeH = c.w, c.h
