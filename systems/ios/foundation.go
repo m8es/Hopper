@@ -198,8 +198,10 @@ func (o *objcRuntime) strU(obj uint32) []uint16 {
 		return utf16.Encode([]rune(string(m.bytes(p, n))))
 	}
 	// some other kind of object: use its description
-	if o.respondsTo(o.isa(obj), "UTF8String") && o.hostOf(obj) != nil && o.hostOf(obj).name != "NSObject" {
+	if !o.inStrU && o.respondsTo(o.isa(obj), "UTF8String") && o.hostOf(obj) != nil && o.hostOf(obj).name != "NSObject" {
+		o.inStrU = true // a string object with no contents of ours mustn't loop
 		r, _ := o.msgSend(obj, "UTF8String")
+		o.inStrU = false
 		return utf16.Encode([]rune(m.cstring(r)))
 	}
 	return nil

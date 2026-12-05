@@ -37,6 +37,7 @@ type impl struct {
 }
 
 type objcRuntime struct {
+	inStrU bool // strU is asking an object for its UTF8String
 	m        *Machine
 	hosts    map[string]*hostClass      // by name
 	hostByCl map[uint32]*hostClass      // by class or metaclass address
