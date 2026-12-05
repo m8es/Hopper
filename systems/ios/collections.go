@@ -487,6 +487,10 @@ func registerCollections(m *Machine) {
 	// mutable
 	marr.inst["addObject:"] = func(m *Machine, self, sel uint32) {
 		if m.Arg(2) == 0 {
+			if m.Lenient {
+				m.logOnce("addObject: with nil (ignored)")
+				return
+			}
 			m.stop("addObject: with nil")
 			return
 		}
@@ -772,6 +776,10 @@ func registerCollections(m *Machine) {
 	}
 	mdict.inst["setObject:forKey:"] = func(m *Machine, self, sel uint32) {
 		if m.Arg(2) == 0 {
+			if m.Lenient {
+				m.logOnce("setObject:forKey: with nil (ignored)")
+				return
+			}
 			m.stop("setObject:forKey: with nil")
 			return
 		}

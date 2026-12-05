@@ -98,6 +98,10 @@ func registerStdio(m *Machine) {
 		m.Ret(newFile(f))
 	})
 	reg("_fclose", func(m *Machine) {
+		if m.Arg(0) == 0 {
+			m.Ret(0xffffffff) // EOF, as Libc does for NULL
+			return
+		}
 		f := m.fileOf(m.Arg(0))
 		if f != nil && f.write != "" {
 			os.WriteFile(f.write, f.data, 0o644)

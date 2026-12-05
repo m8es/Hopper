@@ -760,8 +760,32 @@ func registerFoundation2(m *Machine) {
 		}
 		m.timers = append(m.timers, o.retain(m.Arg(2)))
 	}
-	rl.inst["runUntilDate:"] = func(m *Machine, self, sel uint32) { m.runTimers() }
-	rl.inst["runMode:beforeDate:"] = func(m *Machine, self, sel uint32) { m.runTimers(); m.Ret(1) }
+	// a run loop spun from inside the app (waiting for a callback) lets
+	// emulated time pass up to the next timer or delayed message, so what
+	// it waits for arrives
+	spin := func(m *Machine, until uint32) {
+		limit := math.Inf(1)
+		if until != 0 {
+			limit = o.date(until).Sub(m.start).Seconds()
+		}
+		now := m.clock()
+		next := now + 1.0/60
+		for _, d := range m.later {
+			next = min(next, d.at)
+		}
+		for _, t := range m.timers {
+			if ts, ok := o.state[t].(*nsTimer); ok && ts.valid {
+				next = min(next, ts.fire)
+			}
+		}
+		next = min(next, limit)
+		if next > now {
+			m.skew += next - now
+		}
+		m.runTimers()
+	}
+	rl.inst["runUntilDate:"] = func(m *Machine, self, sel uint32) { spin(m, m.Arg(2)) }
+	rl.inst["runMode:beforeDate:"] = func(m *Machine, self, sel uint32) { spin(m, m.Arg(3)); m.Ret(1) }
 	rl.inst["run"] = func(m *Machine, self, sel uint32) { m.stop("[NSRunLoop run] on a thread is not supported yet") }
 
 	// ---- NSThread ----

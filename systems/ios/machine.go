@@ -34,6 +34,8 @@ type HostFunc func(m *Machine)
 
 // Machine is a running app.
 type Machine struct {
+	skew float64 // emulated time a nested run loop let pass
+	touchEndHooks []func(t *touchState)
 	glCrop func(t *glTex) ([4]float32, bool)
 	logged map[string]bool
 	CPU    *arm.CPU
@@ -87,7 +89,9 @@ type delayed struct {
 
 // clock is seconds since the app started: emulated time, advanced by
 // each frame, so runs repeat exactly and timers keep pace with frames.
-func (m *Machine) clock() float64 { return float64(m.frames)/60 + float64(m.CPU.Insns)*1e-9 }
+func (m *Machine) clock() float64 {
+	return float64(m.frames)/60 + float64(m.CPU.Insns)*1e-9 + m.skew
+}
 
 // Now is the emulated wall clock: the start time plus emulated time, so
 // every clock an app reads agrees with the frames it has been given.

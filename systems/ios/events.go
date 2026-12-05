@@ -24,6 +24,7 @@ type touchState struct {
 	phase uint32
 	start float64
 	moved bool
+	from  Point // where it went down (screen points)
 	gest  []uint32
 }
 
@@ -50,7 +51,7 @@ func (m *Machine) Touch(x, y float32, down bool) {
 		}
 		touch := o.alloc(o.hosts["UITouch"].cls)
 		o.refs[touch] = 1 << 30
-		t = &touchState{obj: touch, view: view, loc: pt, prev: pt, start: m.clock()}
+		t = &touchState{obj: touch, view: view, loc: pt, prev: pt, start: m.clock(), from: pt}
 		m.ui.touch = t
 		o.state[touch] = t
 		// gesture recognizers on the view and its ancestors
@@ -76,6 +77,9 @@ func (m *Machine) Touch(x, y float32, down bool) {
 		m.sendTouches(t, "touchesEnded:withEvent:")
 		m.gestureStep(t, 3)
 		m.ui.touch = nil
+		for _, h := range m.touchEndHooks {
+			h(t)
+		}
 	}
 }
 

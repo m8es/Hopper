@@ -96,6 +96,12 @@ func (m *Machine) runTimers() {
 			if m.Halt != "" {
 				return
 			}
+			switch {
+			case d.sel == blockSel:
+				o.callBlock(d.target)
+				o.release(d.target)
+				continue
+			}
 			switch d.nargs {
 			case 2:
 				o.msgSend(d.target, d.sel, d.arg, d.arg2)
