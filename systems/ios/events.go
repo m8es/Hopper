@@ -3,17 +3,21 @@ package ios
 // Touches, gesture recognizers and Core Animation animations.
 
 type gesture struct {
-	kind     string // tap, pan, swipe, pinch, longpress, rotation
-	view     uint32
-	targets  [][2]uint32 // target, selector
-	state    uint32
-	enabled  bool
-	start    Point
-	loc      Point
-	taps     uint32
-	dir      uint32 // swipe direction mask
-	delegate uint32
-	began    float64
+	kind          string // tap, pan, swipe, pinch, longpress, rotation
+	view          uint32
+	targets       [][2]uint32 // target, selector
+	state         uint32
+	enabled       bool
+	start         Point
+	loc           Point
+	taps          uint32
+	dir           uint32 // swipe direction mask
+	delegate      uint32
+	began         float64
+	minPress      float64 // long press: seconds before it begins (0.5)
+	moveOK        float32 // long press: allowed movement (10 points)
+	longOn        bool    // long press has begun
+	pressExplicit bool
 }
 
 type touchState struct {
@@ -46,6 +50,9 @@ func (m *Machine) Touch(x, y float32, down bool) {
 		wl := o.layerOf(win)
 		local := m.screenToLayer(wl, pt)
 		view := m.hitTest(win, local, 0)
+		if m.Trace {
+			m.Log("ios: touch at %v (window %v) hits %s %#x", pt, local, o.className(o.isa(view)), view)
+		}
 		if view == 0 {
 			return
 		}
@@ -122,9 +129,29 @@ func (m *Machine) gestureStep(t *touchState, phase uint32) {
 				fire(3)
 			}
 		case "longpress":
-			if phase == 3 && m.clock()-gs.began > 0.5 && dx*dx+dy*dy < 100 {
+			// phase 4 is a frame passing with the finger still down
+			minPress, moveOK := gs.minPress, gs.moveOK
+			if minPress == 0 && !gs.pressSet() {
+				minPress = 0.5
+			}
+			if moveOK == 0 {
+				moveOK = 10
+			}
+			held := m.clock()-gs.began >= minPress
+			switch {
+			case gs.longOn && phase == 3:
+				gs.longOn = false
+				fire(3)
+			case gs.longOn && phase == 1:
+				fire(2)
+			case !gs.longOn && phase != 3 && held && dx*dx+dy*dy <= moveOK*moveOK && gs.state != 5:
+				gs.longOn = true
+				fire(1)
+			case !gs.longOn && phase == 3 && held && dx*dx+dy*dy <= moveOK*moveOK && gs.state != 5:
 				fire(1)
 				fire(3)
+			case !gs.longOn && phase == 1 && dx*dx+dy*dy > moveOK*moveOK:
+				gs.state = 5 // failed
 			}
 		case "pan":
 			switch phase {
@@ -229,6 +256,19 @@ func registerEvents(m *Machine) {
 		m.Ret(self)
 	}
 	gr.inst["init"] = func(m *Machine, self, sel uint32) { gst(self); m.Ret(self) }
+	gr.inst["setMinimumPressDuration:"] = func(m *Machine, self, sel uint32) {
+		g := gst(self)
+		g.minPress, g.pressExplicit = m.ArgD(2), true
+	}
+	gr.inst["minimumPressDuration"] = func(m *Machine, self, sel uint32) {
+		g := gst(self)
+		if !g.pressExplicit {
+			m.RetD(0.5)
+			return
+		}
+		m.RetD(g.minPress)
+	}
+	gr.inst["setAllowableMovement:"] = func(m *Machine, self, sel uint32) { gst(self).moveOK = m.ArgF(2) }
 	gr.inst["addTarget:action:"] = func(m *Machine, self, sel uint32) {
 		g := gst(self)
 		g.targets = append(g.targets, [2]uint32{m.Arg(2), m.Arg(3)})
@@ -254,7 +294,7 @@ func registerEvents(m *Machine) {
 	gr.inst["direction"] = func(m *Machine, self, sel uint32) { m.Ret(gst(self).dir) }
 	for _, s := range []string{"setCancelsTouchesInView:", "setDelaysTouchesBegan:", "setDelaysTouchesEnded:",
 		"setNumberOfTouchesRequired:", "setMinimumNumberOfTouches:", "setMaximumNumberOfTouches:",
-		"requireGestureRecognizerToFail:", "setMinimumPressDuration:", "setAllowableMovement:", "setScale:", "setRotation:"} {
+		"requireGestureRecognizerToFail:", "setScale:", "setRotation:"} {
 		gr.inst[s] = func(m *Machine, self, sel uint32) {}
 	}
 	gr.inst["locationInView:"] = func(m *Machine, self, sel uint32) { m.retPoint(conv(m, gst(self).loc, m.Arg(2))) }
@@ -273,3 +313,7 @@ func registerEvents(m *Machine) {
 	gr.inst["rotation"] = func(m *Machine, self, sel uint32) { m.RetF(0) }
 
 }
+
+// pressSet reports whether the app set a minimum press duration (which
+// may be zero).
+func (g *gesture) pressSet() bool { return g.minPress < 0 || g.minPress > 0 || g.pressExplicit }

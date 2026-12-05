@@ -260,6 +260,9 @@ func (m *Machine) RunFrame() {
 	m.objc.pushPool()
 	tok := uint32(len(m.objc.pools))
 	m.runTimers()
+	if t := m.ui.touch; t != nil {
+		m.gestureStep(t, 4) // a finger held down: long presses begin
+	}
 	m.syncAppearance()
 	m.layoutPass()
 	m.tickAnimations()

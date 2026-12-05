@@ -34,6 +34,7 @@ type HostFunc func(m *Machine)
 
 // Machine is a running app.
 type Machine struct {
+	inDisplay     map[uint32]bool           // layers whose -display is running
 	caAnims       map[uint32][]*runningAnim // layer -> its running animations
 	audioEnds     []audioEnd
 	finishAudio   func()

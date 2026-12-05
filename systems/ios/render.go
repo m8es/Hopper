@@ -263,13 +263,22 @@ func registerImages(m *Machine) {
 func (m *Machine) drawLayer(l *layer) {
 	o := m.objc
 	l.needsDraw = false
-	if m.overrides(l.self, "display") {
-		o.msgSend(l.self, "display")
-		return
-	}
-	if l.view != 0 && m.overrides(l.view, "displayLayer:") {
-		o.msgSend(l.view, "displayLayer:", l.self)
-		return
+	// an app's -display (or its view's -displayLayer:) draws the layer;
+	// when it calls super's -display we come back here and draw normally
+	if !m.inDisplay[l.self] {
+		if m.overrides(l.self, "display") || l.view != 0 && m.overrides(l.view, "displayLayer:") {
+			if m.inDisplay == nil {
+				m.inDisplay = map[uint32]bool{}
+			}
+			m.inDisplay[l.self] = true
+			if m.overrides(l.self, "display") {
+				o.msgSend(l.self, "display")
+			} else {
+				o.msgSend(l.view, "displayLayer:", l.self)
+			}
+			delete(m.inDisplay, l.self)
+			return
+		}
 	}
 	w, h := int(math.Ceil(float64(l.bounds.W))), int(math.Ceil(float64(l.bounds.H)))
 	if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
