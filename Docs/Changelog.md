@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.0 (5 December 2026)
+- iOS apps: sound. AVAudioPlayer and OpenAL sounds play (CAF and WAV: linear PCM and IMA ADPCM); on
+  Windows, AAC (.m4a) and MP3 sounds are decoded by Windows' own Media Foundation, so Frozen Story
+  Theater has sound too.
+- iOS apps: The Princess and the Frog and Cars 2 read their pages aloud. Movies (still shown as black)
+  now last as long as the real file, which these books wait on before narrating.
+- iOS apps: fonts in OpenType's PostScript (CFF, .otf) format are read, with their kerning, so books
+  draw text in their own typefaces (Adobe Garamond and Myriad in the PlanetApp books).
+- iOS apps: views and child view controllers are no longer thrown away while still on screen, and
+  Interface Builder yes/no settings (hidden, clips, touch disabled...) are read the right way round.
+  Cinderella now gets past its logo to its licence screen.
+
 ## 0.26.0 (5 December 2026)
 - LeapPad (original): new console (early). Book cartridges (.bin) go in Cartridges\LeapPad, with
   pictures of the book's pages (png or jpg, one per open spread, in file name order) in a folder with
