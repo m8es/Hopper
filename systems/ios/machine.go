@@ -46,7 +46,8 @@ type Machine struct {
 	imports   []importSlot
 	importIdx map[string]int
 	heap      allocator
-	retHit    int // return traps seen
+	retHit    int    // return traps seen
+	retDone   []bool // per active Call: its return trap was hit
 	depth     int // nested calls from Go into guest code
 	Trace     bool
 	Lenient   bool           // unimplemented calls return 0 instead of stopping (for surveying an app)
@@ -253,6 +254,10 @@ func (m *Machine) svc(c *arm.CPU, imm uint32) {
 	switch {
 	case imm == svcReturn:
 		m.retHit++
+		// calls nest strictly, so the trap belongs to the innermost Call
+		if n := len(m.retDone); n > 0 {
+			m.retDone[n-1] = true
+		}
 		c.Halted = true
 		return
 	case imm == 0 || int(imm) > len(m.imports):
@@ -351,8 +356,9 @@ func (m *Machine) Call(fn uint32, args ...uint32) (uint32, uint32) {
 	c.Enter(fn)
 	c.Halted = false
 	m.depth++
-	want := m.retHit + 1
-	for m.retHit < want && m.Halt == "" {
+	m.retDone = append(m.retDone, false)
+	me := len(m.retDone) - 1
+	for !m.retDone[me] && m.Halt == "" {
 		if m.parkNow {
 			m.parkNow = false
 			break
@@ -364,6 +370,7 @@ func (m *Machine) Call(fn uint32, args ...uint32) (uint32, uint32) {
 		}
 	}
 	m.depth--
+	m.retDone = m.retDone[:me]
 	r0, r1 := c.R[0], c.R[1]
 	c.Restore(saved)
 	if m.Halt != "" {
