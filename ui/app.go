@@ -1024,6 +1024,9 @@ func (a *App) Stamp() uint64 {
 	mix(uint64(len(a.fwErr)))
 	mix(a.testStamp())
 	if a.ixlName.on {
+		if a.ixlName.mobigo {
+			mix(2)
+		}
 		for _, r := range "\x01" + a.ixlName.draft {
 			mix(uint64(r))
 		}

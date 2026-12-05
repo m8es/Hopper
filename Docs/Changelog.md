@@ -1,6 +1,8 @@
 # Changelog
 
 ## Next
+- MobiGo 2: the child's name can be chosen in Hopper (Set up, MobiGo 2, Name…). The console and its
+  games use it in place of the name in the MobiGo's own memory; leave it empty to keep that one.
 - iXL: a game started from Hopper now opens on its own title. The iXL's menu always opened on its
   built-in Fisher-Price title (the monkey games), so the game you picked seemed not to load. Hopper now
   lists the title next to the built-in one and taps the menu's arrow once when the menu first appears;
