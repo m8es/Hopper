@@ -253,3 +253,10 @@ func (m *Machine) TakeAudio() []byte {
 	m.snd.out = nil
 	return b
 }
+
+// Speaking reports whether a speech clip is playing (Hopper cannot decode
+// the book's speech yet, so it plays silently).
+func (m *Machine) Speaking() bool {
+	v := &m.snd.v[7]
+	return v.on && m.snd.samples < v.speechTo
+}

@@ -8,6 +8,7 @@ import (
 	"image/draw"
 	_ "image/jpeg"
 	_ "image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -46,6 +47,7 @@ type padCore struct {
 	areasAt   uint64          // frame at which to look for them again (0: not due)
 	penWas    bool
 	areasBusy bool // being looked for
+	speaking  bool // the book is saying something (shown, as it can't be heard yet)
 }
 
 // LeapPadPagesDir is where the page pictures of the cartridge at cartPath go.
@@ -195,6 +197,9 @@ func (c *padCore) draw() {
 	if c.showAreas {
 		c.drawAreas(dst)
 	}
+	if c.speaking {
+		drawSpeaking(dst, padW/2, 52)
+	}
 	c.pix = dst.Pix
 	c.picGen++
 	c.dirty = false
@@ -227,6 +232,45 @@ func (c *padCore) drawAreas(dst *image.RGBA) {
 			x0, y0 := pt(sh.Right, sh.Pts[i])
 			x1, y1 := pt(sh.Right, sh.Pts[(i+1)%len(sh.Pts)])
 			padLine(dst, x0, y0, x1, y1, green)
+		}
+	}
+}
+
+// drawSpeaking puts a speaker badge centred at x, y: the book is talking,
+// but its speech can't be played yet.
+func drawSpeaking(dst *image.RGBA, cx, cy int) {
+	const r = 34
+	for y := -r; y <= r; y++ {
+		for x := -r; x <= r; x++ {
+			if x*x+y*y <= r*r {
+				o := dst.PixOffset(cx+x, cy+y)
+				for k := 0; k < 3; k++ {
+					dst.Pix[o+k] = byte(int(dst.Pix[o+k]) * 3 / 10)
+				}
+			}
+		}
+	}
+	white := color.RGBA{255, 255, 255, 255}
+	// the speaker: a box and a cone
+	for y := -7; y <= 7; y++ {
+		for x := -20; x <= -12; x++ {
+			dst.SetRGBA(cx+x, cy+y, white)
+		}
+	}
+	for x := -12; x <= -2; x++ {
+		h := 7 + (x+12)*12/10
+		for y := -h; y <= h; y++ {
+			dst.SetRGBA(cx+x, cy+y, white)
+		}
+	}
+	// sound waves
+	for _, rr := range []float64{9, 17} {
+		for a := -0.8; a <= 0.8; a += 0.01 {
+			x := cx + 2 + int(rr*math.Cos(a))
+			y := cy + int(rr*math.Sin(a))
+			for _, o := range [4][2]int{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
+				dst.SetRGBA(x+o[0], y+o[1], white)
+			}
 		}
 	}
 }
@@ -329,6 +373,11 @@ func (s *Session) padLoop() {
 					}
 				}
 				c.penWas = c.m.PenDown
+				if sp := c.m.Speaking(); sp != c.speaking {
+					s.fmu.Lock()
+					c.speaking, c.dirty = sp, true
+					s.fmu.Unlock()
+				}
 				if pcm := c.m.TakeAudio(); len(pcm) > 0 && !turbo {
 					s.audioIn(pcm)
 				}

@@ -5,7 +5,7 @@
   pictures of the book's pages (png or jpg, one per open spread, in file name order) in a folder with
   the cartridge's name next to it. The book's own program runs: touch GO in the margin to start a
   page, then touch the pictures; music and sound effects play. The book's spoken words are not played
-  yet. The pen lines up with flat scans of whole spreads, margins included; for scans framed
+  yet; a speaker badge shows at the top while the book is talking. The pen lines up with flat scans of whole spreads, margins included; for scans framed
   differently, an align.txt in the pictures folder can move the touch areas. Save states work (Save
   and Load on the play bar), and remember the page picture shown. Show touch areas (play bar) outlines
   the words and pictures the book answers to on the open spread, to check the scans line up.
