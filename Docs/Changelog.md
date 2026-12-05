@@ -1,6 +1,11 @@
 # Changelog
 
 ## Next
+- Controls page: laid out cleanly. The Didj and Explorer buttons have their own group under the tablet's,
+  the emulator's keys and the notes share the right column, long names shrink or end in "…" inside their
+  boxes, and a narrow window shows one column.
+- Games page: the console tabs scroll sideways with the mouse wheel (or the arrows at their ends) when
+  they don't all fit. Long game names and console details stay inside their cards.
 - MobiGo: the bad-dump warning also catches dumps with words misread at the same spot of every 128-byte
   block. Madagascar 3's dump has thousands of these, which made the MobiGo 2 restart when the game was
   started; a fresh dump is needed.

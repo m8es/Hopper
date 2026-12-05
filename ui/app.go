@@ -129,6 +129,9 @@ type App struct {
 	selAt          time.Time
 	libScroll      int
 	libMax         int
+	tabScroll      int    // how far the console tabs are scrolled sideways
+	tabMax         int    // their furthest scroll
+	tabArea        [4]int // where the tabs are drawn: x, y, w, h
 	playTitle      string
 	tiltKeys       [4]bool // up right down left, as seen on screen
 	tiltStick      [2]float64
@@ -174,6 +177,7 @@ type App struct {
 	touchSent      bool // the last touch passed on was a press
 	tiltLogged     [2]int
 	ixlName        nameEdit
+	tabStrip       *Canvas // the console tabs are drawn here, then the part in view copied
 	tall           *Canvas // scrap canvas pages are drawn on before the part in view is shown
 	tallNeed       int     // how tall it must be for the longest page seen
 	fxCols         []int32 // the LCD effect's dot edges (reused)
@@ -658,6 +662,11 @@ func (a *App) MouseMove(x, y int) {
 
 // Wheel scrolls the games list; delta is positive when rolled away.
 func (a *App) Wheel(delta int) {
+	if t := a.tabArea; a.page == pgLibrary && a.mx >= t[0] && a.mx < t[0]+t[2] && a.my >= t[1] && a.my < t[1]+t[3] {
+		// over the console tabs: they scroll sideways
+		a.tabScroll = max(0, min(a.tabMax, a.tabScroll-delta*a.px(90)/120))
+		return
+	}
 	if a.page != pgLibrary {
 		// the other pages: drawScrolled keeps the position within the page
 		a.pgScroll[a.page] = max(0, a.pgScroll[a.page]-delta*a.px(90)/120)
