@@ -40,7 +40,7 @@ func (m *Machine) decodeSpeech(a uint32, voiced bool) []int16 {
 		seed = seed*1664525 + 1013904223
 		return float64(int32(seed)) / (1 << 31)
 	}
-	var lastLSP [10]float64
+	var lastLSP, prevLSP [10]float64
 	var lastAtt [6]int
 	have, fade := false, 0
 	phase := 0
@@ -71,6 +71,9 @@ func (m *Machine) decodeSpeech(a uint32, voiced bool) []int16 {
 				}
 				return v
 			}
+			if have {
+				prevLSP = lastLSP
+			}
 			o := 0
 			f := 0.0
 			for k := 0; k < 10; k++ {
@@ -92,18 +95,28 @@ func (m *Machine) decodeSpeech(a uint32, voiced bool) []int16 {
 			for k := 0; k < 6; k++ {
 				lastAtt[k] = val(32+sub*k, 5)
 			}
+			if !have {
+				prevLSP = lastLSP
+			}
 			have, fade = true, 0
 		} else {
 			fade += 6
+			prevLSP = lastLSP
 		}
 		if !have {
 			out = append(out, make([]int16, 240)...)
 		} else {
-			lpc := lspToLPC(lastLSP)
 			// loud subframes whose shape isn't all hiss are taken as voiced
 			// and get a buzz at a steady pitch when asked for; others noise
-			shaped := voiced && lowShare(lpc) > 0.15
+			shaped := voiced && lowShare(lspToLPC(lastLSP)) > 0.15
 			for k := 0; k < 6; k++ {
+				// the shape glides from the last frame's to this one's
+				var l [10]float64
+				t := float64(k+1) / 6
+				for j := range l {
+					l[j] = prevLSP[j] + (lastLSP[j]-prevLSP[j])*t
+				}
+				lpc := lspToLPC(l)
 				buzz := shaped && lastAtt[k]+fade <= 13
 				amp := math.Pow(10, -float64(lastAtt[k]+fade)*0.1) * 2500
 				for i := 0; i < 40; i++ {
