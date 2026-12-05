@@ -12,7 +12,8 @@
   the touch areas. Save states work (Save and Load on the play bar), and remember the page picture
   shown. Show touch areas (play bar) outlines the words and pictures the book answers to on the open
   spread, to check the scans line up. Touches are answered in about half a second (they took over a
-  second). When the book turns to a spread (touching GO), the matching page picture is shown, found by
+  second). The book's volume buttons work. When the book turns to a spread (touching GO), the matching page
+  picture is shown, found by
   the first number in the file names ("Pages 10-11.png").
 - iOS apps (new, early): 32-bit iPad apps run without Apple's firmware; Hopper supplies the parts of iOS
   they use (Objective-C runtime, Foundation, UIKit, Core Animation, OpenGL ES 1.1 drawn in software,

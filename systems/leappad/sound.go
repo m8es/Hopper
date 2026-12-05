@@ -262,7 +262,14 @@ func (m *Machine) soundSample() int32 {
 		}
 	}
 	s.samples++
-	mix /= 3
+	// the master volume (F4E2, 0x5E35 at the book's starting volume, about
+	// 3 dB less for each press of the volume-down button), scaled so the
+	// starting volume is as loud as before
+	if mv := int64(m.le16(0xF4E2)); mv != 0 {
+		mix = mix * mv / (3 * 0x5E35)
+	} else {
+		mix /= 3
+	}
 	if mix > 32767 {
 		mix = 32767
 	} else if mix < -32768 {
