@@ -72,7 +72,7 @@ func (g *glCtx) drawSetup() *drawState {
 			continue
 		}
 		mag := t.magF
-		d.units = append(d.units, drawUnit{t: t, env: g.env[u], near: mag == 0x2600})
+		d.units = append(d.units, drawUnit{t: t, env: simpleEnv(g.env[u]), near: mag == 0x2600})
 	}
 	vp := g.viewport
 	d.vp = [4]float32{float32(vp[0]), float32(vp[1]), float32(vp[2]), float32(vp[3])}
@@ -87,6 +87,26 @@ func (g *glCtx) drawSetup() *drawState {
 		return nil
 	}
 	return d
+}
+
+// simpleEnv turns a COMBINE environment that is really MODULATE or
+// REPLACE (texture × primary colour, as many 2D engines set it up) into
+// that mode, which has a fast path.
+func simpleEnv(e texEnv) texEnv {
+	if e.mode != 0x8570 || e.scaleRGB != 1 || e.scaleA != 1 {
+		return e
+	}
+	const tex, prim = 0x1702, 0x8577
+	pair := func(s [3]uint32, op [3]uint32, want uint32) bool {
+		return op[0] == want && op[1] == want && (s[0] == tex && s[1] == prim || s[0] == prim && s[1] == tex)
+	}
+	switch {
+	case e.combRGB == 0x2100 && e.combA == 0x2100 && pair(e.srcRGB, e.opRGB, 0x300) && pair(e.srcA, e.opA, 0x302):
+		e.mode = 0x2100
+	case e.combRGB == 0x1E01 && e.combA == 0x1E01 && e.srcRGB[0] == tex && e.srcA[0] == tex && e.opRGB[0] == 0x300 && e.opA[0] == 0x302:
+		e.mode = 0x1E01
+	}
+	return e
 }
 
 // fetch reads component k of element i of an array.
