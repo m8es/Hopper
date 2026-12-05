@@ -356,6 +356,70 @@ func ixlDropOldCopy(files map[string][]byte, t *IXLTitle) {
 	files[idx] = []byte(xml)
 }
 
+const ixlIndex = "NAND1-2/XML/Index.xml"
+
+var ixlSoftware = regexp.MustCompile(`(?s)\t?<Software>.*?</Software>\n?`)
+
+// ixlTitleNext moves the title in folder dir to just after the built-in
+// Fisher-Price title (folder Base) in an Index.xml's list. The iXL's menu
+// always opens on the built-in title, and its up arrow goes to the next one
+// in the list, so one tap reaches a title started from Hopper. The list is
+// returned unchanged when it does not list both or already has dir next.
+func ixlTitleNext(index []byte, dir string) []byte {
+	xml := string(index)
+	comments := xmlComment.FindAllStringIndex(xml, -1)
+	inComment := func(i int) bool {
+		for _, c := range comments {
+			if i >= c[0] && i < c[1] {
+				return true
+			}
+		}
+		return false
+	}
+	var blocks [][]int
+	for _, m := range ixlSoftware.FindAllStringIndex(xml, -1) {
+		if !inComment(m[0]) {
+			blocks = append(blocks, m)
+		}
+	}
+	base, want := -1, -1
+	for i, m := range blocks {
+		switch b := xml[m[0]:m[1]]; {
+		case strings.Contains(b, "<directory>Base</directory>"):
+			base = i
+		case strings.Contains(b, "<directory>"+dir+"</directory>"):
+			want = i
+		}
+	}
+	if base < 0 || want < 0 || want == base+1 {
+		return index
+	}
+	t := xml[blocks[want][0]:blocks[want][1]]
+	if !strings.HasSuffix(t, "\n") {
+		t += "\n"
+	}
+	at := blocks[base][1] // just after the built-in title
+	if !strings.HasSuffix(xml[blocks[base][0]:at], "\n") {
+		t = "\n" + t
+	}
+	w := blocks[want]
+	if w[0] > at {
+		return []byte(xml[:at] + t + xml[at:w[0]] + xml[w[1]:])
+	}
+	return []byte(xml[:w[0]] + xml[w[1]:at] + t + xml[at:])
+}
+
+// ixlNextTitle reports whether the card lists the title in dir right after
+// the built-in one.
+func ixlNextTitle(card []byte, dir string) bool {
+	f, err := fatfs.Open(card)
+	if err != nil {
+		return false
+	}
+	b, err := f.ReadFile(ixlIndex)
+	return err == nil && string(ixlTitleNext(b, dir)) == string(b)
+}
+
 // ixlHasTitle reports whether the card's Index.xml lists the folder dir.
 func ixlHasTitle(card []byte, dir string) bool {
 	f, err := fatfs.Open(card)
@@ -414,12 +478,13 @@ func StartIXL(fwDir, storageDir, disc, mediaDir string) (*Session, error) {
 		}
 		if title != nil {
 			ixlAddTitle(files, title)
+			files[ixlIndex] = ixlTitleNext(files[ixlIndex], title.Dir)
 		}
 		ixlAddMedia(files, mediaDir)
 		if img, err = ixlBuildCard(files); err != nil {
 			return nil, err
 		}
-	} else if newTitle, repair := title != nil && !ixlHasTitle(img, title.Dir), ixlFirmwareID(pkg) != ixlCardFirmware(storageDir); newTitle || repair || ixlMediaPending(img, mediaDir) {
+	} else if newTitle, repair, reorder := title != nil && !ixlHasTitle(img, title.Dir), ixlFirmwareID(pkg) != ixlCardFirmware(storageDir), title != nil && !ixlNextTitle(img, title.Dir); newTitle || repair || reorder || ixlMediaPending(img, mediaDir) {
 		// rebuild the card with everything already on it and what is new
 		f, err := fatfs.Open(img)
 		if err != nil {
@@ -433,6 +498,9 @@ func StartIXL(fwDir, storageDir, disc, mediaDir string) (*Session, error) {
 		}
 		if newTitle {
 			ixlAddTitle(files, title)
+		}
+		if title != nil {
+			files[ixlIndex] = ixlTitleNext(files[ixlIndex], title.Dir)
 		}
 		ixlAddMedia(files, mediaDir)
 		if img, err = ixlBuildCard(files); err != nil {
@@ -490,6 +558,9 @@ func StartIXL(fwDir, storageDir, disc, mediaDir string) (*Session, error) {
 	}
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: p.W, nativeH: p.H}
+	if title != nil {
+		c.ixlPick.want = true
+	}
 	c.store = &s.store
 	s.vr = c
 	// a disc only puts its title on the card, so states do not depend on it

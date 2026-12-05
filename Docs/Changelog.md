@@ -1,6 +1,10 @@
 # Changelog
 
 ## Next
+- iXL: a game started from Hopper now opens on its own title. The iXL's menu always opened on its
+  built-in Fisher-Price title (the monkey games), so the game you picked seemed not to load. Hopper now
+  lists the title next to the built-in one and taps the menu's arrow once when the menu first appears;
+  the built-in title is still one arrow away.
 - MobiGo: Hopper warns when a cartridge file looks badly dumped, where one data line lost contact
   while the cartridge was read, so a bit is almost always 0 (or 1). Such a dump freezes or glitches;
   dumping the cartridge again fixes it. Long messages at the bottom of the window now wrap and stay

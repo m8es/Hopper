@@ -134,3 +134,26 @@ func TestIXLTitleMovesOutOfSpacedFolder(t *testing.T) {
 		t.Fatal("files wrong")
 	}
 }
+
+func TestIXLTitleNext(t *testing.T) {
+	blk := func(name, dir string) string {
+		return "\t<Software>\n\t\t<name>" + name + "</name>\n\t\t<directory>" + dir + "</directory>\n\t</Software>\n"
+	}
+	head := "<Contents>\n\t<!--Software>\n\t\t<directory>HandyManny</directory>\n\t</Software-->\n"
+	idx := head + blk("fp", "Base") + blk("Batman", "Batman") + blk("Manny", "HandyManny") + "</Contents>\n"
+	want := head + blk("fp", "Base") + blk("Manny", "HandyManny") + blk("Batman", "Batman") + "</Contents>\n"
+	if got := string(ixlTitleNext([]byte(idx), "HandyManny")); got != want {
+		t.Fatalf("got\n%s", got)
+	}
+	if string(ixlTitleNext([]byte(want), "HandyManny")) != want {
+		t.Fatal("already next: changed")
+	}
+	// listed before the built-in title
+	idx2 := head + blk("Manny", "HandyManny") + blk("fp", "Base") + blk("Batman", "Batman") + "</Contents>\n"
+	if got := string(ixlTitleNext([]byte(idx2), "HandyManny")); got != want {
+		t.Fatalf("from before: got\n%s", got)
+	}
+	if string(ixlTitleNext([]byte(idx), "Nope")) != idx {
+		t.Fatal("unlisted: changed")
+	}
+}
