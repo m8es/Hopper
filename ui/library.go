@@ -92,6 +92,12 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.title = emu.DidjCartTitle(p)
+			} else if sys.ID == "explorer" {
+				if ext != ".bin" && ext != ".img" {
+					continue
+				}
+				g.readable = emu.ExplorerCartOK(p)
+				g.title = emu.VReaderCartTitle(e.Name())
 			} else if sys.ID == "innotab2" {
 				if ext != ".bin" {
 					continue
@@ -99,7 +105,7 @@ func (a *App) scanGames(force bool) {
 				g.readable = emu.InnoTabCartOK(p)
 				g.title = emu.VReaderCartTitle(e.Name())
 			} else if sys.ID == "ixl" {
-				if ext != ".iso" && ext != ".bin" {
+				if ext != ".iso" && ext != ".bin" && ext != ".zip" {
 					continue
 				}
 				g.readable = emu.IXLDiscOK(p)

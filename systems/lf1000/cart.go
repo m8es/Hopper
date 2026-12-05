@@ -1,6 +1,8 @@
 package lf1000
 
 import (
+	"leapemu/systems/lf2000"
+
 	"bytes"
 	"encoding/binary"
 	"errors"
@@ -235,6 +237,44 @@ func (m *Machine) InsertCart(c *CartNAND) {
 		if m.MachID != ExplorerMachID {
 			m.regs[offALIVE+0x18] |= 0xf << 10
 		}
+	}
+	m.gpioDetect(0, m.pad(0)^1<<cartDetect)
+}
+
+// ExplorerCartID is the chip Hopper gives Leapster Explorer cartridges: a
+// 128 MB Micron NAND with 2 KB pages.
+var ExplorerCartID = []byte{0x2C, 0xF1, 0x80, 0x95, 0x02}
+
+// NewExplorerCart makes a Leapster Explorer cartridge from its FAT file
+// system (what copying the cartridge gives: 64 or 128 MB). Explorer
+// cartridges hold FAT straight on the chip, without UBI, mounted from the
+// partition's block device; their pages carry the same software ECC as the
+// console's own flash.
+func NewExplorerCart(img []byte) (*lf2000.NAND, error) {
+	if len(img) < 1<<20 || len(img) > 128<<20 || len(img)%2048 != 0 || len(img) < 512 || img[510] != 0x55 || img[511] != 0xaa {
+		return nil, errors.New("not a Leapster Explorer cartridge file (expected the cartridge's FAT file system, 64 or 128 MB)")
+	}
+	n := lf2000.NewNANDImage(ExplorerCartID, 2048, 64, 64, nil)
+	n.Pages = (128 << 20) / 2048
+	for off := 0; off < len(img); off += 2048 {
+		chunk := img[off : off+2048]
+		if !allFF(chunk) {
+			n.SetPage(uint32(off/2048), ExplorerPage(chunk))
+		}
+	}
+	n.Dirty = false
+	return n, nil
+}
+
+// InsertExplorerCart puts a Leapster Explorer cartridge in the slot (nil
+// takes it out).
+func (m *Machine) InsertExplorerCart(c *lf2000.NAND) {
+	m.ECart = c
+	m.Cart = nil
+	if c != nil {
+		m.GPIOIn[0] &^= 1 << cartDetect
+	} else {
+		m.GPIOIn[0] |= 1 << cartDetect
 	}
 	m.gpioDetect(0, m.pad(0)^1<<cartDetect)
 }

@@ -348,26 +348,20 @@ func (s *Session) didjUptime() time.Duration { return time.Duration(s.dj.m.NowNS
 // didjInsert changes the cartridge. The Didj's flash driver looks for a
 // cartridge only at power-on, so the console starts again with it.
 func (s *Session) didjInsert(path string) error {
-	var c *lf1000.CartNAND
 	if path != "" {
-		img, err := os.ReadFile(path)
-		if err != nil {
+		if _, err := os.Stat(path); err != nil {
 			return err
-		}
-		if c, err = lf1000.NewCartNAND(img); err != nil {
-			return fmt.Errorf("%s: %v", filepath.Base(path), err)
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d := s.dj
 	d.saveTo(true)
-	m, err := d.newMachine(d.m.Flash, "")
+	m, err := d.newMachine(d.m.Flash, path)
 	if err != nil {
 		return err
 	}
 	m.Console, m.AudioOut = d.m.Console, d.m.AudioOut
-	m.InsertCart(c)
 	m.SetVolume(d.vol)
 	m.Boot()
 	d.m = m

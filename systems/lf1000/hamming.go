@@ -49,3 +49,18 @@ func ExplorerPage(data []byte) []byte {
 	}
 	return p
 }
+
+// ExplorerMfgBlock is the factory data block (4 KB, kept in the
+// Explorer's NOR flash and read by libMfgData): fields at fixed offsets,
+// the locale at 104, and a checksum in the last 4 bytes, each byte of the
+// rest XORed into a running value that then has 1 added.
+func ExplorerMfgBlock(locale string) []byte {
+	b := make([]byte, 4096)
+	copy(b[104:112], locale)
+	var sum uint32
+	for _, x := range b[:4092] {
+		sum = (sum ^ uint32(x)) + 1
+	}
+	b[4092], b[4093], b[4094], b[4095] = byte(sum), byte(sum>>8), byte(sum>>16), byte(sum>>24)
+	return b
+}

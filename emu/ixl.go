@@ -1,10 +1,12 @@
 package emu
 
 import (
+	"archive/zip"
 	"bytes"
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -209,8 +211,65 @@ type IXLTitle struct {
 
 var xmlField = regexp.MustCompile(`<name>([^<]*)</name>`)
 
-// ReadIXLDisc reads the title on an iXL PC disc (.iso or .bin).
+// ixlZipTitle reads a title from a zip of its folder (title.xml at the top,
+// or in one folder), as titles were also passed around.
+func ixlZipTitle(path string) (*IXLTitle, error) {
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer z.Close()
+	prefix := ""
+	found := false
+	for _, f := range z.File {
+		name := strings.ReplaceAll(f.Name, "\\", "/")
+		if strings.EqualFold(filepath.Base(name), "title.xml") && strings.Count(name, "/") <= 1 {
+			if !found || len(name) < len(prefix)+len("title.xml") {
+				prefix = name[:len(name)-len("title.xml")]
+				found = true
+			}
+		}
+	}
+	if !found {
+		return nil, errors.New("this zip holds no iXL title (no title.xml)")
+	}
+	t := &IXLTitle{Files: map[string][]byte{}}
+	for _, f := range z.File {
+		name := strings.ReplaceAll(f.Name, "\\", "/")
+		if f.FileInfo().IsDir() || !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		rel := name[len(prefix):]
+		if rel == "" || strings.EqualFold(rel, "Uninstall.exe") || strings.EqualFold(filepath.Base(rel), "Thumbs.db") {
+			continue
+		}
+		r, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+		b, err := io.ReadAll(r)
+		r.Close()
+		if err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(rel, "title.xml") {
+			rel = "title.xml"
+		}
+		t.Files[rel] = b
+	}
+	return t, nil
+}
+
+// ReadIXLDisc reads the title on an iXL PC disc (.iso or .bin), or in a zip
+// of its folder.
 func ReadIXLDisc(path string) (*IXLTitle, error) {
+	if strings.EqualFold(filepath.Ext(path), ".zip") {
+		t, err := ixlZipTitle(path)
+		if err != nil {
+			return nil, err
+		}
+		return ixlFinishTitle(t, path)
+	}
 	d, err := discfs.Open(path)
 	if err != nil {
 		return nil, err
@@ -238,6 +297,11 @@ func ReadIXLDisc(path string) (*IXLTitle, error) {
 		}
 		t.Files[rel] = b
 	}
+	return ixlFinishTitle(t, path)
+}
+
+// ixlFinishTitle names a title read from path and checks it is whole.
+func ixlFinishTitle(t *IXLTitle, path string) (*IXLTitle, error) {
 	xml, ok := t.Files["title.xml"]
 	if !ok {
 		return nil, errors.New("this is not an iXL disc (it has no iXL title)")
@@ -258,15 +322,15 @@ func ReadIXLDisc(path string) (*IXLTitle, error) {
 func ixlDirName(name string) string {
 	var b []rune
 	for _, r := range name {
-		// no spaces: the iXL's Flash player cannot open a game in a
-		// folder whose name has one (Toy Story's games stopped at their
-		// loading picture)
-		if r <= 32 || strings.ContainsRune(`\/:*?"<>|`, r) {
-			continue
+		// letters, digits, - and _ only: the iXL's Flash player cannot open
+		// a game in a folder whose name has a space or an apostrophe (Toy
+		// Story's and Mickey's Clubhouse's games stopped at their loading
+		// picture)
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			b = append(b, r)
 		}
-		b = append(b, r)
 	}
-	s := strings.TrimSpace(string(b))
+	s := string(b)
 	if s == "" || strings.EqualFold(s, "Base") {
 		s = "Title"
 	}
@@ -275,6 +339,23 @@ func ixlDirName(name string) string {
 
 // IXLDiscTitle is a disc's title name for the library, or "" if it has none.
 func IXLDiscTitle(path string) string {
+	if strings.EqualFold(filepath.Ext(path), ".zip") {
+		z, err := zip.OpenReader(path)
+		if err != nil {
+			return ""
+		}
+		defer z.Close()
+		for _, f := range z.File {
+			if strings.EqualFold(filepath.Base(f.Name), "title.xml") && strings.Count(f.Name, "/") <= 1 {
+				if b, err := readZipFile(f); err == nil {
+					if m := xmlField.FindSubmatch(b); m != nil {
+						return strings.TrimSpace(string(m[1]))
+					}
+				}
+			}
+		}
+		return ""
+	}
 	d, err := discfs.Open(path)
 	if err != nil {
 		return ""
@@ -297,8 +378,12 @@ func IXLDiscTitle(path string) string {
 	return ""
 }
 
-// IXLDiscOK reports whether a file looks like a CD image.
+// IXLDiscOK reports whether a file looks like a CD image (or a zip with an
+// iXL title).
 func IXLDiscOK(path string) bool {
+	if strings.EqualFold(filepath.Ext(path), ".zip") {
+		return IXLDiscTitle(path) != ""
+	}
 	d, err := discfs.Open(path)
 	if err != nil {
 		return false

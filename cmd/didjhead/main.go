@@ -102,9 +102,16 @@ func main() {
 	if *cart != "" {
 		b, err := os.ReadFile(*cart)
 		if err == nil {
-			var c *lf1000.CartNAND
-			if c, err = lf1000.NewCartNAND(b); err == nil {
-				m.InsertCart(c)
+			if *mach == lf1000.ExplorerMachID {
+				var c *lf2000.NAND
+				if c, err = lf1000.NewExplorerCart(b); err == nil {
+					m.InsertExplorerCart(c)
+				}
+			} else {
+				var c *lf1000.CartNAND
+				if c, err = lf1000.NewCartNAND(b); err == nil {
+					m.InsertCart(c)
+				}
 			}
 		}
 		if err != nil {

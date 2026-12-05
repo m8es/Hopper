@@ -268,7 +268,23 @@ func BuildExplorerFlash(p *ExplorerPackages) (*lf2000.NAND, error) {
 		return nil, err
 	}
 	put(lf1000.ExplorerHopper, stage)
+	explorerMfgData(n)
 	return n, nil
+}
+
+// explorerMfgData puts the factory data (locale en-us) in both of its
+// partitions when they are blank: flash built by an earlier Hopper had none,
+// and without it the system has no locale, so games ask for a language pack.
+func explorerMfgData(n *lf2000.NAND) {
+	data := lf1000.ExplorerMfgBlock("en-us")
+	for _, off := range []int{lf1000.ExplorerMfgData, lf1000.ExplorerMfgData + 0x20000} {
+		p := uint32(off / 2048)
+		if n.PageData(p) != nil {
+			continue
+		}
+		n.SetPage(p, lf1000.ExplorerPage(data[:2048]))
+		n.SetPage(p+1, lf1000.ExplorerPage(data[2048:]))
+	}
 }
 
 // explorerFlash loads the console's own flash from storage, or builds it
@@ -281,6 +297,7 @@ func explorerFlash(fwDir, storageDir string) (n *lf2000.NAND, live string, fresh
 		err = n.Load(f)
 		f.Close()
 		if err == nil {
+			explorerMfgData(n)
 			_, serr := os.Stat(filepath.Join(storageDir, explorerSetupFile))
 			return n, live, serr != nil, nil
 		}
@@ -347,11 +364,19 @@ func (c *didjCore) newMachine(flash *lf2000.NAND, cart string) (*lf1000.Machine,
 		if err != nil {
 			return nil, err
 		}
-		cn, err := lf1000.NewCartNAND(img)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %v", filepath.Base(cart), err)
+		if c.explorer {
+			cn, err := lf1000.NewExplorerCart(img)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %v", filepath.Base(cart), err)
+			}
+			m.InsertExplorerCart(cn)
+		} else {
+			cn, err := lf1000.NewCartNAND(img)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %v", filepath.Base(cart), err)
+			}
+			m.InsertCart(cn)
 		}
-		m.InsertCart(cn)
 	}
 	kernel := m.FlashData(0x200000, 0x200000)
 	if c.explorer {
@@ -379,6 +404,25 @@ func (c *didjCore) explorerStep() {
 		os.WriteFile(filepath.Join(c.setupDir, explorerSetupFile), []byte("language packs and OpenGL stand-in installed\r\n"), 0o644)
 		c.saveTo(false)
 	}
+}
+
+// ExplorerCartOK reports whether a file can be a Leapster Explorer
+// cartridge: its FAT file system, 1 to 128 MB.
+func ExplorerCartOK(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.IsDir() || fi.Size() < 1<<20 || fi.Size() > 128<<20 || fi.Size()%2048 != 0 {
+		return false
+	}
+	var boot [512]byte
+	if _, err := io.ReadFull(f, boot[:]); err != nil {
+		return false
+	}
+	return boot[510] == 0x55 && boot[511] == 0xaa
 }
 
 // IsExplorer reports whether this session is a Leapster Explorer.

@@ -78,6 +78,7 @@ type Machine struct {
 	GPIOIn   [3]uint32 // pad levels of ports A, B, C (buttons are active low)
 	Flash    *lf2000.NAND
 	Cart     *CartNAND
+	ECart    *lf2000.NAND // a Leapster Explorer cartridge (large pages), in place of Cart
 	regs     map[uint32]uint32
 	seen     map[uint32]bool
 
@@ -499,6 +500,9 @@ func (m *Machine) nandSel() nandChip {
 	if m.regs[nfControl]&1 == 0 {
 		return m.Flash
 	}
+	if m.ECart != nil {
+		return m.ECart
+	}
 	if m.Cart == nil {
 		return nil
 	}
@@ -556,9 +560,11 @@ func (m *Machine) FlashData(off, n int) []byte {
 // Explorer: 46 MB for Linux (the rest holds pictures and video), the root
 // file system on the RFS partition's UBI volume, and the flash partitions
 // of the kernel's own table with Bulk ending at 448 MB, where Hopper keeps
-// a "Hopper" partition for files it puts on the console (a 512 MB chip).
+// a "Hopper" partition for files it puts on the console (a 512 MB chip),
+// then the two copies of the factory data ("MfgData0" and "MfgData1",
+// kept in NOR flash on a real Explorer).
 const ExplorerCmdline = "mem=46M console=ttyS0,115200 ubi.mtd=RFS root=ubi0:ubi_rfs rootfstype=ubifs rw init=/sbin/init " +
-	"mtdparts=lf1000-base:1M(Emerald_Boot),1M(I18n_Screens),8M(Kernel),86M(RFS),352M(Bulk),-(Hopper)"
+	"mtdparts=lf1000-base:1M(Emerald_Boot),1M(I18n_Screens),8M(Kernel),86M(RFS),352M(Bulk),63M(Hopper),128k(MfgData0),128k(MfgData1)"
 
 // Explorer flash layout (the kernel's partition table, and Hopper's own).
 const (
@@ -567,6 +573,7 @@ const (
 	ExplorerRFS     = 0x00a00000
 	ExplorerBulk    = 0x06000000
 	ExplorerHopper  = 0x1c000000
+	ExplorerMfgData = 0x1ff00000 // MfgData0, and MfgData1 128 KB on
 	ExplorerFlash   = 0x20000000 // 512 MB
 )
 

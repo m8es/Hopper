@@ -1,6 +1,10 @@
 # Changelog
 
 ## Next
+- iXL: titles can also be zips of a title's folder (title.xml with its games, stories and pictures),
+  as well as PC discs. Put them in Cartridges\iXL.
+- iXL: Mickey's Clubhouse's games start (they stopped at their loading picture): Hopper's folder for a
+  title no longer keeps the apostrophe in its name, which the iXL's Flash player cannot open.
 - Leapster Explorer: new console (early). Hopper builds the console's memory from the packages LeapFrog
   Connect downloads for it (Firmware Base, Firmware Bulk Empty and the two language packs; Set up,
   Leapster Explorer, Choose folder) and starts LeapFrog's own system: it reaches the first-run language
