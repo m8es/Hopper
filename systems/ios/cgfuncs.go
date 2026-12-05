@@ -420,6 +420,90 @@ func registerCG(m *Machine) {
 		o.state[p] = append([]byte(nil), o.dataBytes(m.Arg(0))...)
 		m.Ret(p)
 	})
+	reg("_CGDataProviderCreateWithData", func(m *Machine) {
+		info, data, n, done := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
+		p := o.alloc(o.hosts["__CGDataProvider"].cls)
+		o.state[p] = append([]byte(nil), m.bytes(data, n)...)
+		if done != 0 {
+			m.Call(done, info, data, n) // copied: the app may free it now
+		}
+		m.Ret(p)
+	})
+	reg("_CGDataProviderCopyData", func(m *Machine) {
+		b, _ := o.state[m.Arg(0)].([]byte)
+		m.Ret(o.newData(append([]byte(nil), b...), false))
+	})
+	// CGImageCreate(width, height, bitsPerComponent, bitsPerPixel, bytesPerRow,
+	// space, bitmapInfo, provider, decode, interpolate, intent): raw pixels
+	reg("_CGImageCreate", func(m *Machine) {
+		w, h, bpc, bpp, row, info := int(m.Arg(0)), int(m.Arg(1)), int(m.Arg(2)), int(m.Arg(3)), int(m.Arg(4)), m.Arg(6)
+		src, _ := o.state[m.Arg(7)].([]byte)
+		if w <= 0 || h <= 0 || bpc != 8 || w > 8192 || h > 8192 {
+			m.Ret(0)
+			return
+		}
+		bm := newBitmap(w, h)
+		alpha := info & 0x1f
+		little := info&0x7000 == 0x2000
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				o0 := y*row + x*bpp/8
+				var r, g, b, a byte = 0, 0, 0, 255
+				switch bpp {
+				case 32:
+					if o0+4 > len(src) {
+						continue
+					}
+					px := [4]byte{src[o0], src[o0+1], src[o0+2], src[o0+3]}
+					if little {
+						px = [4]byte{px[3], px[2], px[1], px[0]}
+					}
+					switch alpha {
+					case 1, 3: // alpha last
+						r, g, b, a = px[0], px[1], px[2], px[3]
+					case 2, 4: // alpha first
+						a, r, g, b = px[0], px[1], px[2], px[3]
+					case 5: // skip last
+						r, g, b = px[0], px[1], px[2]
+					case 6: // skip first
+						r, g, b = px[1], px[2], px[3]
+					default:
+						r, g, b = px[0], px[1], px[2]
+					}
+					if alpha == 3 || alpha == 4 { // not premultiplied
+						r, g, b = byte(int(r)*int(a)/255), byte(int(g)*int(a)/255), byte(int(b)*int(a)/255)
+					}
+				case 24:
+					if o0+3 > len(src) {
+						continue
+					}
+					r, g, b = src[o0], src[o0+1], src[o0+2]
+				case 8:
+					if o0 >= len(src) {
+						continue
+					}
+					if alpha == 7 {
+						a = src[o0]
+					} else {
+						r, g, b = src[o0], src[o0], src[o0]
+					}
+				case 16:
+					if o0+2 > len(src) {
+						continue
+					}
+					if alpha == 0 { // grey + alpha? take 5-6-5 RGB
+						v := uint16(src[o0]) | uint16(src[o0+1])<<8
+						r, g, b = byte(v>>11<<3), byte(v>>5&63<<2), byte(v&31<<3)
+					} else {
+						r, g, b, a = src[o0], src[o0], src[o0], src[o0+1]
+					}
+				}
+				i := (y*w + x) * 4
+				bm.pix[i], bm.pix[i+1], bm.pix[i+2], bm.pix[i+3] = r, g, b, a
+			}
+		}
+		m.Ret(m.newCGImage(bm))
+	})
 	fromProvider := func(m *Machine) {
 		b, _ := o.state[m.Arg(0)].([]byte)
 		bm, err := decodeImage(b)

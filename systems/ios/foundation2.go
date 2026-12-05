@@ -436,6 +436,11 @@ func registerFoundation2(m *Machine) {
 	fm.inst["createDirectoryAtPath:withIntermediateDirectories:attributes:error:"] = func(m *Machine, self, sel uint32) {
 		m.Ret(b2w(m.mkdir(o.str(m.Arg(2))) == nil))
 	}
+	fm.inst["createSymbolicLinkAtPath:withDestinationPath:error:"] = func(m *Machine, self, sel uint32) {
+		// no links: copy what it points at
+		r, _ := o.msgSend(self, "copyItemAtPath:toPath:error:", m.Arg(3), m.Arg(2), m.Arg(4))
+		m.Ret(r)
+	}
 	fm.inst["createDirectoryAtPath:attributes:"] = fm.inst["createDirectoryAtPath:withIntermediateDirectories:attributes:error:"]
 	fm.inst["createFileAtPath:contents:attributes:"] = func(m *Machine, self, sel uint32) {
 		m.Ret(b2w(m.writeGuestFile(o.str(m.Arg(2)), o.dataBytes(m.Arg(3))) == nil))
@@ -526,6 +531,10 @@ func registerFoundation2(m *Machine) {
 	m.Register("_NSLogv", func(m *Machine) {
 		m.Log("ios: NSLog: %s", m.cformat(o.str(m.Arg(0)), &varargs{m: m, va: m.Arg(1)}, true))
 	})
+	m.Register("_NSStringFromCGPoint", func(m *Machine) {
+		m.Ret(auto(o.newString(fmt.Sprintf("{%g, %g}", m.ArgF(0), m.ArgF(1)))))
+	})
+	m.Register("_NSStringFromCGSize", m.importFn("_NSStringFromCGPoint"))
 	m.Register("_NSStringFromCGRect", func(m *Machine) {
 		m.Ret(auto(o.newString(fmt.Sprintf("{{%g, %g}, {%g, %g}}", m.ArgF(0), m.ArgF(1), m.ArgF(2), m.ArgF(3)))))
 	})

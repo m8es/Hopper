@@ -863,6 +863,17 @@ func registerCollections(m *Machine) {
 	dict.inst["objectForKey:"] = func(m *Machine, self, sel uint32) { m.Ret(o.dictGet(self, m.Arg(2))) }
 	dict.inst["valueForKey:"] = dict.inst["objectForKey:"]
 	dict.inst["allKeys"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newArray(o.dict(self).keys, false))) }
+	dict.inst["allKeysForObject:"] = func(m *Machine, self, sel uint32) {
+		d := o.dict(self)
+		var out []uint32
+		for _, k := range d.keys {
+			v, _ := o.msgSend(self, "objectForKey:", k)
+			if eq, _ := o.msgSend(v, "isEqual:", m.Arg(2)); eq&0xff != 0 {
+				out = append(out, k)
+			}
+		}
+		m.Ret(auto(o.newArray(out, false)))
+	}
 	dict.inst["allValues"] = func(m *Machine, self, sel uint32) {
 		d := o.dict(self)
 		var v []uint32
@@ -1241,6 +1252,9 @@ func registerCollections(m *Machine) {
 	set.class["setWithCapacity:"] = set.class["set"]
 	set.class["setWithObject:"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newSet([]uint32{m.Arg(2)}, mutClass(self)))) }
 	set.class["setWithObjects:"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newSet(nilTerminated(2), mutClass(self)))) }
+	set.class["setWithSet:"] = func(m *Machine, self, sel uint32) {
+		m.Ret(auto(o.newSet(o.array(m.Arg(2)).items, mutClass(self))))
+	}
 	set.class["setWithArray:"] = func(m *Machine, self, sel uint32) {
 		m.Ret(auto(o.newSet(o.array(m.Arg(2)).items, mutClass(self))))
 	}
