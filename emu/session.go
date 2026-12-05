@@ -103,6 +103,7 @@ type Session struct {
 	mg       *mobigoCore  // set when the session is a MobiGo
 	vr       *vreaderCore // set when the session is a V.Reader
 	it       *innotabCore // set when the session is an InnoTab 2
+	io       *iosCore     // set when the session is an iOS app
 	dj       *didjCore    // set when the session is a Didj
 	offWhy   string       // why the console stopped by itself, when it says more than "switched itself off"
 	m        *lf2000.Machine
@@ -676,6 +677,10 @@ func (s *Session) Stop() {
 		s.vreaderStop()
 		return
 	}
+	if s.io != nil {
+		s.iosStop()
+		return
+	}
 	if s.it != nil {
 		s.innotabStop()
 		return
@@ -720,6 +725,11 @@ func (s *Session) Uptime() time.Duration {
 		defer s.mu.Unlock()
 		return s.vreaderUptime()
 	}
+	if s.io != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.iosUptime()
+	}
 	if s.it != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -751,6 +761,9 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	}
 	if s.vr != nil {
 		return s.vreaderFrame()
+	}
+	if s.io != nil {
+		return s.iosFrame()
 	}
 	if s.it != nil {
 		return s.innotabFrame()
@@ -877,6 +890,9 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 		s.IXLButton(map[lf2000.Button]string{lf2000.BtnHome: "home", lf2000.BtnVolUp: "volup", lf2000.BtnVolDown: "voldown"}[b], down)
 		return
 	}
+	if s.io != nil {
+		return
+	}
 	if s.it != nil {
 		s.InnoTabButton(map[lf2000.Button]string{lf2000.BtnHome: "home", lf2000.BtnVolUp: "volup", lf2000.BtnVolDown: "voldown"}[b], down)
 		return
@@ -929,6 +945,10 @@ func (s *Session) ConsoleCount() int {
 func (s *Session) Touch(x, y int, down bool) {
 	if s.vr != nil {
 		s.vreaderTouch(x, y, down)
+		return
+	}
+	if s.io != nil {
+		s.iosTouch(x, y, down)
 		return
 	}
 	if s.it != nil {
@@ -1038,6 +1058,9 @@ func (s *Session) InsertCart(path string) error {
 	if s.vr != nil {
 		return s.vreaderInsert(path)
 	}
+	if s.io != nil {
+		return errors.New("an iOS app is started from the library, not swapped in while one runs")
+	}
 	if s.it != nil {
 		return s.innotabInsert(path)
 	}
@@ -1069,6 +1092,9 @@ func (s *Session) InsertCart(path string) error {
 func (s *Session) EjectCart() {
 	if s.vr != nil {
 		s.vreaderInsert("")
+		return
+	}
+	if s.io != nil {
 		return
 	}
 	if s.it != nil {
@@ -1159,6 +1185,11 @@ func (s *Session) Stats() Stats {
 		defer s.mu.Unlock()
 		return Stats{s.vreaderUptime(), 0, 0, s.hostMIPS}
 	}
+	if s.io != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return Stats{s.iosUptime(), 0, 0, s.hostMIPS}
+	}
 	if s.it != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1200,6 +1231,9 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 	}
 	if s.vr != nil {
 		return s.vreaderSave(path, version, done)
+	}
+	if s.io != nil {
+		return false // not yet for iOS apps
 	}
 	if s.it != nil {
 		return s.innotabSave(path, version, done)
@@ -1416,6 +1450,9 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	if s.vr != nil {
 		return s.vreaderLoad(path)
 	}
+	if s.io != nil {
+		return "", errors.New("save states are not available for iOS apps yet")
+	}
 	if s.it != nil {
 		return s.innotabLoad(path, cartDir)
 	}
@@ -1534,6 +1571,11 @@ func (s *Session) SetTilt(right, toward float64) {
 func (s *Session) NativeSize() (w, h int) {
 	if s.IsIXL() {
 		return 320, 240
+	}
+	if s.io != nil {
+		s.fmu.Lock()
+		defer s.fmu.Unlock()
+		return s.nativeW, s.nativeH
 	}
 	if s.vr != nil || s.it != nil {
 		return 480, 272

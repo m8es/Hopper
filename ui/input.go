@@ -811,6 +811,10 @@ func (a *App) SaveSlot(slot int) {
 		a.saveDone = &saveResult{slot: slot, err: err}
 		a.padMu.Unlock()
 	})
+	if !ok && a.Sess.IsIOS() {
+		a.toast("Save states are not available for iOS apps yet")
+		return
+	}
 	if !ok {
 		a.toast("The tablet cannot be saved while it is being set up")
 		return

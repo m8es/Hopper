@@ -1,5 +1,10 @@
 package ios
 
+import (
+	"encoding/binary"
+	"strings"
+)
+
 // The interface the emulator front end uses: start an app, run it a frame
 // at a time, read its screen the right way up and send touches.
 
@@ -35,18 +40,21 @@ func (m *Machine) Screen(dst []byte) ([]byte, int, int) {
 		dst = make([]byte, n)
 	}
 	dst = dst[:n]
-	// the picture is w x h (portrait); upright it is h x w
-	for y := 0; y < h; y++ {
-		src := b.pix[y*w*4 : (y+1)*w*4]
-		for x := 0; x < w; x++ {
-			var dx, dy int
-			if turn < 0 { // clockwise
-				dx, dy = h-1-y, x
-			} else { // counter-clockwise
-				dx, dy = y, w-1-x
+	// the picture is w x h (portrait); upright it is h x w. Walk the
+	// upright rows in order.
+	src := b.pix
+	for dy := 0; dy < w; dy++ {
+		row := dst[dy*h*4 : (dy+1)*h*4]
+		if turn < 0 { // clockwise: upright (dx, dy) = portrait (dy, h-1-dx)
+			for dx := 0; dx < h; dx++ {
+				o := ((h-1-dx)*w + dy) * 4
+				binary.LittleEndian.PutUint32(row[dx*4:], binary.LittleEndian.Uint32(src[o:]))
 			}
-			o := (dy*h + dx) * 4
-			copy(dst[o:o+4], src[x*4:x*4+4])
+		} else { // counter-clockwise: portrait (w-1-dy, dx)
+			for dx := 0; dx < h; dx++ {
+				o := (dx*w + w - 1 - dy) * 4
+				binary.LittleEndian.PutUint32(row[dx*4:], binary.LittleEndian.Uint32(src[o:]))
+			}
 		}
 	}
 	return dst, h, w
@@ -73,4 +81,27 @@ func (m *Machine) UprightSize() (int, int) {
 		return int(h), int(w)
 	}
 	return int(w), int(h)
+}
+
+// Encrypted reports whether the app's program is still encrypted by the
+// App Store (and so cannot run).
+func (a *App) Encrypted() (bool, error) {
+	b, err := a.ReadFile(a.Executable)
+	if err != nil {
+		return false, err
+	}
+	_, err = ParseMachO(b)
+	if err != nil && strings.Contains(err.Error(), "encrypted") {
+		return true, nil
+	}
+	return false, nil
+}
+
+// NormalPNG turns Apple's iPhone-optimised ("CgBI") PNG into an ordinary
+// one; other data is returned as it is.
+func NormalPNG(b []byte) []byte {
+	if p, ok := uncrushPNG(b); ok {
+		return p
+	}
+	return b
 }

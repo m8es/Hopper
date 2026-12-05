@@ -32,6 +32,7 @@ type game struct {
 	aw, ah   int
 	boxArt   bool // a picture supplied next to the file (not the cartridge's own small icon)
 	readable bool
+	status   string // iOS apps: how far the app has been tried
 }
 
 func (a *App) cartDirOf(sys emu.System) string {
@@ -92,6 +93,15 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.title = emu.DidjCartTitle(p)
+			} else if sys.ID == "ios" {
+				if ext != ".ipa" {
+					continue
+				}
+				info, err := emu.IOSAppInfo(p)
+				if err != nil {
+					continue
+				}
+				g.title, g.version, g.readable, g.status, icon = info.Title, info.Version, info.Playable, info.Status, info.Icon
 			} else if sys.ID == "explorer" {
 				if ext != ".bin" && ext != ".img" {
 					continue
@@ -581,6 +591,9 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		c.Text(a.F.Small, ax, by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, t, cMuted)
 	} else {
 		badge := "Cartridge"
+		if g.sys.ID == "ios" {
+			badge = "App"
+		}
 		if !playable {
 			badge = g.sys.Name
 		}
@@ -589,6 +602,8 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		c.Text(a.F.Small, ax+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, badge, cInk)
 		meta := ""
 		switch {
+		case g.sys.ID == "ios" && playable:
+			meta = g.status
 		case !playable:
 			meta = "not playable yet"
 		case g.version != "":
@@ -689,6 +704,8 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
+	case "ios":
+		return true // no firmware: Hopper supplies iOS itself
 	case "clickstart":
 	default:
 		return a.fwOK

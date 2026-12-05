@@ -1,0 +1,238 @@
+package emu
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"leapemu/systems/ios"
+)
+
+// iOS apps (32-bit, armv7) run behind the same Session as the consoles. No
+// firmware is involved: Hopper supplies the parts of iOS the apps call on
+// itself (systems/ios). Each app is an .ipa in Cartridges\iOS; what an app
+// saves goes to Storage\iOS\<bundle ID>.
+
+type iosCore struct {
+	m      *ios.Machine
+	app    *ios.App
+	pix    []byte
+	w, h   int
+	picGen uint64
+	frames uint64
+	hash   uint64
+}
+
+// IOSApp describes an .ipa for the library.
+type IOSApp struct {
+	Title, Version, BundleID string
+	Status                   string // Playable, In progress, Not working, Not on the list
+	Playable                 bool   // worth starting
+	Notes                    string
+	Icon                     []byte // PNG, possibly Apple's CgBI form (decoded by IOSIcon)
+	Encrypted                bool
+}
+
+// IOSAppInfo reads an .ipa's name, version and icon, and looks it up on the
+// compatibility list.
+func IOSAppInfo(path string) (IOSApp, error) {
+	a, err := ios.OpenIPA(path)
+	if err != nil {
+		return IOSApp{}, err
+	}
+	defer a.Close()
+	info := IOSApp{Title: a.Name, Version: a.Version, BundleID: a.BundleID}
+	if e, ok := ios.Lookup(a.BundleID); ok {
+		info.Status, info.Notes = e.Status.String(), e.Notes
+		info.Playable = e.Status >= ios.InProgress
+		if e.Name != "" {
+			info.Title = e.Name
+		}
+	} else {
+		info.Status, info.Notes = ios.Unknown.String(), "Not tried with Hopper yet; it may stop early."
+		info.Playable = true
+	}
+	if enc, err := a.Encrypted(); err == nil && enc {
+		info.Encrypted, info.Playable = true, false
+		info.Status, info.Notes = "Encrypted", "This copy is still encrypted by the App Store; only decrypted apps can run."
+	}
+	if png := a.Icon(); png != nil {
+		info.Icon = ios.NormalPNG(png)
+	}
+	return info, nil
+}
+
+// StartIOS starts the app in the .ipa at path; storageDir holds what apps
+// save, one folder per app.
+func StartIOS(path, storageDir string) (*Session, error) {
+	a, err := ios.OpenIPA(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not an iOS app: %v", filepath.Base(path), err)
+	}
+	if enc, err := a.Encrypted(); err == nil && enc {
+		a.Close()
+		return nil, errors.New("this app is still encrypted by the App Store; only decrypted copies can run")
+	}
+	m, err := ios.NewMachine(a)
+	if err != nil {
+		a.Close()
+		return nil, err
+	}
+	dir := filepath.Join(storageDir, safeName(a.BundleID))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		a.Close()
+		return nil, err
+	}
+	m.StorageDir = dir
+	m.Lenient = true // keep going past what isn't there yet
+	c := &iosCore{m: m, app: a}
+	w, h := m.UprightSize()
+	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
+		frameCh: make(chan struct{}, 1), nativeW: w, nativeH: h}
+	s.io = c
+	s.cartName = filepath.Base(path)
+	go s.iosLoop()
+	return s, nil
+}
+
+func safeName(s string) string {
+	if s == "" {
+		return "app"
+	}
+	return strings.Map(func(r rune) rune {
+		if r == '/' || r == '\\' || r == ':' || r < 32 {
+			return '_'
+		}
+		return r
+	}, s)
+}
+
+func (s *Session) iosLoop() {
+	defer close(s.done)
+	const frame = time.Second / 60
+	next := time.Now()
+	winStart, winFrames := time.Now(), 0
+	started := false
+	for {
+		select {
+		case <-s.stop:
+			return
+		default:
+		}
+		iterAt := time.Now()
+		s.mu.Lock()
+		paused, turbo := s.paused, s.turbo
+		c := s.io
+		if !paused && !s.off {
+			m := c.m
+			ok := s.guard(func() {
+				if !started {
+					started = true
+					m.Start()
+				}
+				m.RunFrame()
+			})
+			if ok && m.Halt != "" && s.crash == "" {
+				s.crash = m.Halt
+			}
+			if ok && s.crash == "" {
+				s.fmu.Lock()
+				s.guard(func() { c.pix, c.w, c.h = m.Screen(c.pix) })
+				s.nativeW, s.nativeH = c.w, c.h
+				c.frames++
+				if picChange(c.pix, &c.hash) {
+					c.picGen++
+				}
+				s.fmu.Unlock()
+				s.frameDone()
+				select {
+				case s.frameCh <- struct{}{}:
+				default:
+				}
+			}
+		}
+		s.mu.Unlock()
+		s.pace.busy(time.Since(iterAt))
+		if paused || s.off || s.crash != "" {
+			time.Sleep(20 * time.Millisecond)
+			next = time.Now()
+			winStart, winFrames = time.Now(), 0
+			continue
+		}
+		winFrames++
+		next = next.Add(frame * s.slowBy())
+		now := time.Now()
+		if turbo {
+			next = now
+		} else if d := next.Sub(now); d > 0 {
+			s.sleepUntil(next)
+		} else if d < -200*time.Millisecond {
+			next = now
+		}
+		if el := time.Since(winStart); el >= time.Second {
+			s.mu.Lock()
+			s.setSpeed(float64(winFrames) * float64(frame) / float64(el))
+			s.mu.Unlock()
+			winStart, winFrames = time.Now(), 0
+		}
+	}
+}
+
+func (s *Session) iosFrame() (pix []byte, w, h int, on bool, gen uint64) {
+	s.fmu.Lock()
+	defer s.fmu.Unlock()
+	c := s.io
+	if c.pix == nil {
+		return nil, s.nativeW, s.nativeH, false, 0
+	}
+	if len(s.frame) != len(c.pix) {
+		s.frame = make([]byte, len(c.pix))
+	}
+	if s.fseq != c.picGen || s.fgen == 0 {
+		copy(s.frame, c.pix)
+		s.fseq = c.picGen
+		s.fgen = c.picGen<<1 | 1
+	}
+	return s.frame, c.w, c.h, true, s.fgen
+}
+
+func (s *Session) iosTouch(x, y int, down bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.io.m.Halt != "" {
+		return
+	}
+	s.guard(func() { s.io.m.TouchUpright(float32(x), float32(y), down) })
+}
+
+func (s *Session) iosStop() {
+	close(s.stop)
+	<-s.done
+	s.io.app.Close()
+}
+
+func (s *Session) iosUptime() time.Duration { return time.Duration(s.io.frames) * time.Second / 60 }
+
+// IsIOS reports whether this session is running an iOS app.
+func (s *Session) IsIOS() bool { return s.io != nil }
+
+func init() {
+	// the compatibility list goes under the iOS entry's notes
+	for i := range Systems {
+		if Systems[i].ID != "ios" {
+			continue
+		}
+		var b strings.Builder
+		b.WriteString(Systems[i].Dump)
+		for _, e := range ios.Compat {
+			b.WriteString("\n• " + e.Name + ": " + e.Status.String())
+			if e.Notes != "" {
+				b.WriteString(". " + e.Notes)
+			}
+		}
+		Systems[i].Dump = b.String()
+	}
+}

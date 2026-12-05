@@ -474,6 +474,18 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
+	case "ios":
+		if cart == "" {
+			a.toast("Choose an app from the iOS list (put .ipa files in Cartridges\\iOS)")
+			return
+		}
+		s, err := emu.StartIOS(filepath.Join(a.cartDirOf(sys), cart), filepath.Join(a.Dir, "Storage", sys.Folder))
+		if err != nil {
+			a.fail("starting the app", "iOS: "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
 	case "explorer":
 		path := ""
 		if cart != "" {

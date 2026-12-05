@@ -239,7 +239,7 @@ func encodePNG(bm *bitmap) []byte {
 // pixel space (unit = one source pixel) to dst pixels, with opacity and an
 // optional clip rectangle in dst pixels. Bilinear sampling.
 func drawBitmap(dst, src *bitmap, t Affine, alpha float32, clip Rect) {
-	if src == nil || src.w == 0 || src.h == 0 || alpha <= 0 {
+	if src == nil || src.w == 0 || src.h == 0 || alpha <= 0 || len(src.pix) < src.w*src.h*4 {
 		return
 	}
 	// bounding box of the destination
@@ -258,33 +258,81 @@ func drawBitmap(dst, src *bitmap, t Affine, alpha float32, clip Rect) {
 		return
 	}
 	inv := t.invert()
-	// axis-aligned and unscaled: copy rows directly (the common case)
+	sw, sh := int32(src.w), int32(src.h)
+	al := uint32(min(alpha, 1)*256 + 0.5)
+	// source position of a pixel centre, in 16.16 fixed point (texel
+	// centres at .5): linear across the row
+	dsx, dsy := int32(inv.A*65536), int32(inv.B*65536)
 	exact := t.B == 0 && t.C == 0 && t.A == 1 && t.D == 1 && t.TX == float32(math.Floor(float64(t.TX))) && t.TY == float32(math.Floor(float64(t.TY)))
-	sw, sh := src.w, src.h
-	for y := iy0; y < iy1; y++ {
-		for x := ix0; x < ix1; x++ {
-			var r, g, b, a float32
-			if exact {
-				sx, sy := x-int(t.TX), y-int(t.TY)
-				if sx < 0 || sy < 0 || sx >= sw || sy >= sh {
+	spix, dpix := src.pix, dst.pix
+	unit := func(v int32) bool { return v == 0 || v == 65536 || v == -65536 }
+	steps := unit(dsx) && unit(dsy) && (dsx == 0) != (dsy == 0)
+	rows := func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			p := inv.apply(Point{float32(ix0) + 0.5, float32(y) + 0.5})
+			sx := int32((p.X-0.5)*65536 + 0.5)
+			sy := int32((p.Y-0.5)*65536 + 0.5)
+			// whole-texel steps from a texel centre: no filtering needed
+			near := exact || steps && sx&0xffff == 0 && sy&0xffff == 0
+			for x := ix0; x < ix1; x, sx, sy = x+1, sx+dsx, sy+dsy {
+				var px uint32
+				if near {
+					ix, iy := (sx+32768)>>16, (sy+32768)>>16
+					if ix < 0 || iy < 0 || ix >= sw || iy >= sh {
+						continue
+					}
+					px = binary.LittleEndian.Uint32(spix[(iy*sw+ix)*4:])
+				} else {
+					if sx < -32768 || sy < -32768 || sx > (sw<<16)-32768 || sy > (sh<<16)-32768 {
+						continue
+					}
+					ix, iy := sx>>16, sy>>16
+					fx, fy := uint32(sx>>8)&255, uint32(sy>>8)&255
+					ix0c, ix1c := clampI(ix, sw), clampI(ix+1, sw)
+					r0, r1 := clampI(iy, sh)*sw*4, clampI(iy+1, sh)*sw*4
+					c00 := binary.LittleEndian.Uint32(spix[r0+ix0c*4:])
+					c10 := binary.LittleEndian.Uint32(spix[r0+ix1c*4:])
+					c01 := binary.LittleEndian.Uint32(spix[r1+ix0c*4:])
+					c11 := binary.LittleEndian.Uint32(spix[r1+ix1c*4:])
+					px = lerp32(lerp32(c00, c10, fx), lerp32(c01, c11, fx), fy)
+				}
+				if px>>24 == 0 && px == 0 {
 					continue
 				}
-				p := src.pix[(sy*sw+sx)*4:]
-				r, g, b, a = float32(p[0])/255, float32(p[1])/255, float32(p[2])/255, float32(p[3])/255
-			} else {
-				s := inv.apply(Point{float32(x) + 0.5, float32(y) + 0.5})
-				fx, fy := s.X-0.5, s.Y-0.5
-				if fx < -0.5 || fy < -0.5 || fx > float32(sw)-0.5 || fy > float32(sh)-0.5 {
+				if al < 256 {
+					px = scale32(px, al)
+				}
+				o := (y*dst.w + x) * 4
+				a := px >> 24
+				if a == 255 {
+					binary.LittleEndian.PutUint32(dpix[o:], px)
 					continue
 				}
-				r, g, b, a = src.sample(fx, fy)
+				d := binary.LittleEndian.Uint32(dpix[o:])
+				binary.LittleEndian.PutUint32(dpix[o:], addSatPM(px, scale32(d, 256-(a+a>>7))))
 			}
-			if a <= 0 {
-				continue
-			}
-			dst.over((y*dst.w+x)*4, r*alpha, g*alpha, b*alpha, a*alpha)
 		}
 	}
+	parallelRows(iy0, iy1, (ix1-ix0)*(iy1-iy0), rows)
+}
+
+func clampI(v, n int32) int32 {
+	if v < 0 {
+		return 0
+	}
+	if v >= n {
+		return n - 1
+	}
+	return v
+}
+
+// addSatPM adds two premultiplied pixels lane by lane, saturating at 255.
+func addSatPM(a, b uint32) uint32 {
+	rb := a&0x00ff00ff + b&0x00ff00ff
+	ga := a>>8&0x00ff00ff + b>>8&0x00ff00ff
+	rb |= (rb & 0x01000100) >> 8 * 0xff
+	ga |= (ga & 0x01000100) >> 8 * 0xff
+	return rb&0x00ff00ff | (ga&0x00ff00ff)<<8
 }
 
 func (b *bitmap) sample(fx, fy float32) (float32, float32, float32, float32) {
@@ -338,9 +386,24 @@ func drawFlat(dst, src *bitmap, t Affine, clip Rect) {
 	ix1, iy1 := min(dst.w, int(math.Round(float64(x1)))), min(dst.h, int(math.Round(float64(y1))))
 	inv := t.invert()
 	p := src.pix
-	r, g, b, a := float32(p[0])/255, float32(p[1])/255, float32(p[2])/255, float32(p[3])/255
-	axis := t.B == 0 && t.C == 0
+	px := binary.LittleEndian.Uint32(p)
+	tiny := func(v float32) bool { return v > -1e-4 && v < 1e-4 }
+	axis := tiny(t.B) && tiny(t.C) || tiny(t.A) && tiny(t.D)
+	a := px >> 24
+	if a == 0 && px == 0 {
+		return
+	}
+	keep := 256 - (a + a>>7)
 	for y := iy0; y < iy1; y++ {
+		if axis && a == 255 && ix1 > ix0 {
+			// opaque: fill the row by doubling copies
+			row := dst.pix[(y*dst.w+ix0)*4 : (y*dst.w+ix1)*4]
+			binary.LittleEndian.PutUint32(row, px)
+			for k := 4; k < len(row); k *= 2 {
+				copy(row[k:], row[:k])
+			}
+			continue
+		}
 		for x := ix0; x < ix1; x++ {
 			if !axis {
 				s := inv.apply(Point{float32(x) + 0.5, float32(y) + 0.5})
@@ -348,7 +411,13 @@ func drawFlat(dst, src *bitmap, t Affine, clip Rect) {
 					continue
 				}
 			}
-			dst.over((y*dst.w+x)*4, r, g, b, a)
+			o := (y*dst.w + x) * 4
+			if a == 255 {
+				binary.LittleEndian.PutUint32(dst.pix[o:], px)
+				continue
+			}
+			d := binary.LittleEndian.Uint32(dst.pix[o:])
+			binary.LittleEndian.PutUint32(dst.pix[o:], addSatPM(px, scale32(d, keep)))
 		}
 	}
 }
