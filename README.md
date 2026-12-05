@@ -14,6 +14,10 @@ Hopper's Set up page:
 - **V.Reader:** an image of your V.Reader update card.
 - **Didj:** a dump of your Didj's 256 MB flash chip.
 - **iXL:** the iXL's "DeviceFiles" system package. Titles install from your own iXL PC discs (.iso or .bin).
+- **LeapPad (original, early):** nothing but your book cartridge dumps (.bin), which carry their own system
+  software, in Cartridges\LeapPad. The printed pages aren't in the cartridge: put your own scans of each open
+  spread (png or jpg, margins included, named with the first page number, like "Pages 10-11.png") in a
+  folder named after the cartridge next to it.
 - **Games:** your own cartridge dumps.
 
 ## Install
