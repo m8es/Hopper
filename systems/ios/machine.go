@@ -48,7 +48,7 @@ type Machine struct {
 	heap      allocator
 	retHit    int    // return traps seen
 	retDone   []bool // per active Call: its return trap was hit
-	depth     int // nested calls from Go into guest code
+	depth     int    // nested calls from Go into guest code
 	Trace     bool
 	Lenient   bool           // unimplemented calls return 0 instead of stopping (for surveying an app)
 	calls     map[string]int // how often each import was called
