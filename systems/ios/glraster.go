@@ -227,6 +227,9 @@ func (m *Machine) glDraw(g *glCtx, mode uint32, idx []int) {
 				va.tc[k], vb.tc[k], vc.tc[k] = va.tc[u], vb.tc[u], vc.tc[u]
 			}
 		}
+		if glDebug != nil {
+			glDebug(g, &va, &vb, &vc, d)
+		}
 		d.clipTriangle(va, vb, vc)
 	}
 	n := len(idx)
@@ -374,6 +377,15 @@ func (d *drawState) raster(a, b, c glVert) {
 		col[2].v[0] == col[2].v[1] && col[2].v[1] == col[2].v[2] && col[3].v[0] == col[3].v[1] && col[3].v[1] == col[3].v[2] && !persp
 	cw := d.col.w
 	pix := d.col.pix
+	if flatCol && nu <= 1 && d.fastOK() {
+		var st [2][3]float32
+		if nu == 1 {
+			st = [2][3]float32{tcs[0][0].v, tcs[0][1].v}
+		}
+		d.rasterFast(minx, miny, maxx, maxy, ex, ey, ec, tl, inv,
+			[4]float32{col[0].v[0], col[1].v[0], col[2].v[0], col[3].v[0]}, st, nu == 1)
+		return
+	}
 	for y := miny; y < maxy; y++ {
 		py := float32(y) + 0.5
 		px0 := float32(minx) + 0.5
@@ -708,3 +720,6 @@ func (m *Machine) glDrawTex(g *glCtx, x, y, z, w, h float32) {
 		}
 	}
 }
+
+// glDebug, when set (tests), sees every triangle before it is drawn.
+var glDebug func(g *glCtx, a, b, c *glVert, d *drawState)

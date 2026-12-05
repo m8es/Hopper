@@ -250,6 +250,24 @@ func registerRuntime2(m *Machine) {
 		o.msgSend(self, "setObject:forKey:", m.Arg(2), m.Arg(3))
 	}
 
+	// dictionaries made from property lists answered mutation on older
+	// iOS (Core Foundation did not check), and apps rely on it
+	nsd := o.hosts["NSDictionary"]
+	nsd.inst["setObject:forKey:"] = func(m *Machine, self, sel uint32) {
+		if m.Arg(2) == 0 || m.Arg(3) == 0 {
+			return
+		}
+		o.dictSet(o.dict(self), m.Arg(3), m.Arg(2))
+	}
+	nsd.inst["removeObjectForKey:"] = func(m *Machine, self, sel uint32) { o.dictRemove(o.dict(self), m.Arg(2)) }
+	nsa := o.hosts["NSArray"]
+	nsa.inst["addObject:"] = func(m *Machine, self, sel uint32) {
+		if m.Arg(2) != 0 {
+			a := o.array(self)
+			a.items = append(a.items, o.retain(m.Arg(2)))
+		}
+	}
+
 	// ---- subscripting ----
 	dict := o.hosts["NSDictionary"]
 	dict.inst["objectForKeyedSubscript:"] = func(m *Machine, self, sel uint32) { m.Ret(o.dictGet(self, m.Arg(2))) }
