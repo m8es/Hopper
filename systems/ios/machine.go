@@ -86,8 +86,17 @@ type Machine struct {
 	imageCtx         []bool
 	screen           *bitmap
 	glPrograms       map[uint32]*glProgram
-	emptyRep         uint32   // libstdc++'s shared empty string _Rep
-	laterBlocks      []uint32 // animation completion blocks to call next frame
+	emptyRep         uint32
+	loadingView      map[uint32]bool // view controllers inside -loadView
+	threads          []*gThread      // threads other than the main one
+	curThread        *gThread        // the one running (nil: main)
+	threadDepth      int             // call depth when its slice began
+	yielded          bool            // the running worker gave up the processor
+	inThreadRun      bool
+	nextThreadID     uint32
+	bundleCache      map[string][]byte // bundle files already read
+	bundleCacheSize  int               // libstdc++'s shared empty string _Rep
+	laterBlocks      []uint32          // animation completion blocks to call next frame
 }
 
 type delayed struct {
@@ -381,6 +390,11 @@ func (m *Machine) Call(fn uint32, args ...uint32) (uint32, uint32) {
 		}
 		c.Halted = false
 		c.Run(1 << 20)
+		if !c.Halted && len(m.threads) > 0 && m.curThread == nil && !m.retDone[me] {
+			// the main thread is busy (perhaps waiting on a worker in a
+			// loop): let the workers have a turn
+			m.runThreads(200000)
+		}
 		if m.depth > 200 {
 			m.stop("calls nested too deeply")
 		}

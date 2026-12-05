@@ -254,6 +254,17 @@ func registerMisc(m *Machine) {
 	req.inst["initWithURL:"] = func(m *Machine, self, sel uint32) { o.state[self] = o.retain(m.Arg(2)); m.Ret(self) }
 	req.inst["initWithURL:cachePolicy:timeoutInterval:"] = req.inst["initWithURL:"]
 	req.inst["URL"] = func(m *Machine, self, sel uint32) { u, _ := o.state[self].(uint32); m.Ret(u) }
+	// the headers a request carries by default; apps read the user agent
+	// this way
+	req.inst["valueForHTTPHeaderField:"] = func(m *Machine, self, sel uint32) {
+		if strings.EqualFold(o.str(m.Arg(2)), "User-Agent") {
+			m.Ret(auto(o.newString("Mozilla/5.0 (iPad; CPU OS 6_1 like Mac OS X) AppleWebKit/536.26 (KHTML, like Gecko) Mobile/10B141")))
+			return
+		}
+		m.Ret(0)
+	}
+	req.inst["HTTPMethod"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newString("GET"))) }
+	req.inst["allHTTPHeaderFields"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	for _, s := range []string{"setHTTPMethod:", "setHTTPBody:", "setValue:forHTTPHeaderField:", "addValue:forHTTPHeaderField:",
 		"setTimeoutInterval:", "setCachePolicy:", "setHTTPShouldHandleCookies:", "setAllHTTPHeaderFields:", "setURL:"} {
 		req.inst[s] = func(m *Machine, self, sel uint32) {}

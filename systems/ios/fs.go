@@ -50,7 +50,20 @@ func (m *Machine) bundleRel(p string) (string, bool) {
 
 func (m *Machine) readGuestFile(p string) ([]byte, error) {
 	if rel, ok := m.bundleRel(p); ok {
-		return m.App.ReadFile(rel)
+		// the bundle doesn't change: keep what was read (callers don't
+		// modify it), up to a budget
+		if b, ok := m.bundleCache[rel]; ok {
+			return b, nil
+		}
+		b, err := m.App.ReadFile(rel)
+		if err == nil {
+			if m.bundleCache == nil || m.bundleCacheSize+len(b) > 384<<20 {
+				m.bundleCache, m.bundleCacheSize = map[string][]byte{}, 0
+			}
+			m.bundleCache[rel] = b
+			m.bundleCacheSize += len(b)
+		}
+		return b, err
 	}
 	if hp, ok := m.hostPath(p); ok {
 		return os.ReadFile(hp)

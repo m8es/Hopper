@@ -72,6 +72,9 @@ func (h *allocator) release(p uint32) bool {
 
 // malloc allocates zeroed guest memory (zeroing keeps runs repeatable).
 func (m *Machine) malloc(n uint32) uint32 {
+	if allocDebug != nil {
+		allocDebug(m, n)
+	}
 	p := m.heap.alloc(n)
 	if p == 0 {
 		m.stop(fmt.Sprintf("out of memory (asked for %d bytes, %d MB in use)", n, m.heap.used>>20))
@@ -109,3 +112,6 @@ func (m *Machine) realloc(p, n uint32) uint32 {
 }
 
 func (m *Machine) blockSize(p uint32) uint32 { return m.heap.sizes[p] }
+
+// allocDebug, when set (by tests), sees every allocation.
+var allocDebug func(m *Machine, n uint32)

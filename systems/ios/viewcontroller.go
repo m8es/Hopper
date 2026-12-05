@@ -42,8 +42,13 @@ func registerViewControllers(m *Machine) {
 	vc.inst["initWithCoder:"] = func(m *Machine, self, sel uint32) { st(self); m.Ret(self) }
 	vc.inst["view"] = func(m *Machine, self, sel uint32) {
 		s := st(self)
-		if s.view == 0 {
+		if s.view == 0 && !m.loadingView[self] {
+			if m.loadingView == nil {
+				m.loadingView = map[uint32]bool{}
+			}
+			m.loadingView[self] = true // -view inside -loadView doesn't load again
 			o.msgSend(self, "loadView")
+			delete(m.loadingView, self)
 			if s.view == 0 {
 				w, h := m.screenSize()
 				v := o.alloc(o.hosts["UIView"].cls)
@@ -69,7 +74,7 @@ func registerViewControllers(m *Machine) {
 			o.viewOf(v).controller = self
 		}
 	}
-	vc.inst["loadView"] = func(m *Machine, self, sel uint32) {}
+	vc.inst["loadView"] = func(m *Machine, self, sel uint32) {} // see nib.go
 	for _, s := range []string{"viewDidLoad", "viewWillAppear:", "viewDidAppear:", "viewWillDisappear:", "viewDidDisappear:",
 		"viewDidUnload", "didReceiveMemoryWarning", "viewWillLayoutSubviews", "viewDidLayoutSubviews",
 		"willRotateToInterfaceOrientation:duration:", "didRotateFromInterfaceOrientation:",

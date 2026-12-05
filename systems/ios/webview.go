@@ -710,7 +710,29 @@ func registerWebView(m *Machine) {
 		}
 	}
 	web.inst["loadRequest:"] = func(m *Machine, self, sel uint32) {
-		u, _ := o.msgSend(m.Arg(2), "URL")
+		w := get(self)
+		req := m.Arg(2)
+		if d := w.delegate; d != 0 {
+			if r, _ := o.msgSend(d, "respondsToSelector:", o.sel("webView:shouldStartLoadWithRequest:navigationType:")); r != 0 {
+				if ok, _ := o.msgSend(d, "webView:shouldStartLoadWithRequest:navigationType:", self, req, 5); ok&0xff == 0 {
+					return
+				}
+			}
+		}
+		u, _ := o.msgSend(req, "URL")
+		if fu, _ := o.msgSend(u, "isFileURL"); fu&0xff == 0 {
+			// no network: the load fails, as when offline
+			if d := w.delegate; d != 0 {
+				if r, _ := o.msgSend(d, "respondsToSelector:", o.sel("webView:didFailLoadWithError:")); r != 0 {
+					e, _ := o.msgSend(o.hosts["NSError"].cls, "errorWithDomain:code:userInfo:", o.autorelease(o.newString("NSURLErrorDomain")), uint32(0xfffffc0f), 0) // -1009
+					o.retain(self)
+					o.retain(d)
+					o.retain(e)
+					m.later = append(m.later, delayed{at: m.clock() + 0.1, target: d, sel: "webView:didFailLoadWithError:", arg: self, arg2: e, nargs: 2})
+				}
+			}
+			return
+		}
 		p, _ := o.msgSend(u, "path")
 		ps := o.str(p)
 		if ps == "" {

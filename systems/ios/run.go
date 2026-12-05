@@ -24,6 +24,7 @@ func registerAll(m *Machine) {
 	for _, f := range extraRegistrations {
 		f(m)
 	}
+	registerThreads(m) // last: replaces the single-thread stand-ins
 }
 
 // extraRegistrations lets other files add libraries.

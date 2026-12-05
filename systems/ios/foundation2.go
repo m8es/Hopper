@@ -799,6 +799,10 @@ func registerFoundation2(m *Machine) {
 	// emulated time pass up to the next timer or delayed message, so what
 	// it waits for arrives
 	spin := func(m *Machine, until uint32) {
+		if m.curThread != nil {
+			m.block(1.0 / 60) // a worker's run loop: let the others run
+			return
+		}
 		limit := math.Inf(1)
 		if until != 0 {
 			limit = o.date(until).Sub(m.start).Seconds()
@@ -821,15 +825,21 @@ func registerFoundation2(m *Machine) {
 			m.skew += next - now
 		}
 		m.runTimers()
+		m.runThreads(100000)
 	}
 	rl.inst["runUntilDate:"] = func(m *Machine, self, sel uint32) { spin(m, m.Arg(2)) }
 	rl.inst["runMode:beforeDate:"] = func(m *Machine, self, sel uint32) { spin(m, m.Arg(3)); m.Ret(1) }
-	rl.inst["run"] = func(m *Machine, self, sel uint32) { m.stop("[NSRunLoop run] on a thread is not supported yet") }
+	rl.inst["run"] = func(m *Machine, self, sel uint32) {
+		if m.curThread != nil {
+			m.block(1e9) // a worker parks in its run loop; its timers fire from the main one
+			return
+		}
+		m.stop("[NSRunLoop run] on the main thread")
+	}
 
 	// ---- NSThread ----
 	th := o.defineHost("NSThread", "NSObject", 4)
-	th.class["isMainThread"] = func(m *Machine, self, sel uint32) { m.Ret(1) }
-	th.inst["isMainThread"] = th.class["isMainThread"]
+	th.inst["isMainThread"] = func(m *Machine, self, sel uint32) { m.Ret(b2w(m.curThread == nil)) }
 	var mainThread uint32
 	th.class["currentThread"] = func(m *Machine, self, sel uint32) {
 		if mainThread == 0 {
@@ -839,12 +849,7 @@ func registerFoundation2(m *Machine) {
 		m.Ret(mainThread)
 	}
 	th.class["mainThread"] = th.class["currentThread"]
-	th.class["sleepForTimeInterval:"] = func(m *Machine, self, sel uint32) {}
-	th.class["detachNewThreadSelector:toTarget:withObject:"] = func(m *Machine, self, sel uint32) {
-		// run it to completion now (no real threads yet)
-		m.Log("ios: running a background thread's work on the main thread")
-		o.msgSend(m.Arg(3), o.selName(m.Arg(2)), m.Arg(4))
-	}
+	// detachNewThreadSelector: and the rest of threads are in threads.go
 	th.inst["threadDictionary"] = func(m *Machine, self, sel uint32) {
 		d, ok := o.assoc[self][0]
 		if !ok || d == 0 {

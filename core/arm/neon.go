@@ -263,7 +263,8 @@ func (c *CPU) neon3Same(insn uint32) bool {
 			return 0
 		})
 	case 4: // VSHL / VQSHL (register)
-		return ints(func(x, y, _ uint64) uint64 {
+		// the value to shift is in Vm and the shift count in Vn
+		return ints(func(y, x, _ uint64) uint64 {
 			sh := int64(int8(y))
 			if sh >= 0 {
 				if sh >= int64(w) {
@@ -284,7 +285,7 @@ func (c *CPU) neon3Same(insn uint32) bool {
 			return uint64(sx(x) >> sh)
 		})
 	case 5: // VRSHL / VQRSHL
-		return ints(func(x, y, _ uint64) uint64 {
+		return ints(func(y, x, _ uint64) uint64 {
 			sh := int64(int8(y))
 			if sh >= 0 {
 				if sh >= int64(w) {
@@ -1573,6 +1574,11 @@ func (c *CPU) neonMem(insn uint32) bool {
 				return false
 			}
 			size = insn >> 6 & 3
+			if size == 3 && nst == 4 {
+				// VLD4 all lanes: size 0b11 (with a=1) means 32-bit
+				// elements aligned to 128 bits
+				size = 2
+			}
 			t := insn >> 5 & 1
 			inc := uint32(1)
 			regsPer := uint32(1)
