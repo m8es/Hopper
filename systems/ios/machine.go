@@ -34,6 +34,11 @@ type HostFunc func(m *Machine)
 
 // Machine is a running app.
 type Machine struct {
+	caAnims       map[uint32][]*runningAnim // layer -> its running animations
+	audioEnds     []audioEnd
+	finishAudio   func()
+	appeared      map[uint32]bool // view controllers that have had viewDidAppear:
+	loadNib       func(name string, owner, ext uint32) uint32
 	skew          float64 // emulated time a nested run loop let pass
 	touchEndHooks []func(t *touchState)
 	glCrop        func(t *glTex) ([4]float32, bool)
@@ -76,7 +81,6 @@ type Machine struct {
 	imageCtx         []bool
 	screen           *bitmap
 	laterBlocks      []uint32 // animation completion blocks to call next frame
-	animFinal        func(layer, anim uint32)
 }
 
 type delayed struct {

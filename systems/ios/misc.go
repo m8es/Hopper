@@ -369,16 +369,7 @@ func registerMisc(m *Machine) {
 		"willChangeValueForKey:", "didChangeValueForKey:"} {
 		obj.inst[s] = func(m *Machine, self, sel uint32) {}
 	}
-	obj.inst["setValue:forKey:"] = func(m *Machine, self, sel uint32) {
-		k := o.str(m.Arg(3))
-		if k == "" {
-			return
-		}
-		setter := "set" + strings.ToUpper(k[:1]) + k[1:] + ":"
-		if o.respondsTo(o.isa(self), setter) {
-			o.msgSend(self, setter, m.Arg(2))
-		}
-	}
+	obj.inst["setValue:forKey:"] = func(m *Machine, self, sel uint32) { m.setValueForKey(self, o.str(m.Arg(3)), m.Arg(2)) }
 	vc := o.hosts["UIViewController"]
 	vc.inst["wantsFullScreenLayout"] = func(m *Machine, self, sel uint32) { m.Ret(1) }
 	// ---- Security (keychain): empty ----

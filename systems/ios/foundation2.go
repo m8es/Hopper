@@ -778,6 +778,9 @@ func registerFoundation2(m *Machine) {
 				next = min(next, ts.fire)
 			}
 		}
+		for _, e := range m.audioEnds {
+			next = min(next, e.at)
+		}
 		next = min(next, limit)
 		if next > now {
 			m.skew += next - now

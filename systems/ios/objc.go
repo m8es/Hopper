@@ -227,6 +227,43 @@ func (o *objcRuntime) loadImage() error {
 	for _, cls := range words("__DATA", "__objc_classlist") {
 		o.classes[o.className(cls)] = cls
 	}
+	// non-fragile instance variables: a class compiled without knowing its
+	// superclass's final size has its ivars slid past it, as the runtime
+	// does when it realizes classes
+	slid := map[uint32]bool{}
+	var slide func(cls uint32, depth int)
+	slide = func(cls uint32, depth int) {
+		if cls == 0 || slid[cls] || depth > 64 || o.hostByCl[cls] != nil {
+			return
+		}
+		slid[cls] = true
+		sup := m.r32(cls + clsSuper)
+		if sup == 0 || o.hostByCl[sup] != nil {
+			return
+		}
+		slide(sup, depth+1)
+		ro := m.r32(cls+clsData) &^ 3
+		sro := m.r32(sup+clsData) &^ 3
+		start, superSize := m.r32(ro+4), m.r32(sro+roInstSize)
+		if superSize <= start {
+			return
+		}
+		diff := superSize - start
+		if l := m.r32(ro + roIvars); l != 0 {
+			es, n := m.r32(l), m.r32(l+4)
+			for i := uint32(0); i < n && es >= 20; i++ {
+				e := l + 8 + i*es
+				if offp := m.r32(e); offp != 0 {
+					m.w32(offp, m.r32(offp)+diff)
+				}
+			}
+		}
+		m.w32(ro+4, start+diff)
+		m.w32(ro+roInstSize, m.r32(ro+roInstSize)+diff)
+	}
+	for _, cls := range words("__DATA", "__objc_classlist") {
+		slide(cls, 0)
+	}
 	for _, cat := range words("__DATA", "__objc_catlist") {
 		// category_t: name, cls, instanceMethods, classMethods, protocols, props
 		cls := m.r32(cat + 4)

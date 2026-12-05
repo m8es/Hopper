@@ -57,9 +57,9 @@ func registerPageVC(m *Machine) {
 		v, _ := o.msgSend(self, "view")
 		for _, old := range p.vcs {
 			if ov, _ := o.msgSend(old, "view"); ov != 0 {
-				o.msgSend(old, "viewWillDisappear:", 0)
+				m.vcDisappear(old, false)
 				o.msgSend(ov, "removeFromSuperview")
-				o.msgSend(old, "viewDidDisappear:", 0)
+				m.vcDisappear(old, true)
 			}
 		}
 		prev := p.vcs
@@ -75,9 +75,9 @@ func registerPageVC(m *Machine) {
 				continue
 			}
 			o.layerOf(cv).setFrame(Rect{b.X + float32(i)*w, b.Y, w, b.H})
-			o.msgSend(c, "viewWillAppear:", 0)
+			m.vcAppear(c, false)
 			o.msgSend(v, "addSubview:", cv)
-			o.msgSend(c, "viewDidAppear:", 0)
+			m.vcAppear(c, true)
 		}
 		for _, c := range prev {
 			o.release(c)

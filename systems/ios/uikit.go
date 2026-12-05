@@ -212,9 +212,17 @@ func (m *Machine) uiMain(principal, delegateName uint32) {
 		d, _ = o.msgSend(d, "init")
 		m.ui.delegate = d
 	}
-	if _, ok := m.App.Info["NSMainNibFile"]; ok && m.ui.delegate == 0 {
-		m.stop("the app starts from an Interface Builder file, which isn't supported yet")
-		return
+	mainNib, _ := m.App.Info["NSMainNibFile~ipad"].(string)
+	if mainNib == "" {
+		mainNib, _ = m.App.Info["NSMainNibFile"].(string)
+	}
+	if mainNib != "" {
+		// the main nib's File's Owner is the application; it usually
+		// supplies the delegate and the window
+		if m.loadNib(mainNib, m.ui.app, 0) == 0 && m.ui.delegate == 0 {
+			m.stop("the app's main Interface Builder file " + mainNib + " could not be loaded")
+			return
+		}
 	}
 	d := m.ui.delegate
 	if d != 0 {
@@ -252,6 +260,9 @@ func (m *Machine) RunFrame() {
 	m.objc.pushPool()
 	tok := uint32(len(m.objc.pools))
 	m.runTimers()
+	m.syncAppearance()
+	m.layoutPass()
+	m.tickAnimations()
 	m.fireDisplayLinks()
 	m.objc.popPool(tok)
 	m.frames++

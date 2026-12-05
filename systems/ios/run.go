@@ -78,6 +78,9 @@ func (m *Machine) Summary() string {
 
 // runTimers fires due timers and delayed messages once.
 func (m *Machine) runTimers() {
+	if m.finishAudio != nil {
+		m.finishAudio()
+	}
 	o := m.objc
 	now := m.clock()
 	// delayed performs

@@ -365,6 +365,13 @@ func (m *Machine) Render() *bitmap {
 }
 
 func (m *Machine) renderLayer(dst *bitmap, l *layer, parent Affine, alpha float32, clip Rect) {
+	if pl := m.presentLayer(l); pl != nil {
+		if l.needsDraw || l.drawn == nil && l.view != 0 && m.overrides(l.view, "drawRect:") {
+			m.drawLayer(l)
+		}
+		pl.drawn, pl.needsDraw = l.drawn, false
+		l = pl
+	}
 	if l.hidden || l.opacity <= 0 {
 		return
 	}

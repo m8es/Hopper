@@ -121,9 +121,9 @@ func registerViewControllers(m *Machine) {
 		if win != 0 && v != 0 {
 			w, h := m.screenSize()
 			o.layoutForOrientation(v, w, h, m.ui.orientation)
-			o.msgSend(other, "viewWillAppear:", 0)
+			m.vcAppear(other, false)
 			o.msgSend(win, "addSubview:", v)
-			o.msgSend(other, "viewDidAppear:", 0)
+			m.vcAppear(other, true)
 		}
 		if completion != 0 {
 			m.laterBlocks = append(m.laterBlocks, o.copyBlock(completion))
@@ -145,9 +145,9 @@ func registerViewControllers(m *Machine) {
 		s.presented = 0
 		st(p).presenter = 0
 		if v := st(p).view; v != 0 {
-			o.msgSend(p, "viewWillDisappear:", 0)
+			m.vcDisappear(p, false)
 			o.msgSend(v, "removeFromSuperview")
-			o.msgSend(p, "viewDidDisappear:", 0)
+			m.vcDisappear(p, true)
 		}
 		o.release(p)
 		if completion != 0 {
@@ -187,9 +187,9 @@ func registerViewControllers(m *Machine) {
 			tv, _ := o.msgSend(top, "view")
 			l := o.layerOf(v)
 			o.layerOf(tv).setFrame(l.bounds)
-			o.msgSend(top, "viewWillAppear:", 0)
+			m.vcAppear(top, false)
 			o.msgSend(v, "addSubview:", tv)
-			o.msgSend(top, "viewDidAppear:", 0)
+			m.vcAppear(top, true)
 		}
 	}
 	nav.inst["viewDidLoad"] = func(m *Machine, self, sel uint32) { showTop(m, self) }
@@ -239,4 +239,79 @@ func registerViewControllers(m *Machine) {
 		nav.inst[s] = func(m *Machine, self, sel uint32) {}
 	}
 	nav.inst["navigationBar"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
+}
+
+// vcAppear sends viewWillAppear: (did=false) or viewDidAppear: (did=true)
+// once per appearance.
+func (m *Machine) vcAppear(vc uint32, did bool) {
+	if vc == 0 {
+		return
+	}
+	if m.appeared == nil {
+		m.appeared = map[uint32]bool{}
+	}
+	if m.appeared[vc] {
+		return
+	}
+	if did {
+		m.appeared[vc] = true
+		m.objc.msgSend(vc, "viewDidAppear:", 0)
+		return
+	}
+	m.objc.msgSend(vc, "viewWillAppear:", 0)
+}
+
+func (m *Machine) vcDisappear(vc uint32, did bool) {
+	if vc == 0 || !m.appeared[vc] {
+		return
+	}
+	if did {
+		delete(m.appeared, vc)
+		m.objc.msgSend(vc, "viewDidDisappear:", 0)
+		return
+	}
+	m.objc.msgSend(vc, "viewWillDisappear:", 0)
+}
+
+// syncAppearance gives every view controller whose view has come into a
+// visible window its appearance calls (and those that left theirs), as
+// UIKit does for child controllers in custom containers.
+func (m *Machine) syncAppearance() {
+	o := m.objc
+	seen := map[uint32]bool{}
+	var order []uint32
+	var walk func(v uint32, depth int)
+	walk = func(v uint32, depth int) {
+		if v == 0 || depth > 64 {
+			return
+		}
+		vs, ok := o.state[v].(*viewState)
+		if !ok || vs.l.hidden {
+			return
+		}
+		if vs.controller != 0 && !seen[vs.controller] {
+			seen[vs.controller] = true
+			order = append(order, vs.controller)
+		}
+		for _, s := range vs.l.sublayers {
+			if sl := o.layerOf(s); sl.view != 0 {
+				walk(sl.view, depth+1)
+			}
+		}
+	}
+	for _, w := range m.ui.windows {
+		walk(w, 0)
+	}
+	for _, vc := range order {
+		if !m.appeared[vc] {
+			m.vcAppear(vc, false)
+			m.vcAppear(vc, true)
+		}
+	}
+	for vc := range m.appeared {
+		if !seen[vc] {
+			m.vcDisappear(vc, false)
+			m.vcDisappear(vc, true)
+		}
+	}
 }

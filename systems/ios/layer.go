@@ -115,6 +115,8 @@ type viewState struct {
 	controller uint32 // view controller owning it as its view
 	gestures   []uint32
 	autoresize uint32
+	laidOut    bool // has had a layout pass
+	needLayout bool // setNeedsLayout since
 }
 
 // initView gives a view object its layer (and state) if it has none.
@@ -267,7 +269,6 @@ func registerLayers(m *Machine) {
 	cal.inst["setNeedsDisplay"] = func(m *Machine, self, sel uint32) { lay(self).needsDraw = true }
 	cal.inst["setNeedsDisplayInRect:"] = cal.inst["setNeedsDisplay"]
 	cal.inst["display"] = func(m *Machine, self, sel uint32) { m.drawLayer(lay(self)) }
-	cal.inst["addAnimation:forKey:"] = func(m *Machine, self, sel uint32) { m.addAnimation(self, m.Arg(2), m.Arg(3)) }
 	cal.inst["removeAnimationForKey:"] = func(m *Machine, self, sel uint32) {}
 	cal.inst["animationForKey:"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	cal.inst["presentationLayer"] = func(m *Machine, self, sel uint32) { m.Ret(self) }
@@ -652,9 +653,9 @@ func registerLayers(m *Machine) {
 			if v != 0 {
 				w, h := m.screenSize()
 				o.layoutForOrientation(v, w, h, m.ui.orientation)
-				o.msgSend(vc, "viewWillAppear:", 0)
+				m.vcAppear(vc, false)
 				o.msgSend(self, "addSubview:", v)
-				o.msgSend(vc, "viewDidAppear:", 0)
+				m.vcAppear(vc, true)
 			}
 		}
 	}
@@ -924,7 +925,9 @@ func (o *objcRuntime) resized(view uint32, old Rect) {
 			o.resized(s, ob)
 		}
 	}
-	o.msgSend(view, "layoutSubviews")
+	if vs, ok := o.state[view].(*viewState); ok {
+		vs.needLayout = true
+	}
 }
 
 // layoutForOrientation sizes a root view for the interface orientation,
