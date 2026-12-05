@@ -32,8 +32,8 @@ type mixVoice struct {
 
 type mixer struct {
 	voices map[uint32]*mixVoice
-	done   int     // output frames made
-	out    []byte  // waiting for TakeAudio
+	done   int    // output frames made
+	out    []byte // waiting for TakeAudio
 	cache  map[string]*sound
 }
 

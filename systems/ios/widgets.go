@@ -17,9 +17,9 @@ type control struct {
 	font     uint32
 	color    uint32
 	align    uint32
-	lines    int  // UILabel numberOfLines (0 = as many as fit)
-	lbMode   int  // UILabel lineBreakMode
-	linesSet bool // numberOfLines was set (the default is 1)
+	lines    int    // UILabel numberOfLines (0 = as many as fit)
+	lbMode   int    // UILabel lineBreakMode
+	linesSet bool   // numberOfLines was set (the default is 1)
 	image    uint32 // UIImageView image
 	anims    uint32 // animation images
 	value    float32
