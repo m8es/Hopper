@@ -37,13 +37,13 @@ type Entry struct {
 // been worked through here.
 var Compat = []Entry{
 	{BundleID: "DisneyDigitalBooks.PrincessandtheFrog", Name: "The Princess and the Frog (Disney Digital Books)", Versions: []string{"1.3"},
-		Status: InProgress, Notes: "iPad. Menus and pages show and answer touches. Story text and sound are still missing."},
+		Status: InProgress, Notes: "iPad. Menus and pages work, with story text in the book's own fonts and narration. Movies show as black; not yet played to the end."},
 	{BundleID: "disneydigitalbooks.Cars2Storybookdeluxe", Name: "Cars 2 Storybook Deluxe (Disney Digital Books)", Versions: []string{"1.4"},
-		Status: InProgress, Notes: "iPad. Its animated intro and menus show. Story text and sound are still missing; needs a fast PC."},
+		Status: InProgress, Notes: "iPad. Intro, menus and pages work, with narration; needs a fast PC. Not yet played to the end."},
 	{BundleID: "com.disneydigitalbooks.frozenstorytheater", Name: "Frozen Story Theater", Versions: []string{"1.5"},
-		Status: InProgress, Notes: "iPad. Reaches its animated title screen; the screens after it are untested."},
+		Status: InProgress, Notes: "iPad. Reaches its animated title screen with sound (on Windows); the screens after it are untested."},
 	{BundleID: "com.disney.CinderellaStorybook", Name: "Cinderella Storybook", Versions: []string{"1.0"},
-		Status: NotWorking, Notes: "Stops at its opening logo."},
+		Status: InProgress, Notes: "iPad. Licence screen, menus and the four Play On Your Own games (OpenGL ES 2) work with sound. The Second Screen storybook needs the film's audio through the microphone."},
 	{BundleID: "DisneyDigitalBooks.DisneyClassicsCollection", Name: "Disney Classics Collection", Versions: []string{"1.3"},
 		Status: NotWorking, Notes: "Stops during start-up (its newer book engine isn't supported yet)."},
 	{BundleID: "DisneyDigitalBooks.WreckItRalphStorybookDeluxe", Name: "Wreck-It Ralph Storybook Deluxe", Versions: []string{"1.0"},
