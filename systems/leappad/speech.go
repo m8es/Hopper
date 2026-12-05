@@ -127,7 +127,9 @@ func (m *Machine) decodeSpeech(a uint32, voiced bool) []int16 {
 					if buzz {
 						phase++
 						v *= 0.15
-						if phase >= pitchPeriod {
+						// a little intonation: louder is a touch higher
+						// (about 185-215 Hz)
+						if period := pitchPeriod + (lastAtt[k]+fade-6)/2; phase >= period {
 							phase = 0
 							v += amp * 6
 						}
@@ -159,7 +161,8 @@ func (m *Machine) decodeSpeech(a uint32, voiced bool) []int16 {
 	return out
 }
 
-// pitchPeriod is the robot voice's pitch: 8000/40 = 200 Hz.
+// pitchPeriod is the robot voice's pitch period in samples at middle
+// loudness: 8000/40 = 200 Hz.
 const pitchPeriod = 40
 
 // lowShare is the part of the filter 1/A's power below 1 kHz.
