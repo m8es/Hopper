@@ -2,6 +2,7 @@ package emu
 
 import (
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -65,12 +66,27 @@ func StartLeapPad(path, storageDir string) (*Session, error) {
 		}
 	}
 	c.loadPages()
+	c.loadAlign()
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: padW, nativeH: padH}
 	s.lp = c
 	s.cartName = filepath.Base(path)
 	go s.padLoop()
 	return s, nil
+}
+
+// loadAlign reads align.txt from the pictures folder, if there is one: five
+// numbers (AX LeftX RightX AY Y, see leappad.PenGeom) for scans framed
+// differently from a whole flat spread with its margins.
+func (c *padCore) loadAlign() {
+	b, err := os.ReadFile(filepath.Join(c.pagesAt, "align.txt"))
+	if err != nil {
+		return
+	}
+	var g leappad.PenGeom
+	if n, _ := fmt.Sscan(string(b), &g.AX, &g.LeftX, &g.RightX, &g.AY, &g.Y); n == 5 && g.AX > 0 && g.AY > 0 {
+		c.m.Geom = g
+	}
 }
 
 // loadPages reads the page pictures, in file name order.

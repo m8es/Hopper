@@ -20,7 +20,8 @@ const delayStep = 4
 type Machine struct {
 	CPU  mcs51.CPU
 	Cart []byte
-	Base []byte // base unit ROM at address 0 (chip select 0)
+	Base []byte  // base unit ROM at address 0 (chip select 0)
+	Geom PenGeom // where the book sits on the page pictures
 	EE   *i2cEEPROM
 	XRAM [0x10000]byte // external data (registers live in FC00-FCFF)
 	Bank [3]uint16     // lower code window, upper code window, data window
@@ -51,10 +52,11 @@ type Machine struct {
 	XTrace    func(addr uint16, v byte) // external RAM writes (debugging)
 	BaseTrace func(a uint32)
 	CmdTrace  func(v byte)
+	DataTrace func(a uint32) // data-window reads (debugging)
 }
 
 func New(cart []byte) *Machine {
-	m := &Machine{Cart: cart, Base: makeBase(cart), EE: newEEPROM(2048), pc: findPenCal(cart)}
+	m := &Machine{Cart: cart, Base: makeBase(cart), Geom: DefaultGeom, EE: newEEPROM(2048), pc: findPenCal(cart)}
 	defaultEEPROM(m.EE)
 	m.CPU.Bus = m
 	m.CPU.Serial = func(v byte) {
@@ -110,6 +112,9 @@ func (m *Machine) Code(addr uint16) byte {
 func (m *Machine) XRead(addr uint16) byte {
 	switch {
 	case addr < 0x8000:
+		if m.DataTrace != nil {
+			m.DataTrace(uint32(m.Bank[2])*0x8000 + uint32(addr))
+		}
 		return m.phys(m.Bank[2], addr)
 	case addr >= 0xFC00 && addr < 0xFD00:
 		v := m.readReg(byte(addr))
@@ -363,6 +368,17 @@ func penRatio(f float64) int { return 1000 + int(12000*f) }
 // leftX0 is the left page's first coordinate (the routine clamps it to 38..937).
 const leftX0 = 38
 
+// PenGeom places the book's coordinates (1/150 inch, per page) on the picture
+// of the open book: a point x,y on the left page sits at fraction
+// (AX*x + LeftX, AY*y + Y) of the picture, on the right page at
+// (AX*x + RightX, AY*y + Y). The two pages' coordinates overlap in the
+// middle; the library picks the side from the calibration tables.
+type PenGeom struct{ AX, LeftX, RightX, AY, Y float64 }
+
+// DefaultGeom fits a flat scan of a whole spread, outer margins included
+// (fitted to the Finding Nemo touch areas against such scans).
+var DefaultGeom = PenGeom{AX: 0.000598, LeftX: -0.01333, RightX: 0.4572, AY: 0.000760, Y: -0.00783}
+
 func (m *Machine) fillPenCal() {
 	p := m.pc
 	w := func(a uint16, v int) { m.XRAM[a], m.XRAM[a+1] = byte(v>>8), byte(v) }
@@ -372,15 +388,14 @@ func (m *Machine) fillPenCal() {
 	for side := 0; side < 2; side++ {
 		for k := 0; k < 11; k++ {
 			x := out(p.xOut+uint32(0x22*side), k)
-			var fx float64
-			if side == 0 {
-				fx = (x - leftX0) / 1800
-			} else {
-				fx = 0.5 + x/1800
+			g := m.Geom
+			fx := g.AX*x + g.LeftX
+			if side == 1 {
+				fx = g.AX*x + g.RightX
 			}
 			w(p.xTab+uint16(0x16*side+2*k), penRatio(fx))
 			y := out(p.yOut+uint32(0x22*side), k)
-			w(p.yTab+uint16(0x16*side+2*k), penRatio(y/1350))
+			w(p.yTab+uint16(0x16*side+2*k), penRatio(g.AY*y+g.Y))
 		}
 	}
 }
