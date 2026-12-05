@@ -1,5 +1,7 @@
 package leappad
 
+import "math"
+
 // The sound unit.
 //
 // It plays eight channels and reads its data straight from the 24-bit address
@@ -44,8 +46,9 @@ type soundUnit struct {
 	v       [8]voice
 	samples uint64 // output samples made
 	last    int32
-	acc     uint64 // CPU cycles toward the next sample
-	out     []byte // 16-bit stereo at AudioRate, waiting to be taken
+	acc     uint64      // CPU cycles toward the next sample
+	out     []byte      // 16-bit stereo at AudioRate, waiting to be taken
+	hist    [16]float64 // recent unit samples, for the interpolator
 	Mute    bool
 }
 
@@ -320,10 +323,19 @@ func (m *Machine) soundTick(k int) {
 		if s.Mute {
 			v = 0
 		}
-		// four host samples per unit sample, straight-line between them
-		for i := int32(1); i <= 4; i++ {
-			x := s.last + (v-s.last)*i/4
-			s.out = append(s.out, byte(x), byte(x>>8), byte(x), byte(x>>8))
+		// four host samples per unit sample through a 64-tap interpolator
+		// (3.9 kHz cutoff; the coefficients are MAME's, leapster_a.cpp):
+		// repeating or straight-lining samples leaves mirror images of the
+		// speech band at 4-12 kHz that sound harsh and metallic
+		copy(s.hist[1:], s.hist[:15])
+		s.hist[0] = float64(v)
+		for ph := 0; ph < 4; ph++ {
+			var x float64
+			for j, c := range interp4[ph] {
+				x += c * s.hist[j]
+			}
+			y := int32(math.Max(-32768, math.Min(32767, math.Round(x))))
+			s.out = append(s.out, byte(y), byte(y>>8), byte(y), byte(y>>8))
 		}
 		s.last = v
 	}
@@ -340,4 +352,15 @@ func (m *Machine) TakeAudio() []byte {
 func (m *Machine) Speaking() bool {
 	v := &m.snd.v[7]
 	return v.on && m.snd.samples < v.speechTo
+}
+
+// interp4 is the 4x polyphase interpolation filter of MAME's Leapster sound
+// device (leapster_a.cpp, BSD-3-Clause, Alice Shelton and Peter Wilhelmsen):
+// a 64-tap Kaiser-windowed sinc (beta 6, 3.9 kHz cutoff), each phase
+// normalised to unity gain.
+var interp4 = [4][16]float64{
+	{-0.0005094, +0.0025431, -0.0068394, +0.0143336, -0.0260942, +0.0440515, -0.0745725, +0.1565483, +0.9505791, -0.0801511, +0.0273811, -0.0095530, +0.0023707, +0.0001665, -0.0006333, +0.0003789},
+	{-0.0010008, +0.0042238, -0.0112934, +0.0245213, -0.0474114, +0.0872235, -0.1680786, +0.4713854, +0.7696265, -0.1867429, +0.0869947, -0.0441397, +0.0216283, -0.0095494, +0.0035005, -0.0008878},
+	{-0.0008878, +0.0035005, -0.0095494, +0.0216283, -0.0441397, +0.0869947, -0.1867429, +0.7696265, +0.4713854, -0.1680786, +0.0872235, -0.0474114, +0.0245213, -0.0112934, +0.0042238, -0.0010008},
+	{+0.0003789, -0.0006333, +0.0001665, +0.0023707, -0.0095530, +0.0273811, -0.0801511, +0.9505791, +0.1565483, -0.0745725, +0.0440515, -0.0260942, +0.0143336, -0.0068394, +0.0025431, -0.0005094},
 }
