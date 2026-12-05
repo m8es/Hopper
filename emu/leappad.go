@@ -58,15 +58,17 @@ func LeapPadPagesDir(cartPath string) string {
 	return strings.TrimSuffix(cartPath, filepath.Ext(cartPath))
 }
 
-// FindLeapPadCodebook looks through the files in dir (the LeapPad's
-// firmware folder) for a base unit ROM dump and returns the LFC speech
-// codebook in it: at 0x900 in a LeapPad base ROM, or wherever a valid one
-// sits in another dump that has it (a Leapster BIOS holds the same).
-func FindLeapPadCodebook(dir string) ([]byte, string) {
+// FindLeapPadBase looks through the files in dir (the LeapPad's firmware
+// folder) for a base unit ROM dump (the LFC speech codebook at 0x900) and
+// returns it. Failing that it returns, as codebook, a valid codebook found
+// anywhere in another dump (a Leapster BIOS holds the same one).
+func FindLeapPadBase(dir string) (rom, codebook []byte, name string) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, ""
+		return nil, nil, ""
 	}
+	var cb []byte
+	var cbName string
 	for _, e := range ents {
 		if e.IsDir() {
 			continue
@@ -79,16 +81,19 @@ func FindLeapPadCodebook(dir string) ([]byte, string) {
 		if err != nil {
 			continue
 		}
-		if leappad.ValidCodebook(b[leappad.CodebookOffset:]) {
-			return b[leappad.CodebookOffset : leappad.CodebookOffset+leappad.CodebookSize], e.Name()
+		if leappad.ValidCodebook(b[leappad.CodebookOffset:]) && len(b) <= 4<<20 {
+			return b, nil, e.Name()
 		}
-		for off := 0; off+leappad.CodebookSize <= len(b); off += 0x10 {
-			if leappad.ValidCodebook(b[off:]) {
-				return b[off : off+leappad.CodebookSize], e.Name()
+		if cb == nil {
+			for off := 0; off+leappad.CodebookSize <= len(b); off += 0x10 {
+				if leappad.ValidCodebook(b[off:]) {
+					cb, cbName = b[off:off+leappad.CodebookSize], e.Name()
+					break
+				}
 			}
 		}
 	}
-	return nil, ""
+	return nil, cb, cbName
 }
 
 // StartLeapPad starts the LeapPad with the book cartridge at path; storageDir
@@ -104,7 +109,11 @@ func StartLeapPad(path, storageDir string, firmwareDir ...string) (*Session, err
 	}
 	m := leappad.New(cart)
 	if len(firmwareDir) > 0 {
-		m.Codebook, _ = FindLeapPadCodebook(firmwareDir[0])
+		if rom, cb, _ := FindLeapPadBase(firmwareDir[0]); rom != nil {
+			m.UseBaseROM(rom)
+		} else {
+			m.Codebook = cb
+		}
 	}
 	c := &padCore{m: m, pagesAt: LeapPadPagesDir(path), dirty: true}
 	if err := os.MkdirAll(storageDir, 0o755); err == nil {

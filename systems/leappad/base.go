@@ -64,3 +64,40 @@ func defaultEEPROM(e *i2cEEPROM) {
 	cs := 0xFFFF - sum
 	d[0x7E], d[0x7F] = byte(cs>>8), byte(cs)
 }
+
+// UseBaseROM puts a dump of the base unit's ROM in place of the stand-in:
+// the cartridge then finds the base's own sounds and instruments (its
+// start-up jingle, chimes, the instruments some books' music uses) and the
+// speech codebook. The cartridge's kernel still starts first, as with the
+// stand-in. The pen correction matrices (resource 3) are set to identity,
+// since Hopper's pen is ideal, and the EEPROM-fitted flag is kept.
+func (m *Machine) UseBaseROM(rom []byte) {
+	n := 1
+	for n < len(rom) {
+		n <<= 1
+	}
+	b := make([]byte, n) // a power of two, so the chip select mirrors it
+	copy(b, rom)
+	for i := len(rom); i < n; i++ {
+		b[i] = 0xFF
+	}
+	if len(b) > 0x10144 {
+		dir := int(b[0x10140])<<24 | int(b[0x10141])<<16 | int(b[0x10142])<<8 | int(b[0x10143])
+		if dir > 0 && dir+7 < len(b) {
+			if mat := dir + (int(b[dir+3])<<8 | int(b[dir+4])); mat > dir && mat+16*8 <= len(b) {
+				for i := 0; i < 16; i++ {
+					q := b[mat+8*i:]
+					be16(q[0:], 0x4000)
+					be16(q[2:], 0)
+					be16(q[4:], 0)
+					be16(q[6:], 0x4000)
+				}
+			}
+		}
+	}
+	m.Base = b
+	m.realBase = true
+	if len(rom) >= CodebookOffset+CodebookSize && ValidCodebook(rom[CodebookOffset:]) {
+		m.Codebook = append([]byte(nil), rom[CodebookOffset:CodebookOffset+CodebookSize]...)
+	}
+}

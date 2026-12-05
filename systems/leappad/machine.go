@@ -33,6 +33,7 @@ type Machine struct {
 	// (CodebookSize bytes from CodebookOffset); with it the book's speech
 	// plays through the real decoder.
 	Codebook []byte
+	realBase bool // Base is the base unit's own ROM (mirrored in its 4 MB)
 	EE       *i2cEEPROM
 	XRAM     [0x10000]byte // external data (registers live in FC00-FCFF)
 	Bank     [3]uint16     // lower code window, upper code window, data window
@@ -120,6 +121,9 @@ func (m *Machine) phys(bank uint16, off uint16) byte {
 	}
 	if a < uint32(len(m.Base)) {
 		return m.Base[a]
+	}
+	if m.realBase && a < 0x400000 {
+		return m.Base[a&uint32(len(m.Base)-1)]
 	}
 	return 0xFF
 }

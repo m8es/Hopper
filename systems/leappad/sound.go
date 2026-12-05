@@ -67,15 +67,18 @@ func alaw(b byte) int32 {
 
 func (m *Machine) le16(a uint16) uint16 { return uint16(m.XRAM[a]) | uint16(m.XRAM[a+1])<<8 }
 
-// mem reads a byte of the 24-bit space for the sound unit. Outside the
-// cartridge it reads A-law silence (the base unit's own sounds are not
-// available).
+// mem reads a byte of the 24-bit space for the sound unit: the cartridge,
+// or the base ROM (mirrored in its 4 MB) when Hopper has the real one;
+// elsewhere A-law silence.
 func (m *Machine) mem(a uint32) byte {
 	c := uint32(CartBank) * 0x8000
-	if a < c || a-c >= uint32(len(m.Cart)) {
-		return 0xD5
+	if a >= c && a-c < uint32(len(m.Cart)) {
+		return m.Cart[a-c]
 	}
-	return m.Cart[a-c]
+	if m.realBase && a < 0x400000 {
+		return m.Base[a&uint32(len(m.Base)-1)]
+	}
+	return 0xD5
 }
 
 // The sound unit is the Leapster's voice engine (or its ancestor): the

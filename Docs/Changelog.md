@@ -8,7 +8,7 @@
   released (the sound unit is the Leapster's voice engine; its layout follows MAME's Leapster sound
   device). The books' speech (LeapFrog's LFC format, the Leapster's) plays through a decoder translated
   from MAME's when a dump of your LeapPad base unit's ROM is in Firmware\LeapPad (it holds the
-  codebook); without it, Voice on the play bar plays it with a stand-in codebook (right timing, blurred
+  codebook, and the base unit's own sounds and instruments, which then play too); without it, Voice on the play bar plays it with a stand-in codebook (right timing, blurred
   sound), and a speaker badge shows while the book talks. The pen lines up with flat scans of whole
   spreads, margins included; for scans framed differently, an align.txt in the pictures folder can move
   the touch areas. Save states work (Save and Load on the play bar), and remember the page picture
