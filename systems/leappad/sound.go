@@ -240,7 +240,14 @@ func (m *Machine) soundSample() int32 {
 			a = v.loopS + (a-v.loopS)%(v.loopE-v.loopS+1)
 			v.pos = uint64(a-v.addr)<<16 | v.pos&0xFFFF
 		}
-		smp := int64(alaw(m.mem(a)))
+		// straight-line between neighbouring samples (smoother than taking
+		// the nearest one when the pitch step isn't whole)
+		b := a + 1
+		if b > v.loopE && v.loopE > v.loopS {
+			b = v.loopS
+		}
+		fr := int64(v.pos & 0xFFFF)
+		smp := (int64(alaw(m.mem(a)))*(0x10000-fr) + int64(alaw(m.mem(b)))*fr) >> 16
 		gain := int64(m.le16(0xF4B8+uint16(2*ch))) & 0x7FFF
 		mix += smp * int64(v.cur) / 32768 * gain / 1024
 		step := uint64(m.le16(0xF4AE + uint16(2*ch)))
@@ -290,8 +297,7 @@ func (m *Machine) TakeAudio() []byte {
 	return b
 }
 
-// Speaking reports whether a speech clip is playing (Hopper cannot decode
-// the book's speech yet, so it plays silently).
+// Speaking reports whether a speech clip is playing.
 func (m *Machine) Speaking() bool {
 	v := &m.snd.v[7]
 	return v.on && m.snd.samples < v.speechTo
