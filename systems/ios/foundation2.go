@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -535,6 +536,31 @@ func registerFoundation2(m *Machine) {
 		m.Ret(auto(o.newString(fmt.Sprintf("{%g, %g}", m.ArgF(0), m.ArgF(1)))))
 	})
 	m.Register("_NSStringFromCGSize", m.importFn("_NSStringFromCGPoint"))
+	// CGPointFromString and friends: the numbers in "{x, y}" or
+	// "{{x, y}, {w, h}}", returned through r0's buffer
+	nums := func(s string) []float32 {
+		var out []float32
+		for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == '{' || r == '}' || r == ',' || r == ' ' }) {
+			v, _ := strconv.ParseFloat(f, 32)
+			out = append(out, float32(v))
+		}
+		return out
+	}
+	fromStr := func(n int) HostFunc {
+		return func(m *Machine) {
+			v := nums(o.str(m.Arg(1)))
+			for i := 0; i < n; i++ {
+				f := float32(0)
+				if i < len(v) {
+					f = v[i]
+				}
+				m.setF32(m.Arg(0)+uint32(4*i), f)
+			}
+		}
+	}
+	m.Register("_CGPointFromString", fromStr(2))
+	m.Register("_CGSizeFromString", fromStr(2))
+	m.Register("_CGRectFromString", fromStr(4))
 	m.Register("_NSStringFromCGRect", func(m *Machine) {
 		m.Ret(auto(o.newString(fmt.Sprintf("{{%g, %g}, {%g, %g}}", m.ArgF(0), m.ArgF(1), m.ArgF(2), m.ArgF(3)))))
 	})

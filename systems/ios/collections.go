@@ -1252,6 +1252,33 @@ func registerCollections(m *Machine) {
 	set.class["setWithCapacity:"] = set.class["set"]
 	set.class["setWithObject:"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newSet([]uint32{m.Arg(2)}, mutClass(self)))) }
 	set.class["setWithObjects:"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newSet(nilTerminated(2), mutClass(self)))) }
+	mset := o.hosts["NSMutableSet"]
+	if mset != nil {
+		mset.inst["intersectSet:"] = func(m *Machine, self, sel uint32) {
+			a := o.array(self)
+			var keep []uint32
+			for _, it := range a.items {
+				if c, _ := o.msgSend(m.Arg(2), "containsObject:", it); c&0xff != 0 {
+					keep = append(keep, it)
+				} else {
+					o.release(it)
+				}
+			}
+			a.items = keep
+		}
+		mset.inst["minusSet:"] = func(m *Machine, self, sel uint32) {
+			a := o.array(self)
+			var keep []uint32
+			for _, it := range a.items {
+				if c, _ := o.msgSend(m.Arg(2), "containsObject:", it); c&0xff == 0 {
+					keep = append(keep, it)
+				} else {
+					o.release(it)
+				}
+			}
+			a.items = keep
+		}
+	}
 	set.class["setWithSet:"] = func(m *Machine, self, sel uint32) {
 		m.Ret(auto(o.newSet(o.array(m.Arg(2)).items, mutClass(self))))
 	}
@@ -1285,7 +1312,7 @@ func registerCollections(m *Machine) {
 	}
 	set.inst["copyWithZone:"] = func(m *Machine, self, sel uint32) { m.Ret(o.newSet(o.array(self).items, false)) }
 	set.inst["mutableCopyWithZone:"] = func(m *Machine, self, sel uint32) { m.Ret(o.newSet(o.array(self).items, true)) }
-	mset := o.hosts["NSMutableSet"]
+	mset = o.hosts["NSMutableSet"]
 	mset.inst["addObject:"] = func(m *Machine, self, sel uint32) {
 		a := o.array(self)
 		k := o.keyOf(m.Arg(2))
