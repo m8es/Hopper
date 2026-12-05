@@ -40,6 +40,7 @@ type drawState struct {
 	cullFront bool
 	ccwFront  bool
 	vp        [4]float32
+	prog      *fragProg // an ES 2 fragment shader, when not plain texturing
 }
 
 func (g *glCtx) drawSetup() *drawState {
@@ -377,7 +378,7 @@ func (d *drawState) raster(a, b, c glVert) {
 		col[2].v[0] == col[2].v[1] && col[2].v[1] == col[2].v[2] && col[3].v[0] == col[3].v[1] && col[3].v[1] == col[3].v[2] && !persp
 	cw := d.col.w
 	pix := d.col.pix
-	if flatCol && nu <= 1 && d.fastOK() {
+	if flatCol && nu <= 1 && d.prog == nil && d.fastOK() {
 		var st [2][3]float32
 		if nu == 1 {
 			st = [2][3]float32{tcs[0][0].v, tcs[0][1].v}
@@ -418,6 +419,19 @@ func (d *drawState) raster(a, b, c glVert) {
 				}
 			}
 			prim := frag
+			if d.prog != nil {
+				tex := [4]float32{0, 0, 0, 1}
+				if nu > 0 {
+					s := (b0*tcs[0][0].v[0] + b1*tcs[0][0].v[1] + b2*tcs[0][0].v[2]) * w
+					t := (b0*tcs[0][1].v[0] + b1*tcs[0][1].v[1] + b2*tcs[0][1].v[2]) * w
+					tex = d.units[0].sample(s, t)
+				}
+				d.fragment(pix[pi*4:pi*4+4], d.prog.eval(tex, frag))
+				if d.dep != nil && d.dMask && d.depthTest {
+					d.dep[pi] = z
+				}
+				continue
+			}
 			for u := 0; u < nu; u++ {
 				s := (b0*tcs[u][0].v[0] + b1*tcs[u][0].v[1] + b2*tcs[u][0].v[2]) * w
 				t := (b0*tcs[u][1].v[0] + b1*tcs[u][1].v[1] + b2*tcs[u][1].v[2]) * w

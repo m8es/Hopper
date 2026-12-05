@@ -138,6 +138,8 @@ type glCtx struct {
 	pack       int
 	pointSize  float32
 	err        uint32
+	prog       uint32 // ES 2: the program in use
+	attr       [16]glAttrib
 }
 
 func newGLCtx(obj, api uint32, share *glShare) *glCtx {

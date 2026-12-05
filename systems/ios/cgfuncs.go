@@ -191,6 +191,10 @@ func registerCG(m *Machine) {
 		r := m.argRect(0).intersect(m.argRect(4))
 		m.Ret(b2w(!math.IsInf(float64(r.X), 1)))
 	})
+	reg("_CGRectContainsRect", func(m *Machine) {
+		a, b := m.argRect(0).std(), m.argRect(4).std()
+		m.Ret(b2w(b.X >= a.X && b.Y >= a.Y && b.X+b.W <= a.X+a.W && b.Y+b.H <= a.Y+a.H))
+	})
 	reg("_CGRectEqualToRect", func(m *Machine) { m.Ret(b2w(m.argRect(0) == m.argRect(4))) })
 	reg("_CGRectIsEmpty", func(m *Machine) { r := m.argRect(0); m.Ret(b2w(r.W == 0 || r.H == 0)) })
 	reg("_CGRectIsNull", func(m *Machine) { m.Ret(b2w(math.IsInf(float64(m.ArgF(0)), 1))) })

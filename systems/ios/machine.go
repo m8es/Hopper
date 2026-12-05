@@ -85,6 +85,7 @@ type Machine struct {
 	ctxStack         []uint32 // UIGraphics context stack
 	imageCtx         []bool
 	screen           *bitmap
+	glPrograms       map[uint32]*glProgram
 	laterBlocks      []uint32 // animation completion blocks to call next frame
 }
 

@@ -300,6 +300,17 @@ func registerStrings(m *Machine, str *hostClass) {
 		retStr(m, strings.Replace(o.str(self), "~", m.homeDir(), 1))
 	}
 	str.inst["isAbsolutePath"] = func(m *Machine, self, sel uint32) { m.Ret(b2w(strings.HasPrefix(o.str(self), "/"))) }
+	str.class["pathWithComponents:"] = func(m *Machine, self, sel uint32) {
+		var parts []string
+		for _, it := range o.array(m.Arg(2)).items {
+			parts = append(parts, o.str(it))
+		}
+		s := path.Join(parts...)
+		if len(parts) > 0 && parts[0] == "/" {
+			s = "/" + strings.TrimPrefix(s, "/")
+		}
+		retStr(m, s)
+	}
 	str.inst["pathComponents"] = func(m *Machine, self, sel uint32) {
 		s := o.str(self)
 		var parts []uint32

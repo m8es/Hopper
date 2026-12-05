@@ -9,7 +9,6 @@ package ios
 
 import (
 	"html"
-	"math"
 	"path"
 	"strconv"
 	"strings"
@@ -768,11 +767,11 @@ func registerWebView(m *Machine) {
 	}
 	touchY := func(m *Machine, self uint32) (float32, bool) {
 		t, _ := o.msgSend(m.Arg(2), "anyObject")
-		if t == 0 {
+		ts, ok := o.state[t].(*touchState)
+		if !ok {
 			return 0, false
 		}
-		_, y := o.msgSend(t, "locationInView:", self)
-		return math.Float32frombits(y), true
+		return m.screenToLayer(o.viewOf(self).l, ts.loc).Y, true
 	}
 	web.inst["touchesBegan:withEvent:"] = func(m *Machine, self, sel uint32) {
 		if y, ok := touchY(m, self); ok {

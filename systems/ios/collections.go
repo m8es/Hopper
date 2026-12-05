@@ -1059,6 +1059,44 @@ func registerCollections(m *Machine) {
 		}
 	}
 	val.inst["nonretainedObjectValue"] = val.inst["pointerValue"]
+	// CGPoint, CGSize, CGRect, CGAffineTransform, UIEdgeInsets, NSRange
+	structVal := func(n int) Method {
+		return func(m *Machine, self, sel uint32) {
+			b := make([]byte, 4*n)
+			for i := 0; i < n; i++ {
+				putLE(b[4*i:], m.Arg(2+i))
+			}
+			p := o.alloc(val.cls)
+			o.state[p] = &nsValue{b: b}
+			m.Ret(auto(p))
+		}
+	}
+	val.class["valueWithCGPoint:"] = structVal(2)
+	val.class["valueWithCGSize:"] = structVal(2)
+	val.class["valueWithCGRect:"] = structVal(4)
+	val.class["valueWithUIEdgeInsets:"] = structVal(4)
+	val.class["valueWithCGAffineTransform:"] = structVal(6)
+	val.class["valueWithRange:"] = structVal(2)
+	words := func(self uint32, n int) []float32 {
+		out := make([]float32, n)
+		if v, ok := o.state[self].(*nsValue); ok {
+			for i := 0; i < n && 4*i+4 <= len(v.b); i++ {
+				out[i] = math.Float32frombits(le32(v.b[4*i:]))
+			}
+		}
+		return out
+	}
+	val.inst["CGPointValue"] = func(m *Machine, self, sel uint32) { f := words(self, 2); m.retPoint(Point{f[0], f[1]}) }
+	val.inst["CGSizeValue"] = func(m *Machine, self, sel uint32) { f := words(self, 2); m.retSize(f[0], f[1]) }
+	val.inst["CGRectValue"] = func(m *Machine, self, sel uint32) { f := words(self, 4); m.retRect(Rect{f[0], f[1], f[2], f[3]}) }
+	val.inst["UIEdgeInsetsValue"] = func(m *Machine, self, sel uint32) { m.retFloats(words(self, 4)...) }
+	val.inst["CGAffineTransformValue"] = func(m *Machine, self, sel uint32) { m.retFloats(words(self, 6)...) }
+	val.inst["rangeValue"] = func(m *Machine, self, sel uint32) {
+		if v, ok := o.state[self].(*nsValue); ok && len(v.b) >= 8 {
+			m.Ret(le32(v.b))
+			m.CPU.R[1] = le32(v.b[4:])
+		}
+	}
 
 	// ---- NSSet (an array with set semantics) ----
 	set.class["set"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newSet(nil, mutClass(self)))) }
