@@ -1,6 +1,6 @@
 # Changelog
 
-## Next
+## 0.25.0 (4 December 2026)
 - MobiGo 2: the child's name can be chosen in Hopper (Set up, MobiGo 2, Name…). The console and its
   games use it in place of the name in the MobiGo's own memory; leave it empty to keep that one.
 - iXL: a game started from Hopper now opens on its own title. The iXL's menu always opened on its
