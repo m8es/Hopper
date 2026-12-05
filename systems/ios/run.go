@@ -15,6 +15,12 @@ func registerAll(m *Machine) {
 	registerFoundation2(m)
 	registerObjC(m)
 	registerLibc(m)
+	registerUIKit(m)
+	registerLayers(m)
+	registerCG(m)
+	registerImages(m)
+	registerEvents(m)
+	registerViewControllers(m)
 	for _, f := range extraRegistrations {
 		f(m)
 	}
@@ -60,7 +66,7 @@ func (m *Machine) Start() {
 		// crt1's start reads argc from the stack
 		m.Call(m.Exe.EntryPC)
 	}
-	if m.Halt == "" {
+	if m.Halt == "" && !m.mainParked {
 		m.stop("main returned")
 	}
 }
@@ -90,9 +96,19 @@ func (m *Machine) runTimers() {
 			if m.Halt != "" {
 				return
 			}
-			o.msgSend(d.target, d.sel, d.arg)
-			o.release(d.target)
-			o.release(d.arg)
+			switch d.nargs {
+			case 2:
+				o.msgSend(d.target, d.sel, d.arg, d.arg2)
+				o.release(d.target)
+				o.release(d.arg)
+			case 3:
+				o.msgSend(d.target, d.sel, d.arg, d.arg2, d.arg3)
+				o.release(d.target)
+			default:
+				o.msgSend(d.target, d.sel, d.arg)
+				o.release(d.target)
+				o.release(d.arg)
+			}
 		}
 	}
 	keep := m.timers[:0]

@@ -50,6 +50,8 @@ type objcRuntime struct {
 	pools    [][]uint32                 // autorelease pools
 	assoc    map[uint32]map[uint32]uint32
 	loaded   bool
+	handles  map[uint32]methodRef
+	hostImps map[uint32]Method
 }
 
 func newObjC(m *Machine) *objcRuntime {
@@ -385,7 +387,15 @@ func (o *objcRuntime) forward(self, cls uint32, name string) {
 	if o.isMeta(cls) {
 		kind = "+"
 	}
-	m.missing[fmt.Sprintf("%s[%s %s]", kind, o.className(cls), name)]++
+	key := fmt.Sprintf("%s[%s %s]", kind, o.className(cls), name)
+	m.missing[key]++
+	if m.Lenient {
+		if m.missing[key] == 1 {
+			m.Log("ios: missing %s (returning nil)", key)
+		}
+		m.CPU.R[0], m.CPU.R[1] = 0, 0
+		return
+	}
 	m.stop(fmt.Sprintf("%s[%s %s] is not implemented (called from %#x)", kind, o.className(cls), name, m.CPU.R[14]&^1))
 }
 

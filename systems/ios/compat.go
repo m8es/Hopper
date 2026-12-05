@@ -60,6 +60,10 @@ var Compat = []Entry{
 		Status: NotWorking, Notes: "Queued: not worked on yet."},
 	{BundleID: "DisneyDigitalBooks.PlanesFireRescue", Name: "Planes: Fire & Rescue", Versions: []string{"1.6"},
 		Status: NotWorking, Notes: "Queued: not worked on yet."},
+	{BundleID: "DisneyDigitalBooks.TSShowtime", Name: "Toy Story: Showtime",
+		Status: NotWorking, Notes: "Queued: not worked on yet."},
+	{BundleID: "DisneyDigitalBooks.Lightningwashere", Name: "Cars: Lightning Was Here (Puzzle Book)", Versions: []string{"1.4"},
+		Status: NotWorking, Notes: "Queued: not worked on yet."},
 	{BundleID: "DisneyDigitalBooks.theamazingspidermananoriginstory", Name: "The Amazing Spider-Man: An Origin Story", Versions: []string{"2.1"},
 		Status: NotWorking, Notes: "Queued: not worked on yet."},
 }

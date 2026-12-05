@@ -47,6 +47,7 @@ type Machine struct {
 	retHit    int // return traps seen
 	depth     int // nested calls from Go into guest code
 	Trace     bool
+	Lenient   bool           // unimplemented calls return 0 instead of stopping (for surveying an app)
 	calls     map[string]int // how often each import was called
 	missing   map[string]int // imports called that have no implementation
 
@@ -61,11 +62,23 @@ type Machine struct {
 	start            time.Time
 	files            map[uint32]*cFile
 	nextFile         uint32
+	ui               uiState
+	frames           int
+	mainParked       bool // UIApplicationMain has taken over the main thread
+	parkNow          bool
+	imageCache       map[string]uint32
+	ctxStack         []uint32 // UIGraphics context stack
+	imageCtx         []bool
+	screen           *bitmap
+	laterBlocks      []uint32 // animation completion blocks to call next frame
+	animFinal        func(layer, anim uint32)
 }
 
 type delayed struct {
 	at          float64
 	target, arg uint32
+	arg2, arg3  uint32
+	nargs       int // 0/1: one argument; 2 or 3: more
 	sel         string
 }
 
@@ -250,6 +263,13 @@ func (m *Machine) svc(c *arm.CPU, imm uint32) {
 	}
 	if s.fn == nil {
 		m.missing[s.name]++
+		if m.Lenient {
+			if m.missing[s.name] == 1 {
+				m.Log("ios: missing %s (returning 0)", s.name)
+			}
+			c.R[0], c.R[1] = 0, 0
+			return
+		}
 		m.stop(fmt.Sprintf("%s is not implemented (called from %#x)", s.name, c.R[14]&^1))
 		return
 	}
@@ -326,6 +346,10 @@ func (m *Machine) Call(fn uint32, args ...uint32) (uint32, uint32) {
 	m.depth++
 	want := m.retHit + 1
 	for m.retHit < want && m.Halt == "" {
+		if m.parkNow {
+			m.parkNow = false
+			break
+		}
 		c.Halted = false
 		c.Run(1 << 20)
 		if m.depth > 200 {

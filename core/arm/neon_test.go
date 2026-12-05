@@ -30,7 +30,7 @@ func fq(a, b, c2, d float32) (uint64, uint64) {
 
 func TestNeonBasics(t *testing.T) {
 	c := runNeon(t, func(c *CPU) {
-		c.D[2], c.D[3] = fq(1, 2, 3, 4)  // q1
+		c.D[2], c.D[3] = fq(1, 2, 3, 4)     // q1
 		c.D[4], c.D[5] = fq(10, 20, 30, 40) // q2
 		c.D[9] = uint64(math.Float32bits(3)) | uint64(math.Float32bits(5))<<32
 		c.D[10] = uint64(math.Float32bits(0)) | uint64(math.Float32bits(2))<<32

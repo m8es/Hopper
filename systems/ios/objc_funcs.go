@@ -1,5 +1,7 @@
 package ios
 
+import "fmt"
+
 // The runtime's C functions (libobjc).
 
 func registerObjC(m *Machine) {
@@ -154,7 +156,39 @@ func registerObjC(m *Machine) {
 	m.Register("_objc_terminate", func(m *Machine) { m.stop("objc_terminate") })
 	m.Register("_class_getInstanceMethod", func(m *Machine) { m.Ret(o.methodHandle(m.Arg(0), m.Arg(1))) })
 	m.Register("_class_getClassMethod", func(m *Machine) { m.Ret(o.methodHandle(m.r32(m.Arg(0)), m.Arg(1))) })
-	m.Register("_method_getImplementation", func(m *Machine) { m.Ret(m.r32(m.Arg(0) + 8)) })
+	m.Register("_method_getImplementation", func(m *Machine) {
+		if m.Arg(0) == 0 {
+			m.Ret(0)
+			return
+		}
+		m.Ret(m.r32(m.Arg(0) + 8))
+	})
+	m.Register("_method_setImplementation", func(m *Machine) {
+		h, imp := m.Arg(0), m.Arg(1)
+		ref, ok := o.handles[h]
+		old := m.r32(h + 8)
+		if ok {
+			o.ownMethods(ref.cls)[ref.name] = o.implFrom(imp, ref.cls)
+			o.flushCache()
+		}
+		m.w32(h+8, imp)
+		m.Ret(old)
+	})
+	m.Register("_method_getName", func(m *Machine) { m.Ret(m.r32(m.Arg(0))) })
+	m.Register("_method_getTypeEncoding", func(m *Machine) { m.Ret(m.r32(m.Arg(0) + 4)) })
+	m.Register("_class_getInstanceSize", func(m *Machine) { m.Ret(o.instanceSize(m.Arg(0))) })
+	m.Register("_class_isMetaClass", func(m *Machine) { m.Ret(b2w(o.isMeta(m.Arg(0)))) })
+	m.Register("_object_setClass", func(m *Machine) {
+		old := o.isa(m.Arg(0))
+		m.w32(m.Arg(0), m.Arg(1))
+		m.Ret(old)
+	})
+	m.Register("_protocol_getMethodDescription", func(m *Machine) {
+		// struct objc_method_description {SEL name; char *types} returned in r0:r1? (8 bytes: via buffer)
+		buf := m.Arg(0)
+		m.w32(buf, 0)
+		m.w32(buf+4, 0)
+	})
 	m.Register("_class_getMethodImplementation", func(m *Machine) {
 		im, ok := o.lookup(m.Arg(0), o.selName(m.Arg(1)), m.Arg(1))
 		if ok && im.guest != 0 {
@@ -165,10 +199,20 @@ func registerObjC(m *Machine) {
 	})
 	m.Register("_method_exchangeImplementations", func(m *Machine) {
 		a, b := m.Arg(0), m.Arg(1)
+		if a == 0 || b == 0 {
+			return
+		}
 		ia, ib := m.r32(a+8), m.r32(b+8)
 		m.w32(a+8, ib)
 		m.w32(b+8, ia)
-		o.methods = map[uint32]map[string]impl{}
+		ra, oka := o.handles[a]
+		rb, okb := o.handles[b]
+		if oka {
+			o.ownMethods(ra.cls)[ra.name] = o.implFrom(ib, ra.cls)
+		}
+		if okb {
+			o.ownMethods(rb.cls)[rb.name] = o.implFrom(ia, rb.cls)
+		}
 		o.flushCache()
 	})
 	m.Register("_class_addMethod", func(m *Machine) {
@@ -195,7 +239,7 @@ func registerObjC(m *Machine) {
 }
 
 // methodHandle returns a Method (method_t-like: name, types, imp) for a
-// selector, or 0.
+// selector, or 0. Handles are remembered so swizzling can find the class.
 func (o *objcRuntime) methodHandle(cls, sel uint32) uint32 {
 	name := o.selName(sel)
 	im, ok := o.lookup(cls, name, sel)
@@ -204,12 +248,46 @@ func (o *objcRuntime) methodHandle(cls, sel uint32) uint32 {
 	}
 	h := o.m.malloc(12)
 	o.m.w32(h, sel)
-	imp := im.guest
-	if imp == 0 {
-		imp = o.m.stubFor("_objc_msgSend")
+	o.m.w32(h+4, o.constCString("v@:"))
+	o.m.w32(h+8, o.impAddress(im, name))
+	if o.handles == nil {
+		o.handles = map[uint32]methodRef{}
 	}
-	o.m.w32(h+8, imp)
+	o.handles[h] = methodRef{cls: im.owner, name: name}
 	return h
+}
+
+type methodRef struct {
+	cls  uint32
+	name string
+}
+
+// impAddress gives a callable address for an implementation: guest code
+// as is, a host method through a stub of its own.
+func (o *objcRuntime) impAddress(im impl, name string) uint32 {
+	if im.guest != 0 {
+		return im.guest
+	}
+	key := fmt.Sprintf("hostimp:%x:%s", im.owner, name)
+	if i, ok := o.m.importIdx[key]; ok {
+		return o.m.imports[i].stub
+	}
+	f := im.host
+	o.m.Register(key, func(m *Machine) { f(m, m.CPU.R[0], m.CPU.R[1]) })
+	if o.hostImps == nil {
+		o.hostImps = map[uint32]Method{}
+	}
+	addr := o.m.imports[o.m.importIdx[key]].stub
+	o.hostImps[addr] = f
+	return addr
+}
+
+// implFrom turns an IMP address back into an implementation.
+func (o *objcRuntime) implFrom(addr, owner uint32) impl {
+	if f, ok := o.hostImps[addr]; ok {
+		return impl{host: f, owner: owner}
+	}
+	return impl{guest: addr, owner: owner}
 }
 
 // hostStret calls a struct-returning host method: the method sees self and
