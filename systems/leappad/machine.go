@@ -8,7 +8,11 @@
 // needed: Hopper starts the cartridge the way the base does.
 package leappad
 
-import "leapemu/core/mcs51"
+import (
+	"strings"
+
+	"leapemu/core/mcs51"
+)
 
 // Cart is the bank number where the cartridge's first byte appears in the
 // 24-bit address space (bank = address / 0x8000).
@@ -54,12 +58,19 @@ type Machine struct {
 	CmdTrace  func(v byte)
 	DataTrace func(a uint32) // data-window reads (debugging)
 
+	// Spread is the spread the book has turned to ("1011" for pages 10-11),
+	// as its log reports after a GO touch; SpreadSeq counts the changes.
+	Spread    string
+	SpreadSeq int
+	line      []byte
+	sinceX    int // lines since "[SpreadX]"; large when not expecting one
+
 	shapeHook *shapeHook // TouchAreas' copies only
 	shapeAt   func()
 }
 
 func New(cart []byte) *Machine {
-	m := &Machine{Cart: cart, Base: makeBase(cart), Geom: DefaultGeom, EE: newEEPROM(2048), pc: findPenCal(cart)}
+	m := &Machine{Cart: cart, Base: makeBase(cart), Geom: DefaultGeom, sinceX: 1 << 20, EE: newEEPROM(2048), pc: findPenCal(cart)}
 	defaultEEPROM(m.EE)
 	m.CPU.Bus = m
 	m.CPU.Serial = func(v byte) {
@@ -67,6 +78,7 @@ func New(cart []byte) *Machine {
 			m.Serial = append(m.Serial[:0], m.Serial[1<<15:]...)
 		}
 		m.Serial = append(m.Serial, v)
+		m.serialLine(v)
 	}
 	m.Reset()
 	return m
@@ -406,5 +418,29 @@ func (m *Machine) fillPenCal() {
 			y := out(p.yOut+uint32(0x22*side), k)
 			w(p.yTab+uint16(0x16*side+2*k), penRatio(g.AY*y+g.Y))
 		}
+	}
+}
+
+// serialLine follows the kernel's log for spread changes: a GO touch logs
+// "[SpreadX]", then "hSpread:5:Spread_1011".
+func (m *Machine) serialLine(v byte) {
+	if v != '\n' {
+		if len(m.line) < 200 {
+			m.line = append(m.line, v)
+		}
+		return
+	}
+	l := strings.TrimSpace(string(m.line))
+	m.line = m.line[:0]
+	m.sinceX++
+	if l == "[SpreadX]" {
+		m.sinceX = 0
+		return
+	}
+	if i := strings.Index(l, "Spread_"); i >= 0 && strings.HasPrefix(l, "hSpread:") && m.sinceX <= 30 {
+		name := l[i+len("Spread_"):]
+		m.Spread = name
+		m.SpreadSeq++
+		m.sinceX = 1 << 20
 	}
 }

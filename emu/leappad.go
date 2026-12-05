@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,6 +49,7 @@ type padCore struct {
 	penWas    bool
 	areasBusy bool // being looked for
 	speaking  bool // the book is saying something (shown, as it can't be heard yet)
+	spreadSeq int  // the book's spread changes already followed
 }
 
 // LeapPadPagesDir is where the page pictures of the cartridge at cartPath go.
@@ -236,6 +238,34 @@ func (c *padCore) drawAreas(dst *image.RGBA) {
 	}
 }
 
+// pageForSpread finds the picture of a spread the book names ("1011" for
+// pages 10-11) by the first number in the pictures' file names ("Pages
+// 10-11.png", "nemo_p10.jpg"); -1 if none matches.
+func pageForSpread(names []string, spread string) int {
+	if len(spread) < 2 || len(spread)%2 != 0 {
+		return -1
+	}
+	want, err := strconv.Atoi(spread[:len(spread)/2])
+	if err != nil {
+		return -1
+	}
+	for i, n := range names {
+		n = strings.TrimSuffix(n, filepath.Ext(n))
+		j := strings.IndexAny(n, "0123456789")
+		if j < 0 {
+			continue
+		}
+		k := j
+		for k < len(n) && isDigit(n[k]) {
+			k++
+		}
+		if v, err := strconv.Atoi(n[j:k]); err == nil && v == want {
+			return i
+		}
+	}
+	return -1
+}
+
 // drawSpeaking puts a speaker badge centred at x, y: the book is talking,
 // but its speech can't be played yet.
 func drawSpeaking(dst *image.RGBA, cx, cy int) {
@@ -373,6 +403,14 @@ func (s *Session) padLoop() {
 					}
 				}
 				c.penWas = c.m.PenDown
+				if c.m.SpreadSeq != c.spreadSeq {
+					c.spreadSeq = c.m.SpreadSeq
+					if i := pageForSpread(c.names, c.m.Spread); i >= 0 && i != c.cur {
+						s.fmu.Lock()
+						c.cur, c.dirty = i, true
+						s.fmu.Unlock()
+					}
+				}
 				if sp := c.m.Speaking(); sp != c.speaking {
 					s.fmu.Lock()
 					c.speaking, c.dirty = sp, true

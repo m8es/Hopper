@@ -92,6 +92,7 @@ func (s *Session) padLoad(path string) (string, error) {
 	if err := c.m.RestoreState(st); err != nil {
 		return "", err
 	}
+	c.spreadSeq = c.m.SpreadSeq
 	if n := len(c.names); n > 0 && st.Page >= 0 {
 		c.cur = st.Page % n
 	}
