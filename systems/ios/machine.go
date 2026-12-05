@@ -89,7 +89,6 @@ type delayed struct {
 // each frame, so runs repeat exactly and timers keep pace with frames.
 func (m *Machine) clock() float64 { return float64(m.frames)/60 + float64(m.CPU.Insns)*1e-9 }
 
-// Now is the wall-clock time the app sees.
 // Now is the emulated wall clock: the start time plus emulated time, so
 // every clock an app reads agrees with the frames it has been given.
 func (m *Machine) Now() time.Time {
