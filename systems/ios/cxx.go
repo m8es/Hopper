@@ -33,8 +33,12 @@ func (m *Machine) stdString(obj uint32) string {
 func (m *Machine) setStdString(obj uint32, s string) {
 	old := m.r32(obj)
 	m.w32(obj, m.newStdRep(s))
-	if old != 0 {
-		m.free(old - 12)
+	if old != 0 && old-12 != m.emptyRep {
+		if rc := int32(m.r32(old - 4)); rc > 0 {
+			m.w32(old-4, uint32(rc-1)) // still shared
+		} else {
+			m.free(old - 12)
+		}
 	}
 }
 
@@ -59,12 +63,17 @@ func registerCxx(m *Machine) {
 		m.Ret(m.Arg(0))
 	})
 	reg("__ZNSsD1Ev", func(m *Machine) {
-		if d := m.r32(m.Arg(0)); d != 0 {
-			m.free(d - 12)
+		if d := m.r32(m.Arg(0)); d != 0 && d-12 != m.emptyRep {
+			if rc := int32(m.r32(d - 4)); rc > 0 {
+				m.w32(d-4, uint32(rc-1)) // another string shares it
+			} else {
+				m.free(d - 12)
+			}
 			m.w32(m.Arg(0), 0)
 		}
 		m.Ret(m.Arg(0))
 	})
+	reg("__ZNSsD2Ev", m.importFn("__ZNSsD1Ev"))
 	// assignment and appending
 	reg("__ZNSsaSEPKc", func(m *Machine) { m.setStdString(m.Arg(0), m.cstring(m.Arg(1))); m.Ret(m.Arg(0)) })
 	reg("__ZNSsaSERKSs", func(m *Machine) { m.setStdString(m.Arg(0), m.stdString(m.Arg(1))); m.Ret(m.Arg(0)) })

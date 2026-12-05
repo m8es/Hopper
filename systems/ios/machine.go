@@ -86,6 +86,7 @@ type Machine struct {
 	imageCtx         []bool
 	screen           *bitmap
 	glPrograms       map[uint32]*glProgram
+	emptyRep         uint32   // libstdc++'s shared empty string _Rep
 	laterBlocks      []uint32 // animation completion blocks to call next frame
 }
 
@@ -232,9 +233,11 @@ func (m *Machine) bindImports() error {
 				v = dataSymbols[b.Symbol](m)
 			case strings.HasPrefix(b.Symbol, "_OBJC_CLASS_$_") || strings.HasPrefix(b.Symbol, "_OBJC_METACLASS_$_"):
 				v = m.objc.classSymbol(b.Symbol)
+			case constants[b.Symbol] != nil || looksLikeStringConstant(b.Symbol) && !lazy[b.Symbol] && !isFunc:
+				v = m.objc.constant(b.Symbol)
 			case lazy[b.Symbol] || isFunc:
 				v = m.stubFor(b.Symbol)
-			case constants[b.Symbol] != nil || isDataName(b.Symbol) || looksLikeStringConstant(b.Symbol):
+			case isDataName(b.Symbol) || looksLikeStringConstant(b.Symbol):
 				v = m.objc.constant(b.Symbol)
 			default:
 				v = m.stubFor(b.Symbol)

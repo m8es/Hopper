@@ -72,6 +72,9 @@ func registerStdio(m *Machine) {
 	reg := m.Register
 	reg("_fopen", func(m *Machine) {
 		p, mode := m.cstring(m.Arg(0)), m.cstring(m.Arg(1))
+		if m.Trace {
+			m.Log("ios:   fopen %q %q", p, mode)
+		}
 		f := &cFile{}
 		if strings.ContainsAny(mode, "wa+") {
 			hp, ok := m.hostPath(p)
@@ -314,6 +317,130 @@ func registerStdio(m *Machine) {
 		put(m.Arg(0), uint32(len(s))+1, s)
 		m.Ret(uint32(len(s)))
 	})
+	// POSIX file descriptors share the FILE table: fd = id + 2, as fileno gives
+	reg("_open", func(m *Machine) {
+		p, flags := m.cstring(m.Arg(0)), m.Arg(1)
+		f := &cFile{}
+		if flags&3 != 0 || flags&0x200 != 0 { // O_WRONLY/O_RDWR or O_CREAT
+			hp, ok := m.hostPath(p)
+			if !ok {
+				m.Ret(0xffffffff)
+				return
+			}
+			f.write = hp
+			if flags&0x400 == 0 { // not O_TRUNC
+				f.data, _ = os.ReadFile(hp)
+			}
+			if flags&8 != 0 { // O_APPEND
+				f.pos = len(f.data)
+			}
+			os.MkdirAll(filepath.Dir(hp), 0o755)
+		} else {
+			b, err := m.readGuestFile(p)
+			if err != nil {
+				m.Ret(0xffffffff)
+				return
+			}
+			f.data = b
+		}
+		newFile(f)
+		m.Ret(m.nextFile + 2)
+	})
+	fdFile := func(fd uint32) *cFile {
+		if fd < 3 {
+			return nil
+		}
+		return m.files[fd-2]
+	}
+	reg("_read", func(m *Machine) {
+		f := fdFile(m.Arg(0))
+		if f == nil {
+			m.Ret(0)
+			return
+		}
+		n := min(int(m.Arg(2)), max(0, len(f.data)-f.pos))
+		copy(m.bytes(m.Arg(1), uint32(n)), f.data[f.pos:f.pos+n])
+		f.pos += n
+		m.Ret(uint32(n))
+	})
+	reg("_pread", func(m *Machine) {
+		f := fdFile(m.Arg(0))
+		off := int(m.Arg(3))
+		if f == nil || off >= len(f.data) {
+			m.Ret(0)
+			return
+		}
+		n := min(int(m.Arg(2)), len(f.data)-off)
+		copy(m.bytes(m.Arg(1), uint32(n)), f.data[off:off+n])
+		m.Ret(uint32(n))
+	})
+	reg("_lseek", func(m *Machine) {
+		f := fdFile(m.Arg(0))
+		if f == nil {
+			m.Ret(0xffffffff)
+			m.CPU.R[1] = 0xffffffff
+			return
+		}
+		// off_t is 64-bit: r2:r3 after the fd's register (r1 is skipped)
+		off := int64(uint64(m.Arg(2)) | uint64(m.Arg(3))<<32)
+		whence := m.Arg(4)
+		switch whence {
+		case 1:
+			off += int64(f.pos)
+		case 2:
+			off += int64(len(f.data))
+		}
+		if off < 0 {
+			off = 0
+		}
+		f.pos = int(off)
+		m.Ret(uint32(off))
+		m.CPU.R[1] = uint32(off >> 32)
+	})
+	reg("_getdtablesize", func(m *Machine) { m.Ret(256) })
+	reg("_sysconf", func(m *Machine) {
+		switch m.Arg(0) {
+		case 29: // _SC_PAGESIZE
+			m.Ret(4096)
+		case 58, 57: // _SC_NPROCESSORS_ONLN / CONF
+			m.Ret(1)
+		case 5: // _SC_OPEN_MAX
+			m.Ret(256)
+		case 2: // _SC_CLK_TCK
+			m.Ret(100)
+		default:
+			m.Ret(0xffffffff)
+		}
+	})
+	reg("_vasprintf", func(m *Machine) {
+		s := m.cformat(m.cstring(m.Arg(1)), &varargs{m: m, va: m.Arg(2)}, false)
+		p := m.newCString(s)
+		if m.Arg(0) != 0 {
+			m.w32(m.Arg(0), p)
+		}
+		m.Ret(uint32(len(s)))
+	})
+	reg("_getcwd", func(m *Machine) {
+		dir := m.bundlePath()
+		buf, n := m.Arg(0), m.Arg(1)
+		if buf == 0 {
+			m.Ret(m.newCString(dir))
+			return
+		}
+		if uint32(len(dir))+1 > n {
+			m.Ret(0)
+			return
+		}
+		put(buf, n, dir)
+		m.Ret(buf)
+	})
+	reg("_readlink", func(m *Machine) { m.Ret(0xffffffff) }) // nothing is a link
+	reg("_sigprocmask", func(m *Machine) {
+		if m.Arg(2) != 0 {
+			m.w32(m.Arg(2), 0)
+		}
+		m.Ret(0)
+	})
 	reg("_sscanf", func(m *Machine) { m.Ret(uint32(m.scanf(m.cstring(m.Arg(0)), m.cstring(m.Arg(1)), 2))) })
 	reg("_fscanf", func(m *Machine) {
 		f := m.fileOf(m.Arg(0))
@@ -363,6 +490,9 @@ func registerStdio(m *Machine) {
 	reg("_chdir", func(m *Machine) { m.Ret(0) })
 	reg("_access", func(m *Machine) {
 		ok, _, _, _ := m.stat(m.cstring(m.Arg(0)))
+		if m.Trace {
+			m.Log("ios:   access %q: %v", m.cstring(m.Arg(0)), ok)
+		}
 		if ok {
 			m.Ret(0)
 		} else {
@@ -375,21 +505,53 @@ func registerStdio(m *Machine) {
 			m.Ret(0xffffffff)
 			return
 		}
-		st := m.Arg(1) // struct stat (iOS, 32-bit): st_mode at 8, st_size at 48 (64-bit)
-		clear(m.bytes(st, 96))
+		// struct stat on iOS (64-bit inodes): st_mode at 4, the four
+		// timespecs from 28, st_size at 60, st_blocks at 68, st_blksize at 76
+		st := m.Arg(1)
+		clear(m.bytes(st, 108))
 		mode := uint32(0o100644)
 		if dir {
 			mode = 0o40755
 		}
 		m.w16(st+4, uint16(mode))
-		m.w64(st+48, uint64(size))
-		m.w32(st+24, uint32(mod.Unix()))
+		m.w16(st+6, 1)
+		t := uint32(mod.Unix())
+		for _, o := range []uint32{28, 36, 44, 52} {
+			m.w32(st+o, t)
+		}
+		m.w64(st+60, uint64(size))
+		m.w64(st+68, uint64(size+511)/512)
+		m.w32(st+76, 4096)
 		m.Ret(0)
 	})
 	reg("_lstat", m.importFn("_stat"))
+	reg("_fstat", func(m *Machine) {
+		st := m.Arg(1)
+		clear(m.bytes(st, 108))
+		mode := uint16(0o100644)
+		if m.Arg(0) <= 2 {
+			mode = 0o20620 // the console: a character device
+		}
+		if f := m.files[m.Arg(0)-2]; f != nil && m.Arg(0) > 2 {
+			m.w64(st+60, uint64(len(f.data)))
+			m.w32(st+76, 4096)
+		}
+		m.w16(st+4, mode)
+		m.Ret(0)
+	})
 	reg("_utime", func(m *Machine) { m.Ret(0) })
 	reg("_setxattr", func(m *Machine) { m.Ret(0) })
-	reg("_close", func(m *Machine) { m.Ret(0) })
+	reg("_close", func(m *Machine) {
+		if fd := m.Arg(0); fd > 2 {
+			if f := m.files[fd-2]; f != nil {
+				if f.write != "" {
+					os.WriteFile(f.write, f.data, 0o644)
+				}
+				delete(m.files, fd-2)
+			}
+		}
+		m.Ret(0)
+	})
 	reg("_fcntl", func(m *Machine) { m.Ret(0) })
 }
 

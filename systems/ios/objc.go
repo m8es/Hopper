@@ -652,12 +652,15 @@ func looksLikeStringConstant(sym string) bool {
 	if strings.HasPrefix(s, "_") {
 		return false
 	}
+	if strings.HasPrefix(s, "NS") && strings.HasSuffix(s, "Calendar") {
+		return true // calendar identifiers
+	}
 	for _, suf := range []string{"Key", "Notification", "Mode", "Modes", "Domain", "Name", "Property", "Label",
 		"Category", "Ambient", "Record", "Exception", "Fade", "Push", "Reveal", "MoveIn", "Forwards", "Video",
 		"FromLeft", "FromRight", "FromTop", "FromBottom", "EaseInEaseOut", "EaseOut", "Attribute", "Path", "Value",
 		"Code", "Identifier", "Date", "Size", "ErrorKey", "Button", "Link", "Text", "Image", "Search", "RGB565", "RGBA8",
 		"Format", "Backing", "Account", "Service", "Generic", "Description", "Group", "Class", "Password", "Limit", "One",
-		"Attributes", "Data", "Trait"} {
+		"Attributes", "Data", "Trait", "Calendar"} {
 		if strings.HasSuffix(s, suf) {
 			return true
 		}
