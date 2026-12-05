@@ -823,7 +823,10 @@ func (o *objcRuntime) insertSublayer(parent, child uint32, idx int) {
 		return
 	}
 	pl, cl := o.layerOf(parent), o.layerOf(child)
+	// A superview keeps its subviews alive, as UIKit's does: the layer and
+	// the view it belongs to are both held.
 	o.retain(child)
+	o.retain(cl.view)
 	if cl.super != 0 {
 		o.removeFromSuperlayer(child)
 	}
@@ -845,7 +848,9 @@ func (o *objcRuntime) removeFromSuperlayer(child uint32) {
 		pl.sublayers = append(pl.sublayers[:i:i], pl.sublayers[i+1:]...)
 	}
 	cl.super = 0
+	v := cl.view
 	o.release(child)
+	o.release(v)
 }
 
 func (o *objcRuntime) superview(view uint32) uint32 {
