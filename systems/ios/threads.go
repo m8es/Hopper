@@ -16,7 +16,7 @@ import (
 )
 
 type gThread struct {
-	id      uint32 // the pthread_t handle
+	id      uint32      // the pthread_t handle
 	run     arm.Context // registers, flags and IT state where it stands
 	d       [32]uint64
 	fpscr   uint32
