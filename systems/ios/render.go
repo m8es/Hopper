@@ -281,6 +281,9 @@ func (m *Machine) drawLayer(l *layer) {
 		}
 	}
 	w, h := int(math.Ceil(float64(l.bounds.W))), int(math.Ceil(float64(l.bounds.H)))
+	if m.Trace {
+		m.Log("ios: drawLayer %s %dx%d", o.className(o.isa(l.self)), w, h)
+	}
 	if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
 		return
 	}

@@ -551,13 +551,14 @@ func registerCG(m *Machine) {
 	}
 	reg("_CGContextSelectFont", cx(func(m *Machine, c *cgContext) { c.gs.fontSize = m.ArgF(2) }))
 	reg("_CGContextSetTextPosition", cx(func(m *Machine, c *cgContext) { c.textPos = Point{m.ArgF(1), m.ArgF(2)} }))
-	reg("_CGContextGetTextPosition", func(m *Machine) {
-		c := o.ctx(m.Arg(0))
-		if c == nil {
-			m.Ret64(0)
-			return
+	reg("_CGContextGetTextPosition", func(m *Machine) { // CGPoint through the buffer in r0
+		buf := m.Arg(0)
+		var p Point
+		if c := o.ctx(m.Arg(1)); c != nil {
+			p = c.textPos
 		}
-		m.Ret64(uint64(math.Float32bits(c.textPos.X)) | uint64(math.Float32bits(c.textPos.Y))<<32)
+		m.setF32(buf, p.X)
+		m.setF32(buf+4, p.Y)
 	})
 	deviceClip := func(c *cgContext, r Rect) Rect {
 		t := c.gs.ctm

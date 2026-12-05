@@ -420,9 +420,15 @@ func registerText(m *Machine) {
 			}
 		}
 	})
+	// CFRange results (8 bytes) come back through a buffer in r0, so the
+	// object is the second argument
+	retRange := func(m *Machine, loc, n int) {
+		m.w32(m.Arg(0), uint32(loc))
+		m.w32(m.Arg(0)+4, uint32(n))
+	}
 	reg("_CTFrameGetVisibleStringRange", func(m *Machine) {
-		fr := frameOf(m.Arg(0))
-		m.Ret64(uint64(uint32(fr.start)) | uint64(uint32(fr.n))<<32)
+		fr := frameOf(m.Arg(1))
+		retRange(m, fr.start, fr.n)
 	})
 	reg("_CTFrameGetStringRange", m.importFn("_CTFrameGetVisibleStringRange"))
 	reg("_CTFrameGetPath", func(m *Machine) { m.Ret(0) })
@@ -485,9 +491,18 @@ func registerText(m *Machine) {
 		}
 		m.RetD(w)
 	})
+	// the ink bounds, taken as the typographic box (CGRect returned
+	// through r0)
+	reg("_CTLineGetImageBounds", func(m *Machine) {
+		buf, l := m.Arg(0), lineOf(m.Arg(1))
+		w, a, d, _ := ctLineBounds(l)
+		for i, v := range []float32{0, float32(-d), float32(w), float32(a + d)} {
+			m.setF32(buf+uint32(4*i), v)
+		}
+	})
 	reg("_CTLineGetStringRange", func(m *Machine) {
-		l := lineOf(m.Arg(0))
-		m.Ret64(uint64(uint32(l.start)) | uint64(uint32(l.n))<<32)
+		l := lineOf(m.Arg(1))
+		retRange(m, l.start, l.n)
 	})
 	reg("_CTLineGetGlyphCount", func(m *Machine) {
 		n := 0
@@ -554,8 +569,8 @@ func registerText(m *Machine) {
 		m.Ret(r.st.attrs)
 	})
 	reg("_CTRunGetStringRange", func(m *Machine) {
-		r := runOf(m.Arg(0))
-		m.Ret64(uint64(uint32(r.start)) | uint64(uint32(r.n))<<32)
+		r := runOf(m.Arg(1))
+		retRange(m, r.start, r.n)
 	})
 	reg("_CTRunGetGlyphCount", func(m *Machine) { m.Ret(uint32(len(runOf(m.Arg(0)).text))) })
 	reg("_CTRunGetTypographicBounds", func(m *Machine) {
@@ -567,6 +582,13 @@ func registerText(m *Machine) {
 			}
 		}
 		m.RetD(float64(r.w))
+	})
+	reg("_CTRunGetImageBounds", func(m *Machine) {
+		buf, r := m.Arg(0), runOf(m.Arg(1))
+		a, d := r.st.fc.ascender(r.st.size), -r.st.fc.descender(r.st.size)
+		for i, v := range []float32{r.x, -d, r.w, a + d} {
+			m.setF32(buf+uint32(4*i), v)
+		}
 	})
 	reg("_CTRunDraw", func(m *Machine) {
 		r, c := runOf(m.Arg(0)), o.ctx(m.Arg(1))
