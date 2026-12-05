@@ -17,9 +17,12 @@ import "math"
 
 var lspBits = [10]uint{5, 4, 4, 3, 3, 3, 3, 3, 2, 2}
 
-// guessed quantizer ranges: first frequency, then gap minimum and step (Hz)
-var lspGapMin = [10]float64{0, 60, 60, 80, 80, 80, 80, 80, 150, 150}
-var lspGapStep = [10]float64{0, 40, 40, 80, 80, 80, 80, 80, 150, 150}
+// guessed quantizer ranges: first frequency, then gap minimum and step
+// (Hz), set so the book's average line spectra come out near the usual
+// averages for speech at 8 kHz (about 285, 470, 800, 1160, 1480, 1830,
+// 2150, 2510, 2840 and 3200 Hz)
+var lspGapMin = [10]float64{0, 35, 52, 97, 77, 102, 71, 128, 148, 202}
+var lspGapStep = [10]float64{0, 24, 34, 97, 77, 102, 71, 128, 148, 202}
 
 const lspScale = 0.85
 
