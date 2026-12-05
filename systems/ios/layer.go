@@ -802,11 +802,13 @@ func (m *Machine) fireDisplayLinks() {
 		}
 		m.objc.msgSend(d.target, d.sel, p)
 	}
-	for _, b := range m.laterBlocks {
+	// Completion blocks queued by these (chained animations) run next frame.
+	bs := m.laterBlocks
+	m.laterBlocks = nil
+	for _, b := range bs {
 		m.objc.callBlock(b, 1)
 		m.objc.release(b)
 	}
-	m.laterBlocks = nil
 }
 
 func indexIn(list []uint32, v uint32) int {
