@@ -40,6 +40,12 @@ type padCore struct {
 	eeFile  string
 	pagesAt string
 	rect    image.Rectangle // where the page picture is drawn
+
+	showAreas bool            // outline the book's touch areas on the picture
+	areas     []leappad.Shape // as last found
+	areasAt   uint64          // frame at which to look for them again (0: not due)
+	penWas    bool
+	areasBusy bool // being looked for
 }
 
 // LeapPadPagesDir is where the page pictures of the cartridge at cartPath go.
@@ -186,9 +192,64 @@ func (c *padCore) draw() {
 		scaleInto(dst, r, img)
 		c.rect = r
 	}
+	if c.showAreas {
+		c.drawAreas(dst)
+	}
 	c.pix = dst.Pix
 	c.picGen++
 	c.dirty = false
+}
+
+// drawAreas outlines the touch areas on the page picture: rectangles (words,
+// buttons) in red, polygons (pictures) in green.
+func (c *padCore) drawAreas(dst *image.RGBA) {
+	g, r := c.m.Geom, c.rect
+	pt := func(right bool, p [2]int) (int, int) {
+		fx := g.AX*float64(p[0]) + g.LeftX
+		if right {
+			fx = g.AX*float64(p[0]) + g.RightX
+		}
+		fy := g.AY*float64(p[1]) + g.Y
+		return r.Min.X + int(fx*float64(r.Dx())), r.Min.Y + int(fy*float64(r.Dy()))
+	}
+	red, green := color.RGBA{0xFF, 0x30, 0x30, 255}, color.RGBA{0x30, 0xF0, 0x50, 255}
+	for _, sh := range c.areas {
+		if !sh.Poly {
+			x0, y0 := pt(sh.Right, sh.Pts[0])
+			x1, y1 := pt(sh.Right, sh.Pts[1])
+			padLine(dst, x0, y0, x1, y0, red)
+			padLine(dst, x1, y0, x1, y1, red)
+			padLine(dst, x1, y1, x0, y1, red)
+			padLine(dst, x0, y1, x0, y0, red)
+			continue
+		}
+		for i := range sh.Pts {
+			x0, y0 := pt(sh.Right, sh.Pts[i])
+			x1, y1 := pt(sh.Right, sh.Pts[(i+1)%len(sh.Pts)])
+			padLine(dst, x0, y0, x1, y1, green)
+		}
+	}
+}
+
+// padLine draws a 2-pixel line.
+func padLine(dst *image.RGBA, x0, y0, x1, y1 int, col color.RGBA) {
+	dx, dy := x1-x0, y1-y0
+	n := max(abs(dx), abs(dy), 1)
+	for i := 0; i <= n; i++ {
+		x, y := x0+dx*i/n, y0+dy*i/n
+		for _, o := range [4][2]int{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
+			if (image.Point{x + o[0], y + o[1]}).In(dst.Rect) {
+				dst.SetRGBA(x+o[0], y+o[1], col)
+			}
+		}
+	}
+}
+
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // scaleInto draws src into r of dst with box filtering when shrinking.
@@ -249,6 +310,25 @@ func (s *Session) padLoop() {
 			ok := s.guard(func() { c.m.Run(leappad.CPUHz / 60) })
 			if ok {
 				c.frames++
+				if c.showAreas {
+					if c.penWas && !c.m.PenDown {
+						c.areasAt = c.frames + 60 // the spread may have changed
+					}
+					if c.areasAt != 0 && c.frames >= c.areasAt && !c.areasBusy {
+						c.areasAt, c.areasBusy = 0, true
+						st, cart, geom := c.m.CaptureState(), c.m.Cart, c.m.Geom
+						go func() {
+							a := leappad.TouchAreasOf(cart, geom, st)
+							s.fmu.Lock()
+							c.areas, c.dirty = a, true
+							s.fmu.Unlock()
+							s.mu.Lock()
+							c.areasBusy = false
+							s.mu.Unlock()
+						}()
+					}
+				}
+				c.penWas = c.m.PenDown
 				if pcm := c.m.TakeAudio(); len(pcm) > 0 && !turbo {
 					s.audioIn(pcm)
 				}
@@ -390,6 +470,33 @@ func (s *Session) PageInfo() (name string, i, n int, folder string) {
 		name = c.names[c.cur]
 	}
 	return name, c.cur, len(c.pages), c.pagesAt
+}
+
+// PadShowAreas turns the touch-area outlines on or off.
+func (s *Session) PadShowAreas(on bool) {
+	if s.lp == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.lp
+	if on {
+		c.areasAt = c.frames + 1
+	}
+	s.fmu.Lock()
+	c.showAreas = on
+	c.dirty = true
+	s.fmu.Unlock()
+}
+
+// PadAreasShown reports whether the touch-area outlines are on.
+func (s *Session) PadAreasShown() bool {
+	if s.lp == nil {
+		return false
+	}
+	s.fmu.Lock()
+	defer s.fmu.Unlock()
+	return s.lp.showAreas
 }
 
 // PadPower switches the LeapPad off and on again (its kernel turns it off

@@ -53,6 +53,9 @@ type Machine struct {
 	BaseTrace func(a uint32)
 	CmdTrace  func(v byte)
 	DataTrace func(a uint32) // data-window reads (debugging)
+
+	shapeHook *shapeHook // TouchAreas' copies only
+	shapeAt   func()
 }
 
 func New(cart []byte) *Machine {
@@ -248,6 +251,9 @@ func (m *Machine) Run(n int) {
 		if p := m.pc; p != nil && m.CPU.PC == p.entry && m.Bank[1] == p.bank {
 			m.fillPenCal()
 		}
+		if h := m.shapeHook; h != nil && m.CPU.PC == h.pc && m.Bank[1] == h.bank {
+			m.shapeAt()
+		}
 		k := m.CPU.Step()
 		n -= k
 		m.soundTick(k)
@@ -280,8 +286,11 @@ func (m *Machine) Run(n int) {
 	}
 }
 
-// adcCycles is how long one digitiser conversion takes (a guess).
-const adcCycles = 500
+// adcCycles is how long one digitiser conversion takes (a guess: 2 ms, so
+// about 80 pen readings a second). Each reading costs the kernel two long
+// divisions; quicker conversions starve the book engine and touches take
+// over a second to answer.
+var adcCycles uint64 = 2000
 
 // adc returns a digitiser conversion.
 func (m *Machine) adc(c byte) uint16 {

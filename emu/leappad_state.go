@@ -95,6 +95,9 @@ func (s *Session) padLoad(path string) (string, error) {
 	if n := len(c.names); n > 0 && st.Page >= 0 {
 		c.cur = st.Page % n
 	}
+	if c.showAreas {
+		c.areasAt = c.frames + 1
+	}
 	s.fmu.Lock()
 	c.dirty = true
 	s.fmu.Unlock()
