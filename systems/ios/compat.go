@@ -49,7 +49,7 @@ var Compat = []Entry{
 	{BundleID: "DisneyDigitalBooks.WreckItRalphStorybookDeluxe", Name: "Wreck-It Ralph Storybook Deluxe", Versions: []string{"1.0"},
 		Status: NotWorking, Notes: "A Unity game: its Mono runtime starts, then stops (threads and more of Mono are needed)."},
 	{BundleID: "DisneyDigitalBooks.PlanesFireRescue", Name: "Planes: Fire & Rescue", Versions: []string{"1.6"},
-		Status: NotWorking, Notes: "Stops during start-up."},
+		Status: InProgress, Notes: "Menu, story pages and sound work. Tap outside the in-app purchase notice to close it; the activities are untested."},
 	{BundleID: "DisneyDigitalBooks.TSShowtime", Name: "Toy Story: Showtime", Versions: nil,
 		Status: NotWorking, Notes: "The app checks its own program and refuses to run from a decrypted copy."},
 	{BundleID: "DisneyDigitalBooks.Lightningwashere", Name: "Cars: Lightning Was Here (Puzzle Book)", Versions: []string{"1.4"},
