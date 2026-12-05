@@ -3,13 +3,14 @@
 ## Next
 - LeapPad (original): new console (early). Book cartridges (.bin) go in Cartridges\LeapPad, with
   pictures of the book's pages (png or jpg, one per open spread, in file name order) in a folder with
-  the cartridge's name next to it. The book's own program runs: touch GO in the margin to start a
-  page, then touch the pictures; music and sound effects play. The book's spoken words are not played
-  yet; a speaker badge shows at the top while the book is talking. The pen lines up with flat scans of whole spreads, margins included; for scans framed
-  differently, an align.txt in the pictures folder can move the touch areas. Save states work (Save
-  and Load on the play bar), and remember the page picture shown. Show touch areas (play bar) outlines
-  the words and pictures the book answers to on the open spread, to check the scans line up.
-  Touches are answered in about half a second (they took over a second).
+  the cartridge's name next to it. The book's own program runs: touch GO in the margin to start a page,
+  then touch the pictures; music and sound effects play. The book's spoken words are not played yet; a
+  speaker badge shows at the top while the book is talking. The pen lines up with flat scans of whole
+  spreads, margins included; for scans framed differently, an align.txt in the pictures folder can move
+  the touch areas. Save states work (Save and Load on the play bar), and remember the page picture
+  shown. Show touch areas (play bar) outlines the words and pictures the book answers to on the open
+  spread, to check the scans line up. Touches are answered in about half a second (they took over a
+  second).
 - iOS apps (new, early): 32-bit iPad apps run without Apple's firmware; Hopper supplies the parts of iOS
   they use (Objective-C runtime, Foundation, UIKit, Core Animation, OpenGL ES 1.1 drawn in software,
   Interface Builder files). Put decrypted .ipa files in Cartridges\iOS; each app's card shows how far it
