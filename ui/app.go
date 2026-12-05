@@ -1499,7 +1499,13 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 			}
 			bar = []barButton{{"< Page", func() { a.Sess.TurnPage(-1) }}, {"Page >", func() { a.Sess.TurnPage(1) }},
 				{"Power", a.Sess.PadPower}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
-				{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {areas, func() { a.Sess.PadShowAreas(!a.Sess.PadAreasShown()) }},
+				{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {areas, func() {
+					on := !a.Sess.PadAreasShown()
+					a.Sess.PadShowAreas(on)
+					if on {
+						a.toast("Red boxes are words and buttons, green outlines pictures. Touch GO on a page to see its areas.")
+					}
+				}},
 				{voice, func() {
 					a.Set.PadVoice = (a.Set.PadVoice + 1) % 3
 					a.Sess.PadVoiceGuess(a.Set.PadVoice)
