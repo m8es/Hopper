@@ -9,12 +9,15 @@ package ios
 // slice. Only one thread runs at a time, so apps that keep a worker
 // thread looping (audio mixers, loaders) run, and their locks hold.
 
-import "math"
+import (
+	"math"
+
+	"leapemu/core/arm"
+)
 
 type gThread struct {
 	id      uint32 // the pthread_t handle
-	ctx     [16]uint32
-	cpsr    uint32
+	run     arm.Context // registers, flags and IT state where it stands
 	d       [32]uint64
 	fpscr   uint32
 	started bool
@@ -75,8 +78,7 @@ func (m *Machine) runSlice(t *gThread, budget int) {
 	m.curThread = t
 	m.threadDepth = m.depth
 	// the thread's registers
-	c.R = t.ctx
-	c.SetCPSR(t.cpsr, 0xffffffff)
+	c.Restore(t.run)
 	c.D, c.FPSCR = t.d, t.fpscr
 	m.yielded = false
 	start := c.Insns
@@ -88,8 +90,7 @@ func (m *Machine) runSlice(t *gThread, budget int) {
 		}
 	}
 	// keep where it stands
-	t.ctx = c.R
-	t.cpsr = c.CPSR()
+	t.run = c.Save()
 	t.d, t.fpscr = c.D, c.FPSCR
 	m.yielded = false
 	m.curThread = prev
@@ -129,8 +130,8 @@ func (m *Machine) spawnMessage(target, sel, arg uint32) *gThread {
 	o.retain(target)
 	o.retain(arg)
 	t := m.newThread(m.imports[m.importIdx["_objc_msgSend"]].stub, target)
-	t.ctx[1], t.ctx[2] = sel, arg
-	t.cpsr &^= 1 << 5 // the stub is ARM code
+	t.run.R[1], t.run.R[2] = sel, arg
+	t.run.CPSR &^= 1 << 5 // the stub is ARM code
 	return t
 }
 
@@ -140,13 +141,13 @@ func (m *Machine) newThread(fn, arg uint32) *gThread {
 	const stackSize = 512 << 10
 	t.stack = m.malloc(stackSize)
 	sp := (t.stack + stackSize - 64) &^ 7
-	t.ctx[0] = arg
-	t.ctx[13] = sp
-	t.ctx[14] = m.imports[m.importIdx["___hopper_thread_exit"]].stub
-	t.ctx[15] = fn &^ 1
-	t.cpsr = 0x10 // user mode, ARM
+	t.run.R[0] = arg
+	t.run.R[13] = sp
+	t.run.R[14] = m.imports[m.importIdx["___hopper_thread_exit"]].stub
+	t.run.R[15] = fn &^ 1
+	t.run.CPSR = 0x10 // user mode, ARM
 	if fn&1 != 0 {
-		t.cpsr |= 1 << 5 // Thumb
+		t.run.CPSR |= 1 << 5 // Thumb
 	}
 	m.threads = append(m.threads, t)
 	return t
