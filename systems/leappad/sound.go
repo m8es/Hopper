@@ -1,0 +1,255 @@
+package leappad
+
+// The sound unit.
+//
+// It plays eight channels and reads its data straight from the 24-bit address
+// space. The processor sets a channel up in a parameter block at XRAM
+// F462-F4E3 and starts it by writing 0x80 + channel to FC1C; FC1E reads one
+// bit per channel that is still playing.
+//
+// Channels 0-6 play 8-bit A-law samples (the music's instruments and the
+// sound effects):
+//   - F462 + 4n: start address, high word then low word, each little-endian.
+//   - F482 + 4n: loop end then loop start, the low 16 bits of each address
+//     (the high word is the start's). Every sample loops; a one-shot sound
+//     loops on its last, silent, sample.
+//   - F4AE + 2n: pitch, the step per output sample in 1/65536ths.
+//   - F49E + 2n: the note's volume (0-0x7FFF); F4D2 + 2n: the level it starts
+//     from (the unit slides from one to the other).
+//   - F4B8 + 2n: the instrument's level (0x400 = one).
+//
+// Channel 7 plays LeapFrog's compressed speech. Its format is not known (the
+// decoder is inside the chip): Hopper keeps the channel busy for the clip's
+// length so the book carries on, but it plays no sound.
+
+const (
+	SoundRate = 8000  // the unit's output rate (a guess: speech is 8 kHz)
+	AudioRate = 32000 // what Machine hands the host
+	frameSec  = 0.030 // a speech frame (six 40-sample sections)
+)
+
+type voice struct {
+	on       bool
+	addr     uint32 // physical address of the start
+	pos      uint64 // position in 1/65536 samples, from addr
+	loopS    uint32 // physical addresses
+	loopE    uint32
+	cur      int32  // current level, 0-0x7FFF
+	speechTo uint64 // channel 7: sample count when the clip ends
+}
+
+type soundUnit struct {
+	v       [8]voice
+	samples uint64 // output samples made
+	last    int32
+	acc     uint64 // CPU cycles toward the next sample
+	out     []byte // 16-bit stereo at AudioRate, waiting to be taken
+	Mute    bool
+}
+
+func alaw(b byte) int32 {
+	b ^= 0x55
+	e := int32(b>>4) & 7
+	m := int32(b & 15)
+	var v int32
+	if e == 0 {
+		v = m<<4 + 8
+	} else {
+		v = (m<<4 + 0x108) << (e - 1)
+	}
+	if b&0x80 != 0 {
+		return v
+	}
+	return -v
+}
+
+func (m *Machine) le16(a uint16) uint16 { return uint16(m.XRAM[a]) | uint16(m.XRAM[a+1])<<8 }
+
+// mem reads a byte of the 24-bit space for the sound unit. Outside the
+// cartridge it reads A-law silence (the base unit's own sounds are not
+// available).
+func (m *Machine) mem(a uint32) byte {
+	c := uint32(CartBank) * 0x8000
+	if a < c || a-c >= uint32(len(m.Cart)) {
+		return 0xD5
+	}
+	return m.Cart[a-c]
+}
+
+func (m *Machine) soundStart(ch int) {
+	v := &m.snd.v[ch]
+	hi := uint32(m.le16(0xF462 + uint16(4*ch)))
+	lo := uint32(m.le16(0xF464 + uint16(4*ch)))
+	v.addr = hi<<16 | lo
+	v.pos = 0
+	v.on = true
+	if ch == 7 {
+		v.speechTo = m.snd.samples + uint64(m.speechSamples(v.addr))
+		return
+	}
+	le := uint32(m.le16(0xF482 + uint16(4*ch)))
+	ls := uint32(m.le16(0xF484 + uint16(4*ch)))
+	v.loopE, v.loopS = hi<<16|le, hi<<16|ls
+	if v.loopE < v.addr {
+		v.loopE += 0x10000
+	}
+	if v.loopS < v.addr {
+		v.loopS += 0x10000
+	}
+	v.cur = int32(m.le16(0xF4D2 + uint16(2*ch)))
+}
+
+// speechSamples is the length of the speech clip at a: its frames (15 or 21
+// words each, by the clip's first word) up to the next clip.
+func (m *Machine) speechSamples(a uint32) int {
+	end := m.nextClip(a)
+	words := int(end-a) / 2
+	fw := 15
+	if m.mem(a) == 1 {
+		fw = 21
+	}
+	return words / fw * int(frameSec*SoundRate)
+}
+
+// nextClip finds where the clip starting at a ends: the next start in the
+// cartridge's sound table, or 2 KB later.
+func (m *Machine) nextClip(a uint32) uint32 {
+	if m.clips == nil {
+		m.clips = soundTable(m.Cart)
+	}
+	lo, hi := 0, len(m.clips)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if m.clips[mid] <= a {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < len(m.clips) {
+		return m.clips[lo]
+	}
+	return a + 2048
+}
+
+// soundTable lists the physical start addresses of the cartridge's sounds
+// (the table the header's sixth entry points to: a 16-bit count, then 32-bit
+// offsets from the table).
+func soundTable(cart []byte) []uint32 {
+	if len(cart) < 0x10120 {
+		return []uint32{}
+	}
+	p := uint32(cart[0x10114])<<24 | uint32(cart[0x10115])<<16 | uint32(cart[0x10116])<<8 | uint32(cart[0x10117])
+	base := uint32(CartBank) * 0x8000
+	if p < base || p-base+2 > uint32(len(cart)) {
+		return []uint32{}
+	}
+	t := p - base
+	n := int(cart[t-2])<<8 | int(cart[t-1])
+	var out []uint32
+	seen := map[uint32]bool{}
+	for i := 0; i < n && int(t)+4*i+4 <= len(cart); i++ {
+		o := uint32(cart[int(t)+4*i])<<24 | uint32(cart[int(t)+4*i+1])<<16 | uint32(cart[int(t)+4*i+2])<<8 | uint32(cart[int(t)+4*i+3])
+		a := p + o
+		if !seen[a] {
+			seen[a] = true
+			out = append(out, a)
+		}
+	}
+	// sort
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j] < out[j-1]; j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
+}
+
+// soundActive is FC1E: one bit per channel still playing, channel 0 in bit 7
+// and channel n in bit n-1. Wavetable channels never stop by themselves (they
+// loop) until the processor stops them with 0x40 + channel.
+func (m *Machine) soundActive() byte {
+	var b byte
+	for i := range m.snd.v {
+		if m.snd.v[i].on {
+			if i == 0 {
+				b |= 0x80
+			} else {
+				b |= 1 << (i - 1)
+			}
+		}
+	}
+	return b
+}
+
+// soundSample makes one output sample.
+func (m *Machine) soundSample() int32 {
+	s := &m.snd
+	var mix int64
+	for ch := 0; ch < 7; ch++ {
+		v := &s.v[ch]
+		if !v.on {
+			continue
+		}
+		target := int32(m.le16(0xF49E+uint16(2*ch))) & 0x7FFF
+		switch {
+		case v.cur < target:
+			v.cur += 64
+			if v.cur > target {
+				v.cur = target
+			}
+		case v.cur > target:
+			v.cur -= 64
+			if v.cur < target {
+				v.cur = target
+			}
+		}
+		a := v.addr + uint32(v.pos>>16)
+		if a > v.loopE && v.loopE > v.loopS {
+			a = v.loopS + (a-v.loopS)%(v.loopE-v.loopS+1)
+			v.pos = uint64(a-v.addr)<<16 | v.pos&0xFFFF
+		}
+		smp := int64(alaw(m.mem(a)))
+		gain := int64(m.le16(0xF4B8+uint16(2*ch))) & 0x7FFF
+		mix += smp * int64(v.cur) / 32768 * gain / 1024
+		step := uint64(m.le16(0xF4AE + uint16(2*ch)))
+		v.pos += step
+	}
+	if v := &s.v[7]; v.on && s.samples >= v.speechTo {
+		v.on = false
+	}
+	s.samples++
+	mix /= 3
+	if mix > 32767 {
+		mix = 32767
+	} else if mix < -32768 {
+		mix = -32768
+	}
+	return int32(mix)
+}
+
+// soundTick runs the unit for k CPU machine cycles, adding host-rate audio.
+func (m *Machine) soundTick(k int) {
+	s := &m.snd
+	s.acc += uint64(k) * SoundRate
+	for s.acc >= CPUHz {
+		s.acc -= CPUHz
+		v := m.soundSample()
+		if s.Mute {
+			v = 0
+		}
+		// four host samples per unit sample, straight-line between them
+		for i := int32(1); i <= 4; i++ {
+			x := s.last + (v-s.last)*i/4
+			s.out = append(s.out, byte(x), byte(x>>8), byte(x), byte(x>>8))
+		}
+		s.last = v
+	}
+}
+
+// TakeAudio returns the 16-bit stereo sound made since the last call.
+func (m *Machine) TakeAudio() []byte {
+	b := m.snd.out
+	m.snd.out = nil
+	return b
+}

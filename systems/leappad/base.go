@@ -8,8 +8,8 @@ package leappad
 // tables. This builds the few structures they read, from Hopper's own data:
 //   - the resource directory pointer at 0x10140 (read by kernel and library),
 //   - pen correction matrices (resource 3): sixteen identity matrices,
-//   - the base instrument tables at 0x10128 and 0x101A4, pointed at the
-//     cartridge's own tables so base instruments play the book's instruments.
+//   - the base sound tables at 0x10128 and 0x101A4, where every sound is
+//     silent.
 
 const (
 	baseSize   = 0x20000
@@ -26,11 +26,16 @@ func be32(b []byte, v uint32) {
 // makeBase builds the stand-in base ROM for a cartridge.
 func makeBase(cart []byte) []byte {
 	b := make([]byte, baseSize)
-	// base instrument tables -> the cartridge's shared-instrument tables
-	if len(cart) >= 0x101B0 {
-		copy(b[0x10128:0x1012C], cart[0x1012C:0x10130])
-		copy(b[0x101A4:0x101A8], cart[0x101A8:0x101AC])
-	}
+	// Base sound tables (0x10128, and 0x101A4 for the second set): sound n
+	// is the 16-bit entry at table + 2n, an offset from the table to the
+	// sound's event list, with entry 127 standing in for empty entries. The
+	// base's own sounds (its start-up jingle, for one) are not available, so
+	// every entry here leads to one silent event that ends the sound.
+	const table = 0x13000
+	be32(b[0x10128:], table)
+	be32(b[0x101A4:], table)
+	be16(b[table+0xFE:], 0x4000)
+	copy(b[table+0x4000:], []byte{0x00, 0x80, 0x00, 0x00})
 	be32(b[0x10140:], baseDir)
 	d := b[baseDir:]
 	d[0] = 0x00 // below 0x80: an EEPROM is fitted, use it

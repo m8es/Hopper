@@ -486,6 +486,24 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
+	case "leappad1":
+		if cart == "" {
+			a.toast("Choose a book from the LeapPad list (put cartridge .bin files in Cartridges\\LeapPad)")
+			return
+		}
+		cp := filepath.Join(a.cartDirOf(sys), cart)
+		s, err := emu.StartLeapPad(cp, filepath.Join(a.Dir, "Storage", sys.Folder))
+		if err != nil {
+			a.fail("starting the book", "LeapPad: "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		if _, _, n, dir := s.PageInfo(); n == 0 {
+			a.toast("No page pictures yet: put them in " + dir)
+		} else {
+			a.toast("Turn pages with the Page buttons or the arrow keys, then touch GO")
+		}
 	case "explorer":
 		path := ""
 		if cart != "" {
@@ -1468,6 +1486,10 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 		if a.Sess.IsIXL() { // Home, and stories are read with the iXL turned on its side
 			bar = append([]barButton{{"Home", a.tapHome}, {"Rotate", a.rotate}}, bar...)
+		}
+		if a.Sess.IsLeapPad() { // no save states yet; turning pages is the book's own
+			bar = []barButton{{"< Page", func() { a.Sess.TurnPage(-1) }}, {"Page >", func() { a.Sess.TurnPage(1) }},
+				{"Power", a.Sess.PadPower}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 		}
 	}
 	barEnd := x + w - a.px(8)

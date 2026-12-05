@@ -30,6 +30,8 @@ type Machine struct {
 	t0acc    uint64
 	ackAt    uint64
 	pc       *penCal
+	snd      soundUnit
+	clips    []uint32
 	adcCmd   []byte
 	adcOut   []uint16
 	adcAt    uint64
@@ -55,13 +57,22 @@ func New(cart []byte) *Machine {
 	m := &Machine{Cart: cart, Base: makeBase(cart), EE: newEEPROM(2048), pc: findPenCal(cart)}
 	defaultEEPROM(m.EE)
 	m.CPU.Bus = m
-	m.CPU.Serial = func(v byte) { m.Serial = append(m.Serial, v) }
+	m.CPU.Serial = func(v byte) {
+		if len(m.Serial) > 1<<16 {
+			m.Serial = append(m.Serial[:0], m.Serial[1<<15:]...)
+		}
+		m.Serial = append(m.Serial, v)
+	}
 	m.Reset()
 	return m
 }
 
 func (m *Machine) Reset() {
 	m.CPU.Reset()
+	m.Reg = [0x100]byte{}
+	m.snd = soundUnit{}
+	m.adcCmd, m.adcOut = nil, nil
+	m.ackAt = 0
 	m.Bank = [3]uint16{CartBank, CartBank, 0}
 	m.setBankRegs()
 }
@@ -139,6 +150,8 @@ func (m *Machine) readReg(r byte) byte {
 			v |= 0x08
 		}
 		return v
+	case 0x1E: // sound channels still playing
+		return m.soundActive()
 	case 0x2A: // digitiser status: b1 result waiting, b2 room for a command
 		v := m.Reg[r] &^ 0x06
 		if len(m.adcOut) > 0 {
@@ -194,6 +207,12 @@ func (m *Machine) writeReg(r byte, v byte) {
 		return
 	case 0x1C: // sound unit command: acknowledged by status bit 4 and INT1
 		m.Reg[r] = v
+		switch {
+		case v&0x80 != 0:
+			m.soundStart(int(v & 7))
+		case v&0x40 != 0: // stop
+			m.snd.v[v&7].on = false
+		}
 		m.Cmds = append(m.Cmds, v)
 		if m.CmdTrace != nil {
 			m.CmdTrace(v)
@@ -226,6 +245,7 @@ func (m *Machine) Run(n int) {
 		}
 		k := m.CPU.Step()
 		n -= k
+		m.soundTick(k)
 		if len(m.adcCmd) > 0 && m.CPU.Cycles >= m.adcAt {
 			c := m.adcCmd[0]
 			m.adcCmd = m.adcCmd[1:]

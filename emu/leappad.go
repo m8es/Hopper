@@ -1,0 +1,413 @@
+package emu
+
+import (
+	"errors"
+	"image"
+	"image/color"
+	"image/draw"
+	_ "image/jpeg"
+	_ "image/png"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"leapemu/systems/leappad"
+)
+
+// The original LeapPad (1999-2004) behind the same Session as the other
+// consoles. It has no screen: Hopper shows the open book from page pictures
+// the owner supplies, one picture per spread, in a folder named after the
+// cartridge file next to it (Cartridges\LeapPad\<name>\). Touching the
+// picture is touching the page with the pen; turning the page is the "page"
+// buttons (then touch GO, as on the real LeapPad).
+
+const (
+	padW, padH = 1600, 1250 // the picture Hopper draws: the open book
+)
+
+type padCore struct {
+	m       *leappad.Machine
+	pages   []image.Image
+	names   []string
+	cur     int
+	pix     []byte
+	picGen  uint64
+	dirty   bool // the picture must be redrawn
+	frames  uint64
+	eeFile  string
+	pagesAt string
+	rect    image.Rectangle // where the page picture is drawn
+}
+
+// LeapPadPagesDir is where the page pictures of the cartridge at cartPath go.
+func LeapPadPagesDir(cartPath string) string {
+	return strings.TrimSuffix(cartPath, filepath.Ext(cartPath))
+}
+
+// StartLeapPad starts the LeapPad with the book cartridge at path; storageDir
+// keeps the LeapPad's memory (pen calibration and saved progress).
+func StartLeapPad(path, storageDir string) (*Session, error) {
+	cart, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(cart) < 0x18000 || !strings.Contains(string(cart[0x30:0x80]), "LeapPad") {
+		return nil, errors.New(filepath.Base(path) + " is not a LeapPad book cartridge")
+	}
+	m := leappad.New(cart)
+	c := &padCore{m: m, pagesAt: LeapPadPagesDir(path), dirty: true}
+	if err := os.MkdirAll(storageDir, 0o755); err == nil {
+		c.eeFile = filepath.Join(storageDir, safeName(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))+".eeprom")
+		if b, err := os.ReadFile(c.eeFile); err == nil && len(b) == len(m.EE.Data) {
+			copy(m.EE.Data, b)
+		}
+	}
+	c.loadPages()
+	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
+		frameCh: make(chan struct{}, 1), nativeW: padW, nativeH: padH}
+	s.lp = c
+	s.cartName = filepath.Base(path)
+	go s.padLoop()
+	return s, nil
+}
+
+// loadPages reads the page pictures, in file name order.
+func (c *padCore) loadPages() {
+	ents, err := os.ReadDir(c.pagesAt)
+	if err != nil {
+		return
+	}
+	var names []string
+	for _, e := range ents {
+		switch strings.ToLower(filepath.Ext(e.Name())) {
+		case ".png", ".jpg", ".jpeg":
+			names = append(names, e.Name())
+		}
+	}
+	sort.Slice(names, func(i, j int) bool { return natLess(names[i], names[j]) })
+	c.names = names
+	c.pages = make([]image.Image, len(names)) // decoded when first shown
+}
+
+// page returns picture i, decoding it if needed (only the one shown is kept).
+func (c *padCore) page(i int) image.Image {
+	if c.pages[i] == nil {
+		for j := range c.pages {
+			c.pages[j] = nil
+		}
+		f, err := os.Open(filepath.Join(c.pagesAt, c.names[i]))
+		if err != nil {
+			return nil
+		}
+		img, _, err := image.Decode(f)
+		f.Close()
+		if err != nil {
+			return nil
+		}
+		c.pages[i] = img
+	}
+	return c.pages[i]
+}
+
+// natLess orders "page 2" before "page 10".
+func natLess(a, b string) bool {
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	for a != "" && b != "" {
+		if isDigit(a[0]) && isDigit(b[0]) {
+			i, j := 0, 0
+			for i < len(a) && isDigit(a[i]) {
+				i++
+			}
+			for j < len(b) && isDigit(b[j]) {
+				j++
+			}
+			na, nb := strings.TrimLeft(a[:i], "0"), strings.TrimLeft(b[:j], "0")
+			if len(na) != len(nb) {
+				return len(na) < len(nb)
+			}
+			if na != nb {
+				return na < nb
+			}
+			a, b = a[i:], b[j:]
+			continue
+		}
+		if a[0] != b[0] {
+			return a[0] < b[0]
+		}
+		a, b = a[1:], b[1:]
+	}
+	return len(a) < len(b)
+}
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// draw renders the open book into c.pix.
+func (c *padCore) draw() {
+	dst := image.NewRGBA(image.Rect(0, 0, padW, padH))
+	bg := image.NewUniform(color.RGBA{0x30, 0x34, 0x38, 255})
+	draw.Draw(dst, dst.Rect, bg, image.Point{}, draw.Src)
+	var img image.Image
+	if len(c.pages) > 0 {
+		img = c.page(c.cur)
+	}
+	if img == nil {
+		// two blank pages
+		pg := image.NewUniform(color.RGBA{0xF4, 0xF1, 0xE8, 255})
+		r := image.Rect(60, 60, padW-60, padH-60)
+		draw.Draw(dst, r, pg, image.Point{}, draw.Src)
+		draw.Draw(dst, image.Rect(padW/2-2, 60, padW/2+2, padH-60), bg, image.Point{}, draw.Src)
+		c.rect = r
+	} else {
+		b := img.Bounds()
+		// fit, keeping the shape
+		w, h := padW, padW*b.Dy()/b.Dx()
+		if h > padH {
+			h, w = padH, padH*b.Dx()/b.Dy()
+		}
+		r := image.Rect((padW-w)/2, (padH-h)/2, (padW-w)/2+w, (padH-h)/2+h)
+		scaleInto(dst, r, img)
+		c.rect = r
+	}
+	c.pix = dst.Pix
+	c.picGen++
+	c.dirty = false
+}
+
+// scaleInto draws src into r of dst with box filtering when shrinking.
+func scaleInto(dst *image.RGBA, r image.Rectangle, src image.Image) {
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	dw, dh := r.Dx(), r.Dy()
+	rgba, ok := src.(*image.RGBA)
+	if !ok {
+		rgba = image.NewRGBA(sb)
+		draw.Draw(rgba, sb, src, sb.Min, draw.Src)
+	}
+	for y := 0; y < dh; y++ {
+		y0 := y * sh / dh
+		y1 := (y + 1) * sh / dh
+		if y1 <= y0 {
+			y1 = y0 + 1
+		}
+		for x := 0; x < dw; x++ {
+			x0 := x * sw / dw
+			x1 := (x + 1) * sw / dw
+			if x1 <= x0 {
+				x1 = x0 + 1
+			}
+			var rr, gg, bb, n int
+			for sy := y0; sy < y1; sy++ {
+				o := (sy)*rgba.Stride + x0*4
+				for sx := x0; sx < x1; sx++ {
+					rr += int(rgba.Pix[o])
+					gg += int(rgba.Pix[o+1])
+					bb += int(rgba.Pix[o+2])
+					o += 4
+					n++
+				}
+			}
+			d := (r.Min.Y+y)*dst.Stride + (r.Min.X+x)*4
+			dst.Pix[d], dst.Pix[d+1], dst.Pix[d+2], dst.Pix[d+3] = byte(rr/n), byte(gg/n), byte(bb/n), 255
+		}
+	}
+}
+
+func (s *Session) padLoop() {
+	defer close(s.done)
+	const frame = time.Second / 60
+	next := time.Now()
+	winStart, winFrames := time.Now(), 0
+	for {
+		select {
+		case <-s.stop:
+			return
+		default:
+		}
+		iterAt := time.Now()
+		s.mu.Lock()
+		paused, turbo := s.paused, s.turbo
+		c := s.lp
+		if !paused && !s.off {
+			ok := s.guard(func() { c.m.Run(leappad.CPUHz / 60) })
+			if ok {
+				c.frames++
+				if pcm := c.m.TakeAudio(); len(pcm) > 0 && !turbo {
+					s.audioIn(pcm)
+				}
+				s.fmu.Lock()
+				if c.dirty {
+					c.draw()
+				}
+				s.fmu.Unlock()
+				s.frameDone()
+				select {
+				case s.frameCh <- struct{}{}:
+				default:
+				}
+				if c.m.EE.Dirty && c.frames%300 == 0 {
+					c.saveEE()
+				}
+			}
+		}
+		s.mu.Unlock()
+		s.pace.busy(time.Since(iterAt))
+		if paused || s.off || s.crash != "" {
+			time.Sleep(20 * time.Millisecond)
+			next = time.Now()
+			winStart, winFrames = time.Now(), 0
+			continue
+		}
+		winFrames++
+		next = next.Add(frame * s.slowBy())
+		now := time.Now()
+		if turbo {
+			next = now
+		} else if d := next.Sub(now); d > 0 {
+			s.sleepUntil(next)
+		} else if d < -200*time.Millisecond {
+			next = now
+		}
+		if el := time.Since(winStart); el >= time.Second {
+			s.mu.Lock()
+			s.setSpeed(float64(winFrames) * float64(frame) / float64(el))
+			s.mu.Unlock()
+			winStart, winFrames = time.Now(), 0
+		}
+	}
+}
+
+func (c *padCore) saveEE() {
+	if c.eeFile == "" {
+		return
+	}
+	if err := writeSynced(c.eeFile, c.m.EE.Data); err == nil {
+		c.m.EE.Dirty = false
+	}
+}
+
+func (s *Session) padFrame() (pix []byte, w, h int, on bool, gen uint64) {
+	s.fmu.Lock()
+	defer s.fmu.Unlock()
+	c := s.lp
+	if c.pix == nil {
+		return nil, padW, padH, false, 0
+	}
+	if len(s.frame) != len(c.pix) {
+		s.frame = make([]byte, len(c.pix))
+	}
+	if s.fseq != c.picGen || s.fgen == 0 {
+		copy(s.frame, c.pix)
+		s.fseq = c.picGen
+		s.fgen = c.picGen<<1 | 1
+	}
+	return s.frame, padW, padH, true, s.fgen
+}
+
+// padTouch puts the pen on the book at (x, y) of the picture.
+func (s *Session) padTouch(x, y int, down bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.lp
+	s.fmu.Lock()
+	r := c.rect
+	s.fmu.Unlock()
+	if r.Empty() {
+		return
+	}
+	u := float64(x-r.Min.X) / float64(r.Dx())
+	v := float64(y-r.Min.Y) / float64(r.Dy())
+	if down && (u < 0 || u > 1 || v < 0 || v > 1) {
+		down = false
+	}
+	c.m.PenX, c.m.PenY, c.m.PenDown = clamp01(u), clamp01(v), down
+}
+
+func clamp01(f float64) float64 {
+	if f < 0 {
+		return 0
+	}
+	if f > 1 {
+		return 1
+	}
+	return f
+}
+
+func (s *Session) padStop() {
+	close(s.stop)
+	<-s.done
+	if s.lp.m.EE.Dirty {
+		s.lp.saveEE()
+	}
+}
+
+func (s *Session) padUptime() time.Duration { return time.Duration(s.lp.frames) * time.Second / 60 }
+
+// IsLeapPad reports whether this session is an original LeapPad.
+func (s *Session) IsLeapPad() bool { return s.lp != nil }
+
+// TurnPage shows the next (+1) or previous (-1) page picture.
+func (s *Session) TurnPage(d int) {
+	if s.lp == nil {
+		return
+	}
+	s.fmu.Lock()
+	defer s.fmu.Unlock()
+	c := s.lp
+	if n := len(c.pages); n > 0 {
+		c.cur = (c.cur + d + n) % n
+		c.dirty = true
+	}
+}
+
+// PageInfo describes the page picture shown: its name, its number and how
+// many there are; the folder the pictures come from.
+func (s *Session) PageInfo() (name string, i, n int, folder string) {
+	if s.lp == nil {
+		return "", 0, 0, ""
+	}
+	s.fmu.Lock()
+	defer s.fmu.Unlock()
+	c := s.lp
+	if len(c.names) > 0 {
+		name = c.names[c.cur]
+	}
+	return name, c.cur, len(c.pages), c.pagesAt
+}
+
+// PadPower switches the LeapPad off and on again (its kernel turns it off
+// after a while without a touch, and the power button wakes it).
+func (s *Session) PadPower() {
+	if s.lp == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lp.m.Reset()
+}
+
+// PadLog is the debug text the cartridge's kernel prints on its serial port.
+func (s *Session) PadLog() string {
+	if s.lp == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return string(s.lp.m.Serial)
+}
+
+// LeapPadCartOK reports whether the file at path looks like a LeapPad book
+// cartridge (it names the LeapPad kernel near its start).
+func LeapPadCartOK(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b := make([]byte, 0x100)
+	if n, _ := f.Read(b); n < 0x100 {
+		return false
+	}
+	return strings.Contains(string(b[0x30:0x80]), "LeapPad")
+}

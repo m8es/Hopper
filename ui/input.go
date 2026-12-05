@@ -191,6 +191,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.innotabKey(vk, down) {
 		return true
 	}
+	if a.leappadKey(vk, down) {
+		return true
+	}
 	if a.vreaderKey(vk, down) {
 		return true
 	}
@@ -1003,6 +1006,31 @@ func (a *App) stateFolderName() string {
 // innotabKey passes the PC keyboard to a running InnoTab 2's buttons:
 // Esc or Home is its Home button, F1 Help, + and - the volume, F3 and F4
 // the brightness, F5 the camera's shutter, End the power button.
+// leappadKey turns the original LeapPad's book: Left/Page Up back, Right/
+// Page Down on. End is the power button.
+func (a *App) leappadKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsLeapPad() || !a.PlayOpen {
+		return false
+	}
+	switch vk {
+	case 0x25, 0x21: // Left, Page Up
+		if down {
+			a.Sess.TurnPage(-1)
+		}
+	case 0x27, 0x22: // Right, Page Down
+		if down {
+			a.Sess.TurnPage(1)
+		}
+	case 0x23: // End
+		if down {
+			a.Sess.PadPower()
+		}
+	default:
+		return false
+	}
+	return true
+}
+
 func (a *App) innotabKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsInnoTab() || !a.PlayOpen {
 		return false

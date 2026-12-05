@@ -102,6 +102,11 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.title, g.version, g.readable, g.status, icon = info.Title, info.Version, info.Playable, info.Status, info.Icon
+			} else if sys.ID == "leappad1" {
+				if ext != ".bin" {
+					continue
+				}
+				g.readable = emu.LeapPadCartOK(p)
 			} else if sys.ID == "explorer" {
 				if ext != ".bin" && ext != ".img" {
 					continue
@@ -704,8 +709,8 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
-	case "ios":
-		return true // no firmware: Hopper supplies iOS itself
+	case "ios", "leappad1":
+		return true // no firmware: Hopper supplies iOS itself; LeapPad books carry their own
 	case "clickstart":
 	default:
 		return a.fwOK
