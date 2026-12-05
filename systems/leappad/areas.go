@@ -10,6 +10,7 @@ import "bytes"
 
 // Shape is one touch area in page coordinates (1/150 inch).
 type Shape struct {
+	At    uint32   // where it is in the cartridge
 	Right bool     // on the right page
 	Poly  bool     // a polygon (else a rectangle given by two corners)
 	Pts   [][2]int // x, y
@@ -61,7 +62,7 @@ func decodeShape(cart []byte, a uint32) (Shape, bool) {
 		return Shape{}, false
 	}
 	kind := cart[a] >> 5 & 3
-	s := Shape{Right: word(a+2)&0x2000 != 0}
+	s := Shape{At: a, Right: word(a+2)&0x2000 != 0}
 	switch kind {
 	case 1:
 		s.Pts = [][2]int{{word(a) & 0x1FFF, word(a+2) & 0x1FFF}, {word(a+4) & 0x1FFF, word(a+6) & 0x1FFF}}
@@ -97,25 +98,33 @@ func (m *Machine) TouchAreas() []Shape {
 // TouchAreasOf is TouchAreas for a captured state (it can run on another
 // goroutine while the machine goes on).
 func TouchAreasOf(cart []byte, geom PenGeom, st *State) []Shape {
-	m := &Machine{Cart: cart, Geom: geom}
-	h := findShapeHook(m.Cart)
+	h := findShapeHook(cart)
 	if h == nil {
 		return nil
 	}
+	g := geom
+	pageAt := func(right bool, x, y int) [2]float64 {
+		fx := g.AX*float64(x) + g.LeftX
+		if right {
+			fx = g.AX*float64(x) + g.RightX
+		}
+		return [2]float64{fx, g.AY*float64(y) + g.Y}
+	}
 	seen := map[uint32]bool{}
 	var out []Shape
-	g := m.Geom
-	// page corners and gaps in the bottom row: places no area should cover
-	probes := [][2]float64{{g.AX*890 + g.RightX, g.AY*20 + g.Y}, {g.AX*700 + g.LeftX, g.AY*1345 + g.Y},
-		{g.AX*400 + g.RightX, g.AY*1345 + g.Y}, {g.AX*250 + g.LeftX, g.AY*1345 + g.Y}}
-	for _, p := range probes {
-		c := New(m.Cart)
-		c.Geom = m.Geom
+	// probe puts the pen down at p on a copy of the machine and returns the
+	// shapes the engine tests, adding new ones to out.
+	probe := func(p [2]float64) map[uint32]bool {
+		tested := map[uint32]bool{}
+		c := New(cart)
+		c.Geom = geom
 		if c.RestoreState(st) != nil {
-			return nil
+			return tested
 		}
 		c.snd.Mute = true
+		var last uint64
 		c.shapeAt = func() {
+			last = c.CPU.Cycles
 			lo, hi := c.CPU.IRAM[h.lo], c.CPU.IRAM[h.hi]
 			if hi >= 0x80 {
 				return
@@ -125,22 +134,118 @@ func TouchAreasOf(cart []byte, geom PenGeom, st *State) []Shape {
 				return
 			}
 			a -= CartBank * 0x8000
+			tested[a] = true
 			if seen[a] {
 				return
 			}
 			seen[a] = true
-			if s, ok := decodeShape(m.Cart, a); ok {
+			if s, ok := decodeShape(cart, a); ok {
 				out = append(out, s)
 			}
 		}
 		c.shapeHook = h
 		c.PenX, c.PenY = p[0], p[1]
-		// pen up, then down for a while, then up
+		// pen up, then down for a while, then up until the engine has
+		// finished testing shapes
 		c.Run(CPUHz / 20)
 		c.PenDown = true
 		c.Run(CPUHz / 8)
 		c.PenDown = false
-		c.Run(CPUHz * 3 / 4)
+		last = 0
+		for t := 0; t < 40; t++ {
+			c.Run(CPUHz / 50)
+			if last != 0 && c.CPU.Cycles-last > CPUHz/4 {
+				break
+			}
+		}
+		return tested
+	}
+	// Page corners and gaps in the bottom row, where no area should be.
+	for _, p := range [][2]float64{pageAt(true, 890, 20), pageAt(false, 700, 1345), pageAt(true, 400, 1345), pageAt(false, 250, 1345)} {
+		probe(p)
+	}
+	// Areas nest (a paragraph holds its words, tested only when the pen is
+	// inside it), so those probes miss some. Rectangles are stored in runs,
+	// one run after another (other spreads' too): take the runs next to the
+	// rectangles found, and keep a run if touching one of its rectangles
+	// makes the engine test it.
+	tried := map[uint32]bool{}
+	for round := 0; round < 3; round++ {
+		grew := false
+		for _, sh := range append([]Shape(nil), out...) {
+			if sh.Poly {
+				continue
+			}
+			for _, step := range []int{8, -8} {
+				var run []Shape
+				for a := int(sh.At) + step; a >= 0 && len(run) < 64; a += step {
+					r, ok := plainRect(cart, uint32(a), sh.Right)
+					if !ok {
+						break
+					}
+					if !seen[r.At] && !tried[r.At] {
+						run = append(run, r)
+					}
+				}
+				if len(run) == 0 {
+					continue
+				}
+				for _, r := range run {
+					tried[r.At] = true
+				}
+				mid := run[len(run)/2]
+				x := (mid.Pts[0][0] + mid.Pts[1][0]) / 2
+				y := (mid.Pts[0][1] + mid.Pts[1][1]) / 2
+				// next to the rectangle it follows (a paragraph's speaker
+				// icon, its first word), or tested when touched
+				ok := near(sh, bbox(run), 60) || probe(pageAt(mid.Right, x, y))[mid.At]
+				if ok {
+					grew = true
+					for _, r := range run {
+						if !seen[r.At] {
+							seen[r.At] = true
+							out = append(out, r)
+						}
+					}
+				}
+			}
+		}
+		if !grew {
+			break
+		}
 	}
 	return out
+}
+
+// plainRect reads a rectangle at a that looks like a word's or a button's:
+// the right kind, on the given page, with ordered corners of a sensible size.
+func plainRect(cart []byte, a uint32, right bool) (Shape, bool) {
+	if int(a)+8 > len(cart) || cart[a]&0xE0 != 0x20 || cart[a+4]&0xE0 != 0 || cart[a+2]&0xC0 != 0 || cart[a+6]&0xE0 != 0 {
+		return Shape{}, false
+	}
+	s, ok := decodeShape(cart, a)
+	if !ok || s.Poly || s.Right != right {
+		return Shape{}, false
+	}
+	x0, y0, x1, y1 := s.Pts[0][0], s.Pts[0][1], s.Pts[1][0], s.Pts[1][1]
+	if x0 >= x1 || y0 >= y1 || x1 > 1000 || y1 > 1400 || x1-x0 > 400 || y1-y0 > 200 {
+		return Shape{}, false
+	}
+	return s, true
+}
+
+// near reports whether rectangles a and b come within d of each other.
+func near(a, b Shape, d int) bool {
+	return b.Pts[0][0] <= a.Pts[1][0]+d && a.Pts[0][0] <= b.Pts[1][0]+d &&
+		b.Pts[0][1] <= a.Pts[1][1]+d && a.Pts[0][1] <= b.Pts[1][1]+d
+}
+
+// bbox is the rectangle around rectangles rs.
+func bbox(rs []Shape) Shape {
+	b := Shape{Pts: [][2]int{rs[0].Pts[0], rs[0].Pts[1]}}
+	for _, r := range rs[1:] {
+		b.Pts[0][0], b.Pts[0][1] = min(b.Pts[0][0], r.Pts[0][0]), min(b.Pts[0][1], r.Pts[0][1])
+		b.Pts[1][0], b.Pts[1][1] = max(b.Pts[1][0], r.Pts[1][0]), max(b.Pts[1][1], r.Pts[1][1])
+	}
+	return b
 }
