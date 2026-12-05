@@ -1,0 +1,105 @@
+package arm
+
+import (
+	"encoding/binary"
+	"math"
+	"testing"
+)
+
+// runNeon executes ARM instructions from RAM at 0x100 in user mode.
+func runNeon(t *testing.T, setup func(c *CPU), insns ...uint32) *CPU {
+	ram := make([]byte, 1<<16)
+	c := New(ram, 0, nil)
+	c.Reset()
+	c.SetCPSR(ModeUSR, 0x1f)
+	c.CPACR = 0xf << 20
+	c.FPEXC = 1 << 30
+	for i, w := range insns {
+		binary.LittleEndian.PutUint32(ram[0x100+4*i:], w)
+	}
+	setup(c)
+	c.Enter(0x100)
+	c.OnUndef = func(c *CPU, pc, insn uint32) bool { t.Fatalf("undefined %08x at %#x", insn, pc); return true }
+	c.Run(len(insns))
+	return c
+}
+
+func fq(a, b, c2, d float32) (uint64, uint64) {
+	return uint64(math.Float32bits(a)) | uint64(math.Float32bits(b))<<32, uint64(math.Float32bits(c2)) | uint64(math.Float32bits(d))<<32
+}
+
+func TestNeonBasics(t *testing.T) {
+	c := runNeon(t, func(c *CPU) {
+		c.D[2], c.D[3] = fq(1, 2, 3, 4)  // q1
+		c.D[4], c.D[5] = fq(10, 20, 30, 40) // q2
+		c.D[9] = uint64(math.Float32bits(3)) | uint64(math.Float32bits(5))<<32
+		c.D[10] = uint64(math.Float32bits(0)) | uint64(math.Float32bits(2))<<32
+		c.R[0], c.R[1], c.R[2] = 0x1000, 0x2000, 0xabcd1234
+		for i := 0; i < 16; i++ {
+			c.Ram[0x1000+i] = byte(i)
+		}
+	},
+		0xf2020d44, // vadd.f32 q0, q1, q2
+		0xf2806051, // vmov.i32 q3, #1
+		0xf2a9896a, // vmul.f32 d8, d9, d10[1]
+		0xf4016a8f, // vst1.32 {d6, d7}, [r1]
+		0xee393b10, // vmov.32 r3, d9[1]
+		0xf3bba742, // vcvt.s32.f32 q5, q1
+		0xf222c152, // vorr q6, q1, q1
+		0xf388ea14, // vmovl.u8 q7, d4  (d4 is 10.0f, 20.0f as bytes)
+	)
+	mul := c.D[8]
+	want0, want1 := fq(11, 22, 33, 44)
+	if c.D[0] != want0 || c.D[1] != want1 {
+		t.Errorf("vadd: %x %x", c.D[0], c.D[1])
+	}
+	if c.D[6] != 0x0000000100000001 || c.D[7] != 0x0000000100000001 {
+		t.Errorf("vmov imm: %x %x", c.D[6], c.D[7])
+	}
+	if f32(mul) != 6 || f32(mul>>32) != 10 {
+		t.Errorf("vmul scalar: %v %v", f32(mul), f32(mul>>32))
+	}
+	if binary.LittleEndian.Uint32(c.Ram[0x2000:]) != 1 || binary.LittleEndian.Uint32(c.Ram[0x200c:]) != 1 {
+		t.Errorf("vst1: % x", c.Ram[0x2000:0x2010])
+	}
+	if c.R[3] != math.Float32bits(5) {
+		t.Errorf("vmov scalar: %x", c.R[3])
+	}
+	if c.D[10] != 1|2<<32 || c.D[11] != 3|4<<32 {
+		t.Errorf("vcvt: %x %x", c.D[10], c.D[11])
+	}
+	if c.D[12] != c.D[2] || c.D[13] != c.D[3] {
+		t.Errorf("vorr")
+	}
+	// 10.0f = 0x41200000: bytes 00 00 20 41
+	if c.D[14] != 0x0020_0000_0000|0x0041_0000_0000_0000 {
+		t.Errorf("vmovl: %x", c.D[14])
+	}
+}
+
+func TestNeonDup(t *testing.T) {
+	c := runNeon(t, func(c *CPU) { c.R[2] = 0xabcd1234 }, 0xeea82b10) // vdup.32 q4, r2
+	if c.D[8] != 0xabcd1234abcd1234 || c.D[9] != 0xabcd1234abcd1234 {
+		t.Errorf("vdup: %x %x", c.D[8], c.D[9])
+	}
+}
+
+func TestNeonLoadStore(t *testing.T) {
+	c := runNeon(t, func(c *CPU) {
+		c.R[0] = 0x1000
+		for i := 0; i < 16; i++ {
+			c.Ram[0x1000+i] = byte(i)
+		}
+		c.D[3] = 0x80000000_00000040
+	},
+		0xf4200a8d, // vld1.32 {d0, d1}, [r0]!
+		0xf3bc2013, // vshr.u32 d2, d3, #4
+		0xf3b85006, // vrev64.32 d5, d6 (d6 zero)
+	)
+	if c.D[0] != 0x0706050403020100 || c.D[1] != 0x0f0e0d0c0b0a0908 || c.R[0] != 0x1010 {
+		t.Errorf("vld1: %x %x r0=%x", c.D[0], c.D[1], c.R[0])
+	}
+	if c.D[2] != 0x08000000_00000004 {
+		t.Errorf("vshr: %x", c.D[2])
+	}
+}
