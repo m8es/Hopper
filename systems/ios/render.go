@@ -35,7 +35,9 @@ func (m *Machine) loadImageFile(p string) uint32 {
 	}
 	bm, err := decodeImage(b)
 	if err != nil {
-		m.Log("ios: %s: %v", p, err)
+		if m.Trace {
+			m.Log("ios: %s: %v", p, err)
+		}
 		return 0
 	}
 	cg := m.newCGImage(bm)
@@ -261,6 +263,14 @@ func registerImages(m *Machine) {
 func (m *Machine) drawLayer(l *layer) {
 	o := m.objc
 	l.needsDraw = false
+	if m.overrides(l.self, "display") {
+		o.msgSend(l.self, "display")
+		return
+	}
+	if l.view != 0 && m.overrides(l.view, "displayLayer:") {
+		o.msgSend(l.view, "displayLayer:", l.self)
+		return
+	}
 	w, h := int(math.Ceil(float64(l.bounds.W))), int(math.Ceil(float64(l.bounds.H)))
 	if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
 		return

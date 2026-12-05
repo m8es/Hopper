@@ -297,7 +297,11 @@ func (o *objcRuntime) methodList(list uint32) map[string]impl {
 	for i := uint32(0); i < n && m.Halt == ""; i++ {
 		e := list + 8 + i*ent
 		name := o.selName(m.r32(e))
-		out[name] = impl{guest: m.r32(e + 8)}
+		// a list can name a method twice when the linker merged a
+		// category into the class: the first (category) entry wins
+		if _, dup := out[name]; !dup {
+			out[name] = impl{guest: m.r32(e + 8)}
+		}
 	}
 	return out
 }
@@ -367,8 +371,11 @@ func (o *objcRuntime) send(start uint32) {
 	name := o.selName(sel)
 	im, ok := o.lookup(start, name, sel)
 	if !ok {
-		// unknown messages to placeholder classes stop the app with the
-		// class and selector, the most useful thing to know
+		if o.tryForward(self, sel, name) {
+			return
+		}
+		// unknown messages stop the app with the class and selector, the
+		// most useful thing to know
 		o.forward(self, start, name)
 		return
 	}
@@ -411,6 +418,9 @@ func (o *objcRuntime) msgSend(self uint32, name string, args ...uint32) (uint32,
 		return 0, 0
 	}
 	if im.guest != 0 {
+		if o.m.Trace {
+			o.m.Log("ios: host -> [%s %s] self %#x", o.className(o.isa(self)), name, self)
+		}
 		return o.m.Call(im.guest, append([]uint32{self, sel}, args...)...)
 	}
 	c := o.m.CPU
@@ -612,6 +622,82 @@ func looksLikeStringConstant(sym string) bool {
 		if strings.HasSuffix(s, suf) {
 			return true
 		}
+	}
+	return false
+}
+
+// tryForward runs the app's own forwarding: +resolveInstanceMethod:,
+// -forwardingTargetForSelector: and -forwardInvocation:. The message's
+// registers are in place (self in r0, _cmd in r1).
+func (o *objcRuntime) tryForward(self, sel uint32, name string) bool {
+	m := o.m
+	if self == 0 {
+		return false
+	}
+	cls := o.isa(self)
+	meta := o.isMeta(cls)
+	resolver := "resolveInstanceMethod:"
+	if meta {
+		resolver = "resolveClassMethod:"
+	}
+	classObj := cls
+	if !meta {
+		classObj = cls
+	}
+	if !meta && m.overrides(m.r32(cls+clsISA)|0, resolver) || meta && m.overrides(cls, resolver) {
+		target := cls
+		if meta {
+			target = self
+		}
+		if r, _ := o.msgSend(target, resolver, sel); r&0xff != 0 {
+			if im, ok := o.lookup(cls, name, sel); ok {
+				if im.guest != 0 {
+					m.CPU.Jump(im.guest)
+				} else {
+					im.host(m, self, sel)
+				}
+				return true
+			}
+		}
+	}
+	_ = classObj
+	if m.overrides(self, "forwardingTargetForSelector:") {
+		saved := m.CPU.R
+		t, _ := o.msgSend(self, "forwardingTargetForSelector:", sel)
+		m.CPU.R = saved
+		if t != 0 && t != self {
+			m.CPU.R[0] = t
+			o.send(o.isa(t))
+			return true
+		}
+	}
+	if m.overrides(self, "forwardInvocation:") {
+		saved := m.CPU.R
+		sigObj, _ := o.msgSend(self, "methodSignatureForSelector:", sel)
+		if sigObj == 0 {
+			m.CPU.R = saved
+			return false
+		}
+		sig := o.state[sigObj].(*methodSig)
+		invObj, _ := o.msgSend(o.hosts["NSInvocation"].cls, "invocationWithMethodSignature:", sigObj)
+		v := o.state[invObj].(*invocation)
+		// copy the arguments from the registers and stack
+		m.CPU.R = saved
+		idx := 0
+		for i := range v.args {
+			n := len(v.args[i])
+			if n == 8 && idx%2 == 1 && i < len(sig.args) && (sig.args[i] == "d" || sig.args[i] == "q" || sig.args[i] == "Q") {
+				idx++
+			}
+			for k := 0; k+4 <= n; k += 4 {
+				putLE(v.args[i][k:], m.Arg(idx))
+				idx++
+			}
+		}
+		o.msgSend(self, "forwardInvocation:", invObj)
+		m.CPU.R = saved
+		m.CPU.R[0], m.CPU.R[1] = le32(v.ret[0:4]), le32(v.ret[4:8])
+		return true
 	}
 	return false
 }

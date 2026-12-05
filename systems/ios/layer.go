@@ -363,7 +363,13 @@ func registerLayers(m *Machine) {
 		r, _ := o.msgSend(self, "initWithFrame:", 0, 0, 0, 0)
 		m.Ret(r)
 	}
-	view.inst["initWithFrame:"] = func(m *Machine, self, sel uint32) { vinit(self, m.argRect(2)); m.Ret(self) }
+	view.inst["initWithFrame:"] = func(m *Machine, self, sel uint32) {
+		if m.Trace {
+			m.Log("ios:   frame %v", m.argRect(2))
+		}
+		vinit(self, m.argRect(2))
+		m.Ret(self)
+	}
 	view.inst["initWithCoder:"] = func(m *Machine, self, sel uint32) { vinit(self, Rect{}); m.Ret(self) }
 	vl := func(self uint32) *layer { return o.viewOf(self).l }
 	view.inst["layer"] = func(m *Machine, self, sel uint32) { m.Ret(vl(self).self) }

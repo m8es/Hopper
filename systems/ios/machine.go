@@ -34,12 +34,14 @@ type HostFunc func(m *Machine)
 
 // Machine is a running app.
 type Machine struct {
-	CPU  *arm.CPU
-	RAM  []byte
-	App  *App
-	Exe  *MachO
-	Log  func(format string, a ...any)
-	Halt string // set when the app stops: why
+	glCrop func(t *glTex) ([4]float32, bool)
+	logged map[string]bool
+	CPU    *arm.CPU
+	RAM    []byte
+	App    *App
+	Exe    *MachO
+	Log    func(format string, a ...any)
+	Halt   string // set when the app stops: why
 
 	imports   []importSlot
 	importIdx map[string]int
@@ -82,11 +84,16 @@ type delayed struct {
 	sel         string
 }
 
-// clock is seconds since the app started.
-func (m *Machine) clock() float64 { return time.Since(m.start).Seconds() }
+// clock is seconds since the app started: emulated time, advanced by
+// each frame, so runs repeat exactly and timers keep pace with frames.
+func (m *Machine) clock() float64 { return float64(m.frames)/60 + float64(m.CPU.Insns)*1e-9 }
 
 // Now is the wall-clock time the app sees.
-func (m *Machine) Now() time.Time { return time.Now() }
+// Now is the emulated wall clock: the start time plus emulated time, so
+// every clock an app reads agrees with the frames it has been given.
+func (m *Machine) Now() time.Time {
+	return m.start.Add(time.Duration(m.clock() * float64(time.Second)))
+}
 
 type importSlot struct {
 	name string
@@ -256,7 +263,7 @@ func (m *Machine) svc(c *arm.CPU, imm uint32) {
 	m.calls[s.name]++
 	if m.Trace {
 		if s.name == "_objc_msgSend" && c.R[0] != 0 {
-			m.Log("ios: [%s %s] (%#x, %#x) from %#x", m.objc.className(m.objc.isa(c.R[0])), m.objc.selName(c.R[1]), c.R[2], c.R[3], c.R[14])
+			m.Log("ios: [%s %s] (%#x, %#x) from %#x self %#x", m.objc.className(m.objc.isa(c.R[0])), m.objc.selName(c.R[1]), c.R[2], c.R[3], c.R[14], c.R[0])
 		} else {
 			m.Log("ios: %s(%#x, %#x, %#x, %#x) from %#x", s.name, c.R[0], c.R[1], c.R[2], c.R[3], c.R[14])
 		}
@@ -452,3 +459,16 @@ func (m *Machine) newCString(s string) uint32 {
 	m.RAM[p+uint32(len(s))] = 0
 	return p
 }
+
+// logOnce logs a message the first time it is seen.
+func (m *Machine) logOnce(s string) {
+	if m.logged == nil {
+		m.logged = map[string]bool{}
+	}
+	if !m.logged[s] && m.Log != nil {
+		m.logged[s] = true
+		m.Log("ios: %s", s)
+	}
+}
+
+func fmtSprintf(f string, a ...any) string { return fmt.Sprintf(f, a...) }

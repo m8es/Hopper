@@ -1,0 +1,710 @@
+package ios
+
+import "math"
+
+// The software rasterizer behind gles.go: fixed-function vertex
+// transform, near-plane clipping, perspective-correct triangles, texture
+// environments, alpha test, depth test and blending.
+
+type glVert struct {
+	x, y, z, w float32 // clip space, then window space after divide
+	col        [4]float32
+	tc         [2][2]float32
+}
+
+// drawUnit is a texture unit's state, flattened for one draw call.
+type drawUnit struct {
+	t    *glTex
+	env  texEnv
+	near bool // nearest sampling
+}
+
+type drawState struct {
+	col       *glSurface
+	dep       []float32
+	units     []drawUnit
+	blend     bool
+	bs, bd    uint32
+	bsa, bda  uint32
+	alphaTest bool
+	aFunc     uint32
+	aRef      float32
+	depthTest bool
+	dFunc     uint32
+	dMask     bool
+	cMask     [4]bool
+	x0, y0    int // clip box (viewport ∩ scissor ∩ surface)
+	x1, y1    int
+	cull      bool
+	cullBack  bool
+	cullFront bool
+	ccwFront  bool
+	vp        [4]float32
+}
+
+func (g *glCtx) drawSetup() *drawState {
+	col, dep := g.target(g.drawFBO)
+	if col == nil || col.w == 0 || len(col.pix) < col.w*col.h*4 {
+		return nil
+	}
+	d := &drawState{col: col, blend: g.enabled[glBLEND], bs: g.blendSrc, bd: g.blendDst, bsa: g.blendSrcA, bda: g.blendDstA,
+		alphaTest: g.enabled[glALPHA_TEST], aFunc: g.alphaFunc, aRef: g.alphaRef,
+		depthTest: g.enabled[glDEPTH_TEST] && dep != nil, dFunc: g.depthFunc, dMask: g.depthMask, cMask: g.colorMask,
+		cull: g.enabled[glCULL_FACE], ccwFront: g.frontFace != 0x0900}
+	if d.depthTest || g.depthMask {
+		d.dep = dep
+	}
+	switch g.cullFace {
+	case 0x0404:
+		d.cullFront = true
+	case 0x0408:
+		d.cullFront, d.cullBack = true, true
+	default:
+		d.cullBack = true
+	}
+	for u := 0; u < 2; u++ {
+		if !g.texOn[u] {
+			continue
+		}
+		t := g.share.tex[g.texBound[u]]
+		if t == nil || t.w == 0 || len(t.pix) < t.w*t.h*4 {
+			continue
+		}
+		mag := t.magF
+		d.units = append(d.units, drawUnit{t: t, env: g.env[u], near: mag == 0x2600})
+	}
+	vp := g.viewport
+	d.vp = [4]float32{float32(vp[0]), float32(vp[1]), float32(vp[2]), float32(vp[3])}
+	d.x0, d.y0 = max(0, int(vp[0])), max(0, int(vp[1]))
+	d.x1, d.y1 = min(col.w, int(vp[0]+vp[2])), min(col.h, int(vp[1]+vp[3]))
+	if g.enabled[glSCISSOR_TEST] {
+		s := g.scissor
+		d.x0, d.y0 = max(d.x0, int(s[0])), max(d.y0, int(s[1]))
+		d.x1, d.y1 = min(d.x1, int(s[0]+s[2])), min(d.y1, int(s[1]+s[3]))
+	}
+	if d.x0 >= d.x1 || d.y0 >= d.y1 {
+		return nil
+	}
+	return d
+}
+
+// fetch reads component k of element i of an array.
+func (m *Machine) fetch(g *glCtx, p *glPointer, i, k int, norm bool) float32 {
+	base := p.ptr
+	if p.buffer != 0 {
+		if b := g.share.buf[p.buffer]; b != nil {
+			base += b.addr
+		}
+	}
+	var sz uint32
+	switch p.typ {
+	case glFLOAT, glFIXED:
+		sz = 4
+	case glSHORT, glUNSIGNED_SHORT:
+		sz = 2
+	default:
+		sz = 1
+	}
+	stride := p.stride
+	if stride == 0 {
+		stride = sz * uint32(p.size)
+	}
+	a := base + uint32(i)*stride + uint32(k)*sz
+	switch p.typ {
+	case glFLOAT:
+		return m.f32at(a)
+	case glFIXED:
+		return float32(int32(m.r32(a))) / 65536
+	case glSHORT:
+		v := float32(int16(m.r16(a)))
+		if norm {
+			v /= 32767
+		}
+		return v
+	case glUNSIGNED_SHORT:
+		v := float32(m.r16(a))
+		if norm {
+			v /= 65535
+		}
+		return v
+	case glBYTE:
+		v := float32(int8(m.r8(a)))
+		if norm {
+			v /= 127
+		}
+		return v
+	default:
+		v := float32(m.r8(a))
+		if norm {
+			v /= 255
+		}
+		return v
+	}
+}
+
+func xform(mt *[16]float32, x, y, z, w float32) (float32, float32, float32, float32) {
+	return mt[0]*x + mt[4]*y + mt[8]*z + mt[12]*w,
+		mt[1]*x + mt[5]*y + mt[9]*z + mt[13]*w,
+		mt[2]*x + mt[6]*y + mt[10]*z + mt[14]*w,
+		mt[3]*x + mt[7]*y + mt[11]*z + mt[15]*w
+}
+
+func (m *Machine) glDraw(g *glCtx, mode uint32, idx []int) {
+	if g.api >= 2 {
+		m.gl2Draw(g, mode, idx)
+		return
+	}
+	if !g.arrays[glVERTEX_ARRAY] {
+		return
+	}
+	d := g.drawSetup()
+	if d == nil {
+		return
+	}
+	mvp := matMul(&g.proj[len(g.proj)-1], &g.mv[len(g.mv)-1])
+	maxI := 0
+	for _, i := range idx {
+		maxI = max(maxI, i)
+	}
+	if maxI > 1<<20 {
+		return
+	}
+	cache := make([]glVert, maxI+1)
+	have := make([]bool, maxI+1)
+	vert := func(i int) *glVert {
+		if have[i] {
+			return &cache[i]
+		}
+		have[i] = true
+		v := &cache[i]
+		var p [4]float32 = [4]float32{0, 0, 0, 1}
+		for k := 0; k < g.vtx.size && k < 4; k++ {
+			p[k] = m.fetch(g, &g.vtx, i, k, false)
+		}
+		v.x, v.y, v.z, v.w = xform(&mvp, p[0], p[1], p[2], p[3])
+		if g.arrays[glCOLOR_ARRAY] {
+			norm := g.col.typ != glFLOAT && g.col.typ != glFIXED
+			v.col = [4]float32{0, 0, 0, 1}
+			for k := 0; k < g.col.size && k < 4; k++ {
+				v.col[k] = m.fetch(g, &g.col, i, k, norm)
+			}
+		} else {
+			v.col = g.color
+		}
+		for u := 0; u < 2; u++ {
+			if !g.texArr[u] || !g.texOn[u] {
+				continue
+			}
+			var t [4]float32 = [4]float32{0, 0, 0, 1}
+			for k := 0; k < g.tc[u].size && k < 4; k++ {
+				t[k] = m.fetch(g, &g.tc[u], i, k, false)
+			}
+			tm := &g.texMat[u][len(g.texMat[u])-1]
+			if *tm != ident16() {
+				t[0], t[1], _, t[3] = xform(tm, t[0], t[1], t[2], t[3])
+				if t[3] != 0 && t[3] != 1 {
+					t[0], t[1] = t[0]/t[3], t[1]/t[3]
+				}
+			}
+			v.tc[u] = [2]float32{t[0], t[1]}
+		}
+		return v
+	}
+	// units index the drawState's units, which skip disabled ones
+	unitMap := []int{}
+	for u := 0; u < 2; u++ {
+		if g.texOn[u] && g.share.tex[g.texBound[u]] != nil && g.share.tex[g.texBound[u]].w > 0 {
+			unitMap = append(unitMap, u)
+		}
+	}
+	tri := func(a, b, c int) {
+		if a > maxI || b > maxI || c > maxI || a < 0 || b < 0 || c < 0 {
+			return
+		}
+		va, vb, vc := *vert(a), *vert(b), *vert(c)
+		for k, u := range unitMap {
+			if k != u {
+				va.tc[k], vb.tc[k], vc.tc[k] = va.tc[u], vb.tc[u], vc.tc[u]
+			}
+		}
+		d.clipTriangle(va, vb, vc)
+	}
+	n := len(idx)
+	switch mode {
+	case 4: // TRIANGLES
+		for i := 0; i+2 < n; i += 3 {
+			tri(idx[i], idx[i+1], idx[i+2])
+		}
+	case 5: // TRIANGLE_STRIP
+		for i := 0; i+2 < n; i++ {
+			if i&1 == 0 {
+				tri(idx[i], idx[i+1], idx[i+2])
+			} else {
+				tri(idx[i+1], idx[i], idx[i+2])
+			}
+		}
+	case 6: // TRIANGLE_FAN
+		for i := 1; i+1 < n; i++ {
+			tri(idx[0], idx[i], idx[i+1])
+		}
+	case 0: // POINTS: small squares
+		s := g.pointSize
+		for _, i := range idx {
+			if i < 0 || i > maxI {
+				continue
+			}
+			v := *vert(i)
+			if v.w <= 0 {
+				continue
+			}
+			cx := (v.x/v.w+1)*d.vp[2]/2 + d.vp[0]
+			cy := (v.y/v.w+1)*d.vp[3]/2 + d.vp[1]
+			d.rect(cx-s/2, cy-s/2, cx+s/2, cy+s/2, v.z/v.w*0.5+0.5, v.col)
+		}
+	}
+}
+
+// clipTriangle clips against the near plane (and w > 0), then rasterizes.
+func (d *drawState) clipTriangle(a, b, c glVert) {
+	in := func(v *glVert) bool { return v.z >= -v.w && v.w > 1e-6 }
+	if in(&a) && in(&b) && in(&c) {
+		d.raster(a, b, c)
+		return
+	}
+	poly := []glVert{a, b, c}
+	dist := func(v *glVert) float32 { return min(v.z+v.w, v.w-1e-6) }
+	var out []glVert
+	for i := range poly {
+		p, q := &poly[i], &poly[(i+1)%len(poly)]
+		dp, dq := dist(p), dist(q)
+		if dp >= 0 {
+			out = append(out, *p)
+		}
+		if (dp >= 0) != (dq >= 0) {
+			t := dp / (dp - dq)
+			out = append(out, lerpVert(p, q, t))
+		}
+	}
+	for i := 1; i+1 < len(out); i++ {
+		d.raster(out[0], out[i], out[i+1])
+	}
+}
+
+func lerpVert(p, q *glVert, t float32) glVert {
+	l := func(a, b float32) float32 { return a + (b-a)*t }
+	v := glVert{x: l(p.x, q.x), y: l(p.y, q.y), z: l(p.z, q.z), w: l(p.w, q.w)}
+	for k := 0; k < 4; k++ {
+		v.col[k] = l(p.col[k], q.col[k])
+	}
+	for u := 0; u < 2; u++ {
+		v.tc[u] = [2]float32{l(p.tc[u][0], q.tc[u][0]), l(p.tc[u][1], q.tc[u][1])}
+	}
+	return v
+}
+
+// raster draws one triangle whose vertices are in clip space.
+func (d *drawState) raster(a, b, c glVert) {
+	var sx, sy, sz, iw [3]float32
+	vs := [3]*glVert{&a, &b, &c}
+	for i, v := range vs {
+		w := 1 / v.w
+		sx[i] = (v.x*w+1)*d.vp[2]/2 + d.vp[0]
+		sy[i] = (v.y*w+1)*d.vp[3]/2 + d.vp[1]
+		sz[i] = v.z*w*0.5 + 0.5
+		iw[i] = w
+	}
+	area := (sx[1]-sx[0])*(sy[2]-sy[0]) - (sx[2]-sx[0])*(sy[1]-sy[0])
+	if area == 0 || math.IsNaN(float64(area)) {
+		return
+	}
+	if d.cull {
+		ccw := area > 0
+		front := ccw == d.ccwFront
+		if front && d.cullFront || !front && d.cullBack {
+			return
+		}
+	}
+	// bounding box
+	minx := int(math.Floor(float64(min(sx[0], sx[1], sx[2]))))
+	maxx := int(math.Ceil(float64(max(sx[0], sx[1], sx[2]))))
+	miny := int(math.Floor(float64(min(sy[0], sy[1], sy[2]))))
+	maxy := int(math.Ceil(float64(max(sy[0], sy[1], sy[2]))))
+	minx, miny = max(minx, d.x0), max(miny, d.y0)
+	maxx, maxy = min(maxx, d.x1), min(maxy, d.y1)
+	if minx >= maxx || miny >= maxy {
+		return
+	}
+	if area < 0 {
+		// make the winding counter-clockwise for the edge functions
+		vs[1], vs[2] = vs[2], vs[1]
+		sx[1], sx[2] = sx[2], sx[1]
+		sy[1], sy[2] = sy[2], sy[1]
+		sz[1], sz[2] = sz[2], sz[1]
+		iw[1], iw[2] = iw[2], iw[1]
+		area = -area
+	}
+	inv := 1 / area
+	// attribute planes: value/w at each vertex
+	nu := len(d.units)
+	type attr struct{ v [3]float32 }
+	var col [4]attr
+	var tcs [2][2]attr
+	persp := iw[0] != iw[1] || iw[1] != iw[2]
+	for i, v := range vs {
+		f := float32(1)
+		if persp {
+			f = iw[i]
+		}
+		for k := 0; k < 4; k++ {
+			col[k].v[i] = v.col[k] * f
+		}
+		for u := 0; u < nu; u++ {
+			tcs[u][0].v[i] = v.tc[u][0] * f
+			tcs[u][1].v[i] = v.tc[u][1] * f
+		}
+	}
+	// edge function e_i(x,y) for the edge opposite vertex i
+	ex := [3]float32{sy[1] - sy[2], sy[2] - sy[0], sy[0] - sy[1]}
+	ey := [3]float32{sx[2] - sx[1], sx[0] - sx[2], sx[1] - sx[0]}
+	ec := [3]float32{sx[1]*sy[2] - sx[2]*sy[1], sx[2]*sy[0] - sx[0]*sy[2], sx[0]*sy[1] - sx[1]*sy[0]}
+	topLeft := func(i int) bool { return ex[i] > 0 || ex[i] == 0 && ey[i] < 0 }
+	tl := [3]bool{topLeft(0), topLeft(1), topLeft(2)}
+	// flat color (common for textured quads)
+	flatCol := col[0].v[0] == col[0].v[1] && col[0].v[1] == col[0].v[2] && col[1].v[0] == col[1].v[1] && col[1].v[1] == col[1].v[2] &&
+		col[2].v[0] == col[2].v[1] && col[2].v[1] == col[2].v[2] && col[3].v[0] == col[3].v[1] && col[3].v[1] == col[3].v[2] && !persp
+	cw := d.col.w
+	pix := d.col.pix
+	for y := miny; y < maxy; y++ {
+		py := float32(y) + 0.5
+		px0 := float32(minx) + 0.5
+		e0 := ex[0]*px0 + ey[0]*py + ec[0]
+		e1 := ex[1]*px0 + ey[1]*py + ec[1]
+		e2 := ex[2]*px0 + ey[2]*py + ec[2]
+		for x := minx; x < maxx; x, e0, e1, e2 = x+1, e0+ex[0], e1+ex[1], e2+ex[2] {
+			if e0 < 0 || e1 < 0 || e2 < 0 {
+				continue
+			}
+			if e0 == 0 && !tl[0] || e1 == 0 && !tl[1] || e2 == 0 && !tl[2] {
+				continue
+			}
+			b0, b1, b2 := e0*inv, e1*inv, e2*inv
+			z := b0*sz[0] + b1*sz[1] + b2*sz[2]
+			pi := y*cw + x
+			if d.depthTest && !depthPass(d.dFunc, z, d.dep[pi]) {
+				continue
+			}
+			w := float32(1)
+			if persp {
+				w = 1 / (b0*iw[0] + b1*iw[1] + b2*iw[2])
+			}
+			var frag [4]float32
+			if flatCol {
+				frag = [4]float32{col[0].v[0], col[1].v[0], col[2].v[0], col[3].v[0]}
+			} else {
+				for k := 0; k < 4; k++ {
+					frag[k] = (b0*col[k].v[0] + b1*col[k].v[1] + b2*col[k].v[2]) * w
+				}
+			}
+			prim := frag
+			for u := 0; u < nu; u++ {
+				s := (b0*tcs[u][0].v[0] + b1*tcs[u][0].v[1] + b2*tcs[u][0].v[2]) * w
+				t := (b0*tcs[u][1].v[0] + b1*tcs[u][1].v[1] + b2*tcs[u][1].v[2]) * w
+				frag = d.units[u].apply(frag, prim, s, t)
+			}
+			d.fragment(pix[pi*4:pi*4+4], frag)
+			if d.dep != nil && d.dMask && (d.depthTest || true) {
+				if d.depthTest {
+					d.dep[pi] = z
+				}
+			}
+		}
+	}
+}
+
+// rect fills an axis-aligned window rectangle with a flat color (points).
+func (d *drawState) rect(x0, y0, x1, y1, z float32, col [4]float32) {
+	ix0, iy0 := max(int(x0+0.5), d.x0), max(int(y0+0.5), d.y0)
+	ix1, iy1 := min(int(x1+0.5), d.x1), min(int(y1+0.5), d.y1)
+	for y := iy0; y < iy1; y++ {
+		for x := ix0; x < ix1; x++ {
+			pi := y*d.col.w + x
+			if d.depthTest && !depthPass(d.dFunc, z, d.dep[pi]) {
+				continue
+			}
+			d.fragment(d.col.pix[pi*4:pi*4+4], col)
+		}
+	}
+}
+
+func depthPass(f uint32, z, cur float32) bool {
+	switch f {
+	case 0x0200:
+		return false
+	case 0x0201:
+		return z < cur
+	case 0x0202:
+		return z == cur
+	case 0x0203:
+		return z <= cur
+	case 0x0204:
+		return z > cur
+	case 0x0205:
+		return z != cur
+	case 0x0206:
+		return z >= cur
+	}
+	return true
+}
+
+// fragment runs the alpha test and blending, then writes the pixel.
+func (d *drawState) fragment(dst []byte, f [4]float32) {
+	for k := range f {
+		if f[k] < 0 {
+			f[k] = 0
+		} else if f[k] > 1 {
+			f[k] = 1
+		}
+	}
+	if d.alphaTest && !depthPass(d.aFunc, f[3], d.aRef) {
+		// alpha functions share depth's enum values (NEVER..ALWAYS)
+		return
+	}
+	if d.blend {
+		dc := [4]float32{float32(dst[0]) / 255, float32(dst[1]) / 255, float32(dst[2]) / 255, float32(dst[3]) / 255}
+		var out [4]float32
+		for k := 0; k < 4; k++ {
+			sf, df := d.bs, d.bd
+			if k == 3 {
+				sf, df = d.bsa, d.bda
+			}
+			out[k] = f[k]*blendFactor(sf, k, f, dc) + dc[k]*blendFactor(df, k, f, dc)
+		}
+		f = out
+	}
+	for k := 0; k < 4; k++ {
+		if d.cMask[k] {
+			dst[k] = clamp8(f[k] * 255)
+		}
+	}
+}
+
+func blendFactor(fn uint32, k int, s, d [4]float32) float32 {
+	switch fn {
+	case 0:
+		return 0
+	case 1:
+		return 1
+	case 0x0300:
+		return s[k]
+	case 0x0301:
+		return 1 - s[k]
+	case 0x0302:
+		return s[3]
+	case 0x0303:
+		return 1 - s[3]
+	case 0x0304:
+		return d[3]
+	case 0x0305:
+		return 1 - d[3]
+	case 0x0306:
+		return d[k]
+	case 0x0307:
+		return 1 - d[k]
+	case 0x0308:
+		if k == 3 {
+			return 1
+		}
+		return min(s[3], 1-d[3])
+	}
+	return 1
+}
+
+// sample reads a texture at (s, t) with its wrap and filter modes.
+func (u *drawUnit) sample(s, t float32) [4]float32 {
+	tx := u.t
+	w, h := tx.w, tx.h
+	fx := s*float32(w) - 0.5
+	fy := t*float32(h) - 0.5
+	wrap := func(i, n int, mode uint32) int {
+		switch mode {
+		case 0x812F: // clamp to edge
+			if i < 0 {
+				return 0
+			}
+			if i >= n {
+				return n - 1
+			}
+			return i
+		case 0x8370: // mirrored repeat
+			p := i % (2 * n)
+			if p < 0 {
+				p += 2 * n
+			}
+			if p >= n {
+				p = 2*n - 1 - p
+			}
+			return p
+		}
+		i %= n
+		if i < 0 {
+			i += n
+		}
+		return i
+	}
+	px := tx.pix
+	at := func(x, y int) (float32, float32, float32, float32) {
+		o := (wrap(y, h, tx.wrapT)*w + wrap(x, w, tx.wrapS)) * 4
+		return float32(px[o]), float32(px[o+1]), float32(px[o+2]), float32(px[o+3])
+	}
+	var r, g, b, a float32
+	if u.near {
+		r, g, b, a = at(int(math.Floor(float64(fx+0.5))), int(math.Floor(float64(fy+0.5))))
+	} else {
+		x0f, y0f := float32(math.Floor(float64(fx))), float32(math.Floor(float64(fy)))
+		ax, ay := fx-x0f, fy-y0f
+		x0, y0 := int(x0f), int(y0f)
+		r0, g0, b0, a0 := at(x0, y0)
+		r1, g1, b1, a1 := at(x0+1, y0)
+		r2, g2, b2, a2 := at(x0, y0+1)
+		r3, g3, b3, a3 := at(x0+1, y0+1)
+		w0, w1, w2, w3 := (1-ax)*(1-ay), ax*(1-ay), (1-ax)*ay, ax*ay
+		r = r0*w0 + r1*w1 + r2*w2 + r3*w3
+		g = g0*w0 + g1*w1 + g2*w2 + g3*w3
+		b = b0*w0 + b1*w1 + b2*w2 + b3*w3
+		a = a0*w0 + a1*w1 + a2*w2 + a3*w3
+	}
+	return [4]float32{r / 255, g / 255, b / 255, a / 255}
+}
+
+// apply runs one texture environment stage.
+func (u *drawUnit) apply(prev, prim [4]float32, s, t float32) [4]float32 {
+	tc := u.sample(s, t)
+	e := &u.env
+	fmtA := u.t.format == 0x1906                           // alpha only
+	fmtNoA := u.t.format == 0x1907 || u.t.format == 0x1909 // no alpha
+	switch e.mode {
+	case 0x1E01: // REPLACE
+		if fmtA {
+			return [4]float32{prev[0], prev[1], prev[2], tc[3]}
+		}
+		if fmtNoA {
+			return [4]float32{tc[0], tc[1], tc[2], prev[3]}
+		}
+		return tc
+	case 0x2101: // DECAL
+		return [4]float32{prev[0]*(1-tc[3]) + tc[0]*tc[3], prev[1]*(1-tc[3]) + tc[1]*tc[3], prev[2]*(1-tc[3]) + tc[2]*tc[3], prev[3]}
+	case 0x0BE2: // BLEND
+		c := e.color
+		return [4]float32{prev[0]*(1-tc[0]) + c[0]*tc[0], prev[1]*(1-tc[1]) + c[1]*tc[1], prev[2]*(1-tc[2]) + c[2]*tc[2], prev[3] * tc[3]}
+	case 0x0104: // ADD
+		return [4]float32{prev[0] + tc[0], prev[1] + tc[1], prev[2] + tc[2], prev[3] * tc[3]}
+	case 0x8570: // COMBINE
+		return u.combine(prev, prim, tc)
+	}
+	// MODULATE
+	return [4]float32{prev[0] * tc[0], prev[1] * tc[1], prev[2] * tc[2], prev[3] * tc[3]}
+}
+
+func (u *drawUnit) combine(prev, prim, tc [4]float32) [4]float32 {
+	e := &u.env
+	src := func(which uint32) [4]float32 {
+		switch which {
+		case 0x8576:
+			return e.color
+		case 0x8577:
+			return prim
+		case 0x8578:
+			return prev
+		}
+		return tc
+	}
+	op := func(v [4]float32, o uint32, alpha bool) [3]float32 {
+		switch o {
+		case 0x0301:
+			return [3]float32{1 - v[0], 1 - v[1], 1 - v[2]}
+		case 0x0302:
+			return [3]float32{v[3], v[3], v[3]}
+		case 0x0303:
+			return [3]float32{1 - v[3], 1 - v[3], 1 - v[3]}
+		}
+		if alpha {
+			return [3]float32{v[3], v[3], v[3]}
+		}
+		return [3]float32{v[0], v[1], v[2]}
+	}
+	fn := func(f uint32, a, b, c [3]float32, n int) [3]float32 {
+		var r [3]float32
+		for k := 0; k < n; k++ {
+			switch f {
+			case 0x1E01:
+				r[k] = a[k]
+			case 0x0104:
+				r[k] = a[k] + b[k]
+			case 0x8574: // ADD_SIGNED
+				r[k] = a[k] + b[k] - 0.5
+			case 0x8575: // INTERPOLATE
+				r[k] = a[k]*c[k] + b[k]*(1-c[k])
+			case 0x84E7: // SUBTRACT
+				r[k] = a[k] - b[k]
+			case 0x86AE, 0x86AF: // DOT3
+				d := 4 * ((a[0]-0.5)*(b[0]-0.5) + (a[1]-0.5)*(b[1]-0.5) + (a[2]-0.5)*(b[2]-0.5))
+				r[k] = d
+			default: // MODULATE
+				r[k] = a[k] * b[k]
+			}
+		}
+		return r
+	}
+	var rgbArgs, aArgs [3][3]float32
+	for i := 0; i < 3; i++ {
+		rgbArgs[i] = op(src(e.srcRGB[i]), e.opRGB[i], false)
+		aArgs[i] = op(src(e.srcA[i]), e.opA[i], true)
+	}
+	rgb := fn(e.combRGB, rgbArgs[0], rgbArgs[1], rgbArgs[2], 3)
+	al := fn(e.combA, aArgs[0], aArgs[1], aArgs[2], 1)
+	sr, sa := e.scaleRGB, e.scaleA
+	if sr == 0 {
+		sr = 1
+	}
+	if sa == 0 {
+		sa = 1
+	}
+	return [4]float32{rgb[0] * sr, rgb[1] * sr, rgb[2] * sr, al[0] * sa}
+}
+
+// glDrawTex draws the bound texture(s) as a window-aligned rectangle
+// (GL_OES_draw_texture), using each texture's crop rectangle.
+func (m *Machine) glDrawTex(g *glCtx, x, y, z, w, h float32) {
+	d := g.drawSetup()
+	if d == nil || w <= 0 || h <= 0 {
+		return
+	}
+	crops := make([][4]float32, len(d.units))
+	for i, u := range d.units {
+		cr, ok := m.glCrop(u.t)
+		if !ok {
+			cr = [4]float32{0, 0, float32(u.t.w), float32(u.t.h)}
+		}
+		crops[i] = cr
+	}
+	ix0, iy0 := max(int(math.Floor(float64(x))), d.x0), max(int(math.Floor(float64(y))), d.y0)
+	ix1, iy1 := min(int(math.Ceil(float64(x+w))), d.x1), min(int(math.Ceil(float64(y+h))), d.y1)
+	for py := iy0; py < iy1; py++ {
+		for px := ix0; px < ix1; px++ {
+			fx, fy := (float32(px)+0.5-x)/w, (float32(py)+0.5-y)/h
+			if fx < 0 || fy < 0 || fx >= 1 || fy >= 1 {
+				continue
+			}
+			frag := g.color
+			for i := range d.units {
+				u := &d.units[i]
+				cr := crops[i]
+				s := (cr[0] + fx*cr[2]) / float32(u.t.w)
+				t := (cr[1] + fy*cr[3]) / float32(u.t.h)
+				frag = u.apply(frag, g.color, s, t)
+			}
+			pi := py*d.col.w + px
+			d.fragment(d.col.pix[pi*4:pi*4+4], frag)
+		}
+	}
+}
