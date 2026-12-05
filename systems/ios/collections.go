@@ -391,6 +391,144 @@ func registerCollections(m *Machine) {
 		}
 		m.Ret(auto(o.newEnumerator(r)))
 	}
+	// block-based enumeration, searching, filtering and sorting
+	enumerate := func(m *Machine, self, blk uint32, reverse bool) {
+		items := append([]uint32(nil), o.array(self).items...)
+		stop := m.malloc(4)
+		m.w32(stop, 0)
+		for k := range items {
+			i := k
+			if reverse {
+				i = len(items) - 1 - k
+			}
+			o.callBlock(blk, items[i], uint32(i), stop)
+			if m.r32(stop)&0xff != 0 || m.Halt != "" {
+				break
+			}
+		}
+		m.free(stop)
+	}
+	arr.inst["enumerateObjectsUsingBlock:"] = func(m *Machine, self, sel uint32) { enumerate(m, self, m.Arg(2), false) }
+	arr.inst["enumerateObjectsWithOptions:usingBlock:"] = func(m *Machine, self, sel uint32) {
+		enumerate(m, self, m.Arg(3), m.Arg(2)&2 != 0)
+	}
+	passing := func(m *Machine, self, blk uint32, all bool) []int {
+		items := append([]uint32(nil), o.array(self).items...)
+		stop := m.malloc(4)
+		m.w32(stop, 0)
+		var out []int
+		for i, it := range items {
+			r, _ := o.callBlock(blk, it, uint32(i), stop)
+			if r&0xff != 0 {
+				out = append(out, i)
+				if !all {
+					break
+				}
+			}
+			if m.r32(stop)&0xff != 0 || m.Halt != "" {
+				break
+			}
+		}
+		m.free(stop)
+		return out
+	}
+	arr.inst["indexOfObjectPassingTest:"] = func(m *Machine, self, sel uint32) {
+		if r := passing(m, self, m.Arg(2), false); len(r) > 0 {
+			m.Ret(uint32(r[0]))
+			return
+		}
+		m.Ret(0x7fffffff) // NSNotFound
+	}
+	arr.inst["indexesOfObjectsPassingTest:"] = func(m *Machine, self, sel uint32) {
+		r := passing(m, self, m.Arg(2), true)
+		is, _ := o.msgSend(o.classByName("NSMutableIndexSet"), "indexSet")
+		for _, i := range r {
+			o.msgSend(is, "addIndex:", uint32(i))
+		}
+		m.Ret(is)
+	}
+	predOK := func(pred, obj uint32) bool {
+		r, _ := o.msgSend(pred, "evaluateWithObject:", obj)
+		return r&0xff != 0
+	}
+	arr.inst["filteredArrayUsingPredicate:"] = func(m *Machine, self, sel uint32) {
+		var out []uint32
+		for _, it := range append([]uint32(nil), o.array(self).items...) {
+			if predOK(m.Arg(2), it) {
+				out = append(out, it)
+			}
+		}
+		m.Ret(auto(o.newArray(out, false)))
+	}
+	marr.inst["filterUsingPredicate:"] = func(m *Machine, self, sel uint32) {
+		a := o.array(self)
+		var keep, drop []uint32
+		for _, it := range append([]uint32(nil), a.items...) {
+			if predOK(m.Arg(2), it) {
+				keep = append(keep, it)
+			} else {
+				drop = append(drop, it)
+			}
+		}
+		a.items = keep
+		for _, it := range drop {
+			o.release(it)
+		}
+	}
+	sortBy := func(m *Machine, items []uint32, blk uint32) []uint32 {
+		out := append([]uint32(nil), items...)
+		sort.SliceStable(out, func(i, j int) bool {
+			r, _ := o.callBlock(blk, out[i], out[j])
+			return int32(r) < 0
+		})
+		return out
+	}
+	arr.inst["sortedArrayUsingComparator:"] = func(m *Machine, self, sel uint32) {
+		m.Ret(auto(o.newArray(sortBy(m, o.array(self).items, m.Arg(2)), false)))
+	}
+	arr.inst["sortedArrayWithOptions:usingComparator:"] = func(m *Machine, self, sel uint32) {
+		m.Ret(auto(o.newArray(sortBy(m, o.array(self).items, m.Arg(3)), false)))
+	}
+	marr.inst["sortUsingComparator:"] = func(m *Machine, self, sel uint32) {
+		a := o.array(self)
+		a.items = sortBy(m, a.items, m.Arg(2))
+	}
+	marr.inst["sortWithOptions:usingComparator:"] = func(m *Machine, self, sel uint32) {
+		a := o.array(self)
+		a.items = sortBy(m, a.items, m.Arg(3))
+	}
+	// NSPredicate: block predicates
+	pred := o.defineHost("NSPredicate", "NSObject", 4)
+	type blockPred struct{ blk uint32 }
+	pred.class["predicateWithBlock:"] = func(m *Machine, self, sel uint32) {
+		p := o.alloc(pred.cls)
+		o.state[p] = &blockPred{blk: o.copyBlock(m.Arg(2))}
+		m.Ret(auto(p))
+	}
+	pred.class["predicateWithValue:"] = func(m *Machine, self, sel uint32) {
+		p := o.alloc(pred.cls)
+		o.state[p] = m.Arg(2) != 0
+		m.Ret(auto(p))
+	}
+	pred.inst["evaluateWithObject:"] = func(m *Machine, self, sel uint32) {
+		switch p := o.state[self].(type) {
+		case *blockPred:
+			r, _ := o.callBlock(p.blk, m.Arg(2), 0)
+			m.Ret(r & 0xff)
+		case bool:
+			m.Ret(b2w(p))
+		default:
+			m.Ret(1)
+		}
+	}
+	pred.inst["evaluateWithObject:substitutionVariables:"] = pred.inst["evaluateWithObject:"]
+	pred.inst["dealloc"] = func(m *Machine, self, sel uint32) {
+		if p, ok := o.state[self].(*blockPred); ok {
+			o.release(p.blk)
+		}
+		delete(o.state, self)
+		m.free(self)
+	}
 	arr.inst["makeObjectsPerformSelector:"] = func(m *Machine, self, sel uint32) {
 		for _, it := range append([]uint32(nil), o.array(self).items...) {
 			o.msgSend(it, o.selName(m.Arg(2)))
