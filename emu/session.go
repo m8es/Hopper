@@ -939,6 +939,14 @@ func (s *Session) Touch(x, y int, down bool) {
 		s.mobigoTouch(x, y, down)
 		return
 	}
+	if s.dj != nil { // the Leapster Explorer has a touch screen, the Didj none
+		s.mu.Lock()
+		if s.dj.explorer {
+			s.dj.m.SetTouch(x, y, down)
+		}
+		s.mu.Unlock()
+		return
+	}
 	if s.cs != nil {
 		s.mu.Lock()
 		s.cs.wantX, s.cs.wantY, s.cs.button = x, y, down

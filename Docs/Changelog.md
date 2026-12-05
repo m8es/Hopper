@@ -16,7 +16,11 @@
 - Leapster Explorer: new console (early). Hopper builds the console's memory from the packages LeapFrog
   Connect downloads for it (Firmware Base, Firmware Bulk Empty and the two language packs; Set up,
   Leapster Explorer, Choose folder) and starts LeapFrog's own system: it reaches the first-run language
-  screen and the buttons work. Touch, sound, cartridges and save states are still to come.
+  screen and the buttons work. Sound and save states are still to come.
+- Leapster Explorer: the touch screen works (click or drag on the picture). The console's kernel now
+  finds the panel, so the first start asks for the screen to be calibrated: touch each target dot. After
+  that, signing in, the Connect notice and the settings respond to touch. Cartridges are recognised and
+  shown on the home screen, but starting one doesn't work yet.
 
 ## 0.25.0 (4 December 2026)
 - MobiGo 2: the child's name can be chosen in Hopper (Set up, MobiGo 2, Name…). The console and its

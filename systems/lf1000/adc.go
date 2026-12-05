@@ -33,7 +33,11 @@ func (a *adc) write(off, v uint32) {
 	case 0x00:
 		a.con = uint16(v)
 		if v&1 != 0 {
-			a.data = a.Channel[(v>>3)&7]
+			ch := int(v>>3) & 7
+			a.data = a.Channel[ch]
+			if ch >= 4 && a.m.MachID == ExplorerMachID {
+				a.data = a.m.panelADC(ch) // the touch panel's plates
+			}
 			a.con &^= 1
 			a.pend |= 1
 		}

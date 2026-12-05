@@ -347,8 +347,7 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 		v := m.regs[off&^3] >> ((off & 3) * 8)
 		if off>>12 == 0xA && off&0x3c == 0x18 && off&0xfff < 0xc0 { // GPIO pad levels
 			port := (off & 0xfff) >> 6
-			out, oe := m.regs[offGPIO+port*0x40], m.regs[offGPIO+port*0x40+4]
-			v = (out&oe | m.GPIOIn[port]&^oe) >> ((off & 3) * 8)
+			v = m.pad(port) >> ((off & 3) * 8)
 		}
 		switch off &^ 3 {
 		case nfControl:
