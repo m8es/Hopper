@@ -576,6 +576,16 @@ func (s *Session) PadShowAreas(on bool) {
 	s.fmu.Unlock()
 }
 
+// PadVoiceGuess turns the approximate speech decoder on or off.
+func (s *Session) PadVoiceGuess(on bool) {
+	if s.lp == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lp.m.SpeechGuess = on
+}
+
 // PadAreasShown reports whether the touch-area outlines are on.
 func (s *Session) PadAreasShown() bool {
 	if s.lp == nil {

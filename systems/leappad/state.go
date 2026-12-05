@@ -83,7 +83,7 @@ func (m *Machine) RestoreState(s *State) error {
 	m.delayAt, m.t0acc, m.t1acc, m.ackAt, m.adcAt = s.DelayAt, s.T0acc, s.T1acc, s.AckAt, s.AdcAt
 	m.adcCmd, m.adcOut = append([]byte(nil), s.AdcCmd...), append([]uint16(nil), s.AdcOut...)
 	for i, v := range s.Voices {
-		m.snd.v[i] = voice{v.On, v.Addr, v.Pos, v.LoopS, v.LoopE, v.Cur, v.SpeechTo}
+		m.snd.v[i] = voice{on: v.On, addr: v.Addr, pos: v.Pos, loopS: v.LoopS, loopE: v.LoopE, cur: v.Cur, speechTo: v.SpeechTo}
 	}
 	m.snd.samples, m.snd.last, m.snd.acc, m.snd.out = s.Samples, s.Last, s.Acc, nil
 	e := m.EE

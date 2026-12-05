@@ -34,8 +34,9 @@ type voice struct {
 	pos      uint64 // position in 1/65536 samples, from addr
 	loopS    uint32 // physical addresses
 	loopE    uint32
-	cur      int32  // current level, 0-0x7FFF
-	speechTo uint64 // channel 7: sample count when the clip ends
+	cur      int32   // current level, 0-0x7FFF
+	speechTo uint64  // channel 7: sample count when the clip ends
+	pcm      []int16 // channel 7: the clip decoded (SpeechGuess)
 }
 
 type soundUnit struct {
@@ -85,6 +86,11 @@ func (m *Machine) soundStart(ch int) {
 	v.on = true
 	if ch == 7 {
 		v.speechTo = m.snd.samples + uint64(m.speechSamples(v.addr))
+		v.pcm = nil
+		if m.SpeechGuess {
+			v.pcm = m.decodeSpeech(v.addr)
+			v.speechTo = m.snd.samples + uint64(len(v.pcm))
+		}
 		return
 	}
 	le := uint32(m.le16(0xF482 + uint16(4*ch)))
@@ -240,8 +246,13 @@ func (m *Machine) soundSample() int32 {
 		step := uint64(m.le16(0xF4AE + uint16(2*ch)))
 		v.pos += step
 	}
-	if v := &s.v[7]; v.on && s.samples >= v.speechTo {
-		v.on = false
+	if v := &s.v[7]; v.on {
+		if i := len(v.pcm) - int(v.speechTo-s.samples); v.pcm != nil && i >= 0 && i < len(v.pcm) {
+			mix += int64(v.pcm[i]) * 3
+		}
+		if s.samples >= v.speechTo {
+			v.on = false
+		}
 	}
 	s.samples++
 	mix /= 3

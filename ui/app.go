@@ -76,6 +76,8 @@ type Settings struct {
 	NoAutoGame bool `json:"dontStartCartridgeGames"`
 	KeepNag    bool `json:"keepConnectReminder"`
 	SignInSlot int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
+	// LeapPad: play the books' speech through Hopper's approximate decoder
+	PadVoice bool `json:"leappadVoiceGuess"`
 	// Updates
 	NoUpdateCheck   bool              `json:"noUpdateCheck"`
 	LastUpdateCheck time.Time         `json:"lastUpdateCheck"`
@@ -498,6 +500,7 @@ func (a *App) Launch(sysID, cart, title string) {
 			return
 		}
 		s.SetTurbo(a.Set.Turbo)
+		s.PadVoiceGuess(a.Set.PadVoice)
 		a.Sess = s
 		if _, _, n, dir := s.PageInfo(); n == 0 {
 			a.toast("No page pictures yet: put them in " + dir)
@@ -1488,6 +1491,10 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 			bar = append([]barButton{{"Home", a.tapHome}, {"Rotate", a.rotate}}, bar...)
 		}
 		if a.Sess.IsLeapPad() { // turning pages is the book's own
+			voice := "Voice: off"
+			if a.Set.PadVoice {
+				voice = "Voice: whisper"
+			}
 			areas := "Show touch areas"
 			if a.Sess.PadAreasShown() {
 				areas = "Hide touch areas"
@@ -1495,6 +1502,14 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 			bar = []barButton{{"< Page", func() { a.Sess.TurnPage(-1) }}, {"Page >", func() { a.Sess.TurnPage(1) }},
 				{"Power", a.Sess.PadPower}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
 				{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {areas, func() { a.Sess.PadShowAreas(!a.Sess.PadAreasShown()) }},
+				{voice, func() {
+					a.Set.PadVoice = !a.Set.PadVoice
+					a.Sess.PadVoiceGuess(a.Set.PadVoice)
+					a.save()
+					if a.Set.PadVoice {
+						a.toast("Speech plays as a whisper: Hopper's guess at the book's voice (the real decoder is in the LeapPad's chip)")
+					}
+				}},
 				{"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 		}
 	}
