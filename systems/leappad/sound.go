@@ -25,7 +25,6 @@ package leappad
 const (
 	SoundRate = 8000  // the unit's output rate (a guess: speech is 8 kHz)
 	AudioRate = 32000 // what Machine hands the host
-	frameSec  = 0.030 // a speech frame (six 40-sample sections)
 )
 
 type voice struct {
@@ -37,7 +36,8 @@ type voice struct {
 	cur      int32   // release level, 0-0x8000 (0x8000 until released)
 	rel      bool    // released: plays out to its end, fading
 	speechTo uint64  // channel 7: sample count when the clip ends
-	pcm      []int16 // channel 7: the clip decoded (SpeechGuess)
+	pcm      []int16 // channel 7: the clip decoded
+	pcmGain  int64   // channel 7: its level in the mix
 }
 
 type soundUnit struct {
@@ -105,8 +105,15 @@ func (m *Machine) soundStart(ch int) {
 		v.pos = 0
 		v.speechTo = m.snd.samples + uint64(m.speechSamples(v.addr))
 		v.pcm = nil
-		if m.SpeechGuess > 0 {
-			v.pcm = m.decodeSpeech(v.addr, m.SpeechGuess == 2)
+		switch {
+		case m.Codebook != nil:
+			// the real decoder; voice 7's volume (F4C2+14) is 7FFF
+			v.pcm, v.pcmGain = m.decodeLFC(v.addr), 2
+		case m.SpeechGuess > 0:
+			// Hopper's stand-in codebook, at a steady loudness
+			v.pcm, v.pcmGain = normalise(m.decodeLFCWith(v.addr, standInCodebook()), 9000), 3
+		}
+		if v.pcm != nil {
 			v.speechTo = m.snd.samples + uint64(len(v.pcm))
 		}
 		return
@@ -129,41 +136,28 @@ func (m *Machine) soundRelease(ch int) {
 	}
 }
 
-// speechSamples is the length of the speech clip at a: 30 ms for each of
-// its frames up to the next clip. Frames vary in size with their first
-// (mask) word; sizes not yet known are found by looking for the next mask.
+// speechSamples is the length of the speech clip at a in 8 kHz samples:
+// 192 for each LFC record, less the 256 the decoder drops.
 func (m *Machine) speechSamples(a uint32) int {
-	end := m.nextClip(a)
-	rate := m.mem(a)
-	full := 15
-	if rate == 1 {
-		full = 21
-	}
-	word := func(p uint32) int { return int(m.mem(p)) | int(m.mem(p+1))<<8 }
-	sizes := speechFrameWords[rate&1]
-	frames := 0
-	for p := a + 2; p+6 <= end; frames++ {
-		mask := word(p)
-		n, ok := sizes[mask]
-		if !ok {
-			n = full
-			for k := 3; k < full; k++ {
-				if q := word(p + uint32(2*k)); q == 0x0FFF {
-					n = k
-					break
-				}
-			}
+	p, limit := a, m.nextClip(a)+0x1000
+	d := &lfcDecoder{cb: make([]byte, 0)}
+	d.word = func() uint16 {
+		if p+1 >= limit {
+			d.end = 2
+			return 0xF000
 		}
-		p += uint32(2 * n)
+		w := uint16(m.mem(p)) | uint16(m.mem(p+1))<<8
+		p += 2
+		return w
 	}
-	return frames * int(frameSec*SoundRate)
-}
-
-// speechFrameWords is the size in words of a speech frame by its mask word,
-// at rate 0 and rate 1 (as measured in Finding Nemo).
-var speechFrameWords = [2]map[int]int{
-	{0xFFF: 15, 0x3CF: 14, 0x2CF: 13, 0x1CF: 13, 0x1C7: 12, 0x0C7: 11, 0x0C3: 10, 0x0FF: 15},
-	{0xFFF: 21, 0x3CF: 18, 0x2CF: 16, 0x1CF: 16, 0x1C7: 15, 0x0C3: 12, 0x07F: 20, 0x03F: 18, 0x0CF: 14},
+	if d.mode = int(d.word()); d.mode > 2 {
+		return 0
+	}
+	n := 0
+	for n < 2500 && d.parse() {
+		n++
+	}
+	return max(0, n*192-256)
 }
 
 // nextClip finds where the clip starting at a ends: the next start in the
@@ -290,7 +284,7 @@ func (m *Machine) soundSample() int32 {
 	}
 	if v := &s.v[7]; v.on {
 		if i := len(v.pcm) - int(v.speechTo-s.samples); v.pcm != nil && i >= 0 && i < len(v.pcm) {
-			mix += int64(v.pcm[i]) * 3
+			mix += int64(v.pcm[i]) * v.pcmGain
 		}
 		if s.samples >= v.speechTo {
 			v.on = false

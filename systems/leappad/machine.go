@@ -26,13 +26,16 @@ type Machine struct {
 	Cart []byte
 	Base []byte  // base unit ROM at address 0 (chip select 0)
 	Geom PenGeom // where the book sits on the page pictures
-	// SpeechGuess plays the book's speech through Hopper's approximate
-	// decoder: 0 silent, 1 as a whisper, 2 with a steady buzz for voiced
-	// sounds (a robot voice).
+	// SpeechGuess, without a Codebook, plays the book's speech through the
+	// LFC decoder with Hopper's stand-in codebook (nonzero) or not at all.
 	SpeechGuess int
-	EE          *i2cEEPROM
-	XRAM        [0x10000]byte // external data (registers live in FC00-FCFF)
-	Bank        [3]uint16     // lower code window, upper code window, data window
+	// Codebook is the LFC speech codebook from the base unit's ROM
+	// (CodebookSize bytes from CodebookOffset); with it the book's speech
+	// plays through the real decoder.
+	Codebook []byte
+	EE       *i2cEEPROM
+	XRAM     [0x10000]byte // external data (registers live in FC00-FCFF)
+	Bank     [3]uint16     // lower code window, upper code window, data window
 
 	Reg      [0x100]byte // FC00-FCFF as last written
 	delayAt  uint64

@@ -14,8 +14,9 @@ Hopper's Set up page:
 - **V.Reader:** an image of your V.Reader update card.
 - **Didj:** a dump of your Didj's 256 MB flash chip.
 - **iXL:** the iXL's "DeviceFiles" system package. Titles install from your own iXL PC discs (.iso or .bin).
-- **LeapPad (original, early):** nothing but your book cartridge dumps (.bin), which carry their own system
-  software, in Cartridges\LeapPad. The printed pages aren't in the cartridge: put your own scans of each open
+- **LeapPad (original, early):** your book cartridge dumps (.bin), which carry their own system software, in
+  Cartridges\LeapPad, and for the books' voices a dump of your LeapPad base unit's ROM in Firmware\LeapPad
+  (its speech codebook). The printed pages aren't in the cartridge: put your own scans of each open
   spread (png or jpg, margins included, named with the first page number, like "Pages 10-11.png") in a
   folder named after the cartridge next to it.
 - **Games:** your own cartridge dumps.
@@ -54,3 +55,24 @@ Haywood. Its hardware notes (DISCOVERY.md) are the source for how the MobiGo wor
 
 The ClickStart's sound formats, keyboard layout and several hardware details were learned from the notes and
 source of the Ribbit emulator (github.com/MotifMixes/ribbit). No Ribbit code is used.
+
+The original LeapPad's sound follows MAME's Leapster sound device (src/mame/leapfrog/leapster_a.cpp, BSD-3-Clause,
+copyright Alice Shelton and Peter Wilhelmsen): Hopper's LFC speech decoder is a Go translation of its decoder,
+and the voice engine's layout follows it. The finding that the LeapPad's sound unit is the Leapster's voice
+engine, its codebook's place in the base ROM, and the LeapPad's voice registers come from Ribbit's notes; again
+no Ribbit code is used. The BSD-3-Clause licence of MAME's file:
+
+> Redistribution and use in source and binary forms, with or without modification, are permitted provided that
+> the following conditions are met: (1) Redistributions of source code must retain the above copyright notice,
+> this list of conditions and the following disclaimer. (2) Redistributions in binary form must reproduce the
+> above copyright notice, this list of conditions and the following disclaimer in the documentation and/or
+> other materials provided with the distribution. (3) Neither the name of the copyright holder nor the names of
+> its contributors may be used to endorse or promote products derived from this software without specific
+> prior written permission. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY
+> EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+> FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+> LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+> LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+> INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+> (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+> POSSIBILITY OF SUCH DAMAGE.

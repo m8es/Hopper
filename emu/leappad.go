@@ -58,9 +58,43 @@ func LeapPadPagesDir(cartPath string) string {
 	return strings.TrimSuffix(cartPath, filepath.Ext(cartPath))
 }
 
+// FindLeapPadCodebook looks through the files in dir (the LeapPad's
+// firmware folder) for a base unit ROM dump and returns the LFC speech
+// codebook in it: at 0x900 in a LeapPad base ROM, or wherever a valid one
+// sits in another dump that has it (a Leapster BIOS holds the same).
+func FindLeapPadCodebook(dir string) ([]byte, string) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, ""
+	}
+	for _, e := range ents {
+		if e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.Size() < leappad.CodebookOffset+leappad.CodebookSize || info.Size() > 64<<20 {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		if leappad.ValidCodebook(b[leappad.CodebookOffset:]) {
+			return b[leappad.CodebookOffset : leappad.CodebookOffset+leappad.CodebookSize], e.Name()
+		}
+		for off := 0; off+leappad.CodebookSize <= len(b); off += 0x10 {
+			if leappad.ValidCodebook(b[off:]) {
+				return b[off : off+leappad.CodebookSize], e.Name()
+			}
+		}
+	}
+	return nil, ""
+}
+
 // StartLeapPad starts the LeapPad with the book cartridge at path; storageDir
-// keeps the LeapPad's memory (pen calibration and saved progress).
-func StartLeapPad(path, storageDir string) (*Session, error) {
+// keeps the LeapPad's memory (pen calibration and saved progress);
+// firmwareDir may hold the base unit's ROM, for the speech codebook.
+func StartLeapPad(path, storageDir string, firmwareDir ...string) (*Session, error) {
 	cart, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -69,6 +103,9 @@ func StartLeapPad(path, storageDir string) (*Session, error) {
 		return nil, errors.New(filepath.Base(path) + " is not a LeapPad book cartridge")
 	}
 	m := leappad.New(cart)
+	if len(firmwareDir) > 0 {
+		m.Codebook, _ = FindLeapPadCodebook(firmwareDir[0])
+	}
 	c := &padCore{m: m, pagesAt: LeapPadPagesDir(path), dirty: true}
 	if err := os.MkdirAll(storageDir, 0o755); err == nil {
 		c.eeFile = filepath.Join(storageDir, safeName(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))+".eeprom")
@@ -627,6 +664,12 @@ func (s *Session) PadVoiceGuess(mode int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lp.m.SpeechGuess = mode
+}
+
+// PadRealVoice reports whether the book's speech plays through the real
+// decoder (the base ROM's codebook was found).
+func (s *Session) PadRealVoice() bool {
+	return s.lp != nil && s.lp.m.Codebook != nil
 }
 
 // PadAreasShown reports whether the touch-area outlines are on.

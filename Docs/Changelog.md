@@ -4,19 +4,19 @@
 - LeapPad (original): new console (early). Book cartridges (.bin) go in Cartridges\LeapPad, with
   pictures of the book's pages (png or jpg, one per open spread, in file name order) in a folder with
   the cartridge's name next to it. The book's own program runs: touch GO in the margin to start a page,
-  then touch the pictures; music and sound effects play at the right pitch, and notes fade out when released
-  (the sound unit is the Leapster's voice engine; its layout follows MAME's Leapster sound device). The book's spoken words can't be decoded exactly
-  (the decoder is inside the LeapPad's chip): a speaker badge shows at the top while the book is
-  talking, and Voice on the play bar plays Hopper's guess at the voice as a whisper
-  or a robot voice. The pen lines up with flat scans of whole
+  then touch the pictures; music and sound effects play at the right pitch, and notes fade out when
+  released (the sound unit is the Leapster's voice engine; its layout follows MAME's Leapster sound
+  device). The books' speech (LeapFrog's LFC format, the Leapster's) plays through a decoder translated
+  from MAME's when a dump of your LeapPad base unit's ROM is in Firmware\LeapPad (it holds the
+  codebook); without it, Voice on the play bar plays it with a stand-in codebook (right timing, blurred
+  sound), and a speaker badge shows while the book talks. The pen lines up with flat scans of whole
   spreads, margins included; for scans framed differently, an align.txt in the pictures folder can move
   the touch areas. Save states work (Save and Load on the play bar), and remember the page picture
   shown. Show touch areas (play bar) outlines the words and pictures the book answers to on the open
   spread, to check the scans line up. Touches are answered in about half a second (they took over a
-  second). The book's volume buttons work. GO on the play bar (or the G key)
-  touches the margin's GO for the page picture shown. When the book turns to a spread (touching GO), the matching page
-  picture is shown, found by
-  the first number in the file names ("Pages 10-11.png").
+  second). The book's volume buttons work. GO on the play bar (or the G key) touches the margin's GO for
+  the page picture shown. When the book turns to a spread (touching GO), the matching page picture is
+  shown, found by the first number in the file names ("Pages 10-11.png").
 - iOS apps (new, early): 32-bit iPad apps run without Apple's firmware; Hopper supplies the parts of iOS
   they use (Objective-C runtime, Foundation, UIKit, Core Animation, OpenGL ES 1.1 drawn in software,
   Interface Builder files). Put decrypted .ipa files in Cartridges\iOS; each app's card shows how far it

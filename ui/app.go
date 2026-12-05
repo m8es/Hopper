@@ -76,8 +76,8 @@ type Settings struct {
 	NoAutoGame bool `json:"dontStartCartridgeGames"`
 	KeepNag    bool `json:"keepConnectReminder"`
 	SignInSlot int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
-	// LeapPad: play the books' speech through Hopper's approximate decoder
-	// (0 off, 1 whisper, 2 robot voice)
+	// LeapPad without its base ROM: play the books' speech with Hopper's
+	// stand-in codebook (0 off, 1 on)
 	PadVoice int `json:"leappadVoice"`
 	// Updates
 	NoUpdateCheck   bool              `json:"noUpdateCheck"`
@@ -495,7 +495,7 @@ func (a *App) Launch(sysID, cart, title string) {
 			return
 		}
 		cp := filepath.Join(a.cartDirOf(sys), cart)
-		s, err := emu.StartLeapPad(cp, filepath.Join(a.Dir, "Storage", sys.Folder))
+		s, err := emu.StartLeapPad(cp, filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.Dir, "Firmware", sys.Folder))
 		if err != nil {
 			a.fail("starting the book", "LeapPad: "+err.Error())
 			return
@@ -505,6 +505,8 @@ func (a *App) Launch(sysID, cart, title string) {
 		a.Sess = s
 		if _, _, n, dir := s.PageInfo(); n == 0 {
 			a.toast("No page pictures yet: put them in " + dir)
+		} else if !s.PadRealVoice() {
+			a.toast("For the book's real voice, put your LeapPad base unit ROM dump in Firmware\\LeapPad. Turn pages with Page or the arrow keys, then touch GO")
 		} else {
 			a.toast("Turn pages with the Page buttons or the arrow keys, then touch GO")
 		}
@@ -1492,7 +1494,10 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 			bar = append([]barButton{{"Home", a.tapHome}, {"Rotate", a.rotate}}, bar...)
 		}
 		if a.Sess.IsLeapPad() { // turning pages is the book's own
-			voice := [3]string{"Voice: off", "Voice: whisper", "Voice: robot"}[a.Set.PadVoice%3]
+			voice := "Voice: off"
+			if a.Set.PadVoice > 0 {
+				voice = "Voice: guess"
+			}
 			areas := "Show touch areas"
 			if a.Sess.PadAreasShown() {
 				areas = "Hide touch areas"
@@ -1506,18 +1511,18 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 						a.toast("Red boxes are words and buttons, green outlines pictures. Touch GO on a page to see its areas.")
 					}
 				}},
-				{voice, func() {
-					a.Set.PadVoice = (a.Set.PadVoice + 1) % 3
+				{"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+			if !a.Sess.PadRealVoice() { // the voice guess, before Full screen and Controls
+				vb := barButton{voice, func() {
+					a.Set.PadVoice = 1 - min(1, a.Set.PadVoice)
 					a.Sess.PadVoiceGuess(a.Set.PadVoice)
 					a.save()
-					switch a.Set.PadVoice {
-					case 1:
-						a.toast("Speech plays as a whisper: Hopper's guess at the book's voice (the real decoder is in the LeapPad's chip)")
-					case 2:
-						a.toast("Speech plays as a robot voice: the same guess, with a steady hum for vowels")
+					if a.Set.PadVoice > 0 {
+						a.toast("Speech plays through Hopper's stand-in codebook: right timing, blurred sound. Your LeapPad base ROM in Firmware\\LeapPad gives the real voice")
 					}
-				}},
-				{"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+				}}
+				bar = append(bar[:len(bar)-2], vb, bar[len(bar)-2], bar[len(bar)-1])
+			}
 		}
 	}
 	barEnd := x + w - a.px(8)
