@@ -605,10 +605,29 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	}
 	// card draws one card at (cx, y) and returns its height; minH evens up
 	// cards side by side.
+	// buttonRows splits a card's buttons into the rows that fit its width.
+	buttonRows := func(cw int, buttons []btn) [][]btn {
+		var rows [][]btn
+		used := 0
+		for _, b := range buttons {
+			bw := a.F.Strong.Width(b.label) + a.px(36)
+			if len(rows) == 0 || used+bw > cw-a.px(40) {
+				rows = append(rows, nil)
+				used = 0
+			}
+			rows[len(rows)-1] = append(rows[len(rows)-1], b)
+			used += bw + a.px(10)
+		}
+		return rows
+	}
+	rowsH := func(cw int, buttons []btn) int {
+		return max(0, len(buttonRows(cw, buttons))-1) * a.px(48)
+	}
 	card := func(cx, cw, minH int, title string, ok bool, status, body string, buttons []btn) int {
 		textW := cw - a.px(40)
 		lines := a.measure(a.F.Small, textW, body)
-		h := max(minH, a.px(50)+lines*(a.F.Small.Height()+a.px(3))+a.px(12)+a.px(38)+a.px(18))
+		extra := rowsH(cw, buttons)
+		h := max(minH, a.px(50)+lines*(a.F.Small.Height()+a.px(3))+a.px(12)+a.px(38)+a.px(18)+extra)
 		c.Outline(cx, y, cw, h, a.px(12), 1, cLine, cCard)
 		dot := cClay
 		if ok {
@@ -620,18 +639,24 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 		c.Text(a.F.Small, sx, y+a.px(19), status, cMuted)
 		a.info(c, sx+a.F.Small.Width(status)+a.px(10), y+a.px(16), "setup:"+title)
 		a.wrap(c, a.F.Small, cx+a.px(20), y+a.px(48), textW, body, cMuted)
-		bx, by := cx+a.px(20), y+h-a.px(38)-a.px(18)
-		for i, b := range buttons {
-			fn := b.fn
-			if running {
-				fn = func() {}
+		by := y + h - a.px(38) - a.px(18) - extra
+		i := 0
+		for _, row := range buttonRows(cw, buttons) {
+			bx := cx + a.px(20)
+			for _, b := range row {
+				fn := b.fn
+				if running {
+					fn = func() {}
+				}
+				bx += a.button(c, bx, by, 0, b.label, i == 0 && !ok, fn) + a.px(10)
+				i++
 			}
-			bx += a.button(c, bx, by, 0, b.label, i == 0 && !ok, fn) + a.px(10)
+			by += a.px(48)
 		}
 		return h
 	}
-	measureCard := func(cw int, body string) int {
-		return a.px(50) + a.measure(a.F.Small, cw-a.px(40), body)*(a.F.Small.Height()+a.px(3)) + a.px(12) + a.px(38) + a.px(18)
+	measureCard := func(cw int, body string, buttons []btn) int {
+		return a.px(50) + a.measure(a.F.Small, cw-a.px(40), body)*(a.F.Small.Height()+a.px(3)) + a.px(12) + a.px(38) + a.px(18) + rowsH(cw, buttons)
 	}
 
 	y += a.drawDropArea(c, x, y, w, running) + a.px(14)
@@ -668,9 +693,11 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	csBody := "Its built-in software (BIOS) comes from the console itself; LeapFrog offers no download. Choose your dump: an 8 MB .bin or a .zip holding it."
 	m2Body := "Needs your MobiGo 2's 128 KB internal ROM, 2 MB SPI flash and 132 MB NAND flash. Choose a folder or zip holding them; Hopper finds each by its size."
 	m1Body := "Needs your MobiGo's 8 MB system ROM: a .bin, or a .zip holding it. Cartridges are shared with the MobiGo 2."
-	hh := max(measureCard(third, csBody), measureCard(third, m2Body), measureCard(third, m1Body))
-	card(x, third, hh, "ClickStart", csOK, st(csOK), csBody, []btn{{"Choose BIOS file…", a.chooseClickBIOS}})
-	card(x+third+gap, third, hh, "MobiGo 2", m2OK, st(m2OK), m2Body, []btn{{"Folder…", a.chooseMobiGo2Folder}, {"Zip…", a.chooseMobiGo2Zip}})
+	csBtns := []btn{{"Choose BIOS file…", a.chooseClickBIOS}}
+	m2Btns := []btn{{"Folder…", a.chooseMobiGo2Folder}, {"Zip…", a.chooseMobiGo2Zip}, {"Name…", a.editMobiGoName}}
+	hh := max(measureCard(third, csBody, csBtns), measureCard(third, m2Body, m2Btns), measureCard(third, m1Body, nil))
+	card(x, third, hh, "ClickStart", csOK, st(csOK), csBody, csBtns)
+	card(x+third+gap, third, hh, "MobiGo 2", m2OK, st(m2OK), m2Body, m2Btns)
 	card(x+2*(third+gap), third, hh, "MobiGo", m1OK, st(m1OK), m1Body, []btn{{"Choose ROM file…", a.chooseMobiGo1}})
 	y += hh + gap
 	vrSys, _ := emu.SystemByID("vreader")

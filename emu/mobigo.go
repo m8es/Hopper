@@ -30,6 +30,7 @@ type mobigoCore struct {
 	saveMu      sync.Mutex
 	nandChanged bool // the flash has changes not yet written to Storage
 	lastSave    time.Time
+	namer       mgNamer // the child's name chosen in Hopper (MobiGo 2)
 	// 48 kHz to 32 kHz
 	rsPos  float64
 	rsPrev [2]int16
@@ -136,6 +137,9 @@ func StartMobiGo(model2 bool, fwDir, cart, storageDir string) (*Session, error) 
 			fw.NAND = b
 		} else if fw.NAND, err = os.ReadFile(nand); err != nil {
 			return nil, err
+		}
+		if storageDir != "" {
+			c.namer = newMGNamer(MobiGoName(storageDir), fw.NAND)
 		}
 	} else {
 		rom, err := MobiGo1Firmware(fwDir)
@@ -295,6 +299,7 @@ func (s *Session) mobigoLoop() {
 				s.setOff(true)
 				s.offWhy = "The MobiGo stopped: its program reached an instruction it does not have. If this happens with one cartridge only, that cartridge's dump may be damaged."
 			}
+			c.namer.apply(m.Bus)
 			if len(m.Audio.Out) != 0 {
 				s.audioIn(c.resample(m.Audio.Out))
 				m.Audio.Out = m.Audio.Out[:0]

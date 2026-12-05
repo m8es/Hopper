@@ -101,3 +101,38 @@ func TestDropIXLFolder(t *testing.T) {
 		t.Fatalf("not set up: %q", res)
 	}
 }
+
+// Typing the MobiGo 2's name on the Set up page.
+func TestMobiGoNameEdit(t *testing.T) {
+	a := NewApp(t.TempDir(), 1)
+	a.SetPage(pgFirmware)
+	a.editMobiGoName()
+	if a.ixlName.draft != "" || !a.ixlName.mobigo {
+		t.Fatalf("draft %q", a.ixlName.draft)
+	}
+	for _, r := range "m8 es!\r" {
+		a.Char(r)
+	}
+	if a.ixlName.on || emu.MobiGoName(a.mobigoStorage()) != "m8es" {
+		t.Fatalf("saved %q, still editing %v", emu.MobiGoName(a.mobigoStorage()), a.ixlName.on)
+	}
+	a.editMobiGoName()
+	if a.ixlName.draft != "m8es" {
+		t.Fatalf("draft %q", a.ixlName.draft)
+	}
+	if p := os.Getenv("MGNAME_PNG"); p != "" {
+		a.note = ""
+		c := NewCanvas(1180, 740)
+		a.Draw(c)
+		os.WriteFile(p, c.PNG(), 0o644)
+		a.pgScroll[pgFirmware] = 900
+		a.Draw(c)
+		os.WriteFile(p+"2.png", c.PNG(), 0o644)
+	}
+	for _, r := range "\b\b\b\b\r" {
+		a.Char(r)
+	}
+	if emu.MobiGoName(a.mobigoStorage()) != "" {
+		t.Fatal("empty name not kept as the console's own")
+	}
+}

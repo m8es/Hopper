@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.25.0 (4 December 2026)
+- MobiGo 2: the child's name can be chosen in Hopper (Set up, MobiGo 2, Name…). The console and its
+  games use it in place of the name in the MobiGo's own memory; leave it empty to keep that one.
+- iXL: a game started from Hopper now opens on its own title. The iXL's menu always opened on its
+  built-in Fisher-Price title (the monkey games), so the game you picked seemed not to load. Hopper now
+  lists the title next to the built-in one and taps the menu's arrow once when the menu first appears;
+  the built-in title is still one arrow away.
+- MobiGo: Hopper warns when a cartridge file looks badly dumped, where one data line lost contact
+  while the cartridge was read, so a bit is almost always 0 (or 1). Such a dump freezes or glitches;
+  dumping the cartridge again fixes it. Long messages at the bottom of the window now wrap and stay
+  up long enough to read.
+- LeapPad2: the cameras. Both the front and the rear camera work: the About Me photo, the camera widget
+  and the programs that take pictures show the viewfinder, take photos and save them on the tablet. Like
+  the InnoTab's, the camera sees the newest picture in Hopper's Camera folder, or a test card.
+- LeapPad2: the microphone. When a program records your voice, Hopper opens the PC's microphone (and
+  closes it as soon as the recording stops). Settings has a switch to keep it off; then the tablet hears
+  silence. Recording used to finish instantly, which could make a recording program hang.
+- Faster LeapPad2, InnoTab 2, iXL and Didj: about a quarter less work in InnoTab cartridge games and up to
+  a tenth less on the LeapPad2. The InnoTab's system turns the processor's alignment checking on and off
+  over a hundred thousand times a second, and each time Hopper threw away all its memory translations;
+  now only changes that matter do that. Block loads and stores and single word loads also take shorter
+  paths.
+- InnoTab 2: the camera screen's buttons (the picture frame choice, the effects wand) draw in their own
+  colours instead of bright green squares: they are 16-bit pictures with 4-bit transparency.
+
 ## 0.24.0 (3 December 2026)
 - InnoTab 2: TMNT's levels play. Their scrolling backgrounds (tile layers) and all the game's sprites
   draw, and the music and sound effects play: the tablet's sound unit (the same design as the MobiGo's)

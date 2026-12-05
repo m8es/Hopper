@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"image"
+	_ "image/jpeg"
 	"image/png"
 	"os"
 	"runtime/pprof"
@@ -34,7 +35,8 @@ func main() {
 	script := flag.String("type", "", "console input script: 'secs:text;secs:text' (\\n appended)")
 	stamp := flag.Bool("stamp", false, "prefix console lines with virtual time")
 	norFile := flag.String("nor", "", "SPI NOR image (loaded if present, saved at exit)")
-	touch := flag.String("touch", "", "touch script: 'secs:x,y,holdsecs@@...'")
+	camPic := flag.String("campic", "", "a picture (PNG or JPEG) for the camera to see")
+	touch := flag.String("touch", "", "touch script: 'secs:x,y,holdsecs[,x2,y2]@@...' (with x2,y2: a drag)")
 	nandIn := flag.String("nand", "", "load internal storage image")
 	nandOut := flag.String("nandout", "", "save internal storage image at exit")
 	shot := flag.String("shot", "", "write PNG screenshot at exit")
@@ -55,6 +57,29 @@ func main() {
 		defer pprof.StopCPUProfile()
 	}
 	m := lf2000.New()
+	if *camPic != "" {
+		cf, err := os.Open(*camPic)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		img, _, err := image.Decode(cf)
+		cf.Close()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		m.Camera = func(w, h int, pix []uint32) bool {
+			b := img.Bounds()
+			for y := 0; y < h; y++ {
+				for x := 0; x < w; x++ {
+					r, g, bl, _ := img.At(b.Min.X+x*b.Dx()/w, b.Min.Y+y*b.Dy()/h).RGBA()
+					pix[y*w+x] = (r>>8)<<16 | (g>>8)<<8 | bl>>8
+				}
+			}
+			return true
+		}
+	}
 	m.Console = os.Stdout
 	if *stamp {
 		m.Console = &stamper{m: m, bol: true}
@@ -189,8 +214,14 @@ func main() {
 	var tevs []tev
 	for _, part := range strings.Split(*touch, "@@") {
 		var at, hold float64
-		var x, y int
-		if n, _ := fmt.Sscanf(part, "%g:%d,%d,%g", &at, &x, &y, &hold); n == 4 {
+		var x, y, x2, y2 int
+		if n, _ := fmt.Sscanf(part, "%g:%d,%d,%g,%d,%d", &at, &x, &y, &hold, &x2, &y2); n == 6 {
+			// a drag from (x, y) to (x2, y2) over hold seconds
+			for i := 0; i <= 20; i++ {
+				tevs = append(tevs, tev{at + hold*float64(i)/20, x + (x2-x)*i/20, y + (y2-y)*i/20, true})
+			}
+			tevs = append(tevs, tev{at + hold + 0.02, x2, y2, false})
+		} else if n >= 4 {
 			tevs = append(tevs, tev{at, x, y, true}, tev{at + hold, x, y, false})
 		}
 	}

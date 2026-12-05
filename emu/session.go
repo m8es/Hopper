@@ -141,6 +141,7 @@ type Session struct {
 	cart      *lf2000.NAND // cartridge in the slot (survives guest restarts)
 	cartName  string
 	amu       sync.Mutex
+	mic       mic
 	abuf      []byte     // sound waiting to be played: 32 kHz 16-bit stereo
 	mips      float64    // emulated processor speed now in force
 	hd        int        // internal 3D resolution multiplier asked for
@@ -427,6 +428,7 @@ func (s *Session) boot(flash *lf2000.NAND, mode int, alive map[uint32]uint32) er
 		m.Boot(nil) // stock boot: the kernel's own command line, root on flash
 		s.stage = StageNone
 		m.AudioOut = s.audioIn
+		m.AudioIn = s.micRead
 		if s.hd > 1 {
 			m.GL.SetScale(s.hd)
 		}

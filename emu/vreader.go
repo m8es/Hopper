@@ -38,6 +38,10 @@ type vreaderCore struct {
 	saveMu  sync.Mutex // one write to the card file at a time
 	touched bool
 	ixl     bool // a Fisher-Price iXL, not a V.Reader
+	// a title started from Hopper: its menu opens on the built-in title
+	// with this one listed next, so Hopper taps the menu's up arrow once
+	// when the menu first shows (see ixlOpenTitle)
+	ixlPick ixlPicker
 	// the sound, resampled to AudioRate
 	rsPos  float64
 	rsPrev [2]int16
@@ -325,6 +329,9 @@ func (s *Session) vreaderLoop() {
 				}
 			}
 			c.frames++
+			if c.ixl {
+				c.ixlPick.step(m, c.px)
+			}
 			if picChange(c.pix, &c.picHash) {
 				c.picGen++
 			}

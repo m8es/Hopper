@@ -532,8 +532,24 @@ func (c *CPU) ldmstm(p, u, s, w, l bool, rn int, list uint32) {
 		addr += 4
 	}
 	if l {
+		span := c.ramSpan(&c.tlbR, addr, n)
+		if span != nil && !s {
+			// the common case: plain RAM, ordinary registers
+			k := 0
+			for m := list &^ 0x8000; m != 0; m &= m - 1 {
+				c.R[bits.TrailingZeros32(m)] = binary.LittleEndian.Uint32(span[k:])
+				k += 4
+			}
+			if w && list>>uint(rn)&1 == 0 {
+				c.R[rn] = wbv
+			}
+			if list&0x8000 != 0 {
+				c.bxWrite(binary.LittleEndian.Uint32(span[k:]))
+			}
+			return
+		}
 		var vals [16]uint32
-		if span := c.ramSpan(&c.tlbR, addr, n); span != nil {
+		if span != nil {
 			// all in one page of plain RAM: no per-word lookups
 			k := 0
 			for i := 0; i < 16; i++ {
@@ -578,6 +594,17 @@ func (c *CPU) ldmstm(p, u, s, w, l bool, rn int, list uint32) {
 		return
 	}
 	span := c.ramSpan(&c.tlbW, addr, n)
+	if span != nil && !s {
+		k := 0
+		for m := list; m != 0; m &= m - 1 {
+			binary.LittleEndian.PutUint32(span[k:], c.R[bits.TrailingZeros32(m)])
+			k += 4
+		}
+		if w {
+			c.R[rn] = wbv
+		}
+		return
+	}
 	a, k := addr, 0
 	for i := 0; i < 16; i++ {
 		if list>>uint(i)&1 != 0 {

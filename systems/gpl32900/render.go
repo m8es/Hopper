@@ -220,6 +220,11 @@ func (m *Machine) drawSprites(pix []uint32, depth uint32) {
 		bpp := []int{2, 4, 6, 8}[color]
 		if color == 3 && rgba {
 			bpp = 32
+			// with bit 11 (in the palette field) set, 16-bit ARGB4444
+			// pictures (the camera screen's icons)
+			if a0&0x800 != 0 {
+				bpp = 16
+			}
 		}
 		// control bit 4: numbers count 16-byte steps (VTech's menus, TMNT);
 		// without it, whole sprites (Mickey Mouse Clubhouse's games)
@@ -361,6 +366,23 @@ type spr struct {
 
 // spritePixel draws the sprite's pixel (tx, ty) over *d.
 func (m *Machine) spritePixel(d *uint32, sp *spr, tx, ty int) {
+	if sp.bpp == 16 {
+		a := sp.src + uint32(ty*sp.w+tx)*2
+		if uint64(a)+2 > uint64(len(m.RAM)) {
+			return
+		}
+		v := uint32(m.RAM[a]) | uint32(m.RAM[a+1])<<8
+		al := v >> 12 * 17
+		if al == 0 {
+			return
+		}
+		c := (v>>8&15)*17<<16 | (v>>4&15)*17<<8 | (v&15)*17
+		if al < 0xff {
+			c = blend(*d, c, al)
+		}
+		*d = c
+		return
+	}
 	if sp.bpp == 32 {
 		v := m.word(sp.src + uint32(ty*sp.w+tx)*4)
 		al := v & 0xff

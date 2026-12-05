@@ -12,7 +12,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.24.0"
+const Version = "0.25.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -61,6 +61,7 @@ type Settings struct {
 	Shell         bool   `json:"deviceShell"`
 	Turbo         bool   `json:"fastForward"`
 	NoRewind      bool   `json:"rewindOff"`
+	NoMic         bool   `json:"micOff"`
 	Theme         int    `json:"theme"`       // 0 Pond, 1 Midnight, 2 Plum
 	TextSize      int    `json:"textSize"`    // 0 normal, 1 large, 2 largest
 	NoResume      bool   `json:"continueOff"` // do not save where a game was left when it is closed
@@ -348,6 +349,7 @@ func (a *App) PowerOn() {
 	}
 	s.SetTurbo(a.Set.Turbo)
 	s.SetRewindEnabled(!a.Set.NoRewind)
+	a.connectCamera(s)
 	s.SetHD(a.Set.HD)
 	a.Sess = s
 	if s.Recovered() {
@@ -450,6 +452,11 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		s.SetRewindEnabled(!a.Set.NoRewind)
 		a.Sess = s
+		if path != "" {
+			if why := emu.FileDumpProblem(path); why != "" {
+				defer a.toast(why) // after the launch's own messages
+			}
+		}
 	case "didj":
 		path := ""
 		if cart != "" {
@@ -491,10 +498,7 @@ func (a *App) Launch(sysID, cart, title string) {
 			return
 		}
 		s.SetTurbo(a.Set.Turbo)
-		// the camera sees the newest picture in the Camera folder
-		cam := filepath.Join(a.Dir, "Camera")
-		os.MkdirAll(cam, 0o755)
-		s.SetCameraFolder(cam)
+		a.connectCamera(s)
 		a.Sess = s
 	case "vreader":
 		path := ""
@@ -1011,7 +1015,7 @@ func (a *App) Stamp() uint64 {
 		}
 	}
 	for _, b := range []bool{a.Sess != nil, a.Set.Fill, a.Set.Shell, a.Set.Turbo, a.Set.Mute, a.Set.TiltFlipX, a.Set.TiltFlipY, a.fwOK, a.Set.NoAutoGame, a.Set.KeepNag, a.Set.OneRotate, a.gameView(),
-		a.note != "" && time.Since(a.noteAt) < 4*time.Second} {
+		a.noteLive()} {
 		h <<= 1
 		if b {
 			h |= 1
@@ -1020,6 +1024,9 @@ func (a *App) Stamp() uint64 {
 	mix(uint64(len(a.fwErr)))
 	mix(a.testStamp())
 	if a.ixlName.on {
+		if a.ixlName.mobigo {
+			mix(2)
+		}
 		for _, r := range "\x01" + a.ixlName.draft {
 			mix(uint64(r))
 		}
@@ -1058,7 +1065,7 @@ func (a *App) PlayStamp() uint64 {
 		st, el := a.Sess.Setup()
 		mix(uint64(st)<<32 | uint64(el/time.Second))
 	}
-	for _, b := range []bool{a.Fullscreen, a.Set.Fill, a.Set.Shell, a.note != "" && time.Since(a.noteAt) < 4*time.Second, time.Since(a.fsHintAt) < 3*time.Second} {
+	for _, b := range []bool{a.Fullscreen, a.Set.Fill, a.Set.Shell, a.noteLive(), time.Since(a.fsHintAt) < 3*time.Second} {
 		h <<= 1
 		if b {
 			h |= 1
@@ -1202,12 +1209,38 @@ func (a *App) Draw(c *Canvas) {
 }
 
 func (a *App) drawToast(c *Canvas, left int) {
-	if a.note != "" && time.Since(a.noteAt) < 4*time.Second {
-		tw := a.F.Body.Width(a.note) + a.px(40)
-		tx := left + (c.W-left-tw)/2
-		c.Outline(tx, c.H-a.px(64), tw, a.px(40), a.px(20), 1, cLine, cToast)
-		c.Text(a.F.Body, tx+a.px(20), c.H-a.px(64)+(a.px(40)-a.F.Body.Height())/2, a.note, 0xFFFFFF)
+	if !a.noteLive() {
+		return
 	}
+	// one line when it fits; otherwise wrapped to most of the window
+	maxW := min(c.W-left-a.px(80), a.px(640))
+	lines := toastLines(a.F.Body, a.note, maxW)
+	tw := 0
+	for _, l := range lines {
+		tw = max(tw, a.F.Body.Width(l))
+	}
+	tw += a.px(40)
+	lh := a.F.Body.Height() + a.px(3)
+	th := a.px(40) - a.F.Body.Height() + lh*len(lines) - a.px(3)
+	tx := left + (c.W-left-tw)/2
+	ty := c.H - a.px(24) - th
+	c.Outline(tx, ty, tw, th, min(a.px(20), th/2), 1, cLine, cToast)
+	for i, l := range lines {
+		c.Text(a.F.Body, tx+a.px(20), ty+(a.px(40)-a.F.Body.Height())/2+i*lh, l, 0xFFFFFF)
+	}
+}
+
+// noteLive reports whether the toast is still showing: four seconds, and
+// longer for a long message so that it can be read.
+func (a *App) noteLive() bool {
+	if a.note == "" {
+		return false
+	}
+	d := 4 * time.Second
+	if long := time.Duration(len(a.note)) * 60 * time.Millisecond; long > d {
+		d = long
+	}
+	return time.Since(a.noteAt) < d
 }
 
 // DrawPlay draws the play window: the tablet's picture and its control bar,
@@ -1505,6 +1538,7 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	a.choice(c, x, y, half, "Colours", "Hopper's own look.", themeNames, a.Set.Theme, func(i int) { a.Set.Theme = i; a.save(); a.applyLook() })
 	y += a.choice(c, x2, y, half, "Size", "Text and buttons.", []string{"Normal", "Large", "Largest"}, a.Set.TextSize, func(i int) { a.Set.TextSize = i; a.save(); a.applyLook() })
 	a.toggle(c, x, y, half, "Keep my place", "Closing a game saves the moment for \"Continue\".", !a.Set.NoResume, func() { a.Set.NoResume = !a.Set.NoResume; a.save() })
+	a.toggle(c, x2, y, half, "Use the PC's microphone", "Only while the LeapPad2 records your voice.", !a.Set.NoMic, func() { a.Set.NoMic = !a.Set.NoMic; a.save() })
 }
 
 func (a *App) drawConsole(c *Canvas, x, y, w, h int) {
@@ -1627,4 +1661,12 @@ func (a *App) SetPage(i int) {
 	if i >= 0 && i < len(pages) {
 		a.page = i
 	}
+}
+
+// connectCamera makes the console's camera see the newest picture in the
+// Camera folder.
+func (a *App) connectCamera(s *emu.Session) {
+	cam := filepath.Join(a.Dir, "Camera")
+	os.MkdirAll(cam, 0o755)
+	s.SetCameraFolder(cam)
 }
