@@ -79,7 +79,7 @@ func blockGlitches(data []byte) string {
 	sort.Float64s(sorted[:])
 	med := (sorted[31] + sorted[32]) / 2
 	for k, r := range rate {
-		if odd[k] >= 200 && r > 4*med && r > 0.02 {
+		if k%16 == 0 && odd[k] >= 200 && r > 4*med && r > 0.02 { // reads go wrong at block starts
 			return fmt.Sprintf("This cartridge file looks badly dumped: many words at the same spot of each %d-byte block were misread, so the game will likely restart or freeze. Clean the cartridge's contacts and dump it again (if your dumper has a slower read setting, use it).", 128)
 		}
 	}
