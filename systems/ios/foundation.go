@@ -2,6 +2,7 @@ package ios
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"unicode/utf16"
 )
@@ -110,8 +111,47 @@ func registerFoundationCore(m *Machine) {
 		m.Ret(m.stubFor("_objc_msgSend"))
 	}
 	obj.inst["awakeAfterUsingCoder:"] = func(m *Machine, self, sel uint32) { m.Ret(self) }
+	// valueForKey: calls the getter; scalar results (by the method's type
+	// encoding) come back boxed in NSNumbers, as KVC does
 	obj.inst["valueForKey:"] = func(m *Machine, self, sel uint32) {
-		r, _ := o.msgSend(self, o.str(m.Arg(2)))
+		key := o.str(m.Arg(2))
+		im, ok := o.lookup(o.isa(self), key, o.sel(key))
+		if !ok {
+			if is := "is" + strings.ToUpper(key[:min(1, len(key))]) + key[min(1, len(key)):]; key != "" {
+				if im2, ok2 := o.lookup(o.isa(self), is, o.sel(is)); ok2 {
+					key, im, ok = is, im2, true
+				}
+			}
+		}
+		r, r1 := o.msgSend(self, key)
+		if ok && im.types != 0 {
+			t := m.cstring(im.types)
+			for len(t) > 0 && strings.ContainsRune("rnNoORV", rune(t[0])) {
+				t = t[1:]
+			}
+			if len(t) > 0 {
+				switch t[0] {
+				case 'c', 'C', 'B':
+					m.Ret(o.autorelease(o.newNumber(nsNumber{kind: 'i', i: int64(int8(r))})))
+					return
+				case 'i', 's', 'l':
+					m.Ret(o.autorelease(o.newNumber(nsNumber{kind: 'i', i: int64(int32(r))})))
+					return
+				case 'I', 'S', 'L':
+					m.Ret(o.autorelease(o.newNumber(nsNumber{kind: 'i', i: int64(r)})))
+					return
+				case 'q', 'Q':
+					m.Ret(o.autorelease(o.newNumber(nsNumber{kind: 'i', i: int64(uint64(r) | uint64(r1)<<32)})))
+					return
+				case 'f':
+					m.Ret(o.autorelease(o.newNumber(nsNumber{kind: 'f', f: float64(math.Float32frombits(r))})))
+					return
+				case 'd':
+					m.Ret(o.autorelease(o.newNumber(nsNumber{kind: 'f', f: math.Float64frombits(uint64(r) | uint64(r1)<<32)})))
+					return
+				}
+			}
+		}
 		m.Ret(r)
 	}
 

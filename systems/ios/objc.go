@@ -31,6 +31,7 @@ type hostClass struct {
 
 type impl struct {
 	guest uint32 // guest IMP, or 0
+	types uint32 // guest type encoding (C string), or 0
 	host  Method
 	owner uint32 // the class it was found in
 }
@@ -337,7 +338,7 @@ func (o *objcRuntime) methodList(list uint32) map[string]impl {
 		// a list can name a method twice when the linker merged a
 		// category into the class: the first (category) entry wins
 		if _, dup := out[name]; !dup {
-			out[name] = impl{guest: m.r32(e + 8)}
+			out[name] = impl{guest: m.r32(e + 8), types: m.r32(e + 4)}
 		}
 	}
 	return out
