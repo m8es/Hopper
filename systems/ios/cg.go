@@ -24,6 +24,7 @@ type bitmap struct {
 	guest  uint32
 	stride int
 	bgra   bool // byte order of the guest buffer (kCGBitmapByteOrder32Little + premultiplied first)
+	one    int  // guest buffer with one byte per pixel: 1 alpha only, 2 grey
 }
 
 func newBitmap(w, h int) *bitmap {

@@ -109,6 +109,23 @@ func (m *Machine) flushContext(c *cgContext) {
 	if b.guest == 0 {
 		return
 	}
+	if b.one != 0 {
+		for y := 0; y < b.h; y++ {
+			row := m.bytes(b.guest+uint32(y*b.stride), uint32(b.w))
+			if row == nil {
+				return
+			}
+			src := b.pix[y*b.w*4 : (y+1)*b.w*4]
+			for x := range row {
+				if b.one == 1 {
+					row[x] = src[x*4+3]
+				} else {
+					row[x] = byte((299*int(src[x*4]) + 587*int(src[x*4+1]) + 114*int(src[x*4+2])) / 1000)
+				}
+			}
+		}
+		return
+	}
 	for y := 0; y < b.h; y++ {
 		row := m.bytes(b.guest+uint32(y*b.stride), uint32(b.w*4))
 		if row == nil {
@@ -128,6 +145,23 @@ func (m *Machine) flushContext(c *cgContext) {
 func (m *Machine) loadContext(c *cgContext) {
 	b := c.bm
 	if b.guest == 0 {
+		return
+	}
+	if b.one != 0 {
+		for y := 0; y < b.h; y++ {
+			row := m.bytes(b.guest+uint32(y*b.stride), uint32(b.w))
+			if row == nil {
+				return
+			}
+			dst := b.pix[y*b.w*4 : (y+1)*b.w*4]
+			for x, v := range row {
+				if b.one == 1 {
+					dst[x*4], dst[x*4+1], dst[x*4+2], dst[x*4+3] = 0, 0, 0, v
+				} else {
+					dst[x*4], dst[x*4+1], dst[x*4+2], dst[x*4+3] = v, v, v, 255
+				}
+			}
+		}
 		return
 	}
 	for y := 0; y < b.h; y++ {
@@ -408,13 +442,25 @@ func registerCG(m *Machine) {
 			m.Ret(0)
 			return
 		}
-		if row < w*4 {
+		// one byte per pixel: alpha-only (kCGImageAlphaOnly, or no colour
+		// space) or grey
+		one := 0
+		if info&0x1f == 7 || m.Arg(5) == 0 && data != 0 {
+			one = 1
+		} else if row >= w && row < w*2 && data != 0 {
+			one = 2
+		}
+		if one == 0 && row < w*4 {
 			row = w * 4
+		}
+		if one != 0 && row < w {
+			row = w
 		}
 		bm := newBitmap(w, h)
 		if data != 0 {
 			bm.guest, bm.stride = data, row
 			bm.bgra = info&0x7000 == 0x2000 // kCGBitmapByteOrder32Little
+			bm.one = one
 		}
 		p := m.newContext(bm, false)
 		if data != 0 {
