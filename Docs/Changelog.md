@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.29.0 (not released yet)
+- Advanced Pico Beena: the SD card reader. Games that save drawings and progress to an SD card (15
+  cartridges, such as Pokemon Best Wishes, the PreCure and Sentai games and Anpanman) said the card
+  could not be used; now they have one. It is the file Storage\Beena\SD card.img, made the first
+  time, and the pictures the games save on it are also copied to Storage\Beena\Drawings as JPEG files.
+- Beena speech: no more lost samples (10-13% of them went missing in bursts, so voices could sound
+  choppy), and no thump when the Beena is switched on.
+- Beena: about 45% faster, and the sound is made at the rate Hopper plays it, with nothing converted.
+- Beena: the dates the games see are no longer a day ahead.
+- Beena subtitles: made several times faster (on one PC, 6 lines in 15 seconds instead of 65), the line
+  being spoken first, at low priority so the game stays smooth. Subtitles stay switched on from one
+  game to the next, and carry on being made where they left off; if Whisper fails, Hopper says why.
+  The English is larger and easier to read, wrapping onto up to three lines.
+- Beena: the English button is green only on cartridges that have English to show.
+
 ## 0.28.1 (6 December 2026)
 - Advanced Pico Beena: the sound no longer comes out garbled and shrill. Hopper skips the time a game
   spends waiting, and was skipping that time's sound too; speech and music now also play smoothly,
