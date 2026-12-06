@@ -525,8 +525,10 @@ func (b *Bus) maybeRunDMA(written uint32) {
 	}
 	base := 0x7a80 + ch*8
 	ctrl := b.mm(base)
-	src := uint32(b.mm(base+1)) | uint32(b.mm(base+4))<<16
-	dst := uint32(b.mm(base+2)) | uint32(b.mm(base+5))<<16
+	// addresses are 22 bits: the upper bits of the high words are not
+	// address (the JAKKS NAND loaders set 0x3000 there)
+	src := uint32(b.mm(base+1)) | uint32(b.mm(base+4)&0x3f)<<16
+	dst := uint32(b.mm(base+2)) | uint32(b.mm(base+5)&0x3f)<<16
 	count := uint32(b.mm(base+3)) | uint32(b.mm(base+6))<<16
 	if ctrl&1 == 0 || count == 0 {
 		return

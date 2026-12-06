@@ -25,8 +25,10 @@ type NAND struct {
 	Small uint64 // 1: small pages (8 bytes, the struct's alignment, so the saved layout is unchanged)
 }
 
-// smallID is a small-page part's ID by its size: Hynix HY27US08121A
-// (64 MB, what JAKKS' GPR27P512A answers as), or 128 and 256 MB parts.
+// smallID is a small-page part's ID by its size: Toshiba TC58DVM92 (64 MB;
+// the JAKKS games' own loaders know only Toshiba, SanDisk and Samsung
+// small-page parts and fall back to the boot ROM's USB mode on others), or
+// 128 and 256 MB parts.
 func (n *NAND) smallID() [5]uint16 {
 	switch mb := len(n.Bytes) / 528 * 512 >> 20; {
 	case mb >= 256:
@@ -34,7 +36,7 @@ func (n *NAND) smallID() [5]uint16 {
 	case mb >= 128:
 		return [5]uint16{0xec, 0x79, 0xff, 0xff, 0xff}
 	}
-	return [5]uint16{0xad, 0x76, 0xff, 0xff, 0xff}
+	return [5]uint16{0x98, 0x76, 0xff, 0xff, 0xff}
 }
 
 func (n *NAND) dataBytes() uint32 {
