@@ -1,0 +1,35 @@
+# English translation pack for Chiiku Drill Pocket Monsters Diamond & Pearl - Moji Kazu Chie Asobi (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 185 102 345 44 fffffffffeffffbf7c4f163f7c4df27f7c55f67f7e476e3ffe4f123fffffffff 4]
+185 102 345 44 Letters and Words
+[text 185 212 345 44 fffffffff7bfffffe0085287700552177169521760491247e045b267ffffffff 4]
+185 212 345 44 Do you remember?
+[text 185 322 345 44 fffffffffffefdff7e58b0ff7fc812ff7fd9d0ff7dd870bffe40027fffffffff 4]
+185 322 345 44 Word Search
+[text 185 102 345 44 ffffffffff7ffdff7c48b0ff7e0912ff7e73d0ff7e6270bffe49027fffffffff 4]
+185 102 345 44 Number Search
+[text 185 212 345 44 fffffffffffffffff7c0025f70589657674092576f704547e241121fffffffff 4]
+185 212 345 44 Which is bigger?
+[text 185 322 345 44 fffffffffffff8ff7f0240ff7f0009ff7f0a5aff7f0a5effff0268ffffffffff 4]
+185 322 345 44 Make 5
+[text 185 102 345 44 fffffffffff7ffff7c04927f7e40b27f7e46707f7c43b5bffe08d3ffffffffff 4]
+185 102 345 44 Compare Lengths
+[text 185 212 345 44 fffffffffff7fffff9024d1f7820841f78228ddf792088dff932489fffffffff 4]
+185 212 345 44 Let's Split Numbers
+[text 185 322 345 44 ffffffffff7fffff7818551f7902d1df785ad3df7852c1dff8135c9fffffffff 4]
+185 322 345 44 How Many Together?
+[text 185 102 345 44 ffffffffff77dfff7e019e7f7e681eff7c68407f7d489e3ffdd13e3fffffffff 4]
+185 102 345 44 Puzzle Game
+[text 185 212 345 44 ffffffffffffdffffec8507f7e08027f7c90527f7d89487ffc49227fffffffff 4]
+185 212 345 44 Which shadow is it?
+[text 185 322 345 44 fffffffffeffffff8a125c915802009748c15a9350c25bd3c9120611ffffffff 4]
+185 322 345 44 Which one is different?
+[text 114 136 146 42 c0000003dffffffdd87ffbbdd82bd3bddc6ab35d1ceabb6c19e938041ffffffc 4]
+114 136 146 42 Album
+[text 440 136 144 42 c0000003dffffffddbfb837ddb73837dd8efde3d17e7deac1071c48c1ffffffc 4]
+440 136 144 42 Points
+[text 134 250 432 50 000000007ffffffe7fe0bffe7ff093fe7fe293fe7fe8dffe7fe093fe7ffffffe 4]
+134 250 432 50 Drawing

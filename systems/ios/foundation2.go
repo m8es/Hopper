@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -436,6 +437,11 @@ func registerFoundation2(m *Machine) {
 	fm.inst["createDirectoryAtPath:withIntermediateDirectories:attributes:error:"] = func(m *Machine, self, sel uint32) {
 		m.Ret(b2w(m.mkdir(o.str(m.Arg(2))) == nil))
 	}
+	fm.inst["createSymbolicLinkAtPath:withDestinationPath:error:"] = func(m *Machine, self, sel uint32) {
+		// no links: copy what it points at
+		r, _ := o.msgSend(self, "copyItemAtPath:toPath:error:", m.Arg(3), m.Arg(2), m.Arg(4))
+		m.Ret(r)
+	}
 	fm.inst["createDirectoryAtPath:attributes:"] = fm.inst["createDirectoryAtPath:withIntermediateDirectories:attributes:error:"]
 	fm.inst["createFileAtPath:contents:attributes:"] = func(m *Machine, self, sel uint32) {
 		m.Ret(b2w(m.writeGuestFile(o.str(m.Arg(2)), o.dataBytes(m.Arg(3))) == nil))
@@ -526,6 +532,35 @@ func registerFoundation2(m *Machine) {
 	m.Register("_NSLogv", func(m *Machine) {
 		m.Log("ios: NSLog: %s", m.cformat(o.str(m.Arg(0)), &varargs{m: m, va: m.Arg(1)}, true))
 	})
+	m.Register("_NSStringFromCGPoint", func(m *Machine) {
+		m.Ret(auto(o.newString(fmt.Sprintf("{%g, %g}", m.ArgF(0), m.ArgF(1)))))
+	})
+	m.Register("_NSStringFromCGSize", m.importFn("_NSStringFromCGPoint"))
+	// CGPointFromString and friends: the numbers in "{x, y}" or
+	// "{{x, y}, {w, h}}", returned through r0's buffer
+	nums := func(s string) []float32 {
+		var out []float32
+		for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == '{' || r == '}' || r == ',' || r == ' ' }) {
+			v, _ := strconv.ParseFloat(f, 32)
+			out = append(out, float32(v))
+		}
+		return out
+	}
+	fromStr := func(n int) HostFunc {
+		return func(m *Machine) {
+			v := nums(o.str(m.Arg(1)))
+			for i := 0; i < n; i++ {
+				f := float32(0)
+				if i < len(v) {
+					f = v[i]
+				}
+				m.setF32(m.Arg(0)+uint32(4*i), f)
+			}
+		}
+	}
+	m.Register("_CGPointFromString", fromStr(2))
+	m.Register("_CGSizeFromString", fromStr(2))
+	m.Register("_CGRectFromString", fromStr(4))
 	m.Register("_NSStringFromCGRect", func(m *Machine) {
 		m.Ret(auto(o.newString(fmt.Sprintf("{{%g, %g}, {%g, %g}}", m.ArgF(0), m.ArgF(1), m.ArgF(2), m.ArgF(3)))))
 	})
@@ -763,10 +798,24 @@ func registerFoundation2(m *Machine) {
 	// a run loop spun from inside the app (waiting for a callback) lets
 	// emulated time pass up to the next timer or delayed message, so what
 	// it waits for arrives
+	var spinUntil func(m *Machine, limit float64)
 	spin := func(m *Machine, until uint32) {
 		limit := math.Inf(1)
 		if until != 0 {
 			limit = o.date(until).Sub(m.start).Seconds()
+		}
+		spinUntil(m, limit)
+	}
+	// CFRunLoopRunInMode(mode, seconds, returnAfterSourceHandled)
+	m.Register("_CFRunLoopRunInMode", func(m *Machine) {
+		secs := math.Float64frombits(uint64(m.Arg(1)) | uint64(m.Arg(2))<<32)
+		spinUntil(m, m.clock()+math.Max(secs, 0))
+		m.Ret(3) // kCFRunLoopRunTimedOut
+	})
+	spinUntil = func(m *Machine, limit float64) {
+		if m.curThread != nil {
+			m.block(1.0 / 60) // a worker's run loop: let the others run
+			return
 		}
 		now := m.clock()
 		next := now + 1.0/60
@@ -786,15 +835,21 @@ func registerFoundation2(m *Machine) {
 			m.skew += next - now
 		}
 		m.runTimers()
+		m.runThreads(100000)
 	}
 	rl.inst["runUntilDate:"] = func(m *Machine, self, sel uint32) { spin(m, m.Arg(2)) }
 	rl.inst["runMode:beforeDate:"] = func(m *Machine, self, sel uint32) { spin(m, m.Arg(3)); m.Ret(1) }
-	rl.inst["run"] = func(m *Machine, self, sel uint32) { m.stop("[NSRunLoop run] on a thread is not supported yet") }
+	rl.inst["run"] = func(m *Machine, self, sel uint32) {
+		if m.curThread != nil {
+			m.block(1e9) // a worker parks in its run loop; its timers fire from the main one
+			return
+		}
+		m.stop("[NSRunLoop run] on the main thread")
+	}
 
 	// ---- NSThread ----
 	th := o.defineHost("NSThread", "NSObject", 4)
-	th.class["isMainThread"] = func(m *Machine, self, sel uint32) { m.Ret(1) }
-	th.inst["isMainThread"] = th.class["isMainThread"]
+	th.inst["isMainThread"] = func(m *Machine, self, sel uint32) { m.Ret(b2w(m.curThread == nil)) }
 	var mainThread uint32
 	th.class["currentThread"] = func(m *Machine, self, sel uint32) {
 		if mainThread == 0 {
@@ -804,12 +859,7 @@ func registerFoundation2(m *Machine) {
 		m.Ret(mainThread)
 	}
 	th.class["mainThread"] = th.class["currentThread"]
-	th.class["sleepForTimeInterval:"] = func(m *Machine, self, sel uint32) {}
-	th.class["detachNewThreadSelector:toTarget:withObject:"] = func(m *Machine, self, sel uint32) {
-		// run it to completion now (no real threads yet)
-		m.Log("ios: running a background thread's work on the main thread")
-		o.msgSend(m.Arg(3), o.selName(m.Arg(2)), m.Arg(4))
-	}
+	// detachNewThreadSelector: and the rest of threads are in threads.go
 	th.inst["threadDictionary"] = func(m *Machine, self, sel uint32) {
 		d, ok := o.assoc[self][0]
 		if !ok || d == 0 {

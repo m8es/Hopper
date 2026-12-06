@@ -1,0 +1,11 @@
+# English translation pack for Soreike! Anpanman Card de Tanoshiku ABC (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 292 314 120 34 9ffffff83bf3df3e7240d20e60400106764091077629911e60cb061629e18ec4 4]
+292 314 120 34 Writing
+[text 292 360 120 34 800000011dfffffc7cefe03e7803e01e78c7f07e78cff07e78cff87e3c0ff0fc 4]
+292 360 120 34 Erase
+[text 292 408 120 34 800000013ffffffc7b7796fe706700ee706782e7762286e77208823660d9833e 4]
+292 408 120 34 Done

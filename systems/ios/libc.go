@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -497,6 +498,50 @@ func registerLibc(m *Machine) {
 		m.Ret(0)
 	})
 	reg("_setenv", func(m *Machine) { m.Ret(0) })
+	reg("_unsetenv", func(m *Machine) { m.Ret(0) })
+	// sorting and searching through the app's compare function
+	reg("_qsort", func(m *Machine) {
+		base, n, size, cmp := m.Arg(0), int(m.Arg(1)), m.Arg(2), m.Arg(3)
+		if n < 2 || size == 0 || n > 1<<22 {
+			return
+		}
+		items := make([][]byte, n)
+		for i := range items {
+			items[i] = append([]byte(nil), m.bytes(base+uint32(i)*size, size)...)
+		}
+		a, b := m.malloc(size), m.malloc(size)
+		sort.SliceStable(items, func(i, j int) bool {
+			copy(m.bytes(a, size), items[i])
+			copy(m.bytes(b, size), items[j])
+			r, _ := m.Call(cmp, a, b)
+			return int32(r) < 0
+		})
+		m.free(a)
+		m.free(b)
+		for i, it := range items {
+			copy(m.bytes(base+uint32(i)*size, size), it)
+		}
+	})
+	reg("_mergesort", func(m *Machine) { m.importFn("_qsort")(m); m.Ret(0) })
+	reg("_bsearch", func(m *Machine) {
+		key, base, n, size, cmp := m.Arg(0), m.Arg(1), int(m.Arg(2)), m.Arg(3), m.Arg(4)
+		lo, hi := 0, n-1
+		for lo <= hi {
+			mid := (lo + hi) / 2
+			p := base + uint32(mid)*size
+			r, _ := m.Call(cmp, key, p)
+			switch c := int32(r); {
+			case c == 0:
+				m.Ret(p)
+				return
+			case c < 0:
+				hi = mid - 1
+			default:
+				lo = mid + 1
+			}
+		}
+		m.Ret(0)
+	})
 	reg("_getpid", func(m *Machine) { m.Ret(100) })
 	reg("_getuid", func(m *Machine) { m.Ret(501) })
 	reg("_geteuid", func(m *Machine) { m.Ret(501) })
@@ -517,8 +562,35 @@ func registerLibc(m *Machine) {
 		m.Ret(p)
 	})
 	reg("_system", func(m *Machine) { m.Ret(0xffffffff) })
-	reg("_dlsym", func(m *Machine) { m.Ret(0) })
-	reg("_dlopen", func(m *Machine) { m.Ret(0) })
+	// dlopen hands out one handle for the app itself; dlsym finds the
+	// app's own exported symbols (Unity's Mono resolves P/Invoke plugin
+	// functions this way) and then the functions Hopper implements.
+	reg("_dlsym", func(m *Machine) {
+		name := "_" + m.cstring(m.Arg(1))
+		if v, ok := m.Exe.Symbols[name]; ok && v != 0 {
+			m.Ret(v)
+			return
+		}
+		if i, ok := m.importIdx[name]; ok && m.imports[i].fn != nil {
+			m.Ret(m.imports[i].stub)
+			return
+		}
+		if m.Trace {
+			m.Log("ios: dlsym: no %s", name)
+		}
+		m.Ret(0)
+	})
+	reg("_dlopen", func(m *Machine) {
+		if m.Arg(0) == 0 {
+			// the app itself: old dyld answers RTLD_DEFAULT, and Mono
+			// relies on that to fall back to its registered symbols
+			m.Ret(0xfffffffe)
+			return
+		}
+		m.Ret(0x7f000001)
+	})
+	reg("_dlclose", func(m *Machine) { m.Ret(0) })
+	reg("_dlerror", func(m *Machine) { m.Ret(0) })
 	reg("_backtrace", func(m *Machine) { m.Ret(0) })
 	reg("_backtrace_symbols", func(m *Machine) { m.Ret(m.malloc(4)) })
 	reg("_uname", func(m *Machine) {
@@ -567,8 +639,45 @@ func registerLibc(m *Machine) {
 		m.Ret(0)
 	})
 	reg("_sysctl", func(m *Machine) {
-		if m.Arg(2) != 0 {
-			clear(m.bytes(m.Arg(2), 4))
+		mib, n, oldp, oldlen := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
+		var name []uint32
+		for i := uint32(0); i < n && i < 8; i++ {
+			name = append(name, m.r32(mib+4*i))
+		}
+		put := func(b []byte) {
+			if oldlen != 0 {
+				have := m.r32(oldlen)
+				if oldp != 0 && have > 0 {
+					copy(m.bytes(oldp, min(have, uint32(len(b)))), b)
+				}
+				m.w32(oldlen, uint32(len(b)))
+			}
+			m.Ret(0)
+		}
+		u32 := func(v uint32) []byte { b := make([]byte, 4); putLE(b, v); return b }
+		if len(name) >= 2 && name[0] == 6 { // CTL_HW
+			switch name[1] {
+			case 3, 25: // HW_NCPU, HW_AVAILCPU
+				put(u32(1))
+				return
+			case 7: // HW_PAGESIZE
+				put(u32(4096))
+				return
+			case 5, 6: // HW_PHYSMEM, HW_USERMEM
+				put(u32(256 << 20))
+				return
+			case 24: // HW_MEMSIZE
+				b := make([]byte, 8)
+				putLE(b, 256<<20)
+				put(b)
+				return
+			case 1, 2: // HW_MACHINE, HW_MODEL
+				put([]byte("iPad2,1\x00"))
+				return
+			}
+		}
+		if oldp != 0 && oldlen != 0 {
+			clear(m.bytes(oldp, min(m.r32(oldlen), 4)))
 		}
 		m.Ret(0)
 	})
@@ -586,7 +695,23 @@ func registerLibc(m *Machine) {
 		m.w32(p+12, 10000)
 		m.Ret(0)
 	})
-	reg("_mmap", func(m *Machine) { m.Ret(m.malloc(m.Arg(1))) })
+	reg("_mmap", func(m *Machine) {
+		n, flags, fd := m.Arg(1), m.Arg(3), m.Arg(4)
+		if n == 0 {
+			m.Ret(0xffffffff) // MAP_FAILED
+			return
+		}
+		p := m.malloc(n)
+		if flags&0x1000 == 0 && fd > 2 { // a file: copy it in
+			if f := m.files[fd-2]; f != nil {
+				off := int(m.Arg(5))
+				if off < len(f.data) {
+					copy(m.bytes(p, n), f.data[off:])
+				}
+			}
+		}
+		m.Ret(p)
+	})
 	reg("_munmap", func(m *Machine) { m.free(m.Arg(0)); m.Ret(0) })
 	// threads and locks: one thread, so these only keep the books
 	ok0 := func(m *Machine) { m.Ret(0) }
@@ -602,6 +727,48 @@ func registerLibc(m *Machine) {
 	reg("_OSSpinLockTry", func(m *Machine) { m.Ret(1) })
 	reg("_pthread_self", func(m *Machine) { m.Ret(0x1000) })
 	reg("_pthread_main_np", func(m *Machine) { m.Ret(1) })
+	// the main thread's stack: its top (highest address) and size, for
+	// garbage collectors that scan it
+	reg("_pthread_get_stackaddr_np", func(m *Machine) { m.Ret(stackTop) })
+	reg("_pthread_get_stacksize_np", func(m *Machine) { m.Ret(stackSize) })
+	reg("_pthread_attr_getstacksize", func(m *Machine) {
+		if m.Arg(1) != 0 {
+			m.w32(m.Arg(1), stackSize)
+		}
+		m.Ret(0)
+	})
+	reg("_mach_thread_self", func(m *Machine) { m.Ret(0x203) })
+	// the task's threads: just the one
+	reg("_task_threads", func(m *Machine) {
+		list := m.malloc(4)
+		m.w32(list, 0x203)
+		if m.Arg(1) != 0 {
+			m.w32(m.Arg(1), list)
+		}
+		if m.Arg(2) != 0 {
+			m.w32(m.Arg(2), 1)
+		}
+		m.Ret(0)
+	})
+	reg("_thread_suspend", func(m *Machine) { m.Ret(0) })
+	reg("_thread_resume", func(m *Machine) { m.Ret(0) })
+	reg("_thread_info", func(m *Machine) {
+		if out, cnt := m.Arg(2), m.Arg(3); out != 0 && cnt != 0 {
+			n := min(m.r32(cnt), 32)
+			clear(m.bytes(out, n*4))
+		}
+		m.Ret(0)
+	})
+	reg("_mach_port_deallocate", func(m *Machine) { m.Ret(0) })
+	reg("_vm_deallocate", func(m *Machine) { m.free(m.Arg(1)); m.Ret(0) })
+	reg("_mprotect", func(m *Machine) { m.Ret(0) })
+	reg("_write", func(m *Machine) {
+		fd, p, n := m.Arg(0), m.Arg(1), m.Arg(2)
+		if (fd == 1 || fd == 2) && m.Trace {
+			m.Log("ios: app wrote: %q", string(m.bytes(p, min(n, 512))))
+		}
+		m.Ret(n)
+	})
 	reg("_pthread_equal", func(m *Machine) { m.Ret(b2w(m.Arg(0) == m.Arg(1))) })
 	reg("_pthread_once", func(m *Machine) {
 		ctl, fn := m.Arg(0), m.Arg(1)
@@ -614,6 +781,7 @@ func registerLibc(m *Machine) {
 	})
 	keys := map[uint32]uint32{}
 	var nextKey uint32 = 100
+	reg("_pthread_key_delete", func(m *Machine) { m.Ret(0) })
 	reg("_pthread_key_create", func(m *Machine) { m.w32(m.Arg(0), nextKey); nextKey++; m.Ret(0) })
 	reg("_pthread_getspecific", func(m *Machine) { m.Ret(keys[m.Arg(0)]) })
 	reg("_pthread_setspecific", func(m *Machine) { keys[m.Arg(0)] = m.Arg(1); m.Ret(0) })

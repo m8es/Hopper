@@ -40,6 +40,7 @@ type drawState struct {
 	cullFront bool
 	ccwFront  bool
 	vp        [4]float32
+	prog      *fragProg // an ES 2 fragment shader, when not plain texturing
 }
 
 func (g *glCtx) drawSetup() *drawState {
@@ -71,7 +72,7 @@ func (g *glCtx) drawSetup() *drawState {
 			continue
 		}
 		mag := t.magF
-		d.units = append(d.units, drawUnit{t: t, env: g.env[u], near: mag == 0x2600})
+		d.units = append(d.units, drawUnit{t: t, env: simpleEnv(g.env[u]), near: mag == 0x2600})
 	}
 	vp := g.viewport
 	d.vp = [4]float32{float32(vp[0]), float32(vp[1]), float32(vp[2]), float32(vp[3])}
@@ -86,6 +87,26 @@ func (g *glCtx) drawSetup() *drawState {
 		return nil
 	}
 	return d
+}
+
+// simpleEnv turns a COMBINE environment that is really MODULATE or
+// REPLACE (texture × primary colour, as many 2D engines set it up) into
+// that mode, which has a fast path.
+func simpleEnv(e texEnv) texEnv {
+	if e.mode != 0x8570 || e.scaleRGB != 1 || e.scaleA != 1 {
+		return e
+	}
+	const tex, prim = 0x1702, 0x8577
+	pair := func(s [3]uint32, op [3]uint32, want uint32) bool {
+		return op[0] == want && op[1] == want && (s[0] == tex && s[1] == prim || s[0] == prim && s[1] == tex)
+	}
+	switch {
+	case e.combRGB == 0x2100 && e.combA == 0x2100 && pair(e.srcRGB, e.opRGB, 0x300) && pair(e.srcA, e.opA, 0x302):
+		e.mode = 0x2100
+	case e.combRGB == 0x1E01 && e.combA == 0x1E01 && e.srcRGB[0] == tex && e.srcA[0] == tex && e.opRGB[0] == 0x300 && e.opA[0] == 0x302:
+		e.mode = 0x1E01
+	}
+	return e
 }
 
 // fetch reads component k of element i of an array.
@@ -377,7 +398,7 @@ func (d *drawState) raster(a, b, c glVert) {
 		col[2].v[0] == col[2].v[1] && col[2].v[1] == col[2].v[2] && col[3].v[0] == col[3].v[1] && col[3].v[1] == col[3].v[2] && !persp
 	cw := d.col.w
 	pix := d.col.pix
-	if flatCol && nu <= 1 && d.fastOK() {
+	if flatCol && nu <= 1 && d.prog == nil && d.fastOK() {
 		var st [2][3]float32
 		if nu == 1 {
 			st = [2][3]float32{tcs[0][0].v, tcs[0][1].v}
@@ -418,6 +439,19 @@ func (d *drawState) raster(a, b, c glVert) {
 				}
 			}
 			prim := frag
+			if d.prog != nil {
+				tex := [4]float32{0, 0, 0, 1}
+				if nu > 0 {
+					s := (b0*tcs[0][0].v[0] + b1*tcs[0][0].v[1] + b2*tcs[0][0].v[2]) * w
+					t := (b0*tcs[0][1].v[0] + b1*tcs[0][1].v[1] + b2*tcs[0][1].v[2]) * w
+					tex = d.units[0].sample(s, t)
+				}
+				d.fragment(pix[pi*4:pi*4+4], d.prog.eval(tex, frag))
+				if d.dep != nil && d.dMask && d.depthTest {
+					d.dep[pi] = z
+				}
+				continue
+			}
 			for u := 0; u < nu; u++ {
 				s := (b0*tcs[u][0].v[0] + b1*tcs[u][0].v[1] + b2*tcs[u][0].v[2]) * w
 				t := (b0*tcs[u][1].v[0] + b1*tcs[u][1].v[1] + b2*tcs[u][1].v[2]) * w

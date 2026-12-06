@@ -1,0 +1,7 @@
+# English translation pack for Hello Kitty no Hiragana Katakana o-Namae Kaitemiyou! (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 592 312 64 40 f000003fc000000380000001bff25c9199903df989f33b7987effff980000001 4]
+592 312 64 40 Done

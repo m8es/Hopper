@@ -1,0 +1,7 @@
+# English translation pack for Kouchuu Ouja Mushiking-Mori no Tami no Densetsu-Minna de Tanken! Kouchuu no Mori (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 70 172 566 76 b8dcdee7098c4e6208c44f2e2c845f22098454620814d4220804c426be9c4ee7 4]
+70 172 566 76 Let's draw!

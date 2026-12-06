@@ -1,0 +1,13 @@
+# English translation pack for Engine Sentai Go-onger Mach de Oboeru! Aiueo!! (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 290 388 114 40 000000000000c1000ffffff00fffbff802ff9ff802e7fdf803f7fffc01f7fff8 4]
+290 388 114 40 Done
+[text 142 36 400 40 000347f019eb4cf437f68e7c0b46fef39fd1dfd9024a1d843171ffd300827d80 4]
+142 36 400 40 Famous Scenes Card Album
+[text 82 180 200 40 c0000001ffffffff57be67e940ae0101288e010e6ca2454c5df72ddbc0000001 4]
+82 180 200 40 Cards collected
+[text 82 320 200 44 ffffffffffffffff6ffddfd904a8820007890296004888987fdfffbbffffffff 4]
+82 320 200 44 Cards left

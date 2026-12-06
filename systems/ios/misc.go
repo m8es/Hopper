@@ -4,6 +4,8 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
+	"encoding/binary"
+	"math"
 	"strings"
 	"unicode/utf16"
 )
@@ -220,6 +222,14 @@ func registerMisc(m *Machine) {
 				n = max(m.r32(m.Arg(1)), 4)
 			}
 			clear(m.bytes(p, min(n, 64)))
+			switch m.Arg(0) {
+			case 0x63687372: // 'chsr' hardware sample rate
+				binary.LittleEndian.PutUint64(m.bytes(p, 8), math.Float64bits(44100))
+			case 0x63686264: // 'chbd' IO buffer duration
+				m.w32(p, math.Float32bits(0.0232))
+			case 0x63686f63: // 'choc' output channels
+				m.w32(p, 2)
+			}
 		}
 		m.Ret(0)
 	})
@@ -254,6 +264,17 @@ func registerMisc(m *Machine) {
 	req.inst["initWithURL:"] = func(m *Machine, self, sel uint32) { o.state[self] = o.retain(m.Arg(2)); m.Ret(self) }
 	req.inst["initWithURL:cachePolicy:timeoutInterval:"] = req.inst["initWithURL:"]
 	req.inst["URL"] = func(m *Machine, self, sel uint32) { u, _ := o.state[self].(uint32); m.Ret(u) }
+	// the headers a request carries by default; apps read the user agent
+	// this way
+	req.inst["valueForHTTPHeaderField:"] = func(m *Machine, self, sel uint32) {
+		if strings.EqualFold(o.str(m.Arg(2)), "User-Agent") {
+			m.Ret(auto(o.newString("Mozilla/5.0 (iPad; CPU OS 6_1 like Mac OS X) AppleWebKit/536.26 (KHTML, like Gecko) Mobile/10B141")))
+			return
+		}
+		m.Ret(0)
+	}
+	req.inst["HTTPMethod"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newString("GET"))) }
+	req.inst["allHTTPHeaderFields"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	for _, s := range []string{"setHTTPMethod:", "setHTTPBody:", "setValue:forHTTPHeaderField:", "addValue:forHTTPHeaderField:",
 		"setTimeoutInterval:", "setCachePolicy:", "setHTTPShouldHandleCookies:", "setAllHTTPHeaderFields:", "setURL:"} {
 		req.inst[s] = func(m *Machine, self, sel uint32) {}

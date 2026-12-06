@@ -1,0 +1,17 @@
+# English translation pack for Disney Tanoshii Oekaki-o-Mise-ya-san o Tsukutchaou! (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 144 38 416 48 ffffffff0e03c5f0f9ec196ff124182f6c2423a6e8210136082ac02000000000 4]
+144 38 416 48 Let's play a game!
+[text 50 100 160 34 000000003ffffffe1ec478fa19940a9513667ef4244cbdf03ffd7ffe3ffffffe 4]
+50 100 160 34 Register Game
+[text 496 100 154 34 000004007ffffbfe814e2beeb15d822a858fb7ea84c227c06fffeffe7fffc7fe 4]
+496 100 154 34 Delivery Game
+[text 230 176 270 30 fffffffedf6dfade9264f21ed000920e83b6f206df24fa46df6df24ec7f8ff5e 4]
+230 176 270 30 Character Guide
+[text 50 314 154 30 7fffffff7fff3effe908cbfbebd8c3fbed987616c5086010f76e8a12c0103600 4]
+50 314 154 30 Puzzle Game
+[text 496 314 154 30 000000003c1ff8386ff7bfee63f687ec7a16fc7a5bf6d7c275f1fffe4bfbdfe4 4]
+496 314 154 30 Card Game

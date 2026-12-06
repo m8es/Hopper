@@ -106,6 +106,7 @@ type Session struct {
 	io       *iosCore     // set when the session is an iOS app
 	lp       *padCore     // set when the session is an original LeapPad
 	dj       *didjCore    // set when the session is a Didj
+	bn       *beenaCore   // set when the session is an Advanced Pico Beena
 	offWhy   string       // why the console stopped by itself, when it says more than "switched itself off"
 	m        *lf2000.Machine
 	fw       *firmware.Set
@@ -682,6 +683,10 @@ func (s *Session) Stop() {
 		s.iosStop()
 		return
 	}
+	if s.bn != nil {
+		s.beenaStop()
+		return
+	}
 	if s.lp != nil {
 		s.padStop()
 		return
@@ -735,6 +740,11 @@ func (s *Session) Uptime() time.Duration {
 		defer s.mu.Unlock()
 		return s.iosUptime()
 	}
+	if s.bn != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.beenaUptime()
+	}
 	if s.lp != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -774,6 +784,9 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	}
 	if s.io != nil {
 		return s.iosFrame()
+	}
+	if s.bn != nil {
+		return s.beenaFrame()
 	}
 	if s.lp != nil {
 		return s.padFrame()
@@ -903,6 +916,12 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 		s.IXLButton(map[lf2000.Button]string{lf2000.BtnHome: "home", lf2000.BtnVolUp: "volup", lf2000.BtnVolDown: "voldown"}[b], down)
 		return
 	}
+	if s.bn != nil {
+		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "red"}[b]; n != "" {
+			s.BeenaPad(false, n, down)
+		}
+		return
+	}
 	if s.io != nil || s.lp != nil {
 		return
 	}
@@ -962,6 +981,10 @@ func (s *Session) Touch(x, y int, down bool) {
 	}
 	if s.io != nil {
 		s.iosTouch(x, y, down)
+		return
+	}
+	if s.bn != nil {
+		s.beenaTouch(x, y, down)
 		return
 	}
 	if s.lp != nil {
@@ -1078,6 +1101,9 @@ func (s *Session) InsertCart(path string) error {
 	if s.io != nil {
 		return errors.New("an iOS app is started from the library, not swapped in while one runs")
 	}
+	if s.bn != nil {
+		return errors.New("a Beena cartridge is started from the library, not swapped in while one runs")
+	}
 	if s.lp != nil {
 		return errors.New("a LeapPad book is started from the library, not swapped in while one runs")
 	}
@@ -1114,7 +1140,7 @@ func (s *Session) EjectCart() {
 		s.vreaderInsert("")
 		return
 	}
-	if s.io != nil || s.lp != nil {
+	if s.io != nil || s.lp != nil || s.bn != nil {
 		return
 	}
 	if s.it != nil {
@@ -1210,6 +1236,11 @@ func (s *Session) Stats() Stats {
 		defer s.mu.Unlock()
 		return Stats{s.iosUptime(), 0, 0, s.hostMIPS}
 	}
+	if s.bn != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return Stats{s.beenaUptime(), 0, 0, s.hostMIPS}
+	}
 	if s.lp != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1259,6 +1290,9 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 	}
 	if s.io != nil {
 		return false // not yet for iOS apps
+	}
+	if s.bn != nil {
+		return s.beenaSave(path, version, done)
 	}
 	if s.lp != nil {
 		return s.padSave(path, version, done)
@@ -1425,6 +1459,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 		return info, nil // an original LeapPad state
 	}
 	f.Seek(0, 0)
+	if info, ok := readBeenaStateInfo(f); ok {
+		return info, nil // a Beena state
+	}
+	f.Seek(0, 0)
 	st, err := lf2000.ReadState(f, true)
 	if err != nil {
 		// Not a LeapPad2 state: a ClickStart one?
@@ -1484,6 +1522,9 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	}
 	if s.io != nil {
 		return "", errors.New("save states are not available for iOS apps yet")
+	}
+	if s.bn != nil {
+		return s.beenaLoad(path)
 	}
 	if s.lp != nil {
 		return s.padLoad(path)
@@ -1612,6 +1653,9 @@ func (s *Session) NativeSize() (w, h int) {
 		defer s.fmu.Unlock()
 		return s.nativeW, s.nativeH
 	}
+	if s.bn != nil {
+		return 704, 480
+	}
 	if s.lp != nil {
 		return padW, padH
 	}
@@ -1649,7 +1693,7 @@ func (s *Session) Recovered() bool {
 
 // small reports a console that does not run the LeapPad2 core.
 func (s *Session) small() bool {
-	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil
+	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil
 }
 
 // frameDone is called by the console loops, with the session locked, each

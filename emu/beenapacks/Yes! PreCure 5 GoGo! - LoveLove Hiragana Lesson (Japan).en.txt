@@ -1,0 +1,7 @@
+# English translation pack for Yes! PreCure 5 GoGo! - LoveLove Hiragana Lesson (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 46 136 68 44 f0000016bffffff87ffffffd7e0820fc7f6830f87f1828fd0ffffffd07fffff0 4]
+46 136 68 44 Done

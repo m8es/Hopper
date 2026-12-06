@@ -85,7 +85,18 @@ type Machine struct {
 	ctxStack         []uint32 // UIGraphics context stack
 	imageCtx         []bool
 	screen           *bitmap
-	laterBlocks      []uint32 // animation completion blocks to call next frame
+	glPrograms       map[uint32]*glProgram
+	emptyRep         uint32
+	loadingView      map[uint32]bool // view controllers inside -loadView
+	threads          []*gThread      // threads other than the main one
+	curThread        *gThread        // the one running (nil: main)
+	threadDepth      int             // call depth when its slice began
+	yielded          bool            // the running worker gave up the processor
+	inThreadRun      bool
+	nextThreadID     uint32
+	bundleCache      map[string][]byte // bundle files already read
+	bundleCacheSize  int               // libstdc++'s shared empty string _Rep
+	laterBlocks      []uint32          // animation completion blocks to call next frame
 }
 
 type delayed struct {
@@ -231,9 +242,11 @@ func (m *Machine) bindImports() error {
 				v = dataSymbols[b.Symbol](m)
 			case strings.HasPrefix(b.Symbol, "_OBJC_CLASS_$_") || strings.HasPrefix(b.Symbol, "_OBJC_METACLASS_$_"):
 				v = m.objc.classSymbol(b.Symbol)
+			case constants[b.Symbol] != nil || looksLikeStringConstant(b.Symbol) && !lazy[b.Symbol] && !isFunc:
+				v = m.objc.constant(b.Symbol)
 			case lazy[b.Symbol] || isFunc:
 				v = m.stubFor(b.Symbol)
-			case constants[b.Symbol] != nil || isDataName(b.Symbol) || looksLikeStringConstant(b.Symbol):
+			case isDataName(b.Symbol) || looksLikeStringConstant(b.Symbol):
 				v = m.objc.constant(b.Symbol)
 			default:
 				v = m.stubFor(b.Symbol)
@@ -377,6 +390,11 @@ func (m *Machine) Call(fn uint32, args ...uint32) (uint32, uint32) {
 		}
 		c.Halted = false
 		c.Run(1 << 20)
+		if !c.Halted && len(m.threads) > 0 && m.curThread == nil && !m.retDone[me] {
+			// the main thread is busy (perhaps waiting on a worker in a
+			// loop): let the workers have a turn
+			m.runThreads(200000)
+		}
 		if m.depth > 200 {
 			m.stop("calls nested too deeply")
 		}

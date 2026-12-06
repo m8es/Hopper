@@ -1,0 +1,414 @@
+package ios
+
+// Threads, cooperatively. pthread_create makes a thread with its own
+// stack and registers; it doesn't run at once. Other threads run in
+// slices: after each frame, and whenever the running thread blocks
+// (sleeping, waiting on a condition, a semaphore, a held mutex or a join,
+// or yielding). A thread other than the main one that blocks gives up
+// the processor where it stands and carries on from there in its next
+// slice. Only one thread runs at a time, so apps that keep a worker
+// thread looping (audio mixers, loaders) run, and their locks hold.
+
+import (
+	"math"
+
+	"leapemu/core/arm"
+)
+
+type gThread struct {
+	id      uint32      // the pthread_t handle
+	run     arm.Context // registers, flags and IT state where it stands
+	d       [32]uint64
+	fpscr   uint32
+	started bool
+	done    bool
+	ret     uint32
+	wake    float64 // clock time it sleeps until
+	stack   uint32
+	joiner  bool
+	detach  bool
+}
+
+type mutexState struct {
+	owner uint32 // thread id holding it, 0 free
+	count int    // for recursive mutexes
+}
+
+func (m *Machine) curThreadID() uint32 {
+	if m.curThread == nil {
+		return mainThreadID
+	}
+	return m.curThread.id
+}
+
+const mainThreadID = 0x1000
+
+// runThreads gives each other runnable thread a slice. budget is in
+// instructions per thread.
+func (m *Machine) runThreads(budget int) {
+	if len(m.threads) == 0 || m.inThreadRun {
+		return
+	}
+	m.inThreadRun = true
+	defer func() { m.inThreadRun = false }()
+	now := m.clock()
+	for _, t := range append([]*gThread(nil), m.threads...) {
+		if t.done || t.wake > now || m.Halt != "" {
+			continue
+		}
+		m.runSlice(t, budget)
+	}
+	// forget finished threads nobody will join
+	keep := m.threads[:0]
+	for _, t := range m.threads {
+		if !t.done || t.joiner {
+			keep = append(keep, t)
+		}
+	}
+	m.threads = keep
+}
+
+// runSlice runs thread t until it blocks, ends, or spends the budget.
+func (m *Machine) runSlice(t *gThread, budget int) {
+	c := m.CPU
+	saved := c.Save()
+	savedD, savedFPSCR := c.D, c.FPSCR
+	prev := m.curThread
+	prevDepth := m.threadDepth
+	m.curThread = t
+	m.threadDepth = m.depth
+	// the thread's registers
+	c.Restore(t.run)
+	c.D, c.FPSCR = t.d, t.fpscr
+	m.yielded = false
+	start := c.Insns
+	for !t.done && !m.yielded && m.Halt == "" && int(c.Insns-start) < budget {
+		c.Halted = false
+		c.Run(min(budget-int(c.Insns-start), 1<<16) + 1)
+		if c.Halted && !t.done && !m.yielded && m.Halt == "" {
+			break // halted for some other reason
+		}
+	}
+	// keep where it stands
+	t.run = c.Save()
+	t.d, t.fpscr = c.D, c.FPSCR
+	m.yielded = false
+	m.curThread = prev
+	m.threadDepth = prevDepth
+	c.Restore(saved)
+	c.D, c.FPSCR = savedD, savedFPSCR
+	if m.Halt == "" {
+		c.Halted = false
+	} else {
+		c.Halted = true
+	}
+}
+
+// block is called by host functions that wait: a thread other than the
+// main one gives up the processor (the host function's result is already
+// set, and it resumes after the call); the main thread lets the others
+// run a slice. sleep is how long to wait, in seconds.
+func (m *Machine) block(sleep float64) {
+	if t := m.curThread; t != nil {
+		if m.depth != m.threadDepth {
+			return // inside a callback the host made: can't stop here
+		}
+		t.wake = m.clock() + sleep
+		m.yielded = true
+		m.CPU.Halted = true
+		return
+	}
+	// the main thread: let the others run; time passes as it sleeps
+	m.skew += math.Min(sleep, 0.05)
+	m.runThreads(200000)
+}
+
+// spawnMessage starts a thread that sends sel to target with arg (for
+// NSThread and performSelectorInBackground:). It returns the thread.
+func (m *Machine) spawnMessage(target, sel, arg uint32) *gThread {
+	o := m.objc
+	o.retain(target)
+	o.retain(arg)
+	t := m.newThread(m.imports[m.importIdx["_objc_msgSend"]].stub, target)
+	t.run.R[1], t.run.R[2] = sel, arg
+	t.run.CPSR &^= 1 << 5 // the stub is ARM code
+	return t
+}
+
+func (m *Machine) newThread(fn, arg uint32) *gThread {
+	m.nextThreadID += 0x100
+	t := &gThread{id: 0x2000 + m.nextThreadID}
+	const stackSize = 512 << 10
+	t.stack = m.malloc(stackSize)
+	sp := (t.stack + stackSize - 64) &^ 7
+	t.run.R[0] = arg
+	t.run.R[13] = sp
+	t.run.R[14] = m.imports[m.importIdx["___hopper_thread_exit"]].stub
+	t.run.R[15] = fn &^ 1
+	t.run.CPSR = 0x10 // user mode, ARM
+	if fn&1 != 0 {
+		t.run.CPSR |= 1 << 5 // Thumb
+	}
+	m.threads = append(m.threads, t)
+	return t
+}
+
+func registerThreads(m *Machine) {
+	reg := m.Register
+	threadByID := func(id uint32) *gThread {
+		for _, t := range m.threads {
+			if t.id == id {
+				return t
+			}
+		}
+		return nil
+	}
+	reg("_pthread_create", func(m *Machine) {
+		out, attr, fn, arg := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
+		t := m.newThread(fn, arg)
+		if attr != 0 && m.r32(attr+4)&2 != 0 { // detached (approximately)
+			t.detach = true
+		}
+		if out != 0 {
+			m.w32(out, t.id)
+		}
+		m.Ret(0)
+	})
+	exit := func(m *Machine, val uint32) {
+		t := m.curThread
+		if t == nil {
+			m.stop("the main thread exited")
+			return
+		}
+		t.done, t.ret = true, val
+		m.yielded = true
+		m.CPU.Halted = true
+	}
+	reg("___hopper_thread_exit", func(m *Machine) { exit(m, m.Arg(0)) })
+	reg("_pthread_exit", func(m *Machine) { exit(m, m.Arg(0)) })
+	reg("_pthread_self", func(m *Machine) { m.Ret(m.curThreadID()) })
+	o := m.objc
+	th := o.defineHost("NSThread", "NSObject", 4)
+	th.class["detachNewThreadSelector:toTarget:withObject:"] = func(m *Machine, self, sel uint32) {
+		m.spawnMessage(m.Arg(3), m.Arg(2), m.Arg(4))
+	}
+	o.hosts["NSObject"].inst["performSelectorInBackground:withObject:"] = func(m *Machine, self, sel uint32) {
+		m.spawnMessage(self, m.Arg(2), m.Arg(3))
+	}
+	th.class["isMainThread"] = func(m *Machine, self, sel uint32) { m.Ret(b2w(m.curThread == nil)) }
+	th.class["sleepForTimeInterval:"] = func(m *Machine, self, sel uint32) { m.block(m.ArgD(2)) }
+	th.class["sleepUntilDate:"] = func(m *Machine, self, sel uint32) {
+		m.block(math.Max(0, o.date(m.Arg(2)).Sub(m.Now()).Seconds()))
+	}
+	type nsThread struct{ target, sel, arg uint32 }
+	th.inst["initWithTarget:selector:object:"] = func(m *Machine, self, sel uint32) {
+		o.state[self] = &nsThread{o.retain(m.Arg(2)), m.Arg(3), o.retain(m.Arg(4))}
+		m.Ret(self)
+	}
+	th.inst["start"] = func(m *Machine, self, sel uint32) {
+		if t, ok := o.state[self].(*nsThread); ok {
+			m.spawnMessage(t.target, t.sel, t.arg)
+		} else {
+			m.spawnMessage(self, o.sel("main"), 0)
+		}
+	}
+	th.inst["main"] = func(m *Machine, self, sel uint32) {}
+	for _, s := range []string{"setName:", "setStackSize:", "setThreadPriority:", "cancel"} {
+		th.inst[s] = func(m *Machine, self, sel uint32) {}
+	}
+	th.class["setThreadPriority:"] = func(m *Machine, self, sel uint32) { m.Ret(1) }
+	reg("_pthread_main_np", func(m *Machine) { m.Ret(b2w(m.curThread == nil)) })
+	reg("_pthread_mach_thread_np", func(m *Machine) { m.Ret(m.Arg(0) | 0x3) })
+	reg("_pthread_detach", func(m *Machine) {
+		if t := threadByID(m.Arg(0)); t != nil {
+			t.detach = true
+		}
+		m.Ret(0)
+	})
+	reg("_pthread_join", func(m *Machine) {
+		t := threadByID(m.Arg(0))
+		if t == nil {
+			m.Ret(0)
+			return
+		}
+		t.joiner = true
+		for i := 0; i < 10000 && !t.done && m.Halt == ""; i++ {
+			if m.curThread != nil {
+				m.block(0)
+				if m.yielded {
+					// the joining thread is itself a worker: it will be
+					// back here in its next slice; report success then
+					m.Ret(0)
+					return
+				}
+			} else {
+				m.runSlice(t, 500000)
+			}
+		}
+		if m.Arg(1) != 0 {
+			m.w32(m.Arg(1), t.ret)
+		}
+		t.joiner = false
+		m.Ret(0)
+	})
+	sleepFor := func(sec float64) HostFunc {
+		return func(m *Machine) {
+			m.Ret(0)
+			m.block(sec)
+		}
+	}
+	reg("_usleep", func(m *Machine) { m.Ret(0); m.block(float64(m.Arg(0)) / 1e6) })
+	reg("_sleep", func(m *Machine) { m.Ret(0); m.block(float64(m.Arg(0))) })
+	reg("_nanosleep", func(m *Machine) {
+		m.Ret(0)
+		if p := m.Arg(0); p != 0 {
+			m.block(float64(m.r32(p)) + float64(m.r32(p+4))/1e9)
+		}
+	})
+	reg("_sched_yield", sleepFor(0))
+	reg("_pthread_yield_np", sleepFor(0))
+	reg("_thread_switch", sleepFor(0))
+	reg("_thread_policy_set", func(m *Machine) { m.Ret(0) })
+	reg("_thread_policy_get", func(m *Machine) { m.Ret(0) })
+
+	// mutexes, with owners
+	mtx := map[uint32]*mutexState{}
+	lock := func(m *Machine, try bool) {
+		p := m.Arg(0)
+		s := mtx[p]
+		if s == nil {
+			s = &mutexState{}
+			mtx[p] = s
+		}
+		me := m.curThreadID()
+		for tries := 0; s.owner != 0 && s.owner != me; tries++ {
+			if try || tries > 2000 || m.Halt != "" {
+				if try {
+					m.Ret(16) // EBUSY
+					return
+				}
+				break // give up waiting rather than hang
+			}
+			if m.curThread != nil {
+				break // a worker can't wait inside the call: it takes the lock
+			}
+			m.runThreads(100000)
+		}
+		s.owner = me
+		s.count++
+		m.Ret(0)
+	}
+	reg("_pthread_mutex_lock", func(m *Machine) { lock(m, false) })
+	reg("_pthread_mutex_trylock", func(m *Machine) { lock(m, true) })
+	reg("_pthread_mutex_unlock", func(m *Machine) {
+		if s := mtx[m.Arg(0)]; s != nil {
+			s.count--
+			if s.count <= 0 {
+				s.owner, s.count = 0, 0
+			}
+		}
+		m.Ret(0)
+	})
+	reg("_pthread_mutex_destroy", func(m *Machine) { delete(mtx, m.Arg(0)); m.Ret(0) })
+
+	// condition variables: a counter of signals
+	conds := map[uint32]int{}
+	wait := func(m *Machine, timeout float64) {
+		cv, mu := m.Arg(0), m.Arg(1)
+		start := conds[cv]
+		// release the mutex while waiting
+		if s := mtx[mu]; s != nil {
+			s.owner, s.count = 0, 0
+		}
+		if m.curThread != nil {
+			m.Ret(0)
+			m.block(0.001)
+			if s := mtx[mu]; s != nil {
+				s.owner, s.count = m.curThreadID(), 1
+			}
+			return
+		}
+		deadline := m.clock() + timeout
+		for i := 0; conds[cv] == start && i < 2000 && m.Halt == ""; i++ {
+			m.runThreads(100000)
+			if timeout > 0 && m.clock() >= deadline {
+				break
+			}
+			m.skew += 0.001
+		}
+		if s := mtx[mu]; s != nil {
+			s.owner, s.count = m.curThreadID(), 1
+		}
+		if conds[cv] == start && timeout > 0 {
+			m.Ret(60) // ETIMEDOUT
+			return
+		}
+		m.Ret(0)
+	}
+	reg("_pthread_cond_wait", func(m *Machine) { wait(m, 0) })
+	reg("_pthread_cond_timedwait", func(m *Machine) {
+		to := 0.1
+		if p := m.Arg(2); p != 0 {
+			abs := float64(m.r32(p)) + float64(m.r32(p+4))/1e9
+			to = math.Max(0, abs-float64(m.Now().UnixNano())/1e9)
+		}
+		wait(m, to)
+	})
+	reg("_pthread_cond_timedwait_relative_np", func(m *Machine) {
+		to := 0.1
+		if p := m.Arg(2); p != 0 {
+			to = float64(m.r32(p)) + float64(m.r32(p+4))/1e9
+		}
+		wait(m, to)
+	})
+	reg("_pthread_cond_signal", func(m *Machine) { conds[m.Arg(0)]++; m.Ret(0) })
+	reg("_pthread_cond_broadcast", func(m *Machine) { conds[m.Arg(0)]++; m.Ret(0) })
+
+	// Mach semaphores: counts
+	sems := map[uint32]int{}
+	var nextSem uint32 = 0x5e00
+	reg("_semaphore_create", func(m *Machine) {
+		nextSem++
+		sems[nextSem] = int(int32(m.Arg(3)))
+		if m.Arg(1) != 0 {
+			m.w32(m.Arg(1), nextSem)
+		}
+		m.Ret(0)
+	})
+	reg("_semaphore_signal", func(m *Machine) { sems[m.Arg(0)]++; m.Ret(0) })
+	reg("_semaphore_signal_all", func(m *Machine) { sems[m.Arg(0)]++; m.Ret(0) })
+	semWait := func(m *Machine, timeout float64) {
+		s := m.Arg(0)
+		if sems[s] > 0 {
+			sems[s]--
+			m.Ret(0)
+			return
+		}
+		if m.curThread != nil {
+			m.Ret(0)
+			m.block(0.001)
+			if sems[s] > 0 {
+				sems[s]--
+			}
+			return
+		}
+		for i := 0; sems[s] <= 0 && i < 2000 && m.Halt == ""; i++ {
+			m.runThreads(100000)
+			m.skew += 0.001
+			if timeout >= 0 && float64(i)*0.001 > timeout {
+				break
+			}
+		}
+		if sems[s] > 0 {
+			sems[s]--
+			m.Ret(0)
+			return
+		}
+		m.Ret(49) // KERN_OPERATION_TIMED_OUT
+	}
+	reg("_semaphore_wait", func(m *Machine) { semWait(m, -1) })
+	reg("_semaphore_timedwait", func(m *Machine) {
+		semWait(m, float64(m.Arg(1))+float64(m.Arg(2))/1e9)
+	})
+	reg("_semaphore_destroy", func(m *Machine) { delete(sems, m.Arg(0)); m.Ret(0) })
+}

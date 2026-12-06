@@ -33,8 +33,12 @@ func (m *Machine) stdString(obj uint32) string {
 func (m *Machine) setStdString(obj uint32, s string) {
 	old := m.r32(obj)
 	m.w32(obj, m.newStdRep(s))
-	if old != 0 {
-		m.free(old - 12)
+	if old != 0 && old-12 != m.emptyRep {
+		if rc := int32(m.r32(old - 4)); rc > 0 {
+			m.w32(old-4, uint32(rc-1)) // still shared
+		} else {
+			m.free(old - 12)
+		}
 	}
 }
 
@@ -59,12 +63,17 @@ func registerCxx(m *Machine) {
 		m.Ret(m.Arg(0))
 	})
 	reg("__ZNSsD1Ev", func(m *Machine) {
-		if d := m.r32(m.Arg(0)); d != 0 {
-			m.free(d - 12)
+		if d := m.r32(m.Arg(0)); d != 0 && d-12 != m.emptyRep {
+			if rc := int32(m.r32(d - 4)); rc > 0 {
+				m.w32(d-4, uint32(rc-1)) // another string shares it
+			} else {
+				m.free(d - 12)
+			}
 			m.w32(m.Arg(0), 0)
 		}
 		m.Ret(m.Arg(0))
 	})
+	reg("__ZNSsD2Ev", m.importFn("__ZNSsD1Ev"))
 	// assignment and appending
 	reg("__ZNSsaSEPKc", func(m *Machine) { m.setStdString(m.Arg(0), m.cstring(m.Arg(1))); m.Ret(m.Arg(0)) })
 	reg("__ZNSsaSERKSs", func(m *Machine) { m.setStdString(m.Arg(0), m.stdString(m.Arg(1))); m.Ret(m.Arg(0)) })
@@ -104,7 +113,35 @@ func registerCxx(m *Machine) {
 	reg("__ZNKSs6lengthEv", func(m *Machine) { m.Ret(uint32(len(m.stdString(m.Arg(0))))) })
 	reg("__ZNKSs4sizeEv", m.importFn("__ZNKSs6lengthEv"))
 	reg("__ZNSs5clearEv", func(m *Machine) { m.setStdString(m.Arg(0), "") })
-	reg("__ZNSs7reserveEm", func(m *Machine) {})
+	// reserve really makes room: inline code may write up to the
+	// capacity it asked for without calling back in
+	reg("__ZNSs7reserveEm", func(m *Machine) {
+		obj, want := m.Arg(0), m.Arg(1)
+		d := m.r32(obj)
+		if d == 0 {
+			return
+		}
+		n := m.r32(d - 12)
+		want = max(want, n)
+		if d-12 != m.emptyRep && m.r32(d-8) >= want && int32(m.r32(d-4)) <= 0 {
+			return
+		}
+		str := m.stdString(obj)
+		p := m.malloc(12 + want + 1)
+		m.w32(p, n)
+		m.w32(p+4, want)
+		m.w32(p+8, 0)
+		copy(m.RAM[p+12:], str)
+		m.RAM[p+12+n] = 0
+		m.w32(obj, p+12)
+		if d-12 != m.emptyRep {
+			if rc := int32(m.r32(d - 4)); rc > 0 {
+				m.w32(d-4, uint32(rc-1))
+			} else {
+				m.free(d - 12)
+			}
+		}
+	})
 	// searching and comparing
 	npos := uint32(0xffffffff)
 	reg("__ZNKSs4findEcm", func(m *Machine) {
@@ -173,6 +210,33 @@ func registerCxx(m *Machine) {
 		m.w32(out, m.newStdRep(s[pos:pos+n]))
 		m.Ret(out)
 	})
+	// begin/end on a non-const string make it unique first, since the
+	// caller may write through the iterator
+	unshare := func(m *Machine, obj uint32) uint32 {
+		if d := m.r32(obj); d != 0 && (d-12 == m.emptyRep || int32(m.r32(d-4)) > 0) {
+			m.setStdString(obj, m.stdString(obj))
+		}
+		return m.r32(obj)
+	}
+	reg("__ZNSs5beginEv", func(m *Machine) { m.Ret(unshare(m, m.Arg(0))) })
+	reg("__ZNSs3endEv", func(m *Machine) {
+		d := unshare(m, m.Arg(0))
+		m.Ret(d + m.r32(d-12))
+	})
+	replace := func(m *Machine) {
+		s, pos, n1 := m.stdString(m.Arg(0)), int(m.Arg(1)), int(m.Arg(2))
+		with := string(m.bytes(m.Arg(3), m.Arg(4)))
+		if pos > len(s) {
+			pos = len(s)
+		}
+		if n1 < 0 || pos+n1 > len(s) {
+			n1 = len(s) - pos
+		}
+		m.setStdString(m.Arg(0), s[:pos]+with+s[pos+n1:])
+		m.Ret(m.Arg(0))
+	}
+	reg("__ZNSs15_M_replace_safeEmmPKcm", replace)
+	reg("__ZNSs7replaceEmmPKcm", replace)
 	reg("__ZNSs5eraseEmm", func(m *Machine) {
 		s, pos, n := m.stdString(m.Arg(0)), int(m.Arg(1)), int(m.Arg(2))
 		if pos > len(s) {

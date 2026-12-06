@@ -1,0 +1,17 @@
+# English translation pack for Tomica de Asobou! (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 146 66 250 68 ebeff7f7e243e223ce03e223e737e333f76a6a7fc2e2283fe262237fff7f3fff 4]
+146 66 250 68 What kind of town\ndo you want to build?
+[text 166 86 378 40 fd01003ffffffffeb167fd9ab812fe8b83474009bf1f7e9191027890dffbfeff 4]
+166 86 378 40 Tomica Museum
+# Title screen
+[screen] line is a picture's fingerprint; the boxes under it are drawn
+# over that picture. In Hopper, T switches English on and off, and F8 saves
+# the picture with its fingerprint in its name (for adding more screens).
+
+# Title screen
+[screen efcf98ab97a95a7b 8]
+150 246 410 40 Beena: Let's Play with Tomica!

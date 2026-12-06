@@ -109,6 +109,23 @@ func (m *Machine) flushContext(c *cgContext) {
 	if b.guest == 0 {
 		return
 	}
+	if b.one != 0 {
+		for y := 0; y < b.h; y++ {
+			row := m.bytes(b.guest+uint32(y*b.stride), uint32(b.w))
+			if row == nil {
+				return
+			}
+			src := b.pix[y*b.w*4 : (y+1)*b.w*4]
+			for x := range row {
+				if b.one == 1 {
+					row[x] = src[x*4+3]
+				} else {
+					row[x] = byte((299*int(src[x*4]) + 587*int(src[x*4+1]) + 114*int(src[x*4+2])) / 1000)
+				}
+			}
+		}
+		return
+	}
 	for y := 0; y < b.h; y++ {
 		row := m.bytes(b.guest+uint32(y*b.stride), uint32(b.w*4))
 		if row == nil {
@@ -128,6 +145,23 @@ func (m *Machine) flushContext(c *cgContext) {
 func (m *Machine) loadContext(c *cgContext) {
 	b := c.bm
 	if b.guest == 0 {
+		return
+	}
+	if b.one != 0 {
+		for y := 0; y < b.h; y++ {
+			row := m.bytes(b.guest+uint32(y*b.stride), uint32(b.w))
+			if row == nil {
+				return
+			}
+			dst := b.pix[y*b.w*4 : (y+1)*b.w*4]
+			for x, v := range row {
+				if b.one == 1 {
+					dst[x*4], dst[x*4+1], dst[x*4+2], dst[x*4+3] = 0, 0, 0, v
+				} else {
+					dst[x*4], dst[x*4+1], dst[x*4+2], dst[x*4+3] = v, v, v, 255
+				}
+			}
+		}
 		return
 	}
 	for y := 0; y < b.h; y++ {
@@ -190,6 +224,10 @@ func registerCG(m *Machine) {
 	reg("_CGRectIntersectsRect", func(m *Machine) {
 		r := m.argRect(0).intersect(m.argRect(4))
 		m.Ret(b2w(!math.IsInf(float64(r.X), 1)))
+	})
+	reg("_CGRectContainsRect", func(m *Machine) {
+		a, b := m.argRect(0).std(), m.argRect(4).std()
+		m.Ret(b2w(b.X >= a.X && b.Y >= a.Y && b.X+b.W <= a.X+a.W && b.Y+b.H <= a.Y+a.H))
 	})
 	reg("_CGRectEqualToRect", func(m *Machine) { m.Ret(b2w(m.argRect(0) == m.argRect(4))) })
 	reg("_CGRectIsEmpty", func(m *Machine) { r := m.argRect(0); m.Ret(b2w(r.W == 0 || r.H == 0)) })
@@ -382,6 +420,90 @@ func registerCG(m *Machine) {
 		o.state[p] = append([]byte(nil), o.dataBytes(m.Arg(0))...)
 		m.Ret(p)
 	})
+	reg("_CGDataProviderCreateWithData", func(m *Machine) {
+		info, data, n, done := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
+		p := o.alloc(o.hosts["__CGDataProvider"].cls)
+		o.state[p] = append([]byte(nil), m.bytes(data, n)...)
+		if done != 0 {
+			m.Call(done, info, data, n) // copied: the app may free it now
+		}
+		m.Ret(p)
+	})
+	reg("_CGDataProviderCopyData", func(m *Machine) {
+		b, _ := o.state[m.Arg(0)].([]byte)
+		m.Ret(o.newData(append([]byte(nil), b...), false))
+	})
+	// CGImageCreate(width, height, bitsPerComponent, bitsPerPixel, bytesPerRow,
+	// space, bitmapInfo, provider, decode, interpolate, intent): raw pixels
+	reg("_CGImageCreate", func(m *Machine) {
+		w, h, bpc, bpp, row, info := int(m.Arg(0)), int(m.Arg(1)), int(m.Arg(2)), int(m.Arg(3)), int(m.Arg(4)), m.Arg(6)
+		src, _ := o.state[m.Arg(7)].([]byte)
+		if w <= 0 || h <= 0 || bpc != 8 || w > 8192 || h > 8192 {
+			m.Ret(0)
+			return
+		}
+		bm := newBitmap(w, h)
+		alpha := info & 0x1f
+		little := info&0x7000 == 0x2000
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				o0 := y*row + x*bpp/8
+				var r, g, b, a byte = 0, 0, 0, 255
+				switch bpp {
+				case 32:
+					if o0+4 > len(src) {
+						continue
+					}
+					px := [4]byte{src[o0], src[o0+1], src[o0+2], src[o0+3]}
+					if little {
+						px = [4]byte{px[3], px[2], px[1], px[0]}
+					}
+					switch alpha {
+					case 1, 3: // alpha last
+						r, g, b, a = px[0], px[1], px[2], px[3]
+					case 2, 4: // alpha first
+						a, r, g, b = px[0], px[1], px[2], px[3]
+					case 5: // skip last
+						r, g, b = px[0], px[1], px[2]
+					case 6: // skip first
+						r, g, b = px[1], px[2], px[3]
+					default:
+						r, g, b = px[0], px[1], px[2]
+					}
+					if alpha == 3 || alpha == 4 { // not premultiplied
+						r, g, b = byte(int(r)*int(a)/255), byte(int(g)*int(a)/255), byte(int(b)*int(a)/255)
+					}
+				case 24:
+					if o0+3 > len(src) {
+						continue
+					}
+					r, g, b = src[o0], src[o0+1], src[o0+2]
+				case 8:
+					if o0 >= len(src) {
+						continue
+					}
+					if alpha == 7 {
+						a = src[o0]
+					} else {
+						r, g, b = src[o0], src[o0], src[o0]
+					}
+				case 16:
+					if o0+2 > len(src) {
+						continue
+					}
+					if alpha == 0 { // grey + alpha? take 5-6-5 RGB
+						v := uint16(src[o0]) | uint16(src[o0+1])<<8
+						r, g, b = byte(v>>11<<3), byte(v>>5&63<<2), byte(v&31<<3)
+					} else {
+						r, g, b, a = src[o0], src[o0], src[o0], src[o0+1]
+					}
+				}
+				i := (y*w + x) * 4
+				bm.pix[i], bm.pix[i+1], bm.pix[i+2], bm.pix[i+3] = r, g, b, a
+			}
+		}
+		m.Ret(m.newCGImage(bm))
+	})
 	fromProvider := func(m *Machine) {
 		b, _ := o.state[m.Arg(0)].([]byte)
 		bm, err := decodeImage(b)
@@ -404,13 +526,25 @@ func registerCG(m *Machine) {
 			m.Ret(0)
 			return
 		}
-		if row < w*4 {
+		// one byte per pixel: alpha-only (kCGImageAlphaOnly, or no colour
+		// space) or grey
+		one := 0
+		if info&0x1f == 7 || m.Arg(5) == 0 && data != 0 {
+			one = 1
+		} else if row >= w && row < w*2 && data != 0 {
+			one = 2
+		}
+		if one == 0 && row < w*4 {
 			row = w * 4
+		}
+		if one != 0 && row < w {
+			row = w
 		}
 		bm := newBitmap(w, h)
 		if data != 0 {
 			bm.guest, bm.stride = data, row
 			bm.bgra = info&0x7000 == 0x2000 // kCGBitmapByteOrder32Little
+			bm.one = one
 		}
 		p := m.newContext(bm, false)
 		if data != 0 {
@@ -501,13 +635,14 @@ func registerCG(m *Machine) {
 	}
 	reg("_CGContextSelectFont", cx(func(m *Machine, c *cgContext) { c.gs.fontSize = m.ArgF(2) }))
 	reg("_CGContextSetTextPosition", cx(func(m *Machine, c *cgContext) { c.textPos = Point{m.ArgF(1), m.ArgF(2)} }))
-	reg("_CGContextGetTextPosition", func(m *Machine) {
-		c := o.ctx(m.Arg(0))
-		if c == nil {
-			m.Ret64(0)
-			return
+	reg("_CGContextGetTextPosition", func(m *Machine) { // CGPoint through the buffer in r0
+		buf := m.Arg(0)
+		var p Point
+		if c := o.ctx(m.Arg(1)); c != nil {
+			p = c.textPos
 		}
-		m.Ret64(uint64(math.Float32bits(c.textPos.X)) | uint64(math.Float32bits(c.textPos.Y))<<32)
+		m.setF32(buf, p.X)
+		m.setF32(buf+4, p.Y)
 	})
 	deviceClip := func(c *cgContext, r Rect) Rect {
 		t := c.gs.ctm

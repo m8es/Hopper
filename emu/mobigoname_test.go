@@ -31,6 +31,14 @@ func TestCleanMobiGoName(t *testing.T) {
 	if mem[10+mgNameWord] != 0x386d || mem[10+mgNameWord+1] != 0x7365 || mem[10+mgNameWord+2] != 0 {
 		t.Fatalf("% x", mem[10+mgNameWord:])
 	}
+	// After the console has saved its settings a few times the record's
+	// sequence number has moved on, and spare data with an "E2PM" header
+	// may come first.
+	later := append([]byte("E2PM\xff\xff\xff\xff\xff\xff\xff\xff"), nand[100:]...)
+	later[12+4] = 0xac
+	if l := newMGNamer("m8es", later); !l.on || l.sig != n.sig {
+		t.Fatalf("later save: %+v", l)
+	}
 	if newMGNamer("", nand).on || newMGNamer("x", nil).on {
 		t.Fatal("on without a name or record")
 	}

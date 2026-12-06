@@ -391,6 +391,144 @@ func registerCollections(m *Machine) {
 		}
 		m.Ret(auto(o.newEnumerator(r)))
 	}
+	// block-based enumeration, searching, filtering and sorting
+	enumerate := func(m *Machine, self, blk uint32, reverse bool) {
+		items := append([]uint32(nil), o.array(self).items...)
+		stop := m.malloc(4)
+		m.w32(stop, 0)
+		for k := range items {
+			i := k
+			if reverse {
+				i = len(items) - 1 - k
+			}
+			o.callBlock(blk, items[i], uint32(i), stop)
+			if m.r32(stop)&0xff != 0 || m.Halt != "" {
+				break
+			}
+		}
+		m.free(stop)
+	}
+	arr.inst["enumerateObjectsUsingBlock:"] = func(m *Machine, self, sel uint32) { enumerate(m, self, m.Arg(2), false) }
+	arr.inst["enumerateObjectsWithOptions:usingBlock:"] = func(m *Machine, self, sel uint32) {
+		enumerate(m, self, m.Arg(3), m.Arg(2)&2 != 0)
+	}
+	passing := func(m *Machine, self, blk uint32, all bool) []int {
+		items := append([]uint32(nil), o.array(self).items...)
+		stop := m.malloc(4)
+		m.w32(stop, 0)
+		var out []int
+		for i, it := range items {
+			r, _ := o.callBlock(blk, it, uint32(i), stop)
+			if r&0xff != 0 {
+				out = append(out, i)
+				if !all {
+					break
+				}
+			}
+			if m.r32(stop)&0xff != 0 || m.Halt != "" {
+				break
+			}
+		}
+		m.free(stop)
+		return out
+	}
+	arr.inst["indexOfObjectPassingTest:"] = func(m *Machine, self, sel uint32) {
+		if r := passing(m, self, m.Arg(2), false); len(r) > 0 {
+			m.Ret(uint32(r[0]))
+			return
+		}
+		m.Ret(0x7fffffff) // NSNotFound
+	}
+	arr.inst["indexesOfObjectsPassingTest:"] = func(m *Machine, self, sel uint32) {
+		r := passing(m, self, m.Arg(2), true)
+		is, _ := o.msgSend(o.classByName("NSMutableIndexSet"), "indexSet")
+		for _, i := range r {
+			o.msgSend(is, "addIndex:", uint32(i))
+		}
+		m.Ret(is)
+	}
+	predOK := func(pred, obj uint32) bool {
+		r, _ := o.msgSend(pred, "evaluateWithObject:", obj)
+		return r&0xff != 0
+	}
+	arr.inst["filteredArrayUsingPredicate:"] = func(m *Machine, self, sel uint32) {
+		var out []uint32
+		for _, it := range append([]uint32(nil), o.array(self).items...) {
+			if predOK(m.Arg(2), it) {
+				out = append(out, it)
+			}
+		}
+		m.Ret(auto(o.newArray(out, false)))
+	}
+	marr.inst["filterUsingPredicate:"] = func(m *Machine, self, sel uint32) {
+		a := o.array(self)
+		var keep, drop []uint32
+		for _, it := range append([]uint32(nil), a.items...) {
+			if predOK(m.Arg(2), it) {
+				keep = append(keep, it)
+			} else {
+				drop = append(drop, it)
+			}
+		}
+		a.items = keep
+		for _, it := range drop {
+			o.release(it)
+		}
+	}
+	sortBy := func(m *Machine, items []uint32, blk uint32) []uint32 {
+		out := append([]uint32(nil), items...)
+		sort.SliceStable(out, func(i, j int) bool {
+			r, _ := o.callBlock(blk, out[i], out[j])
+			return int32(r) < 0
+		})
+		return out
+	}
+	arr.inst["sortedArrayUsingComparator:"] = func(m *Machine, self, sel uint32) {
+		m.Ret(auto(o.newArray(sortBy(m, o.array(self).items, m.Arg(2)), false)))
+	}
+	arr.inst["sortedArrayWithOptions:usingComparator:"] = func(m *Machine, self, sel uint32) {
+		m.Ret(auto(o.newArray(sortBy(m, o.array(self).items, m.Arg(3)), false)))
+	}
+	marr.inst["sortUsingComparator:"] = func(m *Machine, self, sel uint32) {
+		a := o.array(self)
+		a.items = sortBy(m, a.items, m.Arg(2))
+	}
+	marr.inst["sortWithOptions:usingComparator:"] = func(m *Machine, self, sel uint32) {
+		a := o.array(self)
+		a.items = sortBy(m, a.items, m.Arg(3))
+	}
+	// NSPredicate: block predicates
+	pred := o.defineHost("NSPredicate", "NSObject", 4)
+	type blockPred struct{ blk uint32 }
+	pred.class["predicateWithBlock:"] = func(m *Machine, self, sel uint32) {
+		p := o.alloc(pred.cls)
+		o.state[p] = &blockPred{blk: o.copyBlock(m.Arg(2))}
+		m.Ret(auto(p))
+	}
+	pred.class["predicateWithValue:"] = func(m *Machine, self, sel uint32) {
+		p := o.alloc(pred.cls)
+		o.state[p] = m.Arg(2) != 0
+		m.Ret(auto(p))
+	}
+	pred.inst["evaluateWithObject:"] = func(m *Machine, self, sel uint32) {
+		switch p := o.state[self].(type) {
+		case *blockPred:
+			r, _ := o.callBlock(p.blk, m.Arg(2), 0)
+			m.Ret(r & 0xff)
+		case bool:
+			m.Ret(b2w(p))
+		default:
+			m.Ret(1)
+		}
+	}
+	pred.inst["evaluateWithObject:substitutionVariables:"] = pred.inst["evaluateWithObject:"]
+	pred.inst["dealloc"] = func(m *Machine, self, sel uint32) {
+		if p, ok := o.state[self].(*blockPred); ok {
+			o.release(p.blk)
+		}
+		delete(o.state, self)
+		m.free(self)
+	}
 	arr.inst["makeObjectsPerformSelector:"] = func(m *Machine, self, sel uint32) {
 		for _, it := range append([]uint32(nil), o.array(self).items...) {
 			o.msgSend(it, o.selName(m.Arg(2)))
@@ -725,6 +863,17 @@ func registerCollections(m *Machine) {
 	dict.inst["objectForKey:"] = func(m *Machine, self, sel uint32) { m.Ret(o.dictGet(self, m.Arg(2))) }
 	dict.inst["valueForKey:"] = dict.inst["objectForKey:"]
 	dict.inst["allKeys"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newArray(o.dict(self).keys, false))) }
+	dict.inst["allKeysForObject:"] = func(m *Machine, self, sel uint32) {
+		d := o.dict(self)
+		var out []uint32
+		for _, k := range d.keys {
+			v, _ := o.msgSend(self, "objectForKey:", k)
+			if eq, _ := o.msgSend(v, "isEqual:", m.Arg(2)); eq&0xff != 0 {
+				out = append(out, k)
+			}
+		}
+		m.Ret(auto(o.newArray(out, false)))
+	}
 	dict.inst["allValues"] = func(m *Machine, self, sel uint32) {
 		d := o.dict(self)
 		var v []uint32
@@ -1059,12 +1208,80 @@ func registerCollections(m *Machine) {
 		}
 	}
 	val.inst["nonretainedObjectValue"] = val.inst["pointerValue"]
+	// CGPoint, CGSize, CGRect, CGAffineTransform, UIEdgeInsets, NSRange
+	structVal := func(n int) Method {
+		return func(m *Machine, self, sel uint32) {
+			b := make([]byte, 4*n)
+			for i := 0; i < n; i++ {
+				putLE(b[4*i:], m.Arg(2+i))
+			}
+			p := o.alloc(val.cls)
+			o.state[p] = &nsValue{b: b}
+			m.Ret(auto(p))
+		}
+	}
+	val.class["valueWithCGPoint:"] = structVal(2)
+	val.class["valueWithCGSize:"] = structVal(2)
+	val.class["valueWithCGRect:"] = structVal(4)
+	val.class["valueWithUIEdgeInsets:"] = structVal(4)
+	val.class["valueWithCGAffineTransform:"] = structVal(6)
+	val.class["valueWithRange:"] = structVal(2)
+	words := func(self uint32, n int) []float32 {
+		out := make([]float32, n)
+		if v, ok := o.state[self].(*nsValue); ok {
+			for i := 0; i < n && 4*i+4 <= len(v.b); i++ {
+				out[i] = math.Float32frombits(le32(v.b[4*i:]))
+			}
+		}
+		return out
+	}
+	val.inst["CGPointValue"] = func(m *Machine, self, sel uint32) { f := words(self, 2); m.retPoint(Point{f[0], f[1]}) }
+	val.inst["CGSizeValue"] = func(m *Machine, self, sel uint32) { f := words(self, 2); m.retSize(f[0], f[1]) }
+	val.inst["CGRectValue"] = func(m *Machine, self, sel uint32) { f := words(self, 4); m.retRect(Rect{f[0], f[1], f[2], f[3]}) }
+	val.inst["UIEdgeInsetsValue"] = func(m *Machine, self, sel uint32) { m.retFloats(words(self, 4)...) }
+	val.inst["CGAffineTransformValue"] = func(m *Machine, self, sel uint32) { m.retFloats(words(self, 6)...) }
+	val.inst["rangeValue"] = func(m *Machine, self, sel uint32) {
+		if v, ok := o.state[self].(*nsValue); ok && len(v.b) >= 8 {
+			m.Ret(le32(v.b))
+			m.CPU.R[1] = le32(v.b[4:])
+		}
+	}
 
 	// ---- NSSet (an array with set semantics) ----
 	set.class["set"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newSet(nil, mutClass(self)))) }
 	set.class["setWithCapacity:"] = set.class["set"]
 	set.class["setWithObject:"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newSet([]uint32{m.Arg(2)}, mutClass(self)))) }
 	set.class["setWithObjects:"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newSet(nilTerminated(2), mutClass(self)))) }
+	mset := o.hosts["NSMutableSet"]
+	if mset != nil {
+		mset.inst["intersectSet:"] = func(m *Machine, self, sel uint32) {
+			a := o.array(self)
+			var keep []uint32
+			for _, it := range a.items {
+				if c, _ := o.msgSend(m.Arg(2), "containsObject:", it); c&0xff != 0 {
+					keep = append(keep, it)
+				} else {
+					o.release(it)
+				}
+			}
+			a.items = keep
+		}
+		mset.inst["minusSet:"] = func(m *Machine, self, sel uint32) {
+			a := o.array(self)
+			var keep []uint32
+			for _, it := range a.items {
+				if c, _ := o.msgSend(m.Arg(2), "containsObject:", it); c&0xff == 0 {
+					keep = append(keep, it)
+				} else {
+					o.release(it)
+				}
+			}
+			a.items = keep
+		}
+	}
+	set.class["setWithSet:"] = func(m *Machine, self, sel uint32) {
+		m.Ret(auto(o.newSet(o.array(m.Arg(2)).items, mutClass(self))))
+	}
 	set.class["setWithArray:"] = func(m *Machine, self, sel uint32) {
 		m.Ret(auto(o.newSet(o.array(m.Arg(2)).items, mutClass(self))))
 	}
@@ -1095,7 +1312,7 @@ func registerCollections(m *Machine) {
 	}
 	set.inst["copyWithZone:"] = func(m *Machine, self, sel uint32) { m.Ret(o.newSet(o.array(self).items, false)) }
 	set.inst["mutableCopyWithZone:"] = func(m *Machine, self, sel uint32) { m.Ret(o.newSet(o.array(self).items, true)) }
-	mset := o.hosts["NSMutableSet"]
+	mset = o.hosts["NSMutableSet"]
 	mset.inst["addObject:"] = func(m *Machine, self, sel uint32) {
 		a := o.array(self)
 		k := o.keyOf(m.Arg(2))

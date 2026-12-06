@@ -1,0 +1,53 @@
+# English translation pack for Chiiku Drill Oshare Majo Love and Berry - Moji Kazu Chie Asobi (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 176 112 160 76 fff7ff1ff0a0a61ff074c33ff4b9c7dfffdf7fff7f0e18fe3f201c789fce7df0 4]
+176 112 160 76 Let's trace
+[text 366 112 160 76 fffffffffffffffff9bf5effe9fe2c9dc38e843d1bcebe1c1ffffffc8ffffff0 4]
+366 112 160 76 Where is it?
+[text 176 282 160 76 ffffffff9e6be78fd20b619b928c3093ffffef9f7db8619e3d18cdec9e386cf9 4]
+176 282 160 76 Which one\nis the same?
+[text 366 282 160 76 ffffffffffffffffffffbf3ff83e9e1ff83e3e1f791f1e4e3ffffffc9ffffff8 4]
+366 282 160 76 Coloring
+[text 176 112 160 76 fceddff7b468def39e21a2289fbffbb7ff4da19f7f6c65ce3f0074d89ffffff1 4]
+176 112 160 76 Which one is\nat the bottom?
+[text 366 112 160 76 ffffffffe38618c3c3263a61edb43a3dffbf7dff7f87547e3f4a8efc8f4f9ff8 4]
+366 112 160 76 Which shape\nis it?
+[text 176 282 160 76 fffffffffffffffffefffe3ff83dbf1ff83ccc1f7d3c7f0c3ffffff89ffffff1 4]
+176 282 160 76 Maze
+[text 366 282 160 76 ffffffffffffffffffffffffffe47fffff44197f7f2c343f3f7496fc1ffffff8 4]
+366 282 160 76 Puzzle
+[text 176 112 160 76 ffffffffffffff7fbda1cf78a520a65e043c8f083ffffffc9ffffff1c7ffffe3 4]
+176 112 160 76 Let's read\nletters
+[text 366 112 160 76 edaf7eb7e3070c73c3242aa8fdb6bb7f7fb76c7f3fa6967e9f0e9ff8cffffff1 4]
+366 112 160 76 Which part\nis it?
+[text 176 282 160 76 fcffff7ffc7396fffe63aa1ffcc1cf1fefbdbbc741bd3382414424009de79ed9 4]
+176 282 160 76 How many\nfrom the top?
+[text 366 282 160 76 fffffffffffffffffffff7ffdb7877858298201642ac2ca23ffffffc9ffffff8 4]
+366 282 160 76 Which number?
+[text 176 112 160 76 f877b61ff821b62ffcf1824fdcfbdcff56b8e04e5a9a2182ab9b2bb0cfffffe3 4]
+176 112 160 76 Number\nOrder
+[text 366 112 160 76 fc79fffffc60c16ffc388517ffb8f73f7f82c7ff3fb616fe9fc43878cffffff1 4]
+366 112 160 76 Spot the\nDifference
+[text 176 282 160 76 ffffffffffffffffffffffffb79477efbb7c60c3c9bc28603fdffff01ffffff8 4]
+176 282 160 76 How many?
+[text 366 282 160 76 ffffffffffffffffffffff8ffd1067affcb0d0873db241f69ffffff8cffffff1 4]
+366 282 160 76 Puzzle 2
+[text 176 112 160 76 ffffffffffffffff83cbe1eb83cde1e911f4f0e03ffffffc9ffffff1c7ffffe3 4]
+176 112 160 76 Maze 2
+[text 366 112 160 76 ffffffffffffffffd219e80c8218610e034863223ffffffc9ffffff8cffffff1 4]
+366 112 160 76 Which ones\nmatch?
+[text 176 282 160 76 ffbffdeff2a62147f0ac659ff09231cfff3cfe7b5b1042c80712261c8feb07c1 4]
+176 282 160 76 What are they\nwearing?
+[text 366 282 160 76 fefffffffc34cf3ffd15033ffc38a64fffffffff7f041afe3f0c107ccfdffff8 4]
+366 282 160 76 Dress-Up\nGame
+[text 230 182 126 50 7be1fc1ff060841fe0d1c33ff871c79fffbf79ffff8f10ffff0d38ff7f0408ff 4]
+230 182 126 50 Let's trace
+[text 230 248 126 40 fffffffffffffffff71efffb830c183187fc58319f0c103bc70d3a39ffffffff 4]
+230 248 126 40 Where is it?
+[text 230 306 126 52 00000000e7af678fe1456117c1042127ebdefbefffdf633ffe98e39ffe88c9bf 4]
+230 306 126 52 Same one?
+[text 230 374 126 44 7ffffffffffffffff9fb7e7fe0797c7fe0797e3fe07c781ff4fe7cdfffffffff 4]
+230 374 126 44 Coloring

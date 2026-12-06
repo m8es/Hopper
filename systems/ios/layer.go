@@ -30,6 +30,7 @@ type layer struct {
 	borderC         [4]float32
 	contentsGravity string
 	eagl            bool // a CAEAGLLayer: shows an OpenGL renderbuffer
+	notOpaque       bool // setOpaque:NO was called: OpenGL output keeps its alpha
 	glImage         *bitmap
 	name            uint32
 	zPos            float32
@@ -249,7 +250,8 @@ func registerLayers(m *Machine) {
 		"setFillMode:", "setSpeed:", "setTimeOffset:", "setBeginTime:"} {
 		cal.inst[s] = func(m *Machine, self, sel uint32) {}
 	}
-	cal.inst["isOpaque"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
+	cal.inst["setOpaque:"] = func(m *Machine, self, sel uint32) { lay(self).notOpaque = m.Arg(2) == 0 }
+	cal.inst["isOpaque"] = func(m *Machine, self, sel uint32) { m.Ret(b2w(!lay(self).notOpaque)) }
 	cal.inst["delegate"] = func(m *Machine, self, sel uint32) { m.Ret(lay(self).view) }
 	cal.inst["sublayers"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newArray(lay(self).sublayers, false))) }
 	cal.inst["superlayer"] = func(m *Machine, self, sel uint32) { m.Ret(lay(self).super) }
@@ -434,7 +436,8 @@ func registerLayers(m *Machine) {
 		"setNeedsUpdateConstraints", "setAccessibilityViewIsModal:", "endEditing:"} {
 		view.inst[s] = func(m *Machine, self, sel uint32) {}
 	}
-	view.inst["isOpaque"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
+	view.inst["setOpaque:"] = func(m *Machine, self, sel uint32) { vl(self).notOpaque = m.Arg(2) == 0 }
+	view.inst["isOpaque"] = func(m *Machine, self, sel uint32) { m.Ret(b2w(!vl(self).notOpaque)) }
 	view.inst["contentScaleFactor"] = func(m *Machine, self, sel uint32) { m.RetF(1) }
 	view.inst["autoresizingMask"] = func(m *Machine, self, sel uint32) { m.Ret(o.viewOf(self).autoresize) }
 	view.inst["setAutoresizingMask:"] = func(m *Machine, self, sel uint32) { o.viewOf(self).autoresize = m.Arg(2) }
@@ -802,11 +805,13 @@ func (m *Machine) fireDisplayLinks() {
 		}
 		m.objc.msgSend(d.target, d.sel, p)
 	}
-	for _, b := range m.laterBlocks {
+	// Completion blocks queued by these (chained animations) run next frame.
+	bs := m.laterBlocks
+	m.laterBlocks = nil
+	for _, b := range bs {
 		m.objc.callBlock(b, 1)
 		m.objc.release(b)
 	}
-	m.laterBlocks = nil
 }
 
 func indexIn(list []uint32, v uint32) int {

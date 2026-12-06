@@ -194,6 +194,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.leappadKey(vk, down) {
 		return true
 	}
+	if a.beenaKey(vk, down) {
+		return true
+	}
 	if a.vreaderKey(vk, down) {
 		return true
 	}
@@ -1191,4 +1194,110 @@ func (a *App) clickKey(vk uint32, down bool) bool {
 	a.testKeySent("ClickStart key", keyName(vk), down)
 	a.Sess.ClickKeys(k1, k2)
 	return true
+}
+
+// beenaKey passes the PC keyboard to a running Beena: 1-6 open the book at
+// that page and 0 (or the ` key) closes it, Page Up/Page Down turn back and
+// on; the arrows and Space are the left pad and its red button; I J K L and
+// Enter the right pad; B switches the pen between the TV and the book's
+// page; T switches English translation on and off; S the spoken-line
+// subtitles (off at first); F7 copies the spoken lines out for transcribing; F8 saves the picture
+// for writing a translation pack; End resets.
+func (a *App) beenaKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsBeena() || !a.PlayOpen {
+		return false
+	}
+	switch {
+	case vk >= '0' && vk <= '6':
+		if down {
+			a.Sess.BeenaPage(int(vk - '0'))
+		}
+		return true
+	case vk >= 0x60 && vk <= 0x66: // number pad
+		if down {
+			a.Sess.BeenaPage(int(vk - 0x60))
+		}
+		return true
+	case vk == 0xC0: // `
+		if down {
+			a.Sess.BeenaPage(0)
+		}
+		return true
+	case vk == 0x21 || vk == 0x22: // Page Up, Page Down
+		if down {
+			d := 1
+			if vk == 0x21 {
+				d = -1
+			}
+			a.Sess.BeenaPage(a.Sess.BeenaPageNow() + d)
+		}
+		return true
+	case vk == 0x23: // End
+		if down {
+			a.Sess.BeenaReset()
+		}
+		return true
+	case vk == 'T':
+		if down {
+			switch on, have := a.Sess.BeenaEnglish(true); {
+			case !have:
+				a.toast("This cartridge has no English translation pack yet")
+			case on:
+				a.toast("English on")
+			default:
+				a.toast("English off: the game's own Japanese")
+			}
+		}
+		return true
+	case vk == 'S':
+		if down {
+			switch on, have := a.Sess.BeenaSubtitles(true); {
+			case on && !have:
+				a.toast("Subtitles on, but this cartridge has none yet: F7 copies its spoken lines out to make them")
+			case on:
+				a.toast("Subtitles on")
+			default:
+				a.toast("Subtitles off")
+			}
+		}
+		return true
+	case vk == 0x76: // F7
+		if down {
+			if dir, n, err := a.Sess.BeenaExportVoices(); err != nil {
+				a.toast("Could not copy the spoken lines: " + err.Error())
+			} else {
+				a.toast(fmt.Sprintf("Copied %d spoken lines to %s (see the README there)", n, filepath.Base(dir)))
+			}
+		}
+		return true
+	case vk == 0x77: // F8
+		if down {
+			if name, err := a.Sess.BeenaCapture(); err != nil {
+				a.toast("Could not save the capture: " + err.Error())
+			} else {
+				a.toast("Saved " + filepath.Base(name) + " for the translation pack")
+			}
+		}
+		return true
+	case vk == 'B':
+		if down {
+			if a.Sess.BeenaBookPen(true) {
+				a.toast("The pen now touches the book's open page (the picture stands for the page). B again for the TV")
+			} else {
+				a.toast("The pen now touches the TV picture")
+			}
+		}
+		return true
+	}
+	left := map[uint32]string{0x26: "up", 0x28: "down", 0x25: "left", 0x27: "right", 0x20: "red"}
+	right := map[uint32]string{'I': "up", 'K': "down", 'J': "left", 'L': "right", 0x0D: "red"}
+	if n, ok := left[vk]; ok {
+		a.Sess.BeenaPad(false, n, down)
+		return true
+	}
+	if n, ok := right[vk]; ok {
+		a.Sess.BeenaPad(true, n, down)
+		return true
+	}
+	return false
 }

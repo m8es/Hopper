@@ -1,0 +1,43 @@
+# English translation pack for Kazoku Minna no Nouryoku Trainer (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 95 45 515 58 ffffffffffffffffed122e27e0000827e0808657e0432627ffffffffffffffff 4]
+95 45 515 58 Training with Colors and Shapes
+[text 85 140 280 68 000000006f26444f6c2404077720460f7fffffff73ec2fff76254fff732057ff 4]
+85 140 280 68 Colors and Shapes\nin Order
+[text 210 235 280 68 000000007cc8971f7f81841f7c0c921f7ffdffff7c88ffff7d88ffff7c85ffff 4]
+210 235 280 68 Which shape is it?
+[text 340 333 280 68 000000007fd99bff7f8813ff7f8891ff7ffffdff7f8b91ff7f8891ff7fdd9bff 4]
+340 333 280 68 Balloon Catch
+[text 95 45 515 58 7ffffffffffffffffc11713ffc10403ffc8432bffe09303fffffffffffffffff 4]
+95 45 515 58 Training with Numbers
+[text 85 140 280 68 000000007ffffffe7ffffffe60a2ce4e6ab6548e6a65004e7ffffffe7ffffffe 4]
+85 140 280 68 Let's Calculate
+[text 210 235 280 68 000000007fffffff7fffffff723224c771026c4f600266777fffffff7fffffff 4]
+210 235 280 68 Compare Sizes
+[text 340 333 280 68 000000007e227fff7e803fff7e727fff7f7efeff7e2264ff7e86477f7e6006ff 4]
+340 333 280 68 Let's Count
+[text 95 45 515 58 7ffffffffffffffffc01713ffc20403ffc8832bffc01303fffffffffffffffff 4]
+95 45 515 58 General Training
+[text 85 140 280 68 000000007ffffffe7ffffffe7922c44e6236041e7b22c84e7ffffffe7ffffffe 4]
+85 140 280 68 Picture Memory
+[text 210 235 280 68 000000007fffffff7fffffff57d8909b5c98913344a080b77fffffff7fffffff 4]
+210 235 280 68 Rock, Paper, Scissors!
+[text 340 333 280 68 000000007fa8b1ff7f8d99ff7fc809ff7fffebff7f8811ff7f891dff7f881bff 4]
+340 333 280 68 Play with Rhythm
+[text 95 45 515 58 7ffffffffffffffffe22e27ffe00807ffe48657fff12607fffffffffffffffff 4]
+95 45 515 58 Training with the Pen
+[text 85 140 280 68 000000007f8851fe7fe849fe7fc839fe7ffffffe7f8811fe7f8811fe7f891bfe 4]
+85 140 280 68 Connect and Play
+[text 210 235 280 68 000000007ccdbfff7c199fff7c498fff7fffffff7c8999bf7f009b1f7e98819f 4]
+210 235 280 68 Catch Lots!
+[text 340 333 280 68 000000007fffffff7fffffff72220e4f612014876026444f7fffffff7fffffff 4]
+340 333 280 68 Let's Draw
+[text 95 45 515 58 7ffffffffffffffff0045c4ffc04100ff0010caff0024c0fffffffffffffffff 4]
+95 45 515 58 Training Out Loud
+[text 146 156 290 72 0000000070347ffe722e7ffe71727ffe7ffffdfe72e250de743c449e7f7fddfe 4]
+146 156 290 72 Tongue Twister\nTraining!
+[text 272 282 290 72 00000000736b7ffe7126fffe70027ffe7ffffdfe737e4c4e712266de773e4cfe 4]
+272 282 290 72 Read-Aloud\nTraining!

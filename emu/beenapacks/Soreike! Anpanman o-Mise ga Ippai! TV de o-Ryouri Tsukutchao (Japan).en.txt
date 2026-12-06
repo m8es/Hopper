@@ -1,0 +1,17 @@
+# English translation pack for Soreike! Anpanman o-Mise ga Ippai! TV de o-Ryouri Tsukutchao (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 85 52 250 58 84566b71006fe682c4c1f64b86fdd58f868dbc47cfb98aebff9dfdbbced9d572 4]
+85 52 250 58 Restaurant
+[text 366 102 164 46 1edfef211dffbfe11369b7711e1130211e01027117044231fe0082fdff01c3fd 4]
+366 102 164 46 Lunch Boxes
+[text 546 70 154 40 060018000075640008010000f4000dfff87fc7ffff3f8ff287f0fff703e07ff7 4]
+546 70 154 40 Burgers
+[text 110 55 180 48 1d00201d7325e707c20da7631b388b411b38847118000059bfffff05fc0081fe 4]
+110 55 180 48 Bakery
+[text 410 48 165 36 8fffffff80000001b5d8c600d479e610cc4c65d48888443c000000001fffffff 4]
+410 48 165 36 Soft Serve
+[text 50 118 84 74 c00db6619001cc18e5ffffc0ef99eb95cdfbafdfcefb0076ccf4378acf706188 4]
+50 118 84 74 Sweets\nCafe

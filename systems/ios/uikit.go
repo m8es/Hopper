@@ -270,6 +270,7 @@ func (m *Machine) RunFrame() {
 	m.objc.popPool(tok)
 	m.frames++
 	m.mixFrame()
+	m.runThreads(300000)
 }
 
 // Frames is how many frames have run.

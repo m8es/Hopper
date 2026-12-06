@@ -1,0 +1,13 @@
+# English translation pack for Cars 2 Racing Beena - Mezase! World Champion! (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 418 384 96 28 fdb31800f04ffe40fa9210fff04aacbff603b80ff0978c0ffcdbf38ff0c77f07 4]
+418 384 96 28 Race
+[text 528 392 104 30 f00800fff00c787f90034d7ff11e812ffc9a9f8ffaa3100ff1fff80bf0e9e611 4]
+528 392 104 30 Paintball
+[text 418 384 96 28 010c000003e400000dbe3000184fff807fb423c031efffe01e33fd1c13b7fd9e 4]
+418 384 96 28 Race
+[text 524 390 108 34 047a0000013ffe00077f038007ffade0383ff77018ffdbd0205dff9841d59810 4]
+524 390 108 34 Parachute

@@ -1,0 +1,17 @@
+# English translation pack for Shooting Beena Toy Story 3 - Woody to Buzz no Daibouken! (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 352 366 84 38 001ffff000fffffc01f6fdfc01f1087800ffbf7800ff9ffe01ff9ffe03ffdffc 4]
+352 366 84 38 Game 1
+[text 446 366 84 38 003ffffe01ffffff03ff7fff01f0857e00fdcc3e00ff87ff01ffcfff03ff87ff 4]
+446 366 84 38 Game 2
+[text 541 362 84 38 01ff7eff01f840be007ece3e007fc7ff01ffe3ff03ffc7ff07fffffe03ffffff 4]
+541 362 84 38 Game 3
+[text 367 376 76 32 010c03ff03f3c3020239be80030ffdff0fff37600001bfc00fc1a03c1c3f2000 4]
+367 376 76 32 Game 1
+[text 457 345 76 32 1ffffff807ffffe80fe1fdfe0ffbf87807ff9ff80fffcffc0fff9ffc07ff8ffc 4]
+457 345 76 32 Game 2
+[text 554 359 76 32 1ffffff0003f0e000fc3fbfc1ff7f0f0001f3f800fff9ff81c0198000fff3ffc 4]
+554 359 76 32 Game 3

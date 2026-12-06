@@ -359,9 +359,15 @@ type penCal struct {
 // findPenCal looks for the conversion routine of "Prebuilt TnT" system
 // libraries by its opening bytes.
 func findPenCal(cart []byte) *penCal {
-	sig := []byte{0x8E, 0x60, 0x8F, 0x61, 0x8C, 0x62, 0x8D, 0x63, 0x8B, 0x64, 0x90, 0xF0, 0xD9}
+	// MOV n,R6 / MOV n+1,R7 / MOV n+2,R4 / MOV n+3,R5 / MOV n+4,R3 /
+	// MOV DPTR,#F0D9: n is 60h in older libraries, 64h in later ones
+	match := func(f []byte) bool {
+		n := f[1]
+		return f[0] == 0x8E && f[2] == 0x8F && f[3] == n+1 && f[4] == 0x8C && f[5] == n+2 &&
+			f[6] == 0x8D && f[7] == n+3 && f[8] == 0x8B && f[9] == n+4 && f[10] == 0x90 && f[11] == 0xF0 && f[12] == 0xD9
+	}
 	for i := 0; i+0x100 < len(cart); i++ {
-		if cart[i] != sig[0] || string(cart[i:i+len(sig)]) != string(sig) {
+		if cart[i] != 0x8E || !match(cart[i:]) {
 			continue
 		}
 		f := cart[i:]
@@ -407,7 +413,20 @@ const leftX0 = 38
 // (AX*x + LeftX, AY*y + Y) of the picture, on the right page at
 // (AX*x + RightX, AY*y + Y). The two pages' coordinates overlap in the
 // middle; the library picks the side from the calibration tables.
-type PenGeom struct{ AX, LeftX, RightX, AY, Y float64 }
+type PenGeom struct {
+	AX, LeftX, RightX, AY, Y float64
+	// RightDY moves the right page up or down (a fraction of the picture's
+	// height): scans whose two pages sit at different heights.
+	RightDY float64
+}
+
+// PageY is where page y (1/150 inch) falls on the picture, 0..1 from the top.
+func (g PenGeom) PageY(right bool, y float64) float64 {
+	if right {
+		return g.AY*y + g.Y + g.RightDY
+	}
+	return g.AY*y + g.Y
+}
 
 // DefaultGeom fits a flat scan of a whole spread, outer margins included
 // (fitted to the Finding Nemo touch areas against such scans).
@@ -429,13 +448,13 @@ func (m *Machine) fillPenCal() {
 			}
 			w(p.xTab+uint16(0x16*side+2*k), penRatio(fx))
 			y := out(p.yOut+uint32(0x22*side), k)
-			w(p.yTab+uint16(0x16*side+2*k), penRatio(g.AY*y+g.Y))
+			w(p.yTab+uint16(0x16*side+2*k), penRatio(g.PageY(side == 1, y)))
 		}
 	}
 }
 
 // serialLine follows the kernel's log for spread changes: a GO touch logs
-// "[SpreadX]", then "hSpread:5:Spread_1011".
+// "[SpreadX]", then "hSpread:5:Spread_1011" or "hSpread:2:Page02_03".
 func (m *Machine) serialLine(v byte) {
 	if v != '\n' {
 		if len(m.line) < 200 {
@@ -446,13 +465,28 @@ func (m *Machine) serialLine(v byte) {
 	l := strings.TrimSpace(string(m.line))
 	m.line = m.line[:0]
 	m.sinceX++
-	if l == "[SpreadX]" {
+	// later kernels log "New view init" instead of "[SpreadX]"
+	if l == "[SpreadX]" || l == "New view init" {
 		m.sinceX = 0
 		return
 	}
-	if i := strings.Index(l, "Spread_"); i >= 0 && strings.HasPrefix(l, "hSpread:") && m.sinceX <= 30 {
-		name := l[i+len("Spread_"):]
-		m.Spread = name
+	if strings.HasPrefix(l, "hSpread:") && m.sinceX <= 30 {
+		// "hSpread:5:Spread_1011" (Finding Nemo) or "hSpread:2:Page02_03"
+		// (Scooby-Doo): the page numbers, run together
+		name := l[len("hSpread:"):]
+		if i := strings.IndexByte(name, ':'); i >= 0 {
+			name = name[i+1:]
+		}
+		var digits []byte
+		for i := 0; i < len(name); i++ {
+			if name[i] >= '0' && name[i] <= '9' {
+				digits = append(digits, name[i])
+			}
+		}
+		if len(digits) == 0 {
+			return
+		}
+		m.Spread = string(digits)
 		m.SpreadSeq++
 		m.sinceX = 1 << 20
 	}

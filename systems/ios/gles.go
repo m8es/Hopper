@@ -138,6 +138,8 @@ type glCtx struct {
 	pack       int
 	pointSize  float32
 	err        uint32
+	prog       uint32 // ES 2: the program in use
+	attr       [16]glAttrib
 }
 
 func newGLCtx(obj, api uint32, share *glShare) *glCtx {
@@ -315,12 +317,15 @@ func registerGL(m *Machine) {
 			l.glImage = bm
 		}
 		row := rb.w * 4
+		keepAlpha := l.notOpaque
 		for y := 0; y < rb.h; y++ {
 			src := rb.pix[y*row : y*row+row]
 			dst := bm.pix[(rb.h-1-y)*row : (rb.h-y)*row]
 			copy(dst, src)
-			for i := 3; i < row; i += 4 {
-				dst[i] = 255
+			if !keepAlpha {
+				for i := 3; i < row; i += 4 {
+					dst[i] = 255
+				}
 			}
 		}
 		m.Ret(1)

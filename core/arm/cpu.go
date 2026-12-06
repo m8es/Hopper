@@ -45,7 +45,13 @@ type CPU struct {
 	// V6 marks an ARMv6 core (ARM1176): when software clears SCTLR.XP its
 	// page tables are read the ARMv5 way too. Like V5 it sits in padding
 	// and is left out of save states.
-	V6      bool
+	V6 bool
+	// BE makes a big-endian core (the Beena's ARM7) with word-invariant
+	// memory: RAM holds each aligned word as a little-endian number, so word
+	// accesses are unchanged and a byte is at its address XOR 3, a halfword
+	// at its address XOR 2. It sits in padding and is left out of save
+	// states.
+	BE      bool
 	GE      uint32 // 4 bits
 	IT      uint32 // 8 bits ITSTATE
 	T       bool
@@ -464,7 +470,7 @@ func (c *CPU) step() {
 	if c.T {
 		var hw1 uint32
 		if pc>>12 == c.xTag {
-			hw1 = uint32(binary.LittleEndian.Uint16(c.Ram[c.xOff+pc&0xfff:]))
+			hw1 = uint32(binary.LittleEndian.Uint16(c.Ram[c.xOff+(pc^c.hx())&0xfff:]))
 		} else {
 			var ok bool
 			hw1, ok = c.fetch16(pc)
@@ -475,7 +481,7 @@ func (c *CPU) step() {
 		if hw1 >= 0xe800 {
 			var hw2 uint32
 			if (pc+2)>>12 == c.xTag {
-				hw2 = uint32(binary.LittleEndian.Uint16(c.Ram[c.xOff+(pc+2)&0xfff:]))
+				hw2 = uint32(binary.LittleEndian.Uint16(c.Ram[c.xOff+((pc+2)^c.hx())&0xfff:]))
 			} else {
 				var ok bool
 				hw2, ok = c.fetch16(pc + 2)

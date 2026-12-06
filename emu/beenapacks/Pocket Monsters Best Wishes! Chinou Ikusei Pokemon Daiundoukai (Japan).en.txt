@@ -1,0 +1,11 @@
+# English translation pack for Pocket Monsters Best Wishes! Chinou Ikusei Pokemon Daiundoukai (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 66 160 570 90 ffffffffffc42fffffc401ffffc42ffffff7dfff0020007f0062003f3fffffbf 4]
+66 160 570 90 To grown-ups:\nthis SD card can't be used.
+[text 156 276 170 40 0000000177ddfffe575cf0e2035922c61b1970c647d822c66fbc20ee7ffef7fe 4]
+156 276 170 40 Try again
+[text 392 276 134 40 fffffffff7fecfc3e7fecfc3e3fe1fc3c0fc7f81e4f9ff81e0fc1fc1f9ffffff 4]
+392 276 134 40 Back

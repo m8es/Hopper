@@ -8,6 +8,7 @@ import (
 	"image/draw"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -51,6 +52,16 @@ type padCore struct {
 	speaking  bool // the book is saying something (shown, as it can't be heard yet)
 	spreadSeq int  // the book's spread changes already followed
 	tapLeft   int  // frames left of a tap Hopper makes (PadGo)
+
+	goSpots map[string]leappad.GoSpot // where GO is for each spread (found by trying the book's margin buttons)
+	goTries int
+	goBusy  bool
+
+	penShown bool    // draw the pen on the picture
+	penDown  bool    // touching (else hovering just after a touch)
+	penX     float64 // where, in picture pixels
+	penY     float64
+	penFade  int // frames the pen stays after it is lifted
 }
 
 // LeapPadPagesDir is where the page pictures of the cartridge at cartPath go.
@@ -104,7 +115,7 @@ func StartLeapPad(path, storageDir string, firmwareDir ...string) (*Session, err
 	if err != nil {
 		return nil, err
 	}
-	if len(cart) < 0x18000 || !strings.Contains(string(cart[0x30:0x80]), "LeapPad") {
+	if !isLeapPadCart(cart) {
 		return nil, errors.New(filepath.Base(path) + " is not a LeapPad book cartridge")
 	}
 	m := leappad.New(cart)
@@ -141,7 +152,8 @@ func (c *padCore) loadAlign() {
 		return
 	}
 	var g leappad.PenGeom
-	if n, _ := fmt.Sscan(string(b), &g.AX, &g.LeftX, &g.RightX, &g.AY, &g.Y); n == 5 && g.AX > 0 && g.AY > 0 {
+	// an optional sixth number moves the right page (leappad.PenGeom.RightDY)
+	if n, _ := fmt.Sscan(string(b), &g.AX, &g.LeftX, &g.RightX, &g.AY, &g.Y, &g.RightDY); n >= 5 && g.AX > 0 && g.AY > 0 {
 		c.m.Geom = g
 	}
 }
@@ -234,20 +246,24 @@ func (c *padCore) draw() {
 		c.rect = r
 	} else {
 		b := img.Bounds()
-		// fit, keeping the shape
-		w, h := padW, padW*b.Dy()/b.Dx()
-		if h > padH {
-			h, w = padH, padH*b.Dx()/b.Dy()
+		// fit, keeping the shape, with a little room around the book so
+		// the symbols at its edges don't touch the frame
+		const room = 14
+		w, h := padW-2*room, (padW-2*room)*b.Dy()/b.Dx()
+		if h > padH-2*room {
+			h, w = padH-2*room, (padH-2*room)*b.Dx()/b.Dy()
 		}
 		r := image.Rect((padW-w)/2, (padH-h)/2, (padW-w)/2+w, (padH-h)/2+h)
 		scaleInto(dst, r, img)
 		c.rect = r
 	}
-	if c.showAreas {
+	// the outlines belong to the spread the book is on: hide them while
+	// another page is shown (until GO is touched there)
+	if c.showAreas && (c.m.Spread == "" || pageForSpread(c.names, c.m.Spread) < 0 || pageForSpread(c.names, c.m.Spread) == c.cur) {
 		c.drawAreas(dst)
 	}
-	if c.speaking {
-		drawSpeaking(dst, padW/2, 52)
+	if c.penShown {
+		drawPen(dst, c.penX, c.penY, c.penDown)
 	}
 	c.pix = dst.Pix
 	c.picGen++
@@ -263,7 +279,7 @@ func (c *padCore) drawAreas(dst *image.RGBA) {
 		if right {
 			fx = g.AX*float64(p[0]) + g.RightX
 		}
-		fy := g.AY*float64(p[1]) + g.Y
+		fy := g.PageY(right, float64(p[1]))
 		return r.Min.X + int(fx*float64(r.Dx())), r.Min.Y + int(fy*float64(r.Dy()))
 	}
 	red, green := color.RGBA{0xFF, 0x30, 0x30, 255}, color.RGBA{0x30, 0xF0, 0x50, 255}
@@ -302,45 +318,6 @@ func pageForSpread(names []string, spread string) int {
 		}
 	}
 	return -1
-}
-
-// drawSpeaking puts a speaker badge centred at x, y: the book is talking,
-// but its speech can't be played yet.
-func drawSpeaking(dst *image.RGBA, cx, cy int) {
-	const r = 34
-	for y := -r; y <= r; y++ {
-		for x := -r; x <= r; x++ {
-			if x*x+y*y <= r*r {
-				o := dst.PixOffset(cx+x, cy+y)
-				for k := 0; k < 3; k++ {
-					dst.Pix[o+k] = byte(int(dst.Pix[o+k]) * 3 / 10)
-				}
-			}
-		}
-	}
-	white := color.RGBA{255, 255, 255, 255}
-	// the speaker: a box and a cone
-	for y := -7; y <= 7; y++ {
-		for x := -20; x <= -12; x++ {
-			dst.SetRGBA(cx+x, cy+y, white)
-		}
-	}
-	for x := -12; x <= -2; x++ {
-		h := 7 + (x+12)*12/10
-		for y := -h; y <= h; y++ {
-			dst.SetRGBA(cx+x, cy+y, white)
-		}
-	}
-	// sound waves
-	for _, rr := range []float64{9, 17} {
-		for a := -0.8; a <= 0.8; a += 0.01 {
-			x := cx + 2 + int(rr*math.Cos(a))
-			y := cy + int(rr*math.Sin(a))
-			for _, o := range [4][2]int{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
-				dst.SetRGBA(x+o[0], y+o[1], white)
-			}
-		}
-	}
 }
 
 // padLine draws a 2-pixel line.
@@ -422,6 +399,16 @@ func (s *Session) padLoop() {
 			if c.tapLeft > 0 {
 				if c.tapLeft--; c.tapLeft == 0 {
 					c.m.PenDown = false
+					s.fmu.Lock()
+					c.showPenAt(c.penX, c.penY, false)
+					s.fmu.Unlock()
+				}
+			}
+			if c.penFade > 0 {
+				if c.penFade--; c.penFade == 0 {
+					s.fmu.Lock()
+					c.penShown, c.dirty = false, true
+					s.fmu.Unlock()
 				}
 			}
 			ok := s.guard(func() { c.m.Run(leappad.CPUHz / 60) })
@@ -445,9 +432,23 @@ func (s *Session) padLoop() {
 						}()
 					}
 				}
+				if c.goSpots == nil && !c.goBusy && c.frames > 300 && c.goTries < 3 {
+					c.goBusy = true
+					c.goTries++
+					st, cart, geom := c.m.CaptureState(), c.m.Cart, c.m.Geom
+					go func() {
+						z := leappad.GoTargets(cart, geom, st, leappad.TouchAreasOf(cart, geom, st))
+						s.mu.Lock()
+						c.goSpots, c.goBusy = z, false
+						s.mu.Unlock()
+					}()
+				}
 				c.penWas = c.m.PenDown
 				if c.m.SpreadSeq != c.spreadSeq {
 					c.spreadSeq = c.m.SpreadSeq
+					if c.showAreas {
+						c.areasAt = c.frames + 45 // the book is on another spread
+					}
 					if i := pageForSpread(c.names, c.m.Spread); i >= 0 && i != c.cur {
 						s.fmu.Lock()
 						c.cur, c.dirty = i, true
@@ -547,7 +548,55 @@ func (s *Session) padTouch(x, y int, down bool) {
 	if down && (u < 0 || u > 1 || v < 0 || v > 1) {
 		down = false
 	}
-	c.m.PenX, c.m.PenY, c.m.PenDown = clamp01(u), clamp01(v), down
+	u, v = clamp01(u), clamp01(v)
+	if down {
+		u, v = c.snapGo(u, v)
+	}
+	c.m.PenX, c.m.PenY, c.m.PenDown = u, v, down
+	s.fmu.Lock()
+	c.showPenAt(float64(x), float64(y), down)
+	s.fmu.Unlock()
+}
+
+// snapGo moves a touch on or near the GO circle printed on the page onto
+// the spot the book answers as GO. The book's GO is a tab at the very edge
+// of the page, which scans often cut, while the circle is printed a little
+// further in; touching the circle should still work.
+func (c *padCore) snapGo(u, v float64) (float64, float64) {
+	if c.cur >= len(c.names) || c.goSpots == nil {
+		return u, v
+	}
+	n := firstNumber(c.names[c.cur])
+	if n < 0 {
+		return u, v
+	}
+	sp, ok := c.goSpots[fmt.Sprintf("%02d%02d", n, n+1)]
+	if !ok {
+		return u, v
+	}
+	g := c.m.Geom
+	gx := g.AX*sp.X + g.LeftX
+	if sp.Right {
+		gx = g.AX*sp.X + g.RightX
+	}
+	gy := g.PageY(sp.Right, sp.Y)
+	if math.Abs(u-gx) < 0.065 && math.Abs(v-gy) < 0.035 {
+		return gx, gy
+	}
+	return u, v
+}
+
+// showPenAt puts the pen on the picture at (x, y): touching, or lifted
+// just above the page for a moment afterwards.
+func (c *padCore) showPenAt(x, y float64, down bool) {
+	if down {
+		c.penX, c.penY = x, y
+	}
+	c.penShown, c.penDown = true, down
+	if !down {
+		c.penFade = 24
+	}
+	c.dirty = true
 }
 
 func clamp01(f float64) float64 {
@@ -596,22 +645,43 @@ func (s *Session) PadGo() {
 	}
 	s.fmu.Lock()
 	c := s.lp
-	zone := c.cur
+	zone, key := c.cur, ""
 	if c.cur < len(c.names) {
 		if n := firstNumber(c.names[c.cur]); n >= 0 {
 			zone = n / 2
+			key = fmt.Sprintf("%02d%02d", n, n+1)
 		}
 	}
 	s.fmu.Unlock()
-	if zone > 11 {
-		return
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g := c.m.Geom
-	y := 86 + 83*float64(zone)
-	c.m.PenX, c.m.PenY, c.m.PenDown = g.AX*47+g.LeftX, g.AY*y+g.Y, true
-	c.tapLeft = 9 // about 0.15 s
+	if sp, ok := c.goSpots[key]; ok {
+		fx := g.AX*sp.X + g.LeftX
+		if sp.Right {
+			fx = g.AX*sp.X + g.RightX
+		}
+		c.m.PenX, c.m.PenY, c.m.PenDown = fx, g.PageY(sp.Right, sp.Y), true
+	} else {
+		if c.goSpots != nil {
+			// this spread has no GO the book answers (sample pages for other
+			// books): look again from here once in case, but don't guess
+			if !c.goBusy && c.goTries < 3 {
+				c.goSpots = nil
+			}
+			return
+		}
+		if zone > 15 {
+			return
+		}
+		y := 86 + 83*float64(zone) // Finding Nemo's spacing
+		c.m.PenX, c.m.PenY, c.m.PenDown = g.AX*47+g.LeftX, g.AY*y+g.Y, true
+	}
+	c.tapLeft = 20 // about a third of a second (later kernels want longer than 0.15 s)
+	s.fmu.Lock()
+	r := c.rect
+	c.showPenAt(float64(r.Min.X)+c.m.PenX*float64(r.Dx()), float64(r.Min.Y)+c.m.PenY*float64(r.Dy()), true)
+	s.fmu.Unlock()
 }
 
 // firstNumber is the first number in a file name, or -1.
@@ -720,9 +790,22 @@ func LeapPadCartOK(path string) bool {
 		return false
 	}
 	defer f.Close()
-	b := make([]byte, 0x100)
-	if n, _ := f.Read(b); n < 0x100 {
+	b := make([]byte, 0x30000)
+	n, _ := io.ReadFull(f, b)
+	return isLeapPadCart(b[:n])
+}
+
+// isLeapPadCart: the cartridge names its kernel near the start ("gToolPad
+// ... LeapPad Univ Cart"), or (books whose header holds other data there,
+// such as Scooby-Doo and the Disappearing Donuts) its system library
+// carries the LeapPad kernel's messages.
+func isLeapPadCart(b []byte) bool {
+	if len(b) < 0x18000 {
 		return false
 	}
-	return strings.Contains(string(b[0x30:0x80]), "LeapPad")
+	if strings.Contains(string(b[0x30:0x80]), "LeapPad") {
+		return true
+	}
+	return len(b) >= 0x30000 && b[0] == 0x02 && strings.Contains(string(b[0x10000:0x30000]), "LeapPad cart\n") &&
+		strings.Contains(string(b[0x10000:0x30000]), "LeapPad Classic RIB")
 }

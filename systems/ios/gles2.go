@@ -1,64 +1,396 @@
 package ios
 
-// OpenGL ES 2.0 entry points. Shader objects and uniforms are kept so
-// apps that only probe ES 2 run; drawing with shaders is not done yet.
+// OpenGL ES 2.0: shader objects, programs, uniforms and vertex
+// attributes. Drawing runs the vertex shader per vertex and the fragment
+// shader symbolically once per draw (glsl.go), then rasterizes with the
+// software rasterizer: the fragment shader's result becomes a per-pixel
+// sum of texel × colour terms, or plain fixed-function texturing when it
+// reduces to that.
+
+import (
+	"encoding/binary"
+	"math"
+	"strconv"
+	"strings"
+)
+
+type glShader struct {
+	typ uint32 // 0x8B31 vertex, 0x8B30 fragment
+	src string
+	sh  *glslShader
+}
 
 type glProgram struct {
-	uniforms map[string]uint32
+	vs, fs   uint32
+	vsh, fsh *glslShader
+	linked   bool
+	bound    map[string]uint32 // glBindAttribLocation
 	attribs  map[string]uint32
-	next     uint32
+	uniforms map[string]uint32 // name (and name[i]) → location
+	uloc     []glUniform       // by location
+	cache    map[string]*fragProg
+	log      string
+}
+
+type glUniform struct {
+	name string // the global
+	idx  int    // array element
+	typ  string
+	val  []float32
+}
+
+type glAttrib struct {
+	on   bool
+	p    glPointer
+	norm bool
+	cur  [4]float32
+}
+
+// fragProg is a fragment shader reduced for one draw: out_j is the sum of
+// w · T_a · C_b over terms[j].
+type fragProg struct {
+	terms   [4][]fragTerm
+	usesTex bool
+	texFrom string
+	texUnit int
+	cSlots  []string
+	discard bool
+	ok      bool
+	// reductions to fixed function
+	modulate bool       // out = T ⊙ col, col from the slots/weights below
+	plain    bool       // out = col, no texture
+	colW     [4]float32 // weight per channel
+	colSlot  [4]int     // C index per channel (0 = 1)
+}
+
+type fragTerm struct {
+	a, b int
+	w    float32
+}
+
+func reduceFrag(r *glslRun, out []sym) *fragProg {
+	fp := &fragProg{usesTex: r.usesTex, texFrom: r.texFrom, texUnit: r.texUnit, cSlots: r.cSlots, discard: r.discard, ok: !r.unsure}
+	for j := 0; j < 4 && j < len(out); j++ {
+		if out[j].bad {
+			fp.ok = false
+		}
+		for i, w := range out[j].w {
+			if w != 0 {
+				fp.terms[j] = append(fp.terms[j], fragTerm{a: i / 5, b: i % 5, w: w})
+			}
+		}
+	}
+	mod, plain := true, true
+	for j := 0; j < 4; j++ {
+		t := fp.terms[j]
+		if len(t) == 0 {
+			mod = false
+			fp.colW[j] = 0
+			continue
+		}
+		if len(t) != 1 {
+			mod, plain = false, false
+			break
+		}
+		fp.colW[j], fp.colSlot[j] = t[0].w, t[0].b
+		if t[0].a != 1+j {
+			mod = false
+		}
+		if t[0].a != 0 {
+			plain = false
+		}
+	}
+	fp.modulate = mod && fp.usesTex
+	fp.plain = plain
+	return fp
 }
 
 func registerGLES2(m *Machine, c func() *glCtx) {
 	reg := m.Register
+	shaders := map[uint32]*glShader{}
 	programs := map[uint32]*glProgram{}
+	m.glPrograms = programs
 	var nextObj uint32 = 0x100
-	reg("_glCreateShader", func(m *Machine) { nextObj++; m.Ret(nextObj) })
-	reg("_glCreateProgram", func(m *Machine) {
+	reg("_glCreateShader", func(m *Machine) {
 		nextObj++
-		programs[nextObj] = &glProgram{uniforms: map[string]uint32{}, attribs: map[string]uint32{}}
+		shaders[nextObj] = &glShader{typ: m.Arg(0)}
 		m.Ret(nextObj)
 	})
-	for _, n := range []string{"_glShaderSource", "_glCompileShader", "_glAttachShader", "_glDetachShader", "_glDeleteShader",
-		"_glLinkProgram", "_glUseProgram", "_glValidateProgram", "_glEnableVertexAttribArray", "_glDisableVertexAttribArray",
-		"_glVertexAttribPointer", "_glVertexAttrib1f", "_glVertexAttrib2f", "_glVertexAttrib3f", "_glVertexAttrib4f",
-		"_glVertexAttrib2fv", "_glVertexAttrib3fv", "_glVertexAttrib4fv", "_glUniform1f", "_glUniform2f", "_glUniform3f",
-		"_glUniform4f", "_glUniform1i", "_glUniform2i", "_glUniform1fv", "_glUniform2fv", "_glUniform3fv", "_glUniform4fv",
-		"_glUniform1iv", "_glUniform2iv", "_glUniform3iv", "_glUniform4iv", "_glUniformMatrix2fv", "_glUniformMatrix3fv",
-		"_glUniformMatrix4fv", "_glReleaseShaderCompiler"} {
-		reg(n, func(m *Machine) {})
-	}
+	reg("_glShaderSource", func(m *Machine) {
+		s := shaders[m.Arg(0)]
+		if s == nil {
+			return
+		}
+		n, strs, lens := int(m.Arg(1)), m.Arg(2), m.Arg(3)
+		var b strings.Builder
+		for i := 0; i < n && i < 64; i++ {
+			p := m.r32(strs + uint32(4*i))
+			l := -1
+			if lens != 0 {
+				l = int(int32(m.r32(lens + uint32(4*i))))
+			}
+			if l < 0 {
+				b.WriteString(m.cstring(p))
+			} else {
+				bs := make([]byte, l)
+				for k := range bs {
+					bs[k] = m.r8(p + uint32(k))
+				}
+				b.Write(bs)
+			}
+		}
+		s.src = b.String()
+	})
+	reg("_glCompileShader", func(m *Machine) {
+		if s := shaders[m.Arg(0)]; s != nil {
+			s.sh = parseGLSL(s.src)
+			if s.sh.err != "" {
+				m.logOnce("gl: shader not understood: " + s.sh.err)
+			}
+		}
+	})
+	reg("_glCreateProgram", func(m *Machine) {
+		nextObj++
+		programs[nextObj] = &glProgram{bound: map[string]uint32{}, attribs: map[string]uint32{}, uniforms: map[string]uint32{},
+			cache: map[string]*fragProg{}}
+		m.Ret(nextObj)
+	})
+	reg("_glAttachShader", func(m *Machine) {
+		p, s := programs[m.Arg(0)], shaders[m.Arg(1)]
+		if p == nil || s == nil {
+			return
+		}
+		if s.typ == 0x8B31 {
+			p.vs = m.Arg(1)
+		} else {
+			p.fs = m.Arg(1)
+		}
+	})
+	reg("_glDetachShader", func(m *Machine) {})
+	reg("_glDeleteShader", func(m *Machine) {})
 	reg("_glDeleteProgram", func(m *Machine) { delete(programs, m.Arg(0)) })
 	reg("_glBindAttribLocation", func(m *Machine) {
 		if p := programs[m.Arg(0)]; p != nil {
-			p.attribs[m.cstring(m.Arg(2))] = m.Arg(1)
+			p.bound[m.cstring(m.Arg(2))] = m.Arg(1)
 		}
 	})
-	loc := func(get func(p *glProgram) map[string]uint32) HostFunc {
-		return func(m *Machine) {
-			p := programs[m.Arg(0)]
-			if p == nil {
-				m.Ret(0xffffffff)
-				return
+	reg("_glLinkProgram", func(m *Machine) {
+		p := programs[m.Arg(0)]
+		if p == nil {
+			return
+		}
+		p.vsh, p.fsh = nil, nil
+		if s := shaders[p.vs]; s != nil {
+			p.vsh = s.sh
+		}
+		if s := shaders[p.fs]; s != nil {
+			p.fsh = s.sh
+		}
+		p.attribs = map[string]uint32{}
+		p.uniforms = map[string]uint32{}
+		p.uloc = nil
+		p.cache = map[string]*fragProg{}
+		used := map[uint32]bool{}
+		for n, l := range p.bound {
+			used[l] = true
+			p.attribs[n] = l
+		}
+		seen := map[string]bool{}
+		for _, sh := range []*glslShader{p.vsh, p.fsh} {
+			if sh == nil {
+				continue
 			}
-			mp := get(p)
-			name := m.cstring(m.Arg(1))
-			if v, ok := mp[name]; ok {
-				m.Ret(v)
-				return
+			for _, g := range sh.globals {
+				switch g.qual {
+				case "attribute":
+					if _, ok := p.attribs[g.name]; !ok {
+						l := uint32(0)
+						for used[l] {
+							l++
+						}
+						used[l] = true
+						p.attribs[g.name] = l
+					}
+				case "uniform":
+					if seen[g.name] {
+						continue
+					}
+					seen[g.name] = true
+					n := max(g.arr, 1)
+					for i := 0; i < n; i++ {
+						loc := uint32(len(p.uloc))
+						p.uloc = append(p.uloc, glUniform{name: g.name, idx: i, typ: g.typ, val: make([]float32, glslSize(g.typ))})
+						if i == 0 {
+							p.uniforms[g.name] = loc
+						}
+						if g.arr > 0 {
+							p.uniforms[g.name+"["+strconv.Itoa(i)+"]"] = loc
+						}
+					}
+				}
 			}
-			p.next++
-			mp[name] = p.next
-			m.Ret(p.next)
+		}
+		p.linked = p.vsh != nil && p.fsh != nil && p.vsh.err == "" && p.fsh.err == ""
+		if !p.linked {
+			p.log = "shader not understood"
+		}
+	})
+	reg("_glUseProgram", func(m *Machine) { c().prog = m.Arg(0) })
+	reg("_glValidateProgram", func(m *Machine) {})
+	reg("_glReleaseShaderCompiler", func(m *Machine) {})
+	reg("_glIsProgram", func(m *Machine) { _, ok := programs[m.Arg(0)]; m.Ret(b2w(ok)) })
+	reg("_glIsShader", func(m *Machine) { _, ok := shaders[m.Arg(0)]; m.Ret(b2w(ok)) })
+
+	reg("_glGetAttribLocation", func(m *Machine) {
+		p := programs[m.Arg(0)]
+		if p == nil {
+			m.Ret(0xffffffff)
+			return
+		}
+		if l, ok := p.attribs[m.cstring(m.Arg(1))]; ok {
+			m.Ret(l)
+			return
+		}
+		m.Ret(0xffffffff)
+	})
+	reg("_glGetUniformLocation", func(m *Machine) {
+		p := programs[m.Arg(0)]
+		if p == nil {
+			m.Ret(0xffffffff)
+			return
+		}
+		if l, ok := p.uniforms[m.cstring(m.Arg(1))]; ok {
+			m.Ret(l)
+			return
+		}
+		m.Ret(0xffffffff)
+	})
+
+	// uniforms
+	setU := func(m *Machine, loc uint32, vals []float32) {
+		g := c()
+		p := programs[g.prog]
+		if p == nil || int32(loc) < 0 {
+			return
+		}
+		for int(loc) < len(p.uloc) && len(vals) > 0 {
+			u := &p.uloc[loc]
+			n := copy(u.val, vals)
+			if n == 0 {
+				break
+			}
+			vals = vals[n:]
+			loc++
 		}
 	}
-	reg("_glGetUniformLocation", loc(func(p *glProgram) map[string]uint32 { return p.uniforms }))
-	reg("_glGetAttribLocation", loc(func(p *glProgram) map[string]uint32 { return p.attribs }))
+	floats := func(m *Machine, a uint32, n int) []float32 {
+		out := make([]float32, n)
+		for i := range out {
+			out[i] = m.f32at(a + uint32(4*i))
+		}
+		return out
+	}
+	ints := func(m *Machine, a uint32, n int) []float32 {
+		out := make([]float32, n)
+		for i := range out {
+			out[i] = float32(int32(m.r32(a + uint32(4*i))))
+		}
+		return out
+	}
+	for k := 1; k <= 4; k++ {
+		k := k
+		reg("_glUniform"+strconv.Itoa(k)+"f", func(m *Machine) {
+			v := make([]float32, k)
+			for i := range v {
+				v[i] = m.ArgF(1 + i)
+			}
+			setU(m, m.Arg(0), v)
+		})
+		reg("_glUniform"+strconv.Itoa(k)+"i", func(m *Machine) {
+			v := make([]float32, k)
+			for i := range v {
+				v[i] = float32(int32(m.Arg(1 + i)))
+			}
+			setU(m, m.Arg(0), v)
+		})
+		reg("_glUniform"+strconv.Itoa(k)+"fv", func(m *Machine) {
+			setU(m, m.Arg(0), floats(m, m.Arg(2), k*int(min(m.Arg(1), 256))))
+		})
+		reg("_glUniform"+strconv.Itoa(k)+"iv", func(m *Machine) {
+			setU(m, m.Arg(0), ints(m, m.Arg(2), k*int(min(m.Arg(1), 256))))
+		})
+	}
+	for d := 2; d <= 4; d++ {
+		d := d
+		reg("_glUniformMatrix"+strconv.Itoa(d)+"fv", func(m *Machine) {
+			n := int(min(m.Arg(1), 64))
+			v := floats(m, m.Arg(3), d*d*n)
+			if m.Arg(2) != 0 { // transpose
+				for k := 0; k < n; k++ {
+					b := v[k*d*d : (k+1)*d*d]
+					t := append([]float32(nil), b...)
+					for i := 0; i < d; i++ {
+						for j := 0; j < d; j++ {
+							b[i*d+j] = t[j*d+i]
+						}
+					}
+				}
+			}
+			setU(m, m.Arg(0), v)
+		})
+	}
+
+	// vertex attributes
+	attr := func(i uint32) *glAttrib {
+		g := c()
+		if i >= uint32(len(g.attr)) {
+			return &glAttrib{}
+		}
+		return &g.attr[i]
+	}
+	reg("_glEnableVertexAttribArray", func(m *Machine) { attr(m.Arg(0)).on = true })
+	reg("_glDisableVertexAttribArray", func(m *Machine) { attr(m.Arg(0)).on = false })
+	reg("_glVertexAttribPointer", func(m *Machine) {
+		a := attr(m.Arg(0))
+		a.p = glPointer{size: int(m.Arg(1)), typ: m.Arg(2), stride: m.Arg(4), ptr: m.Arg(5), buffer: c().arrayBuf}
+		a.norm = m.Arg(3) != 0
+	})
+	for k := 1; k <= 4; k++ {
+		k := k
+		reg("_glVertexAttrib"+strconv.Itoa(k)+"f", func(m *Machine) {
+			a := attr(m.Arg(0))
+			a.cur = [4]float32{0, 0, 0, 1}
+			for i := 0; i < k; i++ {
+				a.cur[i] = m.ArgF(1 + i)
+			}
+		})
+		reg("_glVertexAttrib"+strconv.Itoa(k)+"fv", func(m *Machine) {
+			a := attr(m.Arg(0))
+			a.cur = [4]float32{0, 0, 0, 1}
+			for i := 0; i < k; i++ {
+				a.cur[i] = m.f32at(m.Arg(1) + uint32(4*i))
+			}
+		})
+	}
+
 	iv := func(m *Machine) {
 		v := uint32(0)
 		switch m.Arg(1) {
-		case 0x8B81, 0x8B82, 0x8B83, 0x8B4F: // compile / link / validate status, shader type ok
+		case 0x8B81, 0x8B83, 0x8B4F: // compile / validate status, shader type
 			v = 1
+			if s := shaders[m.Arg(0)]; s != nil && m.Arg(1) == 0x8B81 && s.sh != nil && s.sh.err != "" {
+				v = 0
+			}
+		case 0x8B82: // link status
+			v = 1
+		case 0x8B86: // active uniforms
+			if p := programs[m.Arg(0)]; p != nil {
+				v = uint32(len(p.uniforms))
+			}
+		case 0x8B89: // active attributes
+			if p := programs[m.Arg(0)]; p != nil {
+				v = uint32(len(p.attribs))
+			}
 		}
 		m.w32(m.Arg(2), v)
 	}
@@ -85,9 +417,308 @@ func registerGLES2(m *Machine, c func() *glCtx) {
 	})
 	reg("_glGetActiveAttrib", m.importFn("_glGetActiveUniform"))
 	reg("_glGetVertexAttribiv", func(m *Machine) { m.w32(m.Arg(2), 0) })
-	reg("_glIsProgram", func(m *Machine) { _, ok := programs[m.Arg(0)]; m.Ret(b2w(ok)) })
+	reg("_glGetShaderPrecisionFormat", func(m *Machine) {
+		if m.Arg(2) != 0 {
+			m.w32(m.Arg(2), 127)
+			m.w32(m.Arg(2)+4, 127)
+		}
+		if m.Arg(3) != 0 {
+			m.w32(m.Arg(3), 23)
+		}
+	})
+}
+
+func uniformVal(u *glUniform) *glslVal {
+	v := newVal(u.typ)
+	for i := range v.c {
+		if i < len(u.val) {
+			v.c[i] = symConst(u.val[i])
+		}
+	}
+	return v
+}
+
+// globalsFor sets up a shader run's globals: uniforms, and zeroed
+// everything else.
+func (p *glProgram) globalsFor(sh *glslShader, frag bool) map[string]*glslVal {
+	gl := map[string]*glslVal{}
+	for _, g := range sh.globals {
+		switch g.qual {
+		case "uniform":
+			if loc, ok := p.uniforms[g.name]; ok && int(loc) < len(p.uloc) {
+				gl[g.name] = uniformVal(&p.uloc[loc])
+			} else {
+				gl[g.name] = newVal(g.typ)
+			}
+		default:
+			v := newVal(g.typ)
+			if frag && g.qual == "varying" {
+				v.from = "varying:" + g.name
+			}
+			gl[g.name] = v
+		}
+	}
+	if frag {
+		gl["gl_FragColor"] = newVal("vec4")
+		gl["gl_FragCoord"] = newVal("vec4")
+		gl["gl_FrontFacing"] = &glslVal{typ: "bool", c: []sym{symConst(1)}}
+		gl["gl_PointCoord"] = newVal("vec2")
+	} else {
+		gl["gl_Position"] = newVal("vec4")
+		gl["gl_PointSize"] = &glslVal{typ: "float", c: []sym{symConst(1)}}
+	}
+	return gl
+}
+
+func (r *glslRun) runMain() (ok bool) {
+	defer func() {
+		if x := recover(); x != nil {
+			if _, isRet := x.(glslReturn); isRet {
+				ok = true
+				return
+			}
+			ok = false
+		}
+	}()
+	r.scopes = []map[string]*glslVal{{}}
+	// const and initialised globals
+	for _, g := range r.sh.globals {
+		if g.init != nil && (g.qual == "const" || g.qual == "") {
+			r.globals[g.name] = r.convert(r.eval(g.init), g.typ)
+		}
+	}
+	r.exec(r.sh.funcs["main"].body)
+	return true
+}
+
+// fragFor reduces the program's fragment shader for its current uniforms.
+func (m *Machine) fragFor(p *glProgram) *fragProg {
+	var key []byte
+	for _, u := range p.uloc {
+		for _, f := range u.val {
+			key = binary.LittleEndian.AppendUint32(key, math.Float32bits(f))
+		}
+	}
+	if fp, ok := p.cache[string(key)]; ok {
+		return fp
+	}
+	r := &glslRun{sh: p.fsh, frag: true, globals: p.globalsFor(p.fsh, true)}
+	var fp *fragProg
+	if !r.runMain() {
+		fp = &fragProg{}
+	} else {
+		fp = reduceFrag(r, r.globals["gl_FragColor"].c)
+	}
+	if !fp.ok {
+		m.logOnce("gl: a fragment shader does more than Hopper follows; it is drawn approximately")
+	}
+	if len(p.cache) > 256 {
+		p.cache = map[string]*fragProg{}
+	}
+	p.cache[string(key)] = fp
+	return fp
 }
 
 func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
-	m.logOnce("gl: OpenGL ES 2 drawing is not supported yet")
+	p := m.glPrograms[g.prog]
+	if p == nil || !p.linked {
+		return
+	}
+	fp := m.fragFor(p)
+	if fp.discard && len(fp.terms[3]) == 0 {
+		return
+	}
+	d := g.drawSetup2(fp)
+	if gl2Debug != nil {
+		gl2Debug(g, fp, d, len(idx))
+	}
+	if d == nil {
+		return
+	}
+	maxI := 0
+	for _, i := range idx {
+		maxI = max(maxI, i)
+	}
+	if maxI > 1<<20 {
+		return
+	}
+	// slot k of the colour inputs is component c of varying v
+	type slot struct {
+		v string
+		c int
+	}
+	var slots []slot
+	for _, s := range fp.cSlots {
+		i := strings.LastIndexByte(s, '.')
+		k, _ := strconv.Atoi(s[i+1:])
+		slots = append(slots, slot{s[:i], k})
+	}
+	vr := &glslRun{sh: p.vsh, globals: p.globalsFor(p.vsh, false)}
+	var attrs []struct {
+		name string
+		a    *glAttrib
+	}
+	for _, gv := range p.vsh.globals {
+		if gv.qual != "attribute" {
+			continue
+		}
+		l := p.attribs[gv.name]
+		var a *glAttrib
+		if int(l) < len(g.attr) {
+			a = &g.attr[l]
+		} else {
+			a = &glAttrib{cur: [4]float32{0, 0, 0, 1}}
+		}
+		attrs = append(attrs, struct {
+			name string
+			a    *glAttrib
+		}{gv.name, a})
+	}
+	cache := make([]glVert, maxI+1)
+	have := make([]bool, maxI+1)
+	vert := func(i int) *glVert {
+		if have[i] {
+			return &cache[i]
+		}
+		have[i] = true
+		v := &cache[i]
+		for _, at := range attrs {
+			val := vr.globals[at.name]
+			cur := at.a.cur
+			if !at.a.on && cur == [4]float32{} {
+				cur[3] = 1
+			}
+			for k := range val.c {
+				f := float32(0)
+				switch {
+				case at.a.on && k < at.a.p.size:
+					f = m.fetch(g, &at.a.p, i, k, at.a.norm)
+				case at.a.on:
+					if k == 3 {
+						f = 1
+					}
+				case k < 4:
+					f = cur[k]
+				}
+				val.c[k] = symConst(f)
+			}
+		}
+		pos := vr.globals["gl_Position"]
+		for k := range pos.c {
+			pos.c[k] = symConst(0)
+		}
+		vr.steps = 0
+		vr.runMain()
+		v.x, v.y, v.z, v.w = pos.c[0].val(), pos.c[1].val(), pos.c[2].val(), pos.c[3].val()
+		// colour inputs
+		v.col = [4]float32{1, 1, 1, 1}
+		var cs [5]float32
+		cs[0] = 1
+		for k, s := range slots {
+			if vv := vr.globals[s.v]; vv != nil && s.c < len(vv.c) {
+				cs[1+k] = vv.c[s.c].val()
+			}
+		}
+		if fp.modulate || fp.plain {
+			for j := 0; j < 4; j++ {
+				v.col[j] = fp.colW[j] * cs[fp.colSlot[j]]
+			}
+		} else {
+			copy(v.col[:], cs[1:])
+		}
+		if fp.usesTex {
+			if tv := vr.globals[fp.texFrom]; tv != nil && len(tv.c) >= 2 {
+				v.tc[0] = [2]float32{tv.c[0].val(), tv.c[1].val()}
+			}
+		}
+		return v
+	}
+	tri := func(a, b, c int) {
+		if a > maxI || b > maxI || c > maxI || a < 0 || b < 0 || c < 0 {
+			return
+		}
+		d.clipTriangle(*vert(a), *vert(b), *vert(c))
+	}
+	n := len(idx)
+	switch mode {
+	case 4:
+		for i := 0; i+2 < n; i += 3 {
+			tri(idx[i], idx[i+1], idx[i+2])
+		}
+	case 5:
+		for i := 0; i+2 < n; i++ {
+			if i&1 == 0 {
+				tri(idx[i], idx[i+1], idx[i+2])
+			} else {
+				tri(idx[i+1], idx[i], idx[i+2])
+			}
+		}
+	case 6:
+		for i := 1; i+1 < n; i++ {
+			tri(idx[0], idx[i], idx[i+1])
+		}
+	case 0:
+		for _, i := range idx {
+			if i < 0 || i > maxI {
+				continue
+			}
+			v := *vert(i)
+			if v.w <= 0 {
+				continue
+			}
+			s := float32(1)
+			if ps := vr.globals["gl_PointSize"]; ps != nil {
+				s = max(1, ps.c[0].val())
+			}
+			cx := (v.x/v.w+1)*d.vp[2]/2 + d.vp[0]
+			cy := (v.y/v.w+1)*d.vp[3]/2 + d.vp[1]
+			d.rect(cx-s/2, cy-s/2, cx+s/2, cy+s/2, v.z/v.w*0.5+0.5, v.col)
+		}
+	}
 }
+
+// drawSetup2 is drawSetup for a shader draw: the sampler's texture, and
+// the reduced fragment program when it isn't plain texturing.
+func (g *glCtx) drawSetup2(fp *fragProg) *drawState {
+	saveOn, saveEnv := g.texOn, g.env
+	g.texOn = [2]bool{}
+	unit := min(max(fp.texUnit, 0), 1)
+	if fp.usesTex {
+		g.texOn[unit] = true
+		g.env[unit] = texEnv{mode: 0x2100, scaleRGB: 1, scaleA: 1}
+	}
+	d := g.drawSetup()
+	g.texOn, g.env = saveOn, saveEnv
+	if d == nil {
+		return nil
+	}
+	if fp.usesTex && len(d.units) == 0 {
+		// no texture bound: GL samples black
+		d.units = nil
+	}
+	if !fp.modulate && !fp.plain {
+		d.prog = fp
+	}
+	if fp.plain {
+		d.units = nil
+	}
+	return d
+}
+
+// progColour evaluates a reduced fragment program for one pixel.
+func (fp *fragProg) eval(tex, col [4]float32) [4]float32 {
+	t := [5]float32{1, tex[0], tex[1], tex[2], tex[3]}
+	c := [5]float32{1, col[0], col[1], col[2], col[3]}
+	var out [4]float32
+	for j := 0; j < 4; j++ {
+		var s float32
+		for _, tm := range fp.terms[j] {
+			s += tm.w * t[tm.a] * c[tm.b]
+		}
+		out[j] = min(max(s, 0), 1)
+	}
+	return out
+}
+
+// gl2Debug, when set (by tests), sees every ES 2 draw.
+var gl2Debug func(g *glCtx, fp *fragProg, d *drawState, n int)

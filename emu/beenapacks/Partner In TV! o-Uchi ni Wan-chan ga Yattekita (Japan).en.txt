@@ -1,0 +1,7 @@
+# English translation pack for Partner In TV! o-Uchi ni Wan-chan ga Yattekita (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 170 55 345 62 93fffbe18c596540ca15e38197876f41b2c82881a331e98388a5b187bfda1827 4]
+170 55 345 62 Which one will you pick?

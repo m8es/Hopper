@@ -500,6 +500,9 @@ func registerNIB(m *Machine) {
 		if x, ok := has(coder, "UIAlpha"); ok {
 			l.opacity = float32(fval(x))
 		}
+		if x, ok := has(coder, "UIOpaque"); ok {
+			l.notOpaque = x.i == 0
+		}
 		if x, ok := has(coder, "UIClipsToBounds"); ok {
 			l.clips = x.i != 0
 		}
@@ -666,10 +669,18 @@ func registerNIB(m *Machine) {
 				name = strings.TrimSuffix(cn, "Controller")
 			}
 		}
-		if name == "" {
-			return
+		if name != "" {
+			m.loadNib(name, self, 0)
 		}
-		m.loadNib(name, self, 0)
+		if vs, ok := o.state[self].(*vcState); ok && vs.view == 0 {
+			// no nib (or none that set the view): a plain view the size of
+			// the screen, which subclasses calling super expect
+			w, h := m.screenSize()
+			v := o.alloc(o.hosts["UIView"].cls)
+			v, _ = o.msgSend(v, "initWithFrame:", f32w(0), f32w(0), f32w(w), f32w(h))
+			o.msgSend(self, "setView:", v)
+			o.release(v)
+		}
 	}
 
 	// loading

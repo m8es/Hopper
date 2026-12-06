@@ -300,6 +300,17 @@ func registerStrings(m *Machine, str *hostClass) {
 		retStr(m, strings.Replace(o.str(self), "~", m.homeDir(), 1))
 	}
 	str.inst["isAbsolutePath"] = func(m *Machine, self, sel uint32) { m.Ret(b2w(strings.HasPrefix(o.str(self), "/"))) }
+	str.class["pathWithComponents:"] = func(m *Machine, self, sel uint32) {
+		var parts []string
+		for _, it := range o.array(m.Arg(2)).items {
+			parts = append(parts, o.str(it))
+		}
+		s := path.Join(parts...)
+		if len(parts) > 0 && parts[0] == "/" {
+			s = "/" + strings.TrimPrefix(s, "/")
+		}
+		retStr(m, s)
+	}
 	str.inst["pathComponents"] = func(m *Machine, self, sel uint32) {
 		s := o.str(self)
 		var parts []uint32
@@ -315,6 +326,16 @@ func registerStrings(m *Machine, str *hostClass) {
 	}
 	str.inst["stringByReplacingOccurrencesOfString:withString:"] = func(m *Machine, self, sel uint32) {
 		retStr(m, strings.ReplaceAll(o.str(self), o.str(m.Arg(2)), o.str(m.Arg(3))))
+	}
+	str.inst["stringByReplacingCharactersInRange:withString:"] = func(m *Machine, self, sel uint32) {
+		u := o.strU(self)
+		loc, n := int(m.Arg(2)), int(m.Arg(3))
+		if loc > len(u) {
+			loc = len(u)
+		}
+		end := min(loc+n, len(u))
+		out := append(append(append([]uint16(nil), u[:loc]...), o.strU(m.Arg(4))...), u[end:]...)
+		m.Ret(o.autorelease(o.newStringU(out, false)))
 	}
 	str.inst["stringByReplacingOccurrencesOfString:withString:options:range:"] = str.inst["stringByReplacingOccurrencesOfString:withString:"]
 	str.inst["stringByReplacingPercentEscapesUsingEncoding:"] = func(m *Machine, self, sel uint32) {

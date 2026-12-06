@@ -185,6 +185,13 @@ func (c *CPU) fill(tlb *[2][tlbSize]tlbEnt, va uint32, acc int) *tlbEnt {
 			o = m
 		}
 	}
+	if o >= uint32(len(c.Ram)) {
+		if f, ok := pageMaps.Load(c); ok {
+			if m, ok := f.(PageMap)(ppage, acc == accWrite); ok {
+				o = m
+			}
+		}
+	}
 	if o < uint32(len(c.Ram)) {
 		e.ram = true
 		e.off = o
@@ -220,7 +227,7 @@ func (c *CPU) fetch16(va uint32) (uint32, bool) {
 	}
 	if e.ram {
 		c.xTag, c.xOff = va>>12, e.off
-		return uint32(binary.LittleEndian.Uint16(c.Ram[e.off+va&0xfff:])), true
+		return uint32(binary.LittleEndian.Uint16(c.Ram[e.off+(va^c.hx())&0xfff:])), true
 	}
 	return c.Bus.Read(e.off|va&0xfff, 2), true
 }
@@ -233,12 +240,17 @@ func (c *CPU) Read8(va uint32) (uint32, bool) {
 		}
 	}
 	if e.ram {
-		return uint32(c.Ram[e.off+va&0xfff]), true
+		return uint32(c.Ram[e.off+(va^c.bx())&0xfff]), true
 	}
 	return c.Bus.Read(e.off|va&0xfff, 1) & 0xff, true
 }
 
 func (c *CPU) Read16(va uint32) (uint32, bool) {
+	if va&1 != 0 && c.BE {
+		// the ARM7 reads the aligned halfword and rotates it by a byte
+		h, ok := c.Read16(va &^ 1)
+		return h>>8&0xff | (h&0xff)<<24, ok
+	}
 	if va&0xfff == 0xfff {
 		a, ok := c.Read8(va)
 		if !ok {
@@ -254,7 +266,7 @@ func (c *CPU) Read16(va uint32) (uint32, bool) {
 		}
 	}
 	if e.ram {
-		return uint32(binary.LittleEndian.Uint16(c.Ram[e.off+va&0xfff:])), true
+		return uint32(binary.LittleEndian.Uint16(c.Ram[e.off+(va^c.hx())&0xfff:])), true
 	}
 	return c.Bus.Read(e.off|va&0xfff, 2) & 0xffff, true
 }
@@ -296,7 +308,7 @@ func (c *CPU) Write8(va, v uint32) bool {
 		}
 	}
 	if e.ram {
-		c.Ram[e.off+va&0xfff] = byte(v)
+		c.Ram[e.off+(va^c.bx())&0xfff] = byte(v)
 	} else {
 		c.Bus.Write(e.off|va&0xfff, 1, v&0xff)
 	}
@@ -304,6 +316,9 @@ func (c *CPU) Write8(va, v uint32) bool {
 }
 
 func (c *CPU) Write16(va, v uint32) bool {
+	if c.BE {
+		va &^= 1 // the ARM7 ignores the low address bit of a halfword store
+	}
 	if va&0xfff == 0xfff {
 		// probe second page first so a fault leaves nothing written
 		if _, _, ok := c.translate(va+1, accWrite, c.priv != 0); !ok {
@@ -318,7 +333,7 @@ func (c *CPU) Write16(va, v uint32) bool {
 		}
 	}
 	if e.ram {
-		binary.LittleEndian.PutUint16(c.Ram[e.off+va&0xfff:], uint16(v))
+		binary.LittleEndian.PutUint16(c.Ram[e.off+(va^c.hx())&0xfff:], uint16(v))
 	} else {
 		c.Bus.Write(e.off|va&0xfff, 2, v&0xffff)
 	}
@@ -474,3 +489,29 @@ func (c *CPU) mirrorOffset(pa uint32) (uint32, bool) {
 	}
 	return o, o < uint32(len(c.Ram))
 }
+
+// bx and hx are what a byte's and a halfword's address is XORed with in
+// RAM: 3 and 2 on a big-endian core (see CPU.BE), else 0.
+func (c *CPU) bx() uint32 {
+	if c.BE {
+		return 3
+	}
+	return 0
+}
+
+func (c *CPU) hx() uint32 {
+	if c.BE {
+		return 2
+	}
+	return 0
+}
+
+// PageMap places a physical page (its address) at an offset in RAM, for
+// memory that is not one block: ok false leaves the page to the bus. write
+// tells a page that may be read but not written (a ROM) to say no.
+type PageMap func(ppage uint32, write bool) (off uint32, ok bool)
+
+var pageMaps sync.Map // *CPU -> PageMap
+
+// SetPageMap installs a PageMap, consulted for pages outside RAM.
+func (c *CPU) SetPageMap(f PageMap) { pageMaps.Store(c, f); c.FlushTLB() }

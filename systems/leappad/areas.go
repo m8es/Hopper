@@ -108,7 +108,7 @@ func TouchAreasOf(cart []byte, geom PenGeom, st *State) []Shape {
 		if right {
 			fx = g.AX*float64(x) + g.RightX
 		}
-		return [2]float64{fx, g.AY*float64(y) + g.Y}
+		return [2]float64{fx, g.PageY(right, float64(y))}
 	}
 	seen := map[uint32]bool{}
 	var out []Shape
@@ -248,4 +248,93 @@ func bbox(rs []Shape) Shape {
 		b.Pts[1][0], b.Pts[1][1] = max(b.Pts[1][0], r.Pts[1][0]), max(b.Pts[1][1], r.Pts[1][1])
 	}
 	return b
+}
+
+// GoTargets finds where to touch GO for each spread: it takes the GO-like
+// rectangles down the outer margins (from the touch areas found so far,
+// continued down each column at its spacing), touches each one on a copy
+// of the machine, and notes which spread the book turns to. The result
+// maps a spread name ("1011") to page coordinates (right page if right).
+func GoTargets(cart []byte, geom PenGeom, st *State, areas []Shape) map[string]GoSpot {
+	type cand struct {
+		right bool
+		x, y  int
+	}
+	cols := map[bool][]int{}
+	for _, sh := range areas {
+		if sh.Poly || len(sh.Pts) < 2 {
+			continue
+		}
+		x0, y0, x1, y1 := sh.Pts[0][0], sh.Pts[0][1], sh.Pts[1][0], sh.Pts[1][1]
+		if y1-y0 < 50 || y1-y0 > 130 || x1-x0 < 50 || x1-x0 > 110 || y1 > 1260 {
+			continue
+		}
+		if (!sh.Right && x0 <= 25) || (sh.Right && x1 >= 900) {
+			cols[sh.Right] = append(cols[sh.Right], (y0+y1)/2)
+		}
+	}
+	xs := map[bool]int{false: 52, true: 0}
+	for _, sh := range areas {
+		if sh.Right && !sh.Poly && len(sh.Pts) >= 2 && sh.Pts[1][0] >= 900 && sh.Pts[1][1]-sh.Pts[0][1] >= 50 {
+			xs[true] = (sh.Pts[0][0] + sh.Pts[1][0]) / 2
+		}
+	}
+	var cands []cand
+	for _, right := range []bool{false, true} {
+		ys := append([]int(nil), cols[right]...)
+		if len(ys) == 0 || (right && xs[true] == 0) {
+			continue
+		}
+		sortInts(ys)
+		step := 110
+		if len(ys) >= 2 {
+			step = (ys[len(ys)-1] - ys[0]) / (len(ys) - 1)
+		}
+		for y := ys[len(ys)-1] + step; y < 1250 && len(ys) < 16; y += step {
+			ys = append(ys, y)
+		}
+		for _, y := range ys {
+			cands = append(cands, cand{right, xs[right], y})
+		}
+	}
+	out := map[string]GoSpot{}
+	for _, cd := range cands {
+		c := New(cart)
+		c.Geom = geom
+		if c.RestoreState(st) != nil {
+			return out
+		}
+		c.snd.Mute = true
+		fx := geom.AX*float64(cd.x) + geom.LeftX
+		if cd.right {
+			fx = geom.AX*float64(cd.x) + geom.RightX
+		}
+		seq := c.SpreadSeq
+		c.PenX, c.PenY = fx, geom.PageY(cd.right, float64(cd.y))
+		c.Run(CPUHz / 20)
+		c.PenDown = true
+		c.Run(CPUHz / 3)
+		c.PenDown = false
+		c.Run(CPUHz / 2)
+		if c.SpreadSeq != seq && c.Spread != "" {
+			if _, ok := out[c.Spread]; !ok {
+				out[c.Spread] = GoSpot{Right: cd.right, X: float64(cd.x), Y: float64(cd.y)}
+			}
+		}
+	}
+	return out
+}
+
+// GoSpot is where GO is for a spread, in page coordinates.
+type GoSpot struct {
+	Right bool
+	X, Y  float64
+}
+
+func sortInts(a []int) {
+	for i := 1; i < len(a); i++ {
+		for j := i; j > 0 && a[j] < a[j-1]; j-- {
+			a[j], a[j-1] = a[j-1], a[j]
+		}
+	}
 }

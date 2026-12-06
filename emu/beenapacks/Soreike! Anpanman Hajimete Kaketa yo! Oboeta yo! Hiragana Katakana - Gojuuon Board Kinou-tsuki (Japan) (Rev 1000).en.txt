@@ -1,0 +1,11 @@
+# English translation pack for Soreike! Anpanman Hajimete Kaketa yo! Oboeta yo! Hiragana Katakana - Gojuuon Board Kinou-tsuki (Japan) (Rev 1000) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 136 192 128 34 f1fffffffffffffffbfcfbfbe0b060b0e2203230f21e3211f6973655e0d320d4 4]
+136 192 128 34 Writing
+[text 426 222 136 36 effedfdf80c30b07e2830103c1e3b1078cc725f389900737cbf3cf87ffffffff 4]
+426 222 136 36 Drawing
+[text 216 372 128 38 fa7fffffe5bfecf007ff808007bfe2e3017f80e7e6ff0ce7ffff08e0ffff89f8 4]
+216 372 128 38 Letters
