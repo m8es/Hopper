@@ -2,8 +2,10 @@ package emu
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/draw"
@@ -52,6 +54,7 @@ type padCore struct {
 
 	goSpots map[string]leappad.GoSpot // where GO is for each spread (found by trying the book's margin buttons)
 	goTries int
+	goFile  string // where the GO spots found are kept for next time
 	goBusy  bool
 	goNext  uint64 // frame from which to look for GO again
 
@@ -148,6 +151,15 @@ func StartLeapPad(path, storageDir string, firmwareDir ...string) (*Session, err
 	c := &padCore{m: m, pagesAt: LeapPadPagesDir(path), dirty: true, little: little}
 	if err := os.MkdirAll(storageDir, 0o755); err == nil {
 		c.eeFile = filepath.Join(storageDir, safeName(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))+".eeprom")
+		if !little {
+			c.goFile = filepath.Join(storageDir, fmt.Sprintf("go-%08x-v%d.json", crc32.ChecksumIEEE(cart), goSearchVersion))
+			if b, err := os.ReadFile(c.goFile); err == nil {
+				var z map[string]leappad.GoSpot
+				if json.Unmarshal(b, &z) == nil && len(z) > 0 {
+					c.goSpots = z // found on an earlier run: GO works from the start
+				}
+			}
+		}
 		if b, err := os.ReadFile(c.eeFile); err == nil && len(b) == len(m.EE.Data) {
 			copy(m.EE.Data, b)
 		}
@@ -624,6 +636,11 @@ func (s *Session) padLoop() {
 							z, c.goNext = nil, c.frames+300
 						}
 						c.goSpots, c.goBusy = z, false
+						if len(z) > 0 && c.goFile != "" {
+							if b, err := json.Marshal(z); err == nil {
+								os.WriteFile(c.goFile, b, 0o644)
+							}
+						}
 						s.mu.Unlock()
 					}()
 				}
@@ -718,6 +735,11 @@ func (s *Session) padFrame() (pix []byte, w, h int, on bool, gen uint64) {
 	}
 	return s.frame, padW, padH, true, s.fgen
 }
+
+// goSearchVersion is in the name of the file the GO spots are kept in:
+// raised when the search changes, so spots found by an older one are not
+// used.
+const goSearchVersion = 1
 
 // padTouch puts the pen on the book at (x, y) of the picture.
 func (s *Session) padTouch(x, y int, down bool) {
