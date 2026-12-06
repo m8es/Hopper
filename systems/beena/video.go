@@ -1,5 +1,7 @@
 package beena
 
+import "encoding/binary"
+
 // The picture: 704 x 480 (or 352 x 240 doubled), from back to front a
 // direct bitmap (its place set by register 0x10 bits 12-13), the
 // background and foreground tile layers, sprites, the layers' "overlay"
@@ -95,12 +97,22 @@ func (m *Machine) tile(base uint32, idx int, flipX, flipY bool, dx, dy, scale in
 			row := m.Frame[y*ScreenW : y*ScreenW+ScreenW]
 			if scale == 1 && inside {
 				row = row[dx : dx+16]
-				for tx := 0; tx < 16; tx++ {
-					sx := tx
-					if flipX {
-						sx = 15 - tx
+				// four pixels at a time: each word of the row holds four,
+				// the first in its top byte; empty words are skipped
+				for g := 0; g < 4; g++ {
+					w := binary.LittleEndian.Uint32(src[g*4:])
+					if w == 0 {
+						continue
 					}
-					if px := src[sx^3]; px != 0 {
+					for k := 0; k < 4; k++ {
+						px := byte(w >> (24 - 8*k))
+						if px == 0 {
+							continue
+						}
+						tx := g*4 + k
+						if flipX {
+							tx = 15 - tx
+						}
 						row[tx] = pal[px]
 					}
 				}
