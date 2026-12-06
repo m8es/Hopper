@@ -24,6 +24,10 @@ type Midi struct {
 
 	ch     [16]midiCh
 	voices [24]voice
+
+	combs   [][]float64 // reverb
+	aps     [][]float64
+	combPos []int
 }
 
 type midiCh struct {
@@ -46,6 +50,9 @@ type voice struct {
 	drum     bool
 	noise    uint32
 	lp       float64
+	phase2   float64
+	ks       []float64 // plucked string delay line
+	ksPos    int
 }
 
 const midiFifoMax = 256
@@ -250,31 +257,79 @@ func (s *Midi) noteOn(c, note, vel byte) {
 		}
 	}
 	v := &s.voices[best]
-	*v = voice{on: true, held: true, ch: c, note: note, vel: float64(vel) / 127, noise: 0x12345 + uint32(note)}
+	*v = voice{on: true, held: true, ch: c, note: note, vel: math.Pow(float64(vel)/127, 1.6), noise: 0x12345 + uint32(note)}
 	v.freq = 440 * math.Pow(2, (float64(note)-69)/12)
 	if c == 9 {
 		v.drum = true
 		return
 	}
-	p := s.ch[c].prog
-	switch {
-	case p < 8: // pianos
-		v.wave = 0
-	case p < 16: // chromatic percussion
-		v.wave = 1
-	case p < 24: // organs
-		v.wave = 2
-	case p < 32: // guitars
-		v.wave = 0
-	case p < 40: // basses
-		v.wave = 3
-	case p < 56: // strings, ensembles
-		v.wave = 4
-	case p < 80: // brass, reeds, pipes
-		v.wave = 5
-	default:
-		v.wave = 2
+	v.wave = progWave(s.ch[c].prog)
+	if v.wave == wPluck {
+		// Karplus-Strong string: a burst of noise in a delay line as long
+		// as one period
+		n := int(OutRate/v.freq + 0.5)
+		if n < 2 {
+			n = 2
+		}
+		v.ks = make([]float64, n)
+		for i := range v.ks {
+			v.noise ^= v.noise << 13
+			v.noise ^= v.noise >> 17
+			v.noise ^= v.noise << 5
+			v.ks[i] = float64(int32(v.noise)) / (1 << 31)
+		}
 	}
+}
+
+// The stand-in synthesizer's voices, by General MIDI family.
+const (
+	wPiano = iota
+	wMallet
+	wOrgan
+	wPluck
+	wBass
+	wStrings
+	wBrass
+	wReed
+	wFlute
+	wPad
+	wLead
+)
+
+func progWave(p byte) int {
+	switch {
+	case p < 8:
+		return wPiano
+	case p < 16:
+		return wMallet
+	case p < 24:
+		return wOrgan
+	case p < 32:
+		return wPluck
+	case p < 40:
+		return wBass
+	case p < 46, p >= 48 && p < 52:
+		return wStrings
+	case p == 46: // harp
+		return wPluck
+	case p < 56:
+		return wPad // choirs, voices
+	case p < 64:
+		return wBrass
+	case p < 72:
+		return wReed
+	case p < 80:
+		return wFlute
+	case p < 88:
+		return wLead
+	case p < 104:
+		return wPad
+	case p < 112:
+		return wPluck // ethnic: sitar, banjo, koto...
+	case p < 120:
+		return wMallet // percussive
+	}
+	return wPad
 }
 
 // sample renders one output sample of all voices.
@@ -292,48 +347,99 @@ func (s *Midi) sample() float64 {
 		if v.drum {
 			x = v.drumSample(dt)
 		} else {
-			f := v.freq * math.Pow(2, ch.bend/12)
-			v.phase += f * dt
+			f := v.freq
+			if ch.bend != 0 {
+				f *= math.Pow(2, ch.bend/12)
+			}
+			vib := 0.0
+			if v.age > 0.25 && (v.wave == wStrings || v.wave == wReed || v.wave == wFlute || v.wave == wLead) {
+				vib = 0.004 * math.Sin(2*math.Pi*5.5*v.age) // gentle vibrato after a moment
+			}
+			v.phase += f * (1 + vib) * dt
 			v.phase -= math.Floor(v.phase)
 			ph := v.phase
+			s1 := math.Sin(2 * math.Pi * ph)
+			attack, decay, release := 0.004, 0.0, 10.0
 			switch v.wave {
-			case 0: // plucked: bright, decaying
-				x = 0.6*math.Sin(2*math.Pi*ph) + 0.3*math.Sin(4*math.Pi*ph)*math.Exp(-v.age*6)
-			case 1: // bell
-				x = math.Sin(2*math.Pi*ph + 1.5*math.Sin(2*math.Pi*ph*3.5)*math.Exp(-v.age*3))
-			case 2: // organ
-				x = 0.5*math.Sin(2*math.Pi*ph) + 0.3*math.Sin(4*math.Pi*ph) + 0.2*math.Sin(6*math.Pi*ph)
-			case 3: // bass
-				x = 0.8*math.Sin(2*math.Pi*ph) + 0.2*tri(ph)
-			case 4: // strings: soft saw
+			case wPiano:
+				b := math.Exp(-v.age * 3)
+				x = 0.55*s1 + 0.3*b*math.Sin(4*math.Pi*ph) + 0.15*b*math.Sin(6*math.Pi*ph)
+				decay = 0.9
+			case wMallet:
+				x = math.Sin(2*math.Pi*ph + 1.2*math.Exp(-v.age*8)*math.Sin(2*math.Pi*ph*4))
+				decay, release = 2.5, 8
+			case wOrgan:
+				x = 0.45*s1 + 0.3*math.Sin(4*math.Pi*ph) + 0.15*math.Sin(6*math.Pi*ph) + 0.1*math.Sin(8*math.Pi*ph)
+				release = 25
+			case wPluck:
+				n := len(v.ks)
+				if n == 0 {
+					break
+				}
+				i := v.ksPos % n
+				j := (i + 1) % n
+				x = v.ks[i]
+				v.ks[i] = 0.4985 * (v.ks[i] + v.ks[j])
+				v.ksPos++
+				x *= 0.9
+				release = 14
+			case wBass:
+				x = 0.75*s1 + 0.25*math.Sin(4*math.Pi*ph)*math.Exp(-v.age*4)
+				decay = 0.4
+			case wStrings, wPad:
+				// two slightly detuned saws, softened
+				v.phase2 += f * 1.004 * (1 + vib) * dt
+				v.phase2 -= math.Floor(v.phase2)
+				saw := (2*ph - 1) + (2*v.phase2 - 1)
+				k := 0.12
+				if v.wave == wPad {
+					k = 0.06
+				}
+				v.lp += (saw*0.5 - v.lp) * k
+				x = v.lp * 1.4
+				attack, release = 0.07, 5
+				if v.wave == wPad {
+					attack, release = 0.15, 3
+				}
+			case wBrass:
 				saw := 2*ph - 1
-				v.lp += (saw - v.lp) * 0.2
+				k := 0.05 + 0.25*(1-math.Exp(-v.age*20)) // filter opens as the note starts
+				v.lp += (saw - v.lp) * k
 				x = v.lp
-			case 5: // wind: square-ish
+				attack = 0.03
+			case wReed:
 				sq := 1.0
 				if ph >= 0.5 {
 					sq = -1
 				}
-				v.lp += (sq - v.lp) * 0.15
-				x = v.lp * 0.7
-			}
-			// envelope
-			attack := 0.005
-			if v.wave == 4 || v.wave == 5 {
-				attack = 0.04
+				v.lp += (sq - v.lp) * 0.18
+				x = v.lp * 0.65
+				attack = 0.02
+			case wFlute:
+				v.noise ^= v.noise << 13
+				v.noise ^= v.noise >> 17
+				v.noise ^= v.noise << 5
+				breath := float64(int32(v.noise)) / (1 << 31)
+				x = 0.85*s1 + 0.08*math.Sin(4*math.Pi*ph) + 0.06*breath
+				attack = 0.05
+			case wLead:
+				sq := 1.0
+				if ph >= 0.5 {
+					sq = -1
+				}
+				x = 0.5*sq*0.6 + 0.5*(2*ph-1)*0.6
 			}
 			switch {
 			case v.held || ch.sustain:
-				if v.env < 1 && v.age < attack*2 {
-					v.env += dt / attack
-					if v.env > 1 {
-						v.env = 1
-					}
-				} else if v.wave == 0 || v.wave == 1 {
-					v.env *= 1 - dt*1.2 // decaying instruments
+				if v.age < attack {
+					v.env = v.age / attack
+				} else if decay > 0 {
+					v.env *= 1 - dt*decay
+				} else {
+					v.env = math.Min(1, v.env+dt/attack)
 				}
 			default:
-				v.env *= 1 - dt*12
+				v.env *= 1 - dt*release
 			}
 			x *= v.env
 			if v.env < 0.0005 && v.age > attack*2 {
@@ -342,7 +448,7 @@ func (s *Midi) sample() float64 {
 		}
 		sum += x * v.vel * ch.vol * ch.expr
 	}
-	return sum * 0.18
+	return s.reverb(sum * 0.18)
 }
 
 func tri(ph float64) float64 { return 1 - 4*math.Abs(ph-0.5) }
@@ -380,4 +486,35 @@ func (v *voice) drumSample(dt float64) float64 {
 		v.on = false
 	}
 	return x * e
+}
+
+// reverb adds a little room: four comb filters and two all-pass filters
+// (Schroeder), mixed in quietly.
+func (s *Midi) reverb(x float64) float64 {
+	if s.combs == nil {
+		for _, n := range []int{1557, 1617, 1491, 1422} {
+			s.combs = append(s.combs, make([]float64, n))
+		}
+		for _, n := range []int{225, 556} {
+			s.aps = append(s.aps, make([]float64, n))
+		}
+		s.combPos = make([]int, 6)
+	}
+	wet := 0.0
+	for i, c := range s.combs {
+		p := s.combPos[i] % len(c)
+		y := c[p]
+		c[p] = x + y*0.78
+		s.combPos[i] = p + 1
+		wet += y
+	}
+	wet *= 0.25
+	for i, a := range s.aps {
+		p := s.combPos[4+i] % len(a)
+		y := a[p]
+		a[p] = wet + y*0.5
+		wet = y - wet*0.5
+		s.combPos[4+i] = p + 1
+	}
+	return x + wet*0.22
 }
