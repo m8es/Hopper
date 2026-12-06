@@ -34,6 +34,10 @@ type Machine struct {
 	IO   [0x100]uint16 // 0x3d00-0x3dff
 	BIOS []uint16      // internal ROM (chip select 0)
 	Cart []uint16      // cartridge ROM, nil when the slot is empty
+	// ExtRAM is RAM some JAKKS boards have at the top of the address space
+	// (0x3f0000-0x3fffff, where an 8 MB ROM is empty): made when a game
+	// first writes there. Saved after the rest of a state.
+	ExtRAM []uint16
 
 	dmaBusy   bool
 	DMA       [4]uint16 // 0x3e00-0x3e03: source low, source high, length, destination
@@ -115,7 +119,12 @@ func (m *Machine) note(kind string, addr uint32, v uint16) {
 // built-in ROM's lower half otherwise. Port B pin 7, when a program drives
 // it low, swaps in the other of the two (programs do this from RAM to read
 // the other ROM's header).
+const extRAMBase = 0x3f0000
+
 func (m *Machine) rom(addr uint32) uint16 {
+	if m.ExtRAM != nil && addr >= extRAMBase {
+		return m.ExtRAM[addr-extRAMBase]
+	}
 	if addr < 0x200000 {
 		swap := m.IO[0x08]&0x80 != 0 && m.IO[0x07]&0x80 == 0
 		if (m.Cart != nil) != swap {
@@ -181,6 +190,11 @@ func (m *Machine) Write(addr uint32, v uint16) {
 			m.DMA[3] = uint16((dst + uint32(v)) & 0x3fff)
 			m.dmaBusy = false
 		}
+	case addr >= extRAMBase && m.Board == BoardJAKKS:
+		if m.ExtRAM == nil {
+			m.ExtRAM = make([]uint16, 0x400000-extRAMBase)
+		}
+		m.ExtRAM[addr-extRAMBase] = v
 	default:
 		m.note("W?", addr, v)
 	}
