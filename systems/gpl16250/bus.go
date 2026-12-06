@@ -126,6 +126,9 @@ type Bus struct {
 	// and the vertical blank interrupt comes at line 240 whatever the LCD
 	// compare line says. Not saved: it is part of how the machine is built.
 	TV int
+	// spiRx counts bytes received on the SPI port and not yet read (TV
+	// boards' status register; not saved).
+	spiRx int
 }
 
 // NewBus returns a bus in its power-on state with the MobiGo board's

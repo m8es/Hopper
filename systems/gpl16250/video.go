@@ -130,7 +130,15 @@ func vcompLogicalScanline(b *Bus, scanline uint32) (uint32, bool) {
 	return logical, false
 }
 
-func drawTileStrip(b *Bus, line *[W]uint16, gfxbase, tile, tileScanline uint32, drawx int,
+// wrapMask is the x wrap of a line: 512 pixels, or 1024 in hi-res.
+func wrapMask(line []uint16) int {
+	if len(line) > W {
+		return 0x3ff
+	}
+	return 0x1ff
+}
+
+func drawTileStrip(b *Bus, line []uint16, gfxbase, tile, tileScanline uint32, drawx int,
 	tileW, tileH, bpp, bitsPerRow, wordsPerTile uint32, flipX, flipY bool,
 	palOff uint32, blend bool, alpha uint8, wrapX bool) {
 	var yflip uint32
@@ -158,9 +166,9 @@ func drawTileStrip(b *Bus, line *[W]uint16, gfxbase, tile, tileScanline uint32, 
 		ux := drawx + px
 		x := uint32(ux)
 		if wrapX {
-			x &= 0x1ff
+			x &= uint32(wrapMask(line))
 		}
-		if (!wrapX && ux < 0) || x >= W {
+		if (!wrapX && ux < 0) || x >= uint32(len(line)) {
 			continue
 		}
 		rgb := b.Palette[(palOff+ci)&0x0fff]
@@ -175,7 +183,7 @@ func drawTileStrip(b *Bus, line *[W]uint16, gfxbase, tile, tileScanline uint32, 
 	}
 }
 
-func drawDirectBitmapStrip(b *Bus, line *[W]uint16, source, tileScanline uint32, drawx int, tileW, tileH uint32, flipX, flipY bool) {
+func drawDirectBitmapStrip(b *Bus, line []uint16, source, tileScanline uint32, drawx int, tileW, tileH uint32, flipX, flipY bool) {
 	var yflip uint32
 	if flipY {
 		yflip = tileH - 1
@@ -186,16 +194,16 @@ func drawDirectBitmapStrip(b *Bus, line *[W]uint16, source, tileScanline uint32,
 		px, end, dir = int(tileW)-1, -1, -1
 	}
 	for ; px != end; px += dir {
-		x := uint32(drawx+px) & 0x1ff
+		x := uint32(drawx+px) & uint32(wrapMask(line))
 		c := b.dmaRead(source)
 		source++
-		if x < W && c&0x8000 == 0 {
+		if x < uint32(len(line)) && c&0x8000 == 0 {
 			line[x] = c
 		}
 	}
 }
 
-func drawLinemap(b *Bus, line *[W]uint16, y int, gfxbase uint32, scrollReg, attrReg, ctrlReg, tilemapReg, attrmapReg uint32) {
+func drawLinemap(b *Bus, line []uint16, y int, gfxbase uint32, scrollReg, attrReg, ctrlReg, tilemapReg, attrmapReg uint32) {
 	attr, ctrl := b.mm(attrReg), b.mm(ctrlReg)
 	tilemap, palmap := uint32(b.mm(tilemapReg)), uint32(b.mm(attrmapReg))
 	yscroll := uint32(b.mm(scrollReg + 1))
@@ -209,7 +217,7 @@ func drawLinemap(b *Bus, line *[W]uint16, y int, gfxbase uint32, scrollReg, attr
 	}
 	src := gfxbase + tile + uint32(pal)<<16
 	if ctrl&0x0080 != 0 {
-		for x := uint32(0); x < W; x++ {
+		for x := uint32(0); x < uint32(len(line)); x++ {
 			if d := b.dmaRead(src + x); d&0x8000 == 0 {
 				line[x] = d & 0x7fff
 			}
@@ -219,7 +227,7 @@ func drawLinemap(b *Bus, line *[W]uint16, y int, gfxbase uint32, scrollReg, attr
 	bpp := (uint32(attr&3) + 1) << 1
 	palOff := tilePaletteBase(attr, bpp)
 	var bitsv, nbits uint32
-	for x := 0; x < W; x++ {
+	for x := 0; x < len(line); x++ {
 		bitsv <<= bpp
 		if nbits < bpp {
 			w := b.dmaRead(src)
@@ -237,7 +245,7 @@ func drawLinemap(b *Bus, line *[W]uint16, y int, gfxbase uint32, scrollReg, attr
 	}
 }
 
-func drawPage(b *Bus, line *[W]uint16, priority, y int, baseLSB, baseMSB, scrollReg, attrReg, ctrlReg, tilemapReg, attrmapReg uint32) {
+func drawPage(b *Bus, line []uint16, priority, y int, baseLSB, baseMSB, scrollReg, attrReg, ctrlReg, tilemapReg, attrmapReg uint32) {
 	attr, ctrl := b.mm(attrReg), b.mm(ctrlReg)
 	if ctrl&0x0008 == 0 || int((attr>>12)&3) != priority {
 		return
@@ -267,9 +275,9 @@ func drawPage(b *Bus, line *[W]uint16, priority, y int, baseLSB, baseMSB, scroll
 	tileW := uint32(8) << ((attr >> 4) & 3)
 	tileH := uint32(8) << ((attr >> 6) & 3)
 	bpp := (uint32(attr&3) + 1) << 1
-	totalW, screenW := uint32(512), uint32(320)
+	totalW, screenW := uint32(512), uint32(len(line))
 	if attr&0x8000 != 0 {
-		totalW, screenW = 1024, 640
+		totalW = 1024
 	}
 	tileCountX := totalW / tileW
 	ymaskBase := uint32(0x100)
@@ -353,7 +361,7 @@ func drawPage(b *Bus, line *[W]uint16, priority, y int, baseLSB, baseMSB, scroll
 	}
 }
 
-func drawSprites(b *Bus, line *[W]uint16, priority, y int) {
+func drawSprites(b *Bus, line []uint16, priority, y int) {
 	extra := b.mm(0x7042)
 	if extra&1 == 0 {
 		return
@@ -384,8 +392,12 @@ func drawSprites(b *Bus, line *[W]uint16, priority, y int) {
 		tileH := uint32(8) << ((attr >> 6) & 3)
 		tileW := uint32(8) << ((attr >> 4) & 3)
 		if extra&0x0002 == 0 {
-			sx = (W/2 + sx) - int(tileW/2)
-			sy = (256/2 - sy) - int(tileH/2)
+			halfH := 256 / 2
+			if len(line) > W {
+				halfH = 480 / 2
+			}
+			sx = (len(line)/2 + sx) - int(tileW/2)
+			sy = (halfH - sy) - int(tileH/2)
 		}
 		if y < sy || y > sy+int(tileH)-1 {
 			continue
@@ -418,8 +430,14 @@ func drawSprites(b *Bus, line *[W]uint16, priority, y int) {
 		if extra&0x0004 != 0 {
 			alpha = uint8(((ext >> 8) & 0x3f) >> 1)
 		}
+		flipX, flipY := attr&4 != 0, attr&8 != 0
+		if ppu&0x0200 != 0 {
+			// virtual 3D sprites (SPR25D): these bits are not flips (the TV
+			// games set both on every sprite)
+			flipX, flipY = false, false
+		}
 		drawTileStrip(b, line, gfxbase, tile, uint32(scan), sx, tileW, tileH, bpp, bitsPerRow, wordsPerTile,
-			attr&4 != 0, attr&8 != 0, palOff, attr&0x4000 != 0, alpha, false)
+			flipX, flipY, palOff, attr&0x4000 != 0, alpha, false)
 	}
 }
 
@@ -437,6 +455,10 @@ func (v *Video) renderPPU(b *Bus, preserve bool) bool {
 		return false
 	}
 	v.updateEffectLUT(b)
+	if b.TV != 0 && hiRes(b) {
+		v.renderHiRes(b)
+		return true
+	}
 	var line [W]uint16
 	for y := 0; y < H; y++ {
 		if preserve {
@@ -446,28 +468,60 @@ func (v *Video) renderPPU(b *Bus, preserve bool) bool {
 		} else {
 			line = [W]uint16{}
 		}
-		for pri := 0; pri < 4; pri++ {
-			bottomUp := b.mm(0x707f)&0x0008 != 0
-			draw := func(l int) {
-				r := pageRegs[l]
-				drawPage(b, &line, pri, y, r[0], r[1], r[2], r[3], r[4], r[5], r[6])
-			}
-			if bottomUp {
-				for l := 0; l < 4; l++ {
-					draw(l)
-				}
-			} else {
-				for l := 3; l >= 0; l-- {
-					draw(l)
-				}
-			}
-			drawSprites(b, &line, pri, y)
-		}
+		drawLine(b, line[:], y)
 		for x := 0; x < W; x++ {
 			v.Pixels[y*W+x] = v.effectLUT[line[x]&0x7fff]
 		}
 	}
 	return true
+}
+
+// drawLine draws picture line y (of a line of 320 pixels, or 640 in
+// hi-res): the four layers and the sprites, by priority.
+func drawLine(b *Bus, line []uint16, y int) {
+	bottomUp := b.mm(0x707f)&0x0008 != 0
+	for pri := 0; pri < 4; pri++ {
+		draw := func(l int) {
+			r := pageRegs[l]
+			drawPage(b, line, pri, y, r[0], r[1], r[2], r[3], r[4], r[5], r[6])
+		}
+		if bottomUp {
+			for l := 0; l < 4; l++ {
+				draw(l)
+			}
+		} else {
+			for l := 3; l >= 0; l-- {
+				draw(l)
+			}
+		}
+		drawSprites(b, line, pri, y)
+	}
+}
+
+// hiRes reports a 640x480 picture: VGA_EN, bit 4 of 0x707f (the TV games
+// draw at that size; a layer's bit 15 only makes its map 1024 wide).
+func hiRes(b *Bus) bool {
+	return b.mm(0x707f)&0x0010 != 0
+}
+
+// renderHiRes draws a 640x480 picture and shrinks it to the 320x240 one,
+// each pixel the average of the four it covers.
+func (v *Video) renderHiRes(b *Bus) {
+	var l0, l1 [2 * W]uint16
+	for y := 0; y < H; y++ {
+		l0, l1 = [2 * W]uint16{}, [2 * W]uint16{}
+		drawLine(b, l0[:], 2*y)
+		drawLine(b, l1[:], 2*y+1)
+		for x := 0; x < W; x++ {
+			var r, g, bl uint32
+			for _, c := range [4]uint32{v.effectLUT[l0[2*x]&0x7fff], v.effectLUT[l0[2*x+1]&0x7fff], v.effectLUT[l1[2*x]&0x7fff], v.effectLUT[l1[2*x+1]&0x7fff]} {
+				r += c >> 16 & 0xff
+				g += c >> 8 & 0xff
+				bl += c & 0xff
+			}
+			v.Pixels[y*W+x] = 0xff000000 | (r/4)<<16 | (g/4)<<8 | bl/4
+		}
+	}
 }
 
 func ppuFrameAddr(low, high uint16) uint32 {

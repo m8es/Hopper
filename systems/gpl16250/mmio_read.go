@@ -133,8 +133,17 @@ func (b *Bus) readMMIO(addr uint32) uint16 {
 	case 0x7941, 0x7943:
 		return 0x0007
 	case 0x7944:
+		if b.spiRx > 0 {
+			b.spiRx--
+		}
 		return b.SPI.readRX()
 	case 0x7945:
+		if b.TV != 0 { // SPI: transmitter ready (bit 1), a byte received (bit 2)
+			if b.spiRx > 0 {
+				return 0x0006
+			}
+			return 0x0002
+		}
 		return 0
 	case 0x7962:
 		return b.adcManualData

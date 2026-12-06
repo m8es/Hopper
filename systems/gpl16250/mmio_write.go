@@ -477,6 +477,9 @@ func (b *Bus) writeMMIO(addr uint32, v uint16) {
 		b.clrMM(addr, 0xffc0) // only the low six bits are kept
 	case 0x7942:
 		b.SPI.writeTX(v)
+		if b.spiRx < 8 {
+			b.spiRx++
+		}
 	case 0x7869:
 		b.SPI.setChipSelect(v&0x0010 == 0)
 	case 0x7a80, 0x7a88, 0x7a90, 0x7a98,
