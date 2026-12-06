@@ -249,52 +249,67 @@ func (c *CPU) subb(v byte) {
 func (c *CPU) rel(off byte) { c.PC = uint16(int(c.PC) + int(int8(off))) }
 
 // Interrupt requests a standard interrupt check; Step does it automatically.
+// intVec is each standard interrupt source's vector, in polling order:
+// INT0, timer 0, INT1, timer 1, serial, timer 2.
+var intVec = [6]uint16{0x03, 0x0B, 0x13, 0x1B, 0x23, 0x2B}
+
 func (c *CPU) interrupts() bool {
 	ie := c.sfr(IE)
-	if ie&0x80 == 0 {
+	if ie&0x80 == 0 || c.inInt&2 != 0 {
 		return false
 	}
 	tcon := c.sfr(TCON)
-	scon := c.sfr(SCON)
-	t2 := c.sfr(T2CON)
-	type src struct {
-		on  bool
-		vec uint16
-		ipb byte
-		clr func()
+	// pending sources, one bit each (bit n also its IE and IP bit)
+	var pend byte
+	if ie&0x01 != 0 && tcon&0x02 != 0 {
+		pend |= 0x01
 	}
-	srcs := [6]src{
-		{ie&0x01 != 0 && tcon&0x02 != 0, 0x03, 0x01, func() {
-			if tcon&0x01 != 0 { // edge-triggered: cleared when taken
-				c.SFR[TCON-0x80] &^= 0x02
-			}
-		}},
-		{ie&0x02 != 0 && tcon&0x20 != 0, 0x0B, 0x02, func() { c.SFR[TCON-0x80] &^= 0x20 }},
-		{ie&0x04 != 0 && tcon&0x08 != 0, 0x13, 0x04, func() {
-			if tcon&0x04 != 0 {
-				c.SFR[TCON-0x80] &^= 0x08
-			}
-		}},
-		{ie&0x08 != 0 && tcon&0x80 != 0, 0x1B, 0x08, func() { c.SFR[TCON-0x80] &^= 0x80 }},
-		{ie&0x10 != 0 && scon&0x03 != 0, 0x23, 0x10, nil},
-		{ie&0x20 != 0 && t2&0xC0 != 0, 0x2B, 0x20, nil},
+	if ie&0x02 != 0 && tcon&0x20 != 0 {
+		pend |= 0x02
 	}
-	ip := c.sfr(IP)
-	if c.inInt&2 != 0 {
+	if ie&0x04 != 0 && tcon&0x08 != 0 {
+		pend |= 0x04
+	}
+	if ie&0x08 != 0 && tcon&0x80 != 0 {
+		pend |= 0x08
+	}
+	if ie&0x10 != 0 && c.sfr(SCON)&0x03 != 0 {
+		pend |= 0x10
+	}
+	if ie&0x20 != 0 && c.sfr(T2CON)&0xC0 != 0 {
+		pend |= 0x20
+	}
+	if pend == 0 && (c.inInt != 0 || len(c.Extra) == 0) {
 		return false
 	}
+	ip := c.sfr(IP)
 	for level := 1; level >= 0; level-- {
 		if level == 0 && c.inInt != 0 {
 			break
 		}
-		for _, s := range srcs {
-			if !s.on || (ip&s.ipb != 0) != (level == 1) {
+		want := pend & ip // high priority
+		if level == 0 {
+			want = pend &^ ip
+		}
+		for i := 0; i < 6; i++ {
+			if want&(1<<i) == 0 {
 				continue
 			}
-			if s.clr != nil {
-				s.clr()
+			switch i { // the flags cleared as the interrupt is taken
+			case 0:
+				if tcon&0x01 != 0 { // edge-triggered
+					c.SFR[TCON-0x80] &^= 0x02
+				}
+			case 1:
+				c.SFR[TCON-0x80] &^= 0x20
+			case 2:
+				if tcon&0x04 != 0 {
+					c.SFR[TCON-0x80] &^= 0x08
+				}
+			case 3:
+				c.SFR[TCON-0x80] &^= 0x80
 			}
-			c.enter(s.vec, uint8(level))
+			c.enter(intVec[i], uint8(level))
 			return true
 		}
 		if level == 0 {
