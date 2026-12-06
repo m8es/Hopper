@@ -721,6 +721,21 @@ func (b *Bus) gpioPadRead(dataAddr uint32, in uint16) uint16 {
 	dir := b.mm(dataAddr + 2)
 	attr := b.mm(dataAddr + 3)
 	out := data&attr | ^data&^attr
+	if b.TV != 0 && b.NAND.Small != 0 {
+		// The NAND games' controller pins: one on its pull-down (data 0,
+		// attribute 0) rests low and a button pulls it high (the guitar
+		// games' A13), while Hopper keeps them as pressed = low.
+		var pad uint16
+		switch dataAddr {
+		case 0x7860:
+			pad = 0x7c00 // A10-A14
+		case 0x7868:
+			pad = 0x0180 // B7, B8
+		case 0x7870:
+			pad = 0x0800 // C11
+		}
+		in ^= pad & ^data & ^attr & ^dir
+	}
 	return in&^dir | out&dir
 }
 
