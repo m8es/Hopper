@@ -192,6 +192,11 @@ func (m *Machine) Write(addr uint32, v uint16) {
 		if a == 0x3fff00 {
 			return
 		}
+		if a >= 0x3000 && a < 0x3080 && a&0xf == 0xe {
+			// a channel's pitch: register 14 here, the phase register
+			// on the SPG2xx
+			m.spuWrite(0x3200+a&0x70|4, v)
+		}
 		addr = a
 	}
 	switch {
@@ -418,6 +423,27 @@ func (m *Machine) updateIRQ() {
 		lines |= 1 << 4 // sound unit beat
 	}
 	io := m.IO[0x21] & m.IO[0x22]
+	if m.s110 != nil {
+		// the SPG110's lines (MAME's notes): timers IRQ 3, UART and keys
+		// IRQ 4, the frequency interrupts IRQ 5 and 6
+		if io&(irqTmrA|irqTmrB) != 0 {
+			lines |= 1 << 3
+		}
+		if io&(irqUART|irqKey|0x6000) != 0 {
+			lines |= 1 << 4
+		}
+		if io&(irq1024|irq2048|irq4096) != 0 {
+			lines |= 1 << 5
+		}
+		if io&(irqTMB1|irqTMB2|irq2Hz|irq4Hz) != 0 {
+			lines |= 1 << 6
+		}
+		if m.SPU[gBeat]&0xc000 == 0xc000 {
+			lines |= 1 << 7
+		}
+		m.CPU.IRQLines = lines
+		return
+	}
 	if io&(irqTmrA|irqTmrB) != 0 {
 		lines |= 1 << 2
 	}

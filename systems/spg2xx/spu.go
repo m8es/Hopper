@@ -436,7 +436,10 @@ func (m *Machine) spuTick() {
 			}
 		}
 	}
-	shift := uint(4)
+	shift := uint(4) // 16 channels
+	if m.s110 != nil {
+		shift = 3 // the SPG110's 8
+	}
 	if m.SPU[gControl]>>6&3 != 0 {
 		shift = 2
 	}
