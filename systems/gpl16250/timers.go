@@ -434,6 +434,9 @@ func (b *Bus) updatePeriodicEvents(force bool) {
 // ---- video timing ----
 
 func (b *Bus) tftCyclesPerLine() uint64 {
+	if b.TV != 0 {
+		return max(1, b.SystemClockHz()/60/262)
+	}
 	h := uint64(b.mm(0x7055))
 	if h == 0 {
 		h = 1024
@@ -442,6 +445,9 @@ func (b *Bus) tftCyclesPerLine() uint64 {
 }
 
 func (b *Bus) tftTotalLines() uint64 {
+	if b.TV != 0 {
+		return 262
+	}
 	if f := uint64(b.mm(0x7051)); f != 0 {
 		return f + 1
 	}
@@ -457,6 +463,9 @@ func (b *Bus) scheduleNextVideoEdge() {
 	frame := cpl * lines
 	pos := b.Cycles % frame
 	cmp := uint64(b.mm(0x7054)) % lines * cpl
+	if b.TV != 0 {
+		cmp = 240 * cpl
+	}
 	toWrap := frame - pos
 	var toCmp uint64
 	if cmp > pos {
@@ -481,6 +490,9 @@ func (b *Bus) updateVideoEdges() {
 	frame := cpl * lines
 	pos := b.Cycles % frame
 	cmpLine := uint64(b.mm(0x7054)) % lines
+	if b.TV != 0 {
+		cmpLine = 240 // vertical blank
+	}
 	latest := cmpLine != 0 && pos >= cmpLine*cpl
 	b.lastVideoScanline = uint32(pos / cpl)
 	if latest {

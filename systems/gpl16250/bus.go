@@ -120,6 +120,12 @@ type Bus struct {
 	Efuse [3]uint16
 
 	irq irqCache // not saved: see irqCache
+
+	// TV is 1 on a television board (the JAKKS Pacific TV games): the
+	// picture is timed for NTSC, 262 lines a frame at 60 frames a second,
+	// and the vertical blank interrupt comes at line 240 whatever the LCD
+	// compare line says. Not saved: it is part of how the machine is built.
+	TV int
 }
 
 // NewBus returns a bus in its power-on state with the MobiGo board's
