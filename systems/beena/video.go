@@ -95,6 +95,10 @@ func (m *Machine) tile(base uint32, idx int, flipX, flipY bool, dx, dy, scale in
 
 func (m *Machine) layer(mapOff int, sidx int, overlay bool) {
 	ctl := m.vregs[0x10/4]
+	if ctl&0x30 == 0x30 {
+		m.layerLines(mapOff, sidx, overlay)
+		return
+	}
 	for off := 0; off < 0x1000; off++ {
 		y := (off/64 - 2) * 16
 		x := (off%64 - 10) * 16
@@ -278,4 +282,87 @@ func (m *Machine) render() {
 		m.bitmap()
 	}
 	m.fade()
+}
+
+// layerLines draws a layer scrolled sideways line by line (register 0x10
+// bits 4 and 5 both set): the tiles, scrolled up and down by column, are
+// drawn into a 1024 x 512 picture, and each of its lines is then moved by
+// its own x scroll.
+func (m *Machine) layerLines(mapOff int, sidx int, overlay bool) {
+	const cw, ch = 1024, 512
+	if m.lineBuf == nil {
+		m.lineBuf = make([]byte, cw*ch)
+	}
+	buf := m.lineBuf
+	clear(buf)
+	ctl := m.vregs[0x10/4]
+	for off := 0; off < 0x1000; off++ {
+		y := (off/64 - 2) * 16
+		x := (off%64 - 10) * 16
+		t := m.H(uint32(mapOff + off*2))
+		if (t&0x4000 != 0) != overlay {
+			continue
+		}
+		yi := sidx
+		if x >= 0 && x < 0xb4/4*16 && ctl&0x40 != 0 {
+			yi += x / 16 * 2
+		}
+		y = m.scrollY(y, yi)
+		x += 10 * 16
+		base := uint32(0x100000)
+		if t&0x800 != 0 {
+			base = 0x180000
+		}
+		td := m.ram[offMain+base+uint32(t&0x7ff)*256:]
+		fx, fy := t&0x1000 != 0, t&0x2000 != 0
+		for ty := 0; ty < 16; ty++ {
+			py := y + ty
+			if py < 0 || py >= ch {
+				continue
+			}
+			sy := ty
+			if fy {
+				sy = 15 - ty
+			}
+			for tx := 0; tx < 16; tx++ {
+				px := x + tx
+				if px < 0 || px >= cw {
+					continue
+				}
+				sx := tx
+				if fx {
+					sx = 15 - tx
+				}
+				if p := td[(sy*16+sx)^3]; p != 0 {
+					buf[py*cw+px] = p
+				}
+			}
+		}
+	}
+	sc := m.scale
+	for y := 0; y < 32/sc*16; y++ {
+		xi := sidx
+		if y < 0x90/4*16 {
+			xi += y * 2
+		}
+		for x := 0; x < cw; x++ {
+			p := buf[y*cw+x]
+			if p == 0 {
+				continue
+			}
+			dx := m.scrollX(x, xi) - 10*16
+			if dx < 0 || dx*sc >= ScreenW || y*sc >= ScreenH {
+				continue
+			}
+			for yy := 0; yy < sc; yy++ {
+				Y := y*sc + yy
+				c := m.color(Y, p)
+				for xx := 0; xx < sc; xx++ {
+					if X := dx*sc + xx; X < ScreenW {
+						m.Frame[Y*ScreenW+X] = c
+					}
+				}
+			}
+		}
+	}
 }

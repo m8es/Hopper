@@ -78,8 +78,9 @@ type Machine struct {
 	Insns  uint64
 	Now    func() time.Time
 
-	idleAt uint32 // address of the games' wait-for-interrupt loop, 0 unknown
-	Frame  []uint32
+	idleAt  uint32 // address of the games' wait-for-interrupt loop, 0 unknown
+	Frame   []uint32
+	lineBuf []byte // layerLines' work picture
 }
 
 // New builds a Beena with the BIOS (9h0-0008.bios.ic1) and a cartridge

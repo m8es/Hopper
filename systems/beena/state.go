@@ -15,7 +15,7 @@ import (
 
 var stateCodec = &snap.Codec{
 	Skip: map[string]bool{
-		"Machine.ram": true, "Machine.voices": true, "Machine.Frame": true,
+		"Machine.ram": true, "Machine.lineBuf": true, "Machine.voices": true, "Machine.Frame": true,
 		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.V5": true, "CPU.V6": true, "CPU.BE": true,
 		"PCM.Out": true,
 	},
