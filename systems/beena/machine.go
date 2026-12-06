@@ -57,6 +57,7 @@ type Machine struct {
 
 	PCM   PCM
 	Music Midi
+	SD    *SDCard // the SD card reader's card (nil: none)
 	mc    memcache
 
 	fiqWanted bool
@@ -304,7 +305,7 @@ func (m *Machine) Read(a uint32, size int) uint32 {
 			var v uint32
 			switch r {
 			case 0x0c / 4:
-				v = 0
+				v = m.SD.status()
 			case 0xbc / 4:
 				v = m.mc.status()
 			default:
@@ -404,6 +405,9 @@ func (m *Machine) Write(a uint32, size int, v uint32) {
 			if r == 0xc0/4 {
 				m.mc.push(byte(v))
 			}
+			if r == 0x08/4 {
+				m.SD.control(m.aux[r])
+			}
 		}
 	case 0x6:
 		if a < 0x60010000 {
@@ -455,7 +459,7 @@ func (m *Machine) updateRTC() {
 	m.rtc[0] = uint16(t.Second())
 	m.rtc[1] = uint16(t.Minute())
 	m.rtc[2] = uint16(t.Hour())
-	m.rtc[3] = uint16(t.Day())
+	m.rtc[3] = uint16(t.Day() - 1) // counted from 0, as the month is (the games add 1)
 	m.rtc[4] = uint16(t.Weekday())
 	m.rtc[5] = uint16(t.Month() - 1)
 	m.rtc[6] = uint16(t.Year() - 2000)

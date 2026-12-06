@@ -17,7 +17,7 @@ var stateCodec = &snap.Codec{
 	Skip: map[string]bool{
 		"Machine.ram": true, "Machine.lineBuf": true, "Machine.voices": true, "Machine.Frame": true,
 		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.V5": true, "CPU.V6": true, "CPU.BE": true,
-		"PCM.Out": true, "Midi.bank": true, "Midi.sv": true,
+		"PCM.Out": true, "Midi.bank": true, "Midi.sv": true, "Machine.SD": true,
 	},
 	SkipTypes: map[string]bool{"beena.Machine": true},
 	// filter state: not kept, so states from before it load
