@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.28.1 (6 December 2026)
+- Advanced Pico Beena: the sound no longer comes out garbled and shrill. Hopper skips the time a game
+  spends waiting, and was skipping that time's sound too; speech and music now also play smoothly,
+  without the harsh hiss above them.
+
 ## 0.28.0 (6 December 2026)
 - Advanced Pico Beena: new console. Cartridges (.bin) go in Cartridges\Beena and the BIOS
   (9h0-0008.bios.ic1) in Firmware\Beena. The pen is the mouse: B switches it between the TV picture
