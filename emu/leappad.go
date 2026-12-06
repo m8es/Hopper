@@ -9,7 +9,6 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -52,6 +51,12 @@ type padCore struct {
 	speaking  bool // the book is saying something (shown, as it can't be heard yet)
 	spreadSeq int  // the book's spread changes already followed
 	tapLeft   int  // frames left of a tap Hopper makes (PadGo)
+
+	penShown bool    // draw the pen on the picture
+	penDown  bool    // touching (else hovering just after a touch)
+	penX     float64 // where, in picture pixels
+	penY     float64
+	penFade  int // frames the pen stays after it is lifted
 }
 
 // LeapPadPagesDir is where the page pictures of the cartridge at cartPath go.
@@ -252,8 +257,8 @@ func (c *padCore) draw() {
 	if c.showAreas && (c.m.Spread == "" || pageForSpread(c.names, c.m.Spread) < 0 || pageForSpread(c.names, c.m.Spread) == c.cur) {
 		c.drawAreas(dst)
 	}
-	if c.speaking {
-		drawSpeaking(dst, padW/2, 52)
+	if c.penShown {
+		drawPen(dst, c.penX, c.penY, c.penDown)
 	}
 	c.pix = dst.Pix
 	c.picGen++
@@ -308,45 +313,6 @@ func pageForSpread(names []string, spread string) int {
 		}
 	}
 	return -1
-}
-
-// drawSpeaking puts a speaker badge centred at x, y: the book is talking,
-// but its speech can't be played yet.
-func drawSpeaking(dst *image.RGBA, cx, cy int) {
-	const r = 34
-	for y := -r; y <= r; y++ {
-		for x := -r; x <= r; x++ {
-			if x*x+y*y <= r*r {
-				o := dst.PixOffset(cx+x, cy+y)
-				for k := 0; k < 3; k++ {
-					dst.Pix[o+k] = byte(int(dst.Pix[o+k]) * 3 / 10)
-				}
-			}
-		}
-	}
-	white := color.RGBA{255, 255, 255, 255}
-	// the speaker: a box and a cone
-	for y := -7; y <= 7; y++ {
-		for x := -20; x <= -12; x++ {
-			dst.SetRGBA(cx+x, cy+y, white)
-		}
-	}
-	for x := -12; x <= -2; x++ {
-		h := 7 + (x+12)*12/10
-		for y := -h; y <= h; y++ {
-			dst.SetRGBA(cx+x, cy+y, white)
-		}
-	}
-	// sound waves
-	for _, rr := range []float64{9, 17} {
-		for a := -0.8; a <= 0.8; a += 0.01 {
-			x := cx + 2 + int(rr*math.Cos(a))
-			y := cy + int(rr*math.Sin(a))
-			for _, o := range [4][2]int{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
-				dst.SetRGBA(x+o[0], y+o[1], white)
-			}
-		}
-	}
 }
 
 // padLine draws a 2-pixel line.
@@ -428,6 +394,16 @@ func (s *Session) padLoop() {
 			if c.tapLeft > 0 {
 				if c.tapLeft--; c.tapLeft == 0 {
 					c.m.PenDown = false
+					s.fmu.Lock()
+					c.showPenAt(c.penX, c.penY, false)
+					s.fmu.Unlock()
+				}
+			}
+			if c.penFade > 0 {
+				if c.penFade--; c.penFade == 0 {
+					s.fmu.Lock()
+					c.penShown, c.dirty = false, true
+					s.fmu.Unlock()
 				}
 			}
 			ok := s.guard(func() { c.m.Run(leappad.CPUHz / 60) })
@@ -557,6 +533,22 @@ func (s *Session) padTouch(x, y int, down bool) {
 		down = false
 	}
 	c.m.PenX, c.m.PenY, c.m.PenDown = clamp01(u), clamp01(v), down
+	s.fmu.Lock()
+	c.showPenAt(float64(x), float64(y), down)
+	s.fmu.Unlock()
+}
+
+// showPenAt puts the pen on the picture at (x, y): touching, or lifted
+// just above the page for a moment afterwards.
+func (c *padCore) showPenAt(x, y float64, down bool) {
+	if down {
+		c.penX, c.penY = x, y
+	}
+	c.penShown, c.penDown = true, down
+	if !down {
+		c.penFade = 24
+	}
+	c.dirty = true
 }
 
 func clamp01(f float64) float64 {
@@ -621,6 +613,10 @@ func (s *Session) PadGo() {
 	y := 86 + 83*float64(zone)
 	c.m.PenX, c.m.PenY, c.m.PenDown = g.AX*47+g.LeftX, g.AY*y+g.Y, true
 	c.tapLeft = 9 // about 0.15 s
+	s.fmu.Lock()
+	r := c.rect
+	c.showPenAt(float64(r.Min.X)+c.m.PenX*float64(r.Dx()), float64(r.Min.Y)+c.m.PenY*float64(r.Dy()), true)
+	s.fmu.Unlock()
 }
 
 // firstNumber is the first number in a file name, or -1.
