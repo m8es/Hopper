@@ -1154,4 +1154,3 @@ func (c *CPU) step() {
 
 // FR returns the flag register.
 func (c *CPU) FR() uint16 { return c.getFR() }
-

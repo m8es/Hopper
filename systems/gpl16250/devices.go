@@ -25,19 +25,34 @@ type NAND struct {
 	Small uint64 // 1: small pages (8 bytes, the struct's alignment, so the saved layout is unchanged)
 }
 
-// smallID is a small-page part's ID by its size: SanDisk 45 76 (64 MB) or
-// Toshiba TC58NVM9 98 79 (128 MB, also for the larger dumps). The JAKKS
+// smallID is a small-page part's ID by its size: Toshiba TC58DVM92 98 76
+// (64 MB) or TC58NVM9 98 79 (128 MB, also for the larger dumps). The JAKKS
 // games' own loaders know only some Toshiba, SanDisk, Macronix and Samsung
 // parts and fall back to the boot ROM's USB mode on others; Samsung's 71
-// makes them treat the chip as large-page. Toy Story Mania's loader takes a
-// shortcut on the Toshiba and Macronix 64 MB parts that reloads its own
-// first block, so the 64 MB answer is SanDisk's (its general path, which
-// reads the second stage at page 0x60).
+// makes them treat the chip as large-page. On the IDs they list, the newer
+// loaders take a shortcut: the second stage is the 128 pages from page 32.
+// Toy Story Mania keeps copies of its loader there (its first block is
+// repeated three times) and the second stage at page 0x60, which only the
+// general path finds, so a 64 MB image laid out that way gets SanDisk's
+// 45 76, which those loaders do not list.
 func (n *NAND) smallID() [5]uint16 {
 	if mb := len(n.Bytes) / 528 * 512 >> 20; mb >= 128 {
 		return [5]uint16{0x98, 0x79, 0xff, 0xff, 0xff}
 	}
-	return [5]uint16{0x45, 0x76, 0xff, 0xff, 0xff}
+	if n.loaderRepeated() {
+		return [5]uint16{0x45, 0x76, 0xff, 0xff, 0xff}
+	}
+	return [5]uint16{0x98, 0x76, 0xff, 0xff, 0xff}
+}
+
+// loaderRepeated reports whether page 32 holds a copy of page 0's loader.
+func (n *NAND) loaderRepeated() bool {
+	const p = 528
+	if len(n.Bytes) < 33*p {
+		return false
+	}
+	a, b := n.Bytes[:512], n.Bytes[32*p:32*p+512]
+	return string(a[:10]) == "PGandnandn" && string(a) == string(b)
 }
 
 func (n *NAND) dataBytes() uint32 {

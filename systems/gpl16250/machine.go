@@ -69,6 +69,12 @@ func New(fw Firmware) (*Machine, error) {
 			b.NAND.Bytes = fw.NAND
 			b.NAND.Small = 1
 			b.TV = 1
+			// 32 MB of SDRAM (chip select 1 is set up 16M words long);
+			// Star Wars and the Disney Ultimotion game use it all
+			b.SDRAM = make([]uint16, 4*sdramWords)
+			for i := range b.SDRAM {
+				b.SDRAM[i] = 0xffff
+			}
 			goto built
 		}
 		if len(fw.SPI) != 0x200000 {
