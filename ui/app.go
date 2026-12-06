@@ -1534,7 +1534,12 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 		if a.Sess.IsMobiGo() { // back to the console's menu: it starts again, the cartridge still in
-			bar = append([]barButton{{"Main menu", a.mobigoMenu}}, bar...)
+			sess := a.Sess
+			exit := func() { // the console's Exit key: out of an activity, back to the game's menu
+				sess.MobiGoKey("exit", true)
+				time.AfterFunc(150*time.Millisecond, func() { sess.MobiGoKey("exit", false) })
+			}
+			bar = append([]barButton{{"Exit", exit}, {"Main menu", a.mobigoMenu}}, bar...)
 		}
 		if a.Sess.IsIXL() { // Home, and stories are read with the iXL turned on its side
 			bar = append([]barButton{{"Home", a.tapHome}, {"Rotate", a.rotate}}, bar...)
