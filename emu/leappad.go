@@ -52,6 +52,9 @@ type padCore struct {
 	spreadSeq int  // the book's spread changes already followed
 	tapLeft   int  // frames left of a tap Hopper makes (PadGo)
 
+	goZones []float64 // page y of each GO zone's centre, in page order (from the book's touch areas)
+	goBusy  bool
+
 	penShown bool    // draw the pen on the picture
 	penDown  bool    // touching (else hovering just after a touch)
 	penX     float64 // where, in picture pixels
@@ -427,6 +430,16 @@ func (s *Session) padLoop() {
 						}()
 					}
 				}
+				if c.goZones == nil && !c.goBusy && c.frames > 300 {
+					c.goBusy = true
+					st, cart, geom := c.m.CaptureState(), c.m.Cart, c.m.Geom
+					go func() {
+						z := goZonesOf(leappad.TouchAreasOf(cart, geom, st))
+						s.mu.Lock()
+						c.goZones = z
+						s.mu.Unlock()
+					}()
+				}
 				c.penWas = c.m.PenDown
 				if c.m.SpreadSeq != c.spreadSeq {
 					c.spreadSeq = c.m.SpreadSeq
@@ -604,15 +617,18 @@ func (s *Session) PadGo() {
 		}
 	}
 	s.fmu.Unlock()
-	if zone > 11 {
+	if zone > 15 {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g := c.m.Geom
-	y := 86 + 83*float64(zone)
+	y := 86 + 83*float64(zone) // Finding Nemo's zones, if the book's own aren't known yet
+	if zone < len(c.goZones) {
+		y = c.goZones[zone]
+	}
 	c.m.PenX, c.m.PenY, c.m.PenDown = g.AX*47+g.LeftX, g.AY*y+g.Y, true
-	c.tapLeft = 9 // about 0.15 s
+	c.tapLeft = 20 // about a third of a second (later kernels want longer than 0.15 s)
 	s.fmu.Lock()
 	r := c.rect
 	c.showPenAt(float64(r.Min.X)+c.m.PenX*float64(r.Dx()), float64(r.Min.Y)+c.m.PenY*float64(r.Dy()), true)
@@ -743,4 +759,24 @@ func isLeapPadCart(b []byte) bool {
 	}
 	return len(b) >= 0x30000 && b[0] == 0x02 && strings.Contains(string(b[0x10000:0x30000]), "LeapPad cart\n") &&
 		strings.Contains(string(b[0x10000:0x30000]), "LeapPad Classic RIB")
+}
+
+// goZonesOf picks the GO zones from a book's touch areas: the column of
+// rectangles down the left page's outer margin, one per spread.
+func goZonesOf(areas []leappad.Shape) []float64 {
+	var ys []float64
+	for _, sh := range areas {
+		if sh.Poly || sh.Right || len(sh.Pts) < 2 {
+			continue
+		}
+		x0, y0, x1, y1 := sh.Pts[0][0], sh.Pts[0][1], sh.Pts[1][0], sh.Pts[1][1]
+		if x0 <= 20 && x1 >= 60 && x1 <= 110 && y1-y0 >= 50 && y1-y0 <= 120 && y1 < 1200 {
+			ys = append(ys, float64(y0+y1)/2)
+		}
+	}
+	sort.Float64s(ys)
+	if len(ys) < 8 {
+		return []float64{} // not found: keep the default spacing
+	}
+	return ys
 }

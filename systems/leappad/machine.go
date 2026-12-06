@@ -359,9 +359,15 @@ type penCal struct {
 // findPenCal looks for the conversion routine of "Prebuilt TnT" system
 // libraries by its opening bytes.
 func findPenCal(cart []byte) *penCal {
-	sig := []byte{0x8E, 0x60, 0x8F, 0x61, 0x8C, 0x62, 0x8D, 0x63, 0x8B, 0x64, 0x90, 0xF0, 0xD9}
+	// MOV n,R6 / MOV n+1,R7 / MOV n+2,R4 / MOV n+3,R5 / MOV n+4,R3 /
+	// MOV DPTR,#F0D9: n is 60h in older libraries, 64h in later ones
+	match := func(f []byte) bool {
+		n := f[1]
+		return f[0] == 0x8E && f[2] == 0x8F && f[3] == n+1 && f[4] == 0x8C && f[5] == n+2 &&
+			f[6] == 0x8D && f[7] == n+3 && f[8] == 0x8B && f[9] == n+4 && f[10] == 0x90 && f[11] == 0xF0 && f[12] == 0xD9
+	}
 	for i := 0; i+0x100 < len(cart); i++ {
-		if cart[i] != sig[0] || string(cart[i:i+len(sig)]) != string(sig) {
+		if cart[i] != 0x8E || !match(cart[i:]) {
 			continue
 		}
 		f := cart[i:]
@@ -459,7 +465,8 @@ func (m *Machine) serialLine(v byte) {
 	l := strings.TrimSpace(string(m.line))
 	m.line = m.line[:0]
 	m.sinceX++
-	if l == "[SpreadX]" {
+	// later kernels log "New view init" instead of "[SpreadX]"
+	if l == "[SpreadX]" || l == "New view init" {
 		m.sinceX = 0
 		return
 	}
