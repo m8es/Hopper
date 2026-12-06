@@ -79,6 +79,9 @@ func (a *App) scanGames(force bool) {
 				}
 			}
 			if g := old[sys.ID+"|"+p]; g != nil && g.mod.Equal(stamp) && g.boxArt == (pic != "") {
+				if sys.ID == "beena" {
+					g.title = a.beenaTitle(p, base)
+				}
 				list = append(list, g)
 				continue
 			}
@@ -112,7 +115,7 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.readable = emu.BeenaCartOK(p)
-				g.title = emu.BeenaCartTitle(p)
+				g.title = a.beenaTitle(p, base)
 			} else if sys.ID == "explorer" {
 				if ext != ".bin" && ext != ".img" {
 					continue
@@ -348,6 +351,15 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	rw := a.F.Strong.Width("Refresh") + a.px(36)
 	bx -= rw
 	a.button(c, bx, y-a.px(2), rw, "Refresh", false, func() { a.scanGames(true); a.toast("Games list refreshed") })
+	if a.sysTab == "beena" { // English or original Japanese titles
+		lbl := "Japanese titles"
+		if a.Set.BeenaJapanese {
+			lbl = "English titles"
+		}
+		tw := a.F.Strong.Width(lbl) + a.px(36)
+		bx -= tw + a.px(10)
+		a.button(c, bx, y-a.px(2), tw, lbl, false, a.toggleBeenaTitles)
+	}
 	fw := a.F.Strong.Width("Open games folder") + a.px(36)
 	bx -= fw + a.px(10)
 	a.button(c, bx, y-a.px(2), fw, "Open games folder", true, func() {
@@ -856,4 +868,36 @@ func wrapTitle(f *Font, s string, w, n int) []string {
 		lines = append(lines[:n-1], fitText(f, strings.Join(lines[n-1:], " "), w))
 	}
 	return lines
+}
+
+// beenaTitle is the name a Beena cartridge is listed by: English, or its
+// original romanised Japanese title when that is chosen; base (the file
+// name) when it is not a known cartridge.
+func (a *App) beenaTitle(path, base string) string {
+	t := emu.BeenaCartTitle(path)
+	if a.Set.BeenaJapanese {
+		t = emu.BeenaJapaneseTitle(path)
+	}
+	if t == "" {
+		return base
+	}
+	return t
+}
+
+// toggleBeenaTitles switches the Beena games between English and their
+// original Japanese titles.
+func (a *App) toggleBeenaTitles() {
+	a.Set.BeenaJapanese = !a.Set.BeenaJapanese
+	a.save()
+	for _, g := range a.games {
+		if g.sys.ID == "beena" {
+			g.title = a.beenaTitle(g.path, strings.TrimSuffix(g.file, filepath.Ext(g.file)))
+		}
+	}
+	sort.SliceStable(a.games, func(i, j int) bool { return strings.ToLower(a.games[i].title) < strings.ToLower(a.games[j].title) })
+	if a.Set.BeenaJapanese {
+		a.toast("Beena games: original Japanese titles")
+	} else {
+		a.toast("Beena games: English titles")
+	}
 }

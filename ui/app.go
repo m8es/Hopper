@@ -76,7 +76,9 @@ type Settings struct {
 	// reminder and tap the cartridge icon automatically.
 	NoAutoGame bool `json:"dontStartCartridgeGames"`
 	KeepNag    bool `json:"keepConnectReminder"`
-	SignInSlot int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
+	// Beena games listed by their original (romanised Japanese) titles
+	BeenaJapanese bool `json:"beenaJapaneseTitles"`
+	SignInSlot    int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
 	// LeapPad without its base ROM: play the books' speech with Hopper's
 	// stand-in codebook (0 off, 1 on)
 	PadVoice int `json:"leappadVoice"`

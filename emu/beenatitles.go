@@ -82,3 +82,18 @@ func BeenaCartTitle(path string) string {
 	}
 	return t
 }
+
+// BeenaJapaneseTitle is the original (romanised Japanese) name of a Beena
+// cartridge from its file name, keeping a revision tag, or "" when it is
+// not a known cartridge.
+func BeenaJapaneseTitle(path string) string {
+	base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	key := strings.TrimSpace(beenaTag.ReplaceAllString(base, ""))
+	if _, ok := beenaTitles[key]; !ok {
+		return ""
+	}
+	if m := regexp.MustCompile(`\(Rev [0-9]+\)`).FindString(base); m != "" {
+		key += " " + m
+	}
+	return key
+}
