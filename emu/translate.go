@@ -165,9 +165,9 @@ func drawTransBox(pix []byte, w, h int, b transBox) {
 	for y := max(b.y, 0); y < min(b.y+b.h, h); y++ {
 		for x := max(b.x, 0); x < min(b.x+b.w, w); x++ {
 			o := (y*w + x) * 4
-			pix[o] = byte(int(pix[o]) * 3 / 16)
-			pix[o+1] = byte(int(pix[o+1]) * 3 / 16)
-			pix[o+2] = byte(int(pix[o+2])*3/16 + 20)
+			pix[o] = byte(int(pix[o]) / 10)
+			pix[o+1] = byte(int(pix[o+1]) / 10)
+			pix[o+2] = byte(int(pix[o+2])/10 + 24)
 		}
 	}
 	lines := overlayfont.Wrap(b.text, b.w-12)
