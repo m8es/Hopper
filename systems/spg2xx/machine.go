@@ -63,7 +63,8 @@ type Machine struct {
 	// is all the external memory, the controller is wired to port A
 	// (pressed = 1) and there is none of the ClickStart's speech chip,
 	// keyboard link or companion chip. The save EEPROM is the same.
-	Board int
+	Board     int
+	analogPad int // 1 once a JAKKS game has read an analog joystick (see jakksADC)
 }
 
 // Boards the chip is found on.
@@ -252,8 +253,11 @@ func (m *Machine) ioRead(addr uint32) uint16 {
 		return v
 	case 0x36: // UART receive data
 		return uint16(m.rxByte)
-	case 0x27: // ADC: battery level, full
-		return 0x0fff
+	case 0x27:
+		if m.IsJAKKS() {
+			return m.jakksADC()
+		}
+		return 0x0fff // ADC: battery level, full
 	case 0x51: // serial memory status: always ready
 		return 0x8000
 	case 0x50, 0x52, 0x53:
@@ -452,3 +456,34 @@ func (m *Machine) RunFrame() {
 	}
 	m.spu.buf = m.spu.buf[:0]
 }
+
+// jakksADC is the conversion a JAKKS game reads. Controllers with an
+// analog joystick have it on ADC channel 0 (left to right) and channel 1 or
+// 2 (up to down), which here follow the digital directions; other channels
+// read full (the battery). A game that reads the stick marks the machine
+// as having one (AnalogPad), which also tells how its buttons are wired.
+func (m *Machine) jakksADC() uint16 {
+	in := m.PortIn[0]
+	axis := func(lo, hi uint16) uint16 {
+		switch {
+		case in&lo != 0 && in&hi == 0:
+			return 0x000
+		case in&hi != 0 && in&lo == 0:
+			return 0xfff
+		}
+		return 0x800
+	}
+	switch ch := m.IO[0x25] >> 4 & 3; ch {
+	case 0:
+		return axis(1<<13, 1<<12) // left, right
+	case 1, 2:
+		if ch == 2 { // the Star Wars controllers' stick (channels 0 and 2)
+			m.analogPad = 1
+		}
+		return axis(1<<15, 1<<14) // up, down
+	}
+	return 0x0fff
+}
+
+// AnalogPad reports whether the game has read an analog joystick.
+func (m *Machine) AnalogPad() bool { return m.analogPad != 0 }

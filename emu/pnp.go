@@ -15,15 +15,21 @@ import (
 // ClickStart uses (save states and rewind included), without its mouse
 // pointer or keyboard.
 
-// The controller, as the games read it on port A (pressed = 1).
+// The controller, as the games read it on port A (pressed = 1). The
+// directions are the same on every game; the buttons are wired one of two
+// ways: the digital joysticks (Batman, Fantastic Four, most) and the
+// analog-stick controllers (the Star Wars games), told apart by whether
+// the game reads the stick (spg2xx.Machine.AnalogPad).
 const (
 	pnpRight = 1 << 12
 	pnpLeft  = 1 << 13
 	pnpDown  = 1 << 14
 	pnpUp    = 1 << 15
-	pnpA     = 1 << 11
-	pnpB     = 1 << 9
-	pnpC     = 1 << 10 // the third button (Menu or C on some controllers)
+)
+
+var (
+	pnpDigital = map[string]uint16{"a": 1 << 11, "b": 1 << 9, "c": 1 << 10, "menu": 1 << 8}
+	pnpAnalog  = map[string]uint16{"a": 1 << 10, "b": 1 << 11, "c": 1 << 9, "menu": 1 << 5}
 )
 
 // StartPlugNPlay starts the game in the ROM file at path; memFile keeps its
@@ -60,22 +66,29 @@ func StartPlugNPlay(path, memFile string) (*Session, error) {
 func (s *Session) IsPlugNPlay() bool { return s.cs != nil && s.cs.pnp }
 
 // PlugNPlayButton presses or releases a controller input: "up", "down",
-// "left", "right", "a", "b" or "c".
+// "left", "right", "a", "b", "c" or "menu".
 func (s *Session) PlugNPlayButton(name string, down bool) {
 	if !s.IsPlugNPlay() {
 		return
 	}
-	bit := map[string]uint16{"up": pnpUp, "down": pnpDown, "left": pnpLeft, "right": pnpRight, "a": pnpA, "b": pnpB, "c": pnpC}[name]
-	if bit == 0 {
-		return
-	}
 	s.mu.Lock()
-	if down {
-		s.cs.m.PortIn[0] |= bit
-	} else {
-		s.cs.m.PortIn[0] &^= bit
+	defer s.mu.Unlock()
+	m := s.cs.m
+	bit := map[string]uint16{"up": pnpUp, "down": pnpDown, "left": pnpLeft, "right": pnpRight}[name]
+	if bit == 0 {
+		btns := pnpDigital
+		if m.AnalogPad() {
+			btns = pnpAnalog
+		}
+		if bit = btns[name]; bit == 0 {
+			return
+		}
 	}
-	s.mu.Unlock()
+	if down {
+		m.PortIn[0] |= bit
+	} else {
+		m.PortIn[0] &^= bit
+	}
 }
 
 // PlugNPlayGameOK reports whether the file at path looks like a Plug & Play

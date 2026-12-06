@@ -476,7 +476,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		s.SetRewindEnabled(!a.Set.NoRewind)
 		a.Sess = s
-		a.toast("Plug & Play: the arrows are the joystick, Z or Enter is A, X is B, C is the third button")
+		a.toast("Plug & Play: the arrows are the joystick, Z is A, X is B, C is C, Enter is Menu (pause)")
 	case "mobigo2", "mobigo":
 		path := ""
 		if cart != "" {

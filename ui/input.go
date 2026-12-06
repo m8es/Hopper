@@ -249,7 +249,7 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 	switch ac.id {
 	case "btn_a", "btn_b", "btn_l", "btn_r", "btn_hint", "btn_pause":
 		if s != nil && s.IsPlugNPlay() && (playing || !down) {
-			s.PlugNPlayButton(map[string]string{"btn_a": "a", "btn_b": "b", "btn_l": "c", "btn_r": "c", "btn_pause": "c"}[ac.id], down)
+			s.PlugNPlayButton(map[string]string{"btn_a": "a", "btn_b": "b", "btn_l": "c", "btn_r": "c", "btn_pause": "menu"}[ac.id], down)
 			return
 		}
 		if s != nil && s.IsDidj() && (playing || !down) {
@@ -1313,14 +1313,15 @@ func (a *App) beenaKey(vk uint32, down bool) bool {
 }
 
 // pnpKey passes the PC keyboard to a Plug & Play game's controller: the
-// arrows are its joystick, Enter and Space its A button, Backspace B and C
-// the third button (Z and X reach A and B through the Controls page).
+// arrows are its joystick, Space its A button, Backspace B, C the C button
+// and Enter, V or Esc its Menu (pause) button (Z and X reach A and B
+// through the Controls page).
 func (a *App) pnpKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsPlugNPlay() || !a.PlayOpen {
 		return false
 	}
 	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
-		0x0d: "a", 0x20: "a", 0x08: "b", 'C': "c"}[vk]
+		0x0d: "menu", 0x20: "a", 0x08: "b", 'C': "c", 'V': "menu", 0x1b: "menu"}[vk]
 	if name == "" {
 		return false
 	}
