@@ -462,6 +462,21 @@ func (a *App) Launch(sysID, cart, title string) {
 			a.fail("starting the ClickStart", "ClickStart: "+err.Error())
 			return
 		}
+	case "plugnplay":
+		if cart == "" {
+			a.toast("Choose a game: each Plug & Play game is its own console")
+			return
+		}
+		s, err := emu.StartPlugNPlay(filepath.Join(a.cartDirOf(sys), cart),
+			filepath.Join(a.Dir, "Storage", sys.Folder, strings.TrimSuffix(cart, filepath.Ext(cart))+".eeprom"))
+		if err != nil {
+			a.fail("starting the game", "Plug & Play: "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		s.SetRewindEnabled(!a.Set.NoRewind)
+		a.Sess = s
+		a.toast("Plug & Play: the arrows are the joystick, Z or Enter is A, X is B, C is the third button")
 	case "mobigo2", "mobigo":
 		path := ""
 		if cart != "" {

@@ -896,6 +896,10 @@ func (s *Session) FrameTick(timeout time.Duration) bool {
 
 // Button presses or releases one of the tablet's buttons.
 func (s *Session) Button(b lf2000.Button, down bool) {
+	if s.IsPlugNPlay() {
+		s.PlugNPlayButton(map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right"}[b], down)
+		return
+	}
 	if s.dj != nil {
 		switch b {
 		case lf2000.BtnVolUp, lf2000.BtnVolDown:

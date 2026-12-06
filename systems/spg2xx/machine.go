@@ -59,6 +59,28 @@ type Machine struct {
 	VoiceLog  func(cmd uint16) // debugging: commands sent to the speech chip
 	PortLog   func(reg uint32, v uint16)
 	Trap      func() bool // debugging: called after every instruction; true stops the frame
+	// Board is BoardJAKKS for a JAKKS Pacific plug-and-play TV game: the game's ROM
+	// is all the external memory, the controller is wired to port A
+	// (pressed = 1) and there is none of the ClickStart's speech chip,
+	// keyboard link or companion chip. The save EEPROM is the same.
+	Board int
+}
+
+// Boards the chip is found on.
+const (
+	BoardClickStart = iota
+	BoardJAKKS
+)
+
+// IsJAKKS reports whether this is a JAKKS Pacific TV game.
+func (m *Machine) IsJAKKS() bool { return m.Board == BoardJAKKS }
+
+// NewJAKKS makes a JAKKS Pacific TV game around its ROM.
+func NewJAKKS(rom []uint16) *Machine {
+	m := New(rom)
+	m.Board = BoardJAKKS
+	m.PortIn = [3]uint16{}
+	return m
 }
 
 func New(bios []uint16) *Machine {
@@ -186,7 +208,13 @@ func (m *Machine) ioRead(addr uint32) uint16 {
 		p := (r - 1) / 5
 		dir := m.IO[r+2]
 		in := m.PortIn[p]
-		if p == 2 {
+		if p == 2 && m.IsJAKKS() {
+			if m.ee.out {
+				in &^= 1
+			} else {
+				in |= 1 // the I2C data line idles high
+			}
+		} else if p == 2 {
 			// Port C bits 10-12 talk to a companion chip the BIOS sets up at
 			// start: bit 11 is its data line (idle low) and bit 10 a clock
 			// the BIOS times its oscillator against.
@@ -286,7 +314,9 @@ func (m *Machine) ioWrite(addr uint32, v uint16) {
 		m.IO[r] = v
 		if r == 0x0c || r == 0x0b || r == 0x0d {
 			out, dir := m.IO[0x0c], m.IO[0x0d]
-			m.voicePins(out, dir, oldOut, oldDir)
+			if !m.IsJAKKS() {
+				m.voicePins(out, dir, oldOut, oldDir)
+			}
 			m.ee.pins(dir&2 == 0 || out&2 != 0, dir&1 == 0 || out&1 != 0)
 		}
 		if m.PortLog != nil {
@@ -357,7 +387,9 @@ func (m *Machine) updateIRQ() {
 
 // RunFrame runs the machine for one frame of the picture.
 func (m *Machine) RunFrame() {
-	m.sendPad()
+	if !m.IsJAKKS() {
+		m.sendPad()
+	}
 	m.voiceFrame()
 	for line := 0; line < linesPerFrame; line++ {
 		m.Line = line

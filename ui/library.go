@@ -157,6 +157,11 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.readable = emu.MobiGoCartOK(p)
+			} else if sys.ID == "plugnplay" {
+				if !emu.PlugNPlayGameOK(p) {
+					continue
+				}
+				g.readable = true
 			} else if sys.ID == "clickstart" {
 				if ext != ".zip" && ext != ".bin" {
 					continue
@@ -760,7 +765,7 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = ok, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
-	case "ios", "leappad1":
+	case "ios", "leappad1", "plugnplay":
 		return true // no firmware: Hopper supplies iOS itself; LeapPad books carry their own
 	case "clickstart":
 	default:

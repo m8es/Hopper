@@ -39,6 +39,7 @@ type clickCore struct {
 	started time.Time
 	memFile string // where the profile memory is kept
 	store   *storeStatus
+	pnp     bool // a Plug & Play TV game: no pointer, keyboard or speech chip
 }
 
 // saveMem writes the profile memory if the console changed it. Called with
@@ -280,6 +281,9 @@ func spritePos(m *spg2xx.Machine, n int) (x, y int, shown bool) {
 	attr := s[3]
 	tw := 8 << (attr >> 4 & 3)
 	th := 8 << (attr >> 6 & 3)
+	if m.PPU[0x42]&2 != 0 {
+		return int(s[1] & 0x1ff), int(s[2] & 0x1ff), true
+	}
 	x = 160 + int(int16(s[1]<<7)>>7) - tw/2
 	y = 120 - int(int16(s[2]<<7)>>7) - th/2 + 8
 	return x, y, true
@@ -541,7 +545,9 @@ func (s *Session) clickLoop() {
 			s.rwPhase++
 		} else if !paused {
 			c := s.cs
-			c.pointer()
+			if !c.pnp {
+				c.pointer()
+			}
 			i0 := c.m.CPU.Insns
 			t0 := time.Now()
 			if !s.guard(c.m.RunFrame) {
@@ -622,7 +628,7 @@ func (s *Session) ClickKeys(k1, k2 byte) {
 }
 
 // IsClick reports whether this session is a ClickStart.
-func (s *Session) IsClick() bool { return s.cs != nil }
+func (s *Session) IsClick() bool { return s.cs != nil && !s.cs.pnp }
 
 // clickSave captures the console and writes the state in the background.
 func (s *Session) clickSave(path, version string, done func(error)) bool {
