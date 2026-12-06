@@ -407,7 +407,20 @@ const leftX0 = 38
 // (AX*x + LeftX, AY*y + Y) of the picture, on the right page at
 // (AX*x + RightX, AY*y + Y). The two pages' coordinates overlap in the
 // middle; the library picks the side from the calibration tables.
-type PenGeom struct{ AX, LeftX, RightX, AY, Y float64 }
+type PenGeom struct {
+	AX, LeftX, RightX, AY, Y float64
+	// RightDY moves the right page up or down (a fraction of the picture's
+	// height): scans whose two pages sit at different heights.
+	RightDY float64
+}
+
+// PageY is where page y (1/150 inch) falls on the picture, 0..1 from the top.
+func (g PenGeom) PageY(right bool, y float64) float64 {
+	if right {
+		return g.AY*y + g.Y + g.RightDY
+	}
+	return g.AY*y + g.Y
+}
 
 // DefaultGeom fits a flat scan of a whole spread, outer margins included
 // (fitted to the Finding Nemo touch areas against such scans).
@@ -429,7 +442,7 @@ func (m *Machine) fillPenCal() {
 			}
 			w(p.xTab+uint16(0x16*side+2*k), penRatio(fx))
 			y := out(p.yOut+uint32(0x22*side), k)
-			w(p.yTab+uint16(0x16*side+2*k), penRatio(g.AY*y+g.Y))
+			w(p.yTab+uint16(0x16*side+2*k), penRatio(g.PageY(side == 1, y)))
 		}
 	}
 }

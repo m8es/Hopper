@@ -141,7 +141,8 @@ func (c *padCore) loadAlign() {
 		return
 	}
 	var g leappad.PenGeom
-	if n, _ := fmt.Sscan(string(b), &g.AX, &g.LeftX, &g.RightX, &g.AY, &g.Y); n == 5 && g.AX > 0 && g.AY > 0 {
+	// an optional sixth number moves the right page (leappad.PenGeom.RightDY)
+	if n, _ := fmt.Sscan(string(b), &g.AX, &g.LeftX, &g.RightX, &g.AY, &g.Y, &g.RightDY); n >= 5 && g.AX > 0 && g.AY > 0 {
 		c.m.Geom = g
 	}
 }
@@ -234,16 +235,20 @@ func (c *padCore) draw() {
 		c.rect = r
 	} else {
 		b := img.Bounds()
-		// fit, keeping the shape
-		w, h := padW, padW*b.Dy()/b.Dx()
-		if h > padH {
-			h, w = padH, padH*b.Dx()/b.Dy()
+		// fit, keeping the shape, with a little room around the book so
+		// the symbols at its edges don't touch the frame
+		const room = 14
+		w, h := padW-2*room, (padW-2*room)*b.Dy()/b.Dx()
+		if h > padH-2*room {
+			h, w = padH-2*room, (padH-2*room)*b.Dx()/b.Dy()
 		}
 		r := image.Rect((padW-w)/2, (padH-h)/2, (padW-w)/2+w, (padH-h)/2+h)
 		scaleInto(dst, r, img)
 		c.rect = r
 	}
-	if c.showAreas {
+	// the outlines belong to the spread the book is on: hide them while
+	// another page is shown (until GO is touched there)
+	if c.showAreas && (c.m.Spread == "" || pageForSpread(c.names, c.m.Spread) < 0 || pageForSpread(c.names, c.m.Spread) == c.cur) {
 		c.drawAreas(dst)
 	}
 	if c.speaking {
@@ -263,7 +268,7 @@ func (c *padCore) drawAreas(dst *image.RGBA) {
 		if right {
 			fx = g.AX*float64(p[0]) + g.RightX
 		}
-		fy := g.AY*float64(p[1]) + g.Y
+		fy := g.PageY(right, float64(p[1]))
 		return r.Min.X + int(fx*float64(r.Dx())), r.Min.Y + int(fy*float64(r.Dy()))
 	}
 	red, green := color.RGBA{0xFF, 0x30, 0x30, 255}, color.RGBA{0x30, 0xF0, 0x50, 255}
@@ -448,6 +453,9 @@ func (s *Session) padLoop() {
 				c.penWas = c.m.PenDown
 				if c.m.SpreadSeq != c.spreadSeq {
 					c.spreadSeq = c.m.SpreadSeq
+					if c.showAreas {
+						c.areasAt = c.frames + 45 // the book is on another spread
+					}
 					if i := pageForSpread(c.names, c.m.Spread); i >= 0 && i != c.cur {
 						s.fmu.Lock()
 						c.cur, c.dirty = i, true

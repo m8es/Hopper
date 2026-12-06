@@ -108,7 +108,7 @@ func TouchAreasOf(cart []byte, geom PenGeom, st *State) []Shape {
 		if right {
 			fx = g.AX*float64(x) + g.RightX
 		}
-		return [2]float64{fx, g.AY*float64(y) + g.Y}
+		return [2]float64{fx, g.PageY(right, float64(y))}
 	}
 	seen := map[uint32]bool{}
 	var out []Shape
