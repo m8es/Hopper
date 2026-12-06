@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.30.0 (6 December 2026)
+- LeapPad: the book now lies in a drawn LeapPad Original, with its blue tray, spine clip, speaker
+  (which lights while the book speaks), pen, cartridge slot and a power button that can be clicked.
+- LeapPad: a book starts shut, showing its front cover (Cover.png in the book's pictures folder);
+  touching it, or Page >, opens it. The games list shows each book's cover.
+- LeapPad: a Working books list (Games page, LeapPad tab): every book checked page by page in
+  Hopper, with its cover, and which of its parts are in your folder; Play starts it.
+- LeapPad: the earliest books' kernels (1999-2001) now run: Monsters, Inc., Mother Goose Songbook and
+  Bounce, Tigger, Bounce (pen, page turning with GO, touch areas). They play their sounds from the
+  LeapPad's own ROM, so they need it in Firmware\LeapPad.
+- LeapPad: redrawing while the pen moves takes under a millisecond (it re-scaled the whole page).
+- V.Reader: Exit and Main menu buttons on the play bar, as on the MobiGo.
+
 ## 0.29.1 (6 December 2026)
 - MobiGo: an Exit button on the play bar, and F3 as a second Exit key that also works in full screen
   (where Esc leaves full screen), to leave an activity for the game's menu. Main menu still restarts

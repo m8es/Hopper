@@ -1,6 +1,7 @@
 package emu
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"image"
@@ -27,10 +28,6 @@ import (
 // picture is touching the page with the pen; turning the page is the "page"
 // buttons (then touch GO, as on the real LeapPad).
 
-const (
-	padW, padH = 1600, 1250 // the picture Hopper draws: the open book
-)
-
 type padCore struct {
 	m       *leappad.Machine
 	pages   []image.Image
@@ -56,12 +53,21 @@ type padCore struct {
 	goSpots map[string]leappad.GoSpot // where GO is for each spread (found by trying the book's margin buttons)
 	goTries int
 	goBusy  bool
+	goNext  uint64 // frame from which to look for GO again
 
 	penShown bool    // draw the pen on the picture
 	penDown  bool    // touching (else hovering just after a touch)
 	penX     float64 // where, in picture pixels
 	penY     float64
 	penFade  int // frames the pen stays after it is lifted
+
+	coverName string  // the front cover's picture ("Cover.png"), if supplied
+	closed    bool    // the book is shut: only its front cover shows
+	bookShape float64 // width/height of the page pictures (for placing the closed book)
+	base      *image.RGBA
+	baseKey   string // what base shows (redrawn when it changes)
+	out       *image.RGBA
+	touchWas  bool // the pen was down at the last touch (for the power button)
 }
 
 // LeapPadPagesDir is where the page pictures of the cartridge at cartPath go.
@@ -168,12 +174,59 @@ func (c *padCore) loadPages() {
 	for _, e := range ents {
 		switch strings.ToLower(filepath.Ext(e.Name())) {
 		case ".png", ".jpg", ".jpeg":
-			names = append(names, e.Name())
+			switch coverKind(e.Name()) {
+			case 1:
+				c.coverName = e.Name()
+			case 0:
+				names = append(names, e.Name())
+			}
 		}
 	}
 	sort.Slice(names, func(i, j int) bool { return natLess(names[i], names[j]) })
 	c.names = names
 	c.pages = make([]image.Image, len(names)) // decoded when first shown
+	c.bookShape = 1.33
+	if len(names) > 0 {
+		if f, err := os.Open(filepath.Join(c.pagesAt, names[0])); err == nil {
+			if cfg, _, err := image.DecodeConfig(f); err == nil && cfg.Height > 0 {
+				c.bookShape = float64(cfg.Width) / float64(cfg.Height)
+			}
+			f.Close()
+		}
+	}
+	c.closed = c.coverName != "" // a book starts shut, showing its cover
+}
+
+// coverKind tells a cover picture from the pages: 1 the front cover
+// ("Cover.png", "Front cover.jpg"), 2 the back cover, 0 a page.
+func coverKind(name string) int {
+	n := strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
+	switch {
+	case strings.Contains(n, "back cover"):
+		return 2
+	case n == "cover" || n == "front cover" || n == "front" || strings.HasPrefix(n, "cover ") || strings.HasPrefix(n, "front cover"):
+		return 1
+	}
+	return 0
+}
+
+// LeapPadCover is the front cover picture supplied for the book cartridge at
+// cartPath ("" if none).
+func LeapPadCover(cartPath string) string {
+	dir := LeapPadPagesDir(cartPath)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	for _, e := range ents {
+		switch strings.ToLower(filepath.Ext(e.Name())) {
+		case ".png", ".jpg", ".jpeg":
+			if coverKind(e.Name()) == 1 {
+				return filepath.Join(dir, e.Name())
+			}
+		}
+	}
+	return ""
 }
 
 // page returns picture i, decoding it if needed (only the one shown is kept).
@@ -191,9 +244,20 @@ func (c *padCore) page(i int) image.Image {
 		if err != nil {
 			return nil
 		}
-		c.pages[i] = img
+		c.pages[i] = asRGBA(img)
 	}
 	return c.pages[i]
+}
+
+// asRGBA converts a decoded picture once, so drawing it is a plain copy.
+func asRGBA(img image.Image) *image.RGBA {
+	if r, ok := img.(*image.RGBA); ok {
+		return r
+	}
+	b := img.Bounds()
+	r := image.NewRGBA(b)
+	draw.Draw(r, b, img, b.Min, draw.Src)
+	return r
 }
 
 // natLess orders "page 2" before "page 10".
@@ -228,38 +292,27 @@ func natLess(a, b string) bool {
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
-// draw renders the open book into c.pix.
+// draw renders the console with the book into c.pix. The console and the
+// book (or its cover) are drawn once into base, redrawn only when the page
+// changes; each frame copies base and adds the outlines and the pen.
 func (c *padCore) draw() {
-	dst := image.NewRGBA(image.Rect(0, 0, padW, padH))
-	bg := image.NewUniform(color.RGBA{0x30, 0x34, 0x38, 255})
-	draw.Draw(dst, dst.Rect, bg, image.Point{}, draw.Src)
-	var img image.Image
-	if len(c.pages) > 0 {
-		img = c.page(c.cur)
+	body, lit, litR := padBody()
+	key := fmt.Sprint(c.cur, c.closed, len(c.pages))
+	if c.base == nil || key != c.baseKey {
+		c.drawBase(body)
+		c.baseKey = key
 	}
-	if img == nil {
-		// two blank pages
-		pg := image.NewUniform(color.RGBA{0xF4, 0xF1, 0xE8, 255})
-		r := image.Rect(60, 60, padW-60, padH-60)
-		draw.Draw(dst, r, pg, image.Point{}, draw.Src)
-		draw.Draw(dst, image.Rect(padW/2-2, 60, padW/2+2, padH-60), bg, image.Point{}, draw.Src)
-		c.rect = r
-	} else {
-		b := img.Bounds()
-		// fit, keeping the shape, with a little room around the book so
-		// the symbols at its edges don't touch the frame
-		const room = 14
-		w, h := padW-2*room, (padW-2*room)*b.Dy()/b.Dx()
-		if h > padH-2*room {
-			h, w = padH-2*room, (padH-2*room)*b.Dx()/b.Dy()
-		}
-		r := image.Rect((padW-w)/2, (padH-h)/2, (padW-w)/2+w, (padH-h)/2+h)
-		scaleInto(dst, r, img)
-		c.rect = r
+	if c.out == nil {
+		c.out = image.NewRGBA(body.Rect)
+	}
+	dst := c.out
+	copy(dst.Pix, c.base.Pix)
+	if c.speaking {
+		draw.Draw(dst, litR, lit, litR.Min, draw.Src)
 	}
 	// the outlines belong to the spread the book is on: hide them while
 	// another page is shown (until GO is touched there)
-	if c.showAreas && (c.m.Spread == "" || pageForSpread(c.names, c.m.Spread) < 0 || pageForSpread(c.names, c.m.Spread) == c.cur) {
+	if !c.closed && c.showAreas && (c.spreadName() == "" || pageForSpread(c.names, c.spreadName()) < 0 || pageForSpread(c.names, c.spreadName()) == c.cur) {
 		c.drawAreas(dst)
 	}
 	if c.penShown {
@@ -268,6 +321,82 @@ func (c *padCore) draw() {
 	c.pix = dst.Pix
 	c.picGen++
 	c.dirty = false
+}
+
+// bookRect is where the open book lies in the tray: as large as fits, keeping
+// the page pictures' shape.
+func (c *padCore) bookRect() image.Rectangle {
+	t := trayRect().Inset(6)
+	w, h := t.Dx(), int(float64(t.Dx())/c.bookShape)
+	if h > t.Dy() {
+		h, w = t.Dy(), int(float64(t.Dy())*c.bookShape)
+	}
+	x, y := t.Min.X+(t.Dx()-w)/2, t.Min.Y+(t.Dy()-h)/2
+	return image.Rect(x, y, x+w, y+h)
+}
+
+func (c *padCore) drawBase(body *image.RGBA) {
+	if c.base == nil {
+		c.base = image.NewRGBA(body.Rect)
+	}
+	copy(c.base.Pix, body.Pix)
+	dst := c.base
+	r := c.bookRect()
+	c.rect = r
+	switch {
+	case c.closed:
+		c.drawCover(dst, r)
+	case len(c.pages) > 0 && c.page(c.cur) != nil:
+		scaleOver(dst, r, c.page(c.cur))
+	default:
+		// two blank pages
+		pg := image.NewUniform(color.RGBA{0xF4, 0xF1, 0xE8, 255})
+		draw.Draw(dst, r, pg, image.Point{}, draw.Src)
+		draw.Draw(dst, image.Rect((r.Min.X+r.Max.X)/2-2, r.Min.Y, (r.Min.X+r.Max.X)/2+2, r.Max.Y), image.NewUniform(color.RGBA{0xC0, 0xB8, 0xA8, 255}), image.Point{}, draw.Src)
+	}
+	drawPadClip(dst)
+}
+
+// drawCover lays the shut book in the tray: its front cover over where the
+// right-hand page lies when open, on the edges of the pages beneath.
+func (c *padCore) drawCover(dst *image.RGBA, r image.Rectangle) {
+	f, err := os.Open(filepath.Join(c.pagesAt, c.coverName))
+	if err != nil {
+		return
+	}
+	img, _, err := image.Decode(f)
+	f.Close()
+	if err != nil {
+		return
+	}
+	cv := asRGBA(img)
+	W, H := float64(r.Dx()), float64(r.Dy())
+	x0, y0 := float64(r.Min.X)+0.5*W-6, float64(r.Min.Y)+0.02*H
+	h := 0.93 * H
+	w := h * float64(cv.Rect.Dx()) / float64(cv.Rect.Dy())
+	if max := float64(r.Max.X) + 4 - x0; w > max {
+		w = max
+	}
+	x1, y1 := x0+w, y0+h
+	all := dst.Rect
+	shape(dst, all, 34, rrect(x0+6, y0+16, x1+10, y1+22, 16), func(x, y, d float64) ([3]float64, float64) {
+		return [3]float64{0, 0, 0}, 0.5
+	})
+	// the pages' edges under the cover
+	for k := 4; k >= 1; k-- {
+		o := float64(k) * 3
+		col := [3]float64{240, 234, 218}
+		if k%2 == 0 {
+			col = [3]float64{206, 198, 180}
+		}
+		shape(dst, all, 1.2, rrect(x0+2, y0+o, x1+o, y1+o, 10), flat(col))
+	}
+	cr := image.Rect(int(x0), int(y0), int(x1), int(y1))
+	scaleOver(dst, cr, cv)
+	// the spiral-bound spine's shadow along the cover's left edge
+	shape(dst, all, 1, rrect(x0, y0, x0+14, y1, 2), func(x, y, d float64) ([3]float64, float64) {
+		return [3]float64{0, 0, 0}, 0.28 * (1 - (x-x0)/14)
+	})
 }
 
 // drawAreas outlines the touch areas on the page picture: rectangles (words,
@@ -341,41 +470,52 @@ func abs(v int) int {
 	return v
 }
 
-// scaleInto draws src into r of dst with box filtering when shrinking.
-func scaleInto(dst *image.RGBA, r image.Rectangle, src image.Image) {
-	sb := src.Bounds()
+// scaleOver draws src into r of dst, box-filtered when shrinking, blended
+// over what is there by the picture's own transparency (the pages' shadow).
+func scaleOver(dst *image.RGBA, r image.Rectangle, src image.Image) {
+	rgba := asRGBA(src) // premultiplied
+	sb := rgba.Rect
 	sw, sh := sb.Dx(), sb.Dy()
 	dw, dh := r.Dx(), r.Dy()
-	rgba, ok := src.(*image.RGBA)
-	if !ok {
-		rgba = image.NewRGBA(sb)
-		draw.Draw(rgba, sb, src, sb.Min, draw.Src)
+	if dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 {
+		return
+	}
+	xs0, xs1 := make([]int, dw), make([]int, dw)
+	for x := 0; x < dw; x++ {
+		xs0[x], xs1[x] = x*sw/dw, max((x+1)*sw/dw, x*sw/dw+1)
 	}
 	for y := 0; y < dh; y++ {
-		y0 := y * sh / dh
-		y1 := (y + 1) * sh / dh
-		if y1 <= y0 {
-			y1 = y0 + 1
+		if r.Min.Y+y < dst.Rect.Min.Y || r.Min.Y+y >= dst.Rect.Max.Y {
+			continue
 		}
+		y0 := y * sh / dh
+		y1 := max((y+1)*sh/dh, y0+1)
 		for x := 0; x < dw; x++ {
-			x0 := x * sw / dw
-			x1 := (x + 1) * sw / dw
-			if x1 <= x0 {
-				x1 = x0 + 1
+			if r.Min.X+x < dst.Rect.Min.X || r.Min.X+x >= dst.Rect.Max.X {
+				continue
 			}
-			var rr, gg, bb, n int
+			x0, x1 := xs0[x], xs1[x]
+			var rr, gg, bb, aa, n int
 			for sy := y0; sy < y1; sy++ {
-				o := (sy)*rgba.Stride + x0*4
+				o := sy*rgba.Stride + x0*4
 				for sx := x0; sx < x1; sx++ {
 					rr += int(rgba.Pix[o])
 					gg += int(rgba.Pix[o+1])
 					bb += int(rgba.Pix[o+2])
+					aa += int(rgba.Pix[o+3])
 					o += 4
 					n++
 				}
 			}
-			d := (r.Min.Y+y)*dst.Stride + (r.Min.X+x)*4
-			dst.Pix[d], dst.Pix[d+1], dst.Pix[d+2], dst.Pix[d+3] = byte(rr/n), byte(gg/n), byte(bb/n), 255
+			d := dst.PixOffset(r.Min.X+x, r.Min.Y+y)
+			if aa == 255*n {
+				dst.Pix[d], dst.Pix[d+1], dst.Pix[d+2] = byte(rr/n), byte(gg/n), byte(bb/n)
+				continue
+			}
+			inv := 255*n - aa // (1 - alpha) × 255n
+			dst.Pix[d] = byte((rr*255 + int(dst.Pix[d])*inv) / (255 * n))
+			dst.Pix[d+1] = byte((gg*255 + int(dst.Pix[d+1])*inv) / (255 * n))
+			dst.Pix[d+2] = byte((bb*255 + int(dst.Pix[d+2])*inv) / (255 * n))
 		}
 	}
 }
@@ -428,17 +568,27 @@ func (s *Session) padLoop() {
 							s.fmu.Unlock()
 							s.mu.Lock()
 							c.areasBusy = false
+							if len(a) == 0 && c.areasAt == 0 {
+								// the book was still busy (its spread's introduction):
+								// look again shortly
+								c.areasAt = c.frames + 90
+							}
 							s.mu.Unlock()
 						}()
 					}
 				}
-				if c.goSpots == nil && !c.goBusy && c.frames > 300 && c.goTries < 3 {
+				if c.goSpots == nil && !c.goBusy && c.frames > 300 && c.frames >= c.goNext && c.goTries < 4 {
 					c.goBusy = true
 					c.goTries++
 					st, cart, geom := c.m.CaptureState(), c.m.Cart, c.m.Geom
 					go func() {
 						z := leappad.GoTargets(cart, geom, st, leappad.TouchAreasOf(cart, geom, st))
 						s.mu.Lock()
+						if len(z) == 0 {
+							// nothing yet (the book still starting up): look again in a
+							// few seconds
+							z, c.goNext = nil, c.frames+300
+						}
 						c.goSpots, c.goBusy = z, false
 						s.mu.Unlock()
 					}()
@@ -449,9 +599,9 @@ func (s *Session) padLoop() {
 					if c.showAreas {
 						c.areasAt = c.frames + 45 // the book is on another spread
 					}
-					if i := pageForSpread(c.names, c.m.Spread); i >= 0 && i != c.cur {
+					if i := pageForSpread(c.names, c.spreadName()); i >= 0 && (i != c.cur || c.closed) {
 						s.fmu.Lock()
-						c.cur, c.dirty = i, true
+						c.cur, c.closed, c.dirty = i, false, true
 						s.fmu.Unlock()
 					}
 				}
@@ -537,8 +687,22 @@ func (s *Session) padTouch(x, y int, down bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := s.lp
+	press := down && !c.touchWas
+	c.touchWas = down
+	if press && onPowerButton(x, y) {
+		c.m.Reset()
+		return
+	}
 	s.fmu.Lock()
 	r := c.rect
+	if c.closed {
+		// a shut book: touching it opens it at its first pages
+		if press && (image.Point{x, y}).In(trayRect()) {
+			c.openBook()
+		}
+		s.fmu.Unlock()
+		return
+	}
 	s.fmu.Unlock()
 	if r.Empty() {
 		return
@@ -630,10 +794,48 @@ func (s *Session) TurnPage(d int) {
 	s.fmu.Lock()
 	defer s.fmu.Unlock()
 	c := s.lp
-	if n := len(c.pages); n > 0 {
+	switch n := len(c.pages); {
+	case c.closed:
+		if d > 0 {
+			c.openBook()
+		}
+	case c.coverName != "" && c.cur == 0 && d < 0:
+		c.closed, c.dirty = true, true // back past the first pages: shut the book
+	case n > 0:
 		c.cur = (c.cur + d + n) % n
 		c.dirty = true
 	}
+}
+
+// spreadName is the spread the book is on by its pages ("1011"); the 2001
+// kernel names views instead ("v15"), named by pages once GO has been found
+// on each spread.
+func (c *padCore) spreadName() string {
+	s := c.m.Spread
+	if v, ok := leappad.ViewOf(s); ok {
+		for k, sp := range c.goSpots {
+			if sp.View == v {
+				return k
+			}
+		}
+		return ""
+	}
+	return s
+}
+
+// openBook opens the shut book at its first pages (fmu held).
+func (c *padCore) openBook() {
+	c.closed, c.cur, c.dirty = false, 0, true
+}
+
+// PadBookClosed reports whether the book is shut, showing its cover.
+func (s *Session) PadBookClosed() bool {
+	if s.lp == nil {
+		return false
+	}
+	s.fmu.Lock()
+	defer s.fmu.Unlock()
+	return s.lp.closed
 }
 
 // PadGo touches GO for the page picture shown: the margin's GO zones go
@@ -645,6 +847,9 @@ func (s *Session) PadGo() {
 	}
 	s.fmu.Lock()
 	c := s.lp
+	if c.closed { // open the book first; GO is on its pages
+		c.openBook()
+	}
 	zone, key := c.cur, ""
 	if c.cur < len(c.names) {
 		if n := firstNumber(c.names[c.cur]); n >= 0 {
@@ -711,7 +916,9 @@ func (s *Session) PageInfo() (name string, i, n int, folder string) {
 	s.fmu.Lock()
 	defer s.fmu.Unlock()
 	c := s.lp
-	if len(c.names) > 0 {
+	if c.closed {
+		name = "Cover"
+	} else if len(c.names) > 0 {
 		name = c.names[c.cur]
 	}
 	return name, c.cur, len(c.pages), c.pagesAt
@@ -806,6 +1013,16 @@ func isLeapPadCart(b []byte) bool {
 	if strings.Contains(string(b[0x30:0x80]), "LeapPad") {
 		return true
 	}
-	return len(b) >= 0x30000 && b[0] == 0x02 && strings.Contains(string(b[0x10000:0x30000]), "LeapPad cart\n") &&
-		strings.Contains(string(b[0x10000:0x30000]), "LeapPad Classic RIB")
+	if len(b) >= 0x30000 && b[0] == 0x02 && strings.Contains(string(b[0x10000:0x30000]), "LeapPad cart\n") &&
+		strings.Contains(string(b[0x10000:0x30000]), "LeapPad Classic RIB") {
+		return true
+	}
+	// the 2000 and 2001 kernels (Mother Goose Songbook, Monsters, Inc.): the
+	// books' common start-up code, the kernel's banner beside its copyright
+	// and its "LeapPad %d" greeting
+	return bytes.HasPrefix(b, padBoot) && bytes.Contains(b[0x10000:0x10400], []byte("Have you copied our ROM?")) &&
+		bytes.Contains(b[0x10000:min(len(b), 0x30000)], []byte("LeapPad %d"))
 }
+
+// padBoot is how every LeapPad book cartridge starts: its 8051 start-up code.
+var padBoot = []byte{0x02, 0x00, 0x03, 0x90, 0xfc, 0x06, 0xe0, 0xf8, 0xa3, 0xe0, 0xf9, 0x90, 0xfc, 0x08, 0xe8, 0xf0}
