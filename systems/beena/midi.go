@@ -10,9 +10,9 @@ import "math"
 // stop and silence it. Bit 1 of 0x70000000 reads 1 while its buffer is
 // full.
 //
-// The chip's own synthesizer (with its 32 KB wave ROM, 9h0-0008.midipcm)
-// is not understood yet: Hopper plays the notes with a small synthesizer of
-// its own.
+// The notes are played from the synthesizer's wave ROM (9h0-0008.midipcm,
+// see wavebank.go) when it is there, and otherwise by a small stand-in
+// synthesizer of Hopper's own.
 type Midi struct {
 	fifo    []byte
 	playing bool
@@ -24,6 +24,9 @@ type Midi struct {
 
 	ch     [16]midiCh
 	voices [24]voice
+
+	bank *WaveBank  // the wave ROM, if there is one
+	sv   [24]sVoice // the voices' state when they play from it
 
 	combs   [][]float64 // reverb
 	aps     [][]float64
@@ -58,7 +61,7 @@ type voice struct {
 const midiFifoMax = 256
 
 func (s *Midi) reset() {
-	*s = Midi{div: 480, tempo: 500000}
+	*s = Midi{div: 480, tempo: 500000, bank: s.bank}
 	for i := range s.ch {
 		s.ch[i] = midiCh{vol: 100.0 / 127, expr: 1}
 	}
@@ -259,6 +262,14 @@ func (s *Midi) noteOn(c, note, vel byte) {
 	v := &s.voices[best]
 	*v = voice{on: true, held: true, ch: c, note: note, vel: math.Pow(float64(vel)/127, 1.6), noise: 0x12345 + uint32(note)}
 	v.freq = 440 * math.Pow(2, (float64(note)-69)/12)
+	s.sv[best] = sVoice{}
+	if s.bank != nil {
+		if r := s.bank.region(s.ch[c].prog, c == 9, note); r != nil {
+			s.sv[best].start(r)
+			v.drum = c == 9
+			return
+		}
+	}
 	if c == 9 {
 		v.drum = true
 		return
@@ -344,7 +355,13 @@ func (s *Midi) sample() float64 {
 		ch := &s.ch[v.ch]
 		v.age += dt
 		var x float64
-		if v.drum {
+		if sv := &s.sv[i]; sv.reg != nil {
+			var ok bool
+			x, ok = sv.out(float64(v.note)+ch.bend, v.held || ch.sustain || v.drum, s.bank)
+			if !ok {
+				v.on, sv.reg = false, nil
+			}
+		} else if v.drum {
 			x = v.drumSample(dt)
 		} else {
 			f := v.freq
@@ -449,6 +466,12 @@ func (s *Midi) sample() float64 {
 		sum += x * v.vel * ch.vol * ch.expr
 	}
 	return s.reverb(sum * 0.18)
+}
+
+// SetWaveROM gives the synthesizer its wave ROM (nil: the stand-in voices).
+func (s *Midi) SetWaveROM(b *WaveBank) {
+	s.bank = b
+	s.sv = [24]sVoice{}
 }
 
 func tri(ph float64) float64 { return 1 - 4*math.Abs(ph-0.5) }

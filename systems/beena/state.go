@@ -17,7 +17,7 @@ var stateCodec = &snap.Codec{
 	Skip: map[string]bool{
 		"Machine.ram": true, "Machine.lineBuf": true, "Machine.voices": true, "Machine.Frame": true,
 		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.V5": true, "CPU.V6": true, "CPU.BE": true,
-		"PCM.Out": true,
+		"PCM.Out": true, "Midi.bank": true, "Midi.sv": true,
 	},
 	SkipTypes: map[string]bool{"beena.Machine": true},
 }
@@ -67,6 +67,10 @@ func (m *Machine) RestoreState(st *State) error {
 	copy(m.ram[offMain:], rest[iramLen:])
 	m.CPU.FlushTLB()
 	m.PCM.Out = m.PCM.Out[:0]
+	if m.Music.bank != nil { // the notes playing from the wave ROM are not kept
+		m.Music.SetWaveROM(m.Music.bank)
+		m.Music.allOff()
+	}
 	m.PenDown, m.PadLeft, m.PadRight = false, 0, 0
 	m.render()
 	return nil

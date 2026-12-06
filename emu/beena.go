@@ -42,6 +42,34 @@ type beenaCore struct {
 
 const beenaBIOSCRC = 0x5471aaf8
 
+const beenaWaveCRC = 0xed336d29 // 9h0-0008.midipcm, the MIDI synthesizer's wave ROM
+
+// BeenaWaveROM finds the Beena's MIDI wave ROM (32 KB) in dir; nil when it
+// is not there (the music then uses Hopper's stand-in voices).
+func BeenaWaveROM(dir string) []byte {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var any []byte
+	for _, e := range ents {
+		if fi, err := e.Info(); err != nil || e.IsDir() || fi.Size() != 0x8000 {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		if crc32.ChecksumIEEE(b) == beenaWaveCRC {
+			return b
+		}
+		if strings.Contains(strings.ToLower(e.Name()), "midipcm") {
+			any = b
+		}
+	}
+	return any
+}
+
 // BeenaFirmware finds the Beena's BIOS (9h0-0008.bios.ic1, 128 KB) in dir.
 func BeenaFirmware(dir string) ([]byte, error) {
 	ents, err := os.ReadDir(dir)
@@ -105,6 +133,7 @@ func StartBeena(fwDir, cart string) (*Session, error) {
 		}
 	}
 	bc := &beenaCore{m: beena.New(bios, c)}
+	bc.m.Music.SetWaveROM(beena.ParseWaveROM(BeenaWaveROM(fwDir)))
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: beena.ScreenW, nativeH: beena.ScreenH}
 	s.bn = bc
