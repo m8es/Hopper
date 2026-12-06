@@ -495,10 +495,25 @@ func (b *Bus) updateVideoEdges() {
 	}
 	latest := cmpLine != 0 && pos >= cmpLine*cpl
 	b.lastVideoScanline = uint32(pos / cpl)
-	if latest {
+	switch {
+	case b.TV != 0 && latest:
+		b.orMM(0x7063, 0x0001)
+		b.clrMM(0x7063, 0x0800)
+		b.orMM(0x705a, 0x0002)
+	case b.TV != 0:
+		// TV boards: bit 11 comes at the start of the frame, and only
+		// while 0x707F bit 7 is set (the newer JAKKS games' double
+		// buffering, where they run their sound from it and keep the
+		// vertical blank, bit 0, for the picture; their interrupt code
+		// counts frames on bit 0 only while bit 7 is clear).
+		if b.mm(0x707f)&0x0080 != 0 {
+			b.orMM(0x7063, 0x0800)
+		}
+		b.clrMM(0x7063, 0x0001)
+	case latest:
 		b.orMM(0x7063, 0x0801)
 		b.orMM(0x705a, 0x0002)
-	} else {
+	default:
 		b.clrMM(0x7063, 0x0801)
 	}
 	b.scheduleNextVideoEdge()
