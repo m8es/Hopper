@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -1570,10 +1571,24 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		bar = append(bar, barButton{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, barButton{"Save", func() { a.SaveSlot(0) }},
 			barButton{"Load", func() { a.LoadSlot(0) }}, barButton{"Full screen", a.toggleFS}, barButton{"Controls", a.showControls})
 		if !a.subtitleToolsReady() {
-			bar = append(bar, barButton{a.subtitleToolsLabel(), func() {
-				a.toast("Fetching whisper.cpp, ffmpeg and a Whisper model (about 1.3 GB) into Tools\\whisper, for the optional subtitles")
-				a.getSubtitleTools()
-			}})
+			if a.subtitleChoosing() {
+				// the model sizes come first, so a narrow window still shows them
+				var pick []barButton
+				for _, wm := range whisperModels {
+					wm := wm
+					pick = append(pick, barButton{wm.Label, func() {
+						a.toast("Fetching whisper.cpp, ffmpeg and the " + strings.SplitN(wm.Label, ":", 2)[0] + " Whisper model into Tools\\whisper, for the optional subtitles")
+						a.getSubtitleTools(wm.File)
+					}})
+				}
+				pick = append(pick, barButton{"Cancel", func() { a.subtitleChoose(false) }})
+				bar = pick
+			} else {
+				bar = append(bar, barButton{a.subtitleToolsLabel(), func() {
+					a.toast("Choose a model size: Small is quickest, Large gives the best English (it takes longer to make the subtitles)")
+					a.subtitleChoose(true)
+				}})
+			}
 		} else {
 			a.subtitleToolsLabel()
 		}

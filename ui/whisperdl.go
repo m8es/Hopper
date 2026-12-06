@@ -26,9 +26,16 @@ type toolFetch struct {
 	total   int64
 	done    string // message to show when finished (taken once)
 	started time.Time
+	model   string // the Whisper model chosen
+	choose  bool   // the play bar offers the model sizes
 }
 
-const whisperModel = "ggml-large-v3-q5_0.bin"
+// whisperModels are the model sizes offered: label and file.
+var whisperModels = []struct{ Label, File string }{
+	{"Small: fastest (0.5 GB)", "ggml-small.bin"},
+	{"Medium (1.5 GB)", "ggml-medium.bin"},
+	{"Large: best English (1.1 GB)", "ggml-large-v3-q5_0.bin"},
+}
 
 func (a *App) whisperDir() string { return filepath.Join(a.Dir, "Tools", "whisper") }
 
@@ -60,14 +67,14 @@ func (a *App) subtitleToolsLabel() string {
 	return "Get subtitle tools"
 }
 
-func (a *App) getSubtitleTools() {
+func (a *App) getSubtitleTools(model string) {
 	f := &a.tools
 	f.mu.Lock()
 	if f.busy {
 		f.mu.Unlock()
 		return
 	}
-	f.busy, f.started = true, time.Now()
+	f.busy, f.started, f.model, f.choose = true, time.Now(), model, false
 	f.mu.Unlock()
 	go func() {
 		err := a.fetchSubtitleTools()
@@ -111,8 +118,11 @@ func (a *App) fetchSubtitleTools() error {
 		}
 	}
 	if ms, _ := filepath.Glob(filepath.Join(d, "ggml-*.bin")); len(ms) == 0 {
-		u := "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + whisperModel
-		if err := a.fetchFile("Whisper model", u, filepath.Join(d, whisperModel)); err != nil {
+		a.tools.mu.Lock()
+		model := a.tools.model
+		a.tools.mu.Unlock()
+		u := "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + model
+		if err := a.fetchFile("Whisper model", u, filepath.Join(d, model)); err != nil {
 			return err
 		}
 	}
@@ -242,4 +252,17 @@ func (a *App) fetchZip(what, url, dir string, keep func(string) bool) error {
 		return errors.New(what + ": the download did not hold the expected files")
 	}
 	return nil
+}
+
+// subtitleChoosing reports whether the play bar should offer the sizes.
+func (a *App) subtitleChoosing() bool {
+	a.tools.mu.Lock()
+	defer a.tools.mu.Unlock()
+	return a.tools.choose && !a.tools.busy
+}
+
+func (a *App) subtitleChoose(on bool) {
+	a.tools.mu.Lock()
+	a.tools.choose = on
+	a.tools.mu.Unlock()
 }
