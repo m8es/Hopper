@@ -24,7 +24,7 @@ var stateCodec = &snap.Codec{
 		"GL.vs":         true,
 		"GL.fronts":     true,
 		"GL.NoFastPath": true,
-		"CPU.V5":        true, "CPU.V6": true,
+		"CPU.V5":        true, "CPU.V6": true, "CPU.BE": true,
 	},
 	SkipTypes: map[string]bool{"lf2000.Machine": true},
 	// The camera (added after states were in use) is not kept: its sensor

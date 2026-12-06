@@ -32,20 +32,22 @@ const (
 type Machine struct {
 	CPU *arm.CPU
 
-	bios   []byte // 128 KB, big-endian
-	iram   [0x4000]byte
-	vregs  [0x40]uint32
-	vram   [0x30000]byte  // 0x40010000-0x4003ffff: sprites, palette, y scroll
-	io0    [0x10]byte     // 0x5000xxxx, unknown
-	sens   [0x20]uint32   // 0x5002xxxx sensors
-	aux    [0x40]uint32   // 0x5003xxxx
-	rtc    [0x80]uint16   // 0x6000xxxx
-	ram6   [0x30000]byte  // 0x60010000-0x6003ffff
-	midi   [8]uint32      // 0x7000xxxx
-	ram7   [0x30000]byte  // 0x70010000-0x7003ffff
-	main   [0x200000]byte // 0xc0000000-0xc01fffff
-	cart   []byte         // big-endian
-	cartAt uint32
+	// ram holds, word-invariant (each aligned word a little-endian number,
+	// as the processor's big-endian mode reads it), the internal RAM, the
+	// BIOS, the cartridge and main memory, so the processor reaches them
+	// directly.
+	ram     []byte
+	vregs   [0x40]uint32
+	vram    [0x30000]byte // 0x40010000-0x4003ffff: sprites, palette, y scroll
+	io0     [0x10]byte    // 0x5000xxxx, unknown
+	sens    [0x20]uint32  // 0x5002xxxx sensors
+	aux     [0x40]uint32  // 0x5003xxxx
+	rtc     [0x80]uint16  // 0x6000xxxx
+	ram6    [0x30000]byte // 0x60010000-0x6003ffff
+	midi    [8]uint32     // 0x7000xxxx
+	ram7    [0x30000]byte // 0x70010000-0x7003ffff
+	cartLen uint32
+	cartAt  uint32
 
 	PCM   PCM
 	Music Midi
@@ -77,22 +79,30 @@ type Machine struct {
 // New builds a Beena with the BIOS (9h0-0008.bios.ic1) and a cartridge
 // dump as distributed (16-bit words byte-swapped); cart may be nil.
 func New(bios, cart []byte) *Machine {
-	m := &Machine{bios: bios, Now: time.Now}
+	m := &Machine{Now: time.Now}
+	cl := len(cart) &^ 3
+	if cl > cartMax {
+		cl = cartMax
+	}
+	m.cartLen = uint32(cl)
+	m.ram = make([]byte, offMain+mainLen)
+	putBE(m.ram[offBIOS:offBIOS+biosLen], bios)
 	if cart != nil {
-		c := make([]byte, len(cart)&^1)
-		for i := 0; i+1 < len(c); i += 2 {
-			c[i], c[i+1] = cart[i+1], cart[i]
+		// dumps keep each 16-bit word byte-swapped
+		be := make([]byte, cl)
+		for i := 0; i+1 < cl; i += 2 {
+			be[i], be[i+1] = cart[i+1], cart[i]
 		}
-		m.cart = c
+		putBE(m.ram[offCart:offCart+cartMax], be)
 		m.cartAt = romMask
-		if len(c) >= 0xe0 {
-			if b := binary.BigEndian.Uint32(c[0xdc:]); b == romFlash {
-				m.cartAt = romFlash
-			}
+		if cl >= 0xe0 && binary.BigEndian.Uint32(be[0xdc:]) == romFlash {
+			m.cartAt = romFlash
 		}
 	}
-	m.CPU = arm.New(nil, 0, m)
+	m.CPU = arm.New(m.ram, 0xc0000000-offMain, m)
 	m.CPU.V5 = true // misaligned word loads rotate, as on the ARM7
+	m.CPU.BE = true
+	m.CPU.SetPageMap(m.pageMap)
 	m.Frame = make([]uint32, ScreenW*ScreenH)
 	m.Reset()
 	return m
@@ -116,12 +126,85 @@ func (m *Machine) Reset() {
 	m.updateRTC()
 }
 
+// Where each memory sits in ram.
+const (
+	offIRAM = 0
+	iramLen = 0x4000
+	offBIOS = offIRAM + iramLen
+	biosLen = 0x20000
+	offCart = offBIOS + biosLen
+	cartMax = 0x800000
+	offMain = offCart + cartMax
+	mainLen = 0x200000
+)
+
+// putBE stores big-endian bytes word-invariant.
+func putBE(dst, src []byte) {
+	for i := 0; i+3 < len(src) && i+3 < len(dst); i += 4 {
+		dst[i], dst[i+1], dst[i+2], dst[i+3] = src[i+3], src[i+2], src[i+1], src[i]
+	}
+}
+
+// pageMap tells the processor where the BIOS, internal RAM and cartridge
+// pages are in ram (main memory it finds itself).
+func (m *Machine) pageMap(pp uint32, write bool) (uint32, bool) {
+	switch pp >> 28 {
+	case 0x0:
+		if pp < biosLen && !write {
+			return offBIOS + pp, true
+		}
+	case 0x2:
+		return offIRAM + pp&(iramLen-1), true
+	case 0x8, 0x9, 0xa, 0xb:
+		if !write && pp&0xe0000000 == m.cartAt&0xe0000000 && pp&0x1f000000 == 0 {
+			if o := pp & (cartMax - 1); o < m.cartLen {
+				return offCart + o, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// mem reads size bytes at offset o of ram (big-endian order).
+func (m *Machine) mem(o uint32, size int) uint32 {
+	switch size {
+	case 1:
+		return uint32(m.ram[o^3])
+	case 2:
+		o &^= 1
+		return uint32(binary.LittleEndian.Uint16(m.ram[o^2:]))
+	}
+	return binary.LittleEndian.Uint32(m.ram[o&^3:])
+}
+
+func (m *Machine) setMem(o uint32, size int, v uint32) {
+	switch size {
+	case 1:
+		m.ram[o^3] = byte(v)
+	case 2:
+		o &^= 1
+		binary.LittleEndian.PutUint16(m.ram[o^2:], uint16(v))
+	default:
+		binary.LittleEndian.PutUint32(m.ram[o&^3:], v)
+	}
+}
+
+// B is the byte at main memory offset o; H the big-endian halfword.
+func (m *Machine) B(o uint32) byte { return m.ram[(offMain+o)^3] }
+func (m *Machine) H(o uint32) uint32 {
+	return uint32(binary.LittleEndian.Uint16(m.ram[(offMain+o&^1)^2:]))
+}
+
 // CartTitle is the cartridge's product code from its header, or "".
 func (m *Machine) CartTitle() string {
-	if len(m.cart) < 0x60 {
+	if m.cartLen < 0x60 {
 		return ""
 	}
-	return cstr(m.cart[0x40:0x60])
+	b := make([]byte, 0x20)
+	for i := range b {
+		b[i] = byte(m.mem(offCart+0x40+uint32(i), 1))
+	}
+	return cstr(b)
 }
 
 func cstr(b []byte) string {
@@ -183,11 +266,11 @@ func merge(w uint32, a uint32, size int, v uint32) uint32 {
 func (m *Machine) Read(a uint32, size int) uint32 {
 	switch a >> 28 {
 	case 0x0:
-		if a < uint32(len(m.bios)) {
-			return rd(m.bios, a, size)
+		if a < biosLen {
+			return m.mem(offBIOS+a, size)
 		}
 	case 0x2:
-		return rd(m.iram[:], a&0x3fff, size)
+		return m.mem(offIRAM+a&(iramLen-1), size)
 	case 0x4:
 		if a&0xffff < 0x100 && a < 0x40010000 {
 			return part(m.vregs[a&0xff>>2], a, size)
@@ -242,14 +325,14 @@ func (m *Machine) Read(a uint32, size int) uint32 {
 		}
 	case 0x8, 0x9, 0xa, 0xb:
 		if a&0xe0000000 == m.cartAt&0xe0000000 && a&0x1f000000 == 0 {
-			if o := a & 0x7fffff; o < uint32(len(m.cart)) {
-				return rd(m.cart, o, size)
+			if o := a & (cartMax - 1); o < m.cartLen {
+				return m.mem(offCart+o, size)
 			}
 		}
 		return ones(size)
 	case 0xc:
-		if o := a - 0xc0000000; o < uint32(len(m.main)) {
-			return rd(m.main[:], o, size)
+		if o := a - 0xc0000000; o < mainLen {
+			return m.mem(offMain+o, size)
 		}
 	}
 	return 0
@@ -268,7 +351,7 @@ func ones(size int) uint32 {
 func (m *Machine) Write(a uint32, size int, v uint32) {
 	switch a >> 28 {
 	case 0x2:
-		wr(m.iram[:], a&0x3fff, size, v)
+		m.setMem(offIRAM+a&(iramLen-1), size, v)
 	case 0x4:
 		if a&0xffff < 0x100 && a < 0x40010000 {
 			r := a & 0xff >> 2
@@ -333,8 +416,8 @@ func (m *Machine) Write(a uint32, size int, v uint32) {
 			wr(m.ram7[:], o, size, v)
 		}
 	case 0xc:
-		if o := a - 0xc0000000; o < uint32(len(m.main)) {
-			wr(m.main[:], o, size, v)
+		if o := a - 0xc0000000; o < mainLen {
+			m.setMem(offMain+o, size, v)
 		}
 	}
 }

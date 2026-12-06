@@ -19,7 +19,7 @@ import (
 var stateCodec = &snap.Codec{
 	Skip: map[string]bool{
 		"Machine.RAM": true, "Machine.seen": true, "Machine.uniqueKey": true,
-		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.V5": true, "CPU.V6": true,
+		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.V5": true, "CPU.V6": true, "CPU.BE": true,
 		"sdCard.Image": true, "sdCard.dirty": true,
 		"nandPort.cart": true,
 		"apu.Out":       true,

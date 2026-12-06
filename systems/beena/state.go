@@ -15,8 +15,8 @@ import (
 
 var stateCodec = &snap.Codec{
 	Skip: map[string]bool{
-		"Machine.bios": true, "Machine.cart": true, "Machine.Frame": true,
-		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.V5": true, "CPU.V6": true,
+		"Machine.ram": true, "Machine.Frame": true,
+		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.V5": true, "CPU.V6": true, "CPU.BE": true,
 		"PCM.Out": true,
 	},
 	SkipTypes: map[string]bool{"beena.Machine": true},
@@ -31,7 +31,7 @@ type State struct {
 	ThumbH int
 	Thumb  []byte // RGBA
 	sig    uint64
-	blob   []byte
+	blob   []byte // the machine, then its internal RAM and main memory
 }
 
 // CaptureState copies the machine (which must not be running).
@@ -46,6 +46,8 @@ func (m *Machine) CaptureState() *State {
 		}
 	}
 	st.blob = stateCodec.Encode(make([]byte, 0, 4<<20), m)
+	st.blob = append(st.blob, m.ram[offIRAM:offIRAM+iramLen]...)
+	st.blob = append(st.blob, m.ram[offMain:offMain+mainLen]...)
 	return st
 }
 
@@ -54,9 +56,15 @@ func (m *Machine) RestoreState(st *State) error {
 	if st.sig != stateCodec.Signature(m) {
 		return errors.New("this state was saved by a different version of Hopper")
 	}
-	if _, err := stateCodec.Decode(st.blob, m); err != nil {
+	rest, err := stateCodec.Decode(st.blob, m)
+	if err != nil {
 		return err
 	}
+	if len(rest) != iramLen+mainLen {
+		return errors.New("this state is damaged")
+	}
+	copy(m.ram[offIRAM:], rest[:iramLen])
+	copy(m.ram[offMain:], rest[iramLen:])
 	m.CPU.FlushTLB()
 	m.PCM.Out = m.PCM.Out[:0]
 	m.PenDown, m.PadLeft, m.PadRight = false, 0, 0

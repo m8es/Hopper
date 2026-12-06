@@ -28,7 +28,7 @@ func (m *Machine) color(y int, px byte) uint32 {
 }
 
 func (m *Machine) scrollX(x, i int) int {
-	x -= sext10(m.be16(m.main[0xc6000:0xc6900], i%0x480))
+	x -= sext10(m.H(0xc6000 + uint32(i%0x480)*2))
 	if x > 0x2c0+0xa0 {
 		x -= 0x2c0 + 0xa0*2
 	}
@@ -54,9 +54,13 @@ func (m *Machine) scrollY(y, i int) int {
 }
 
 // tile draws a 16 x 16 tile with its top left at (dx, dy) on the screen,
-// each pixel scale x scale.
-func (m *Machine) tile(data []byte, idx int, flipX, flipY bool, dx, dy, scale int) {
-	t := data[(idx&0x7ff)*256:]
+// each pixel scale x scale; base is the tile data's offset in main memory.
+func (m *Machine) tile(base uint32, idx int, flipX, flipY bool, dx, dy, scale int) {
+	if dx <= -16*scale || dy <= -16*scale || dx >= ScreenW || dy >= ScreenH {
+		return
+	}
+	t := m.ram[offMain+base+uint32(idx&0x7ff)*256:]
+	t = t[:256]
 	for ty := 0; ty < 16; ty++ {
 		sy := ty
 		if flipY {
@@ -67,7 +71,7 @@ func (m *Machine) tile(data []byte, idx int, flipX, flipY bool, dx, dy, scale in
 			if flipX {
 				sx = 15 - tx
 			}
-			px := t[sy*16+sx]
+			px := t[(sy*16+sx)^3]
 			if px == 0 {
 				continue
 			}
@@ -91,7 +95,6 @@ func (m *Machine) tile(data []byte, idx int, flipX, flipY bool, dx, dy, scale in
 
 func (m *Machine) layer(mapOff int, sidx int, overlay bool) {
 	ctl := m.vregs[0x10/4]
-	tm := m.main[mapOff : mapOff+0x2000]
 	for off := 0; off < 0x1000; off++ {
 		y := (off/64 - 2) * 16
 		x := (off%64 - 10) * 16
@@ -104,13 +107,13 @@ func (m *Machine) layer(mapOff int, sidx int, overlay bool) {
 		}
 		x = m.scrollX(x, xi)
 		y = m.scrollY(y, yi)
-		t := m.be16(tm, off)
+		t := m.H(uint32(mapOff + off*2))
 		if (t&0x4000 != 0) != overlay {
 			continue
 		}
-		data := m.main[0x100000:0x180000]
+		data := uint32(0x100000)
 		if t&0x800 != 0 {
-			data = m.main[0x180000:0x200000]
+			data = 0x180000
 		}
 		m.tile(data, int(t), t&0x1000 != 0, t&0x2000 != 0, x*m.scale, y*m.scale, m.scale)
 	}
@@ -118,7 +121,7 @@ func (m *Machine) layer(mapOff int, sidx int, overlay bool) {
 
 func (m *Machine) sprites(overlay bool) {
 	sp := m.vram[0:0x400]
-	data := m.main[0x180000:0x200000]
+	data := uint32(0x180000)
 	var dx, dy int
 	switch m.vregs[0x38/4] & 0xff {
 	case 0x2c:
@@ -177,7 +180,7 @@ func (m *Machine) bitmap() {
 			if i >= 0xc6000/2 {
 				return
 			}
-			c := m.be16(m.main[:0xc6000], i)
+			c := m.H(uint32(i) * 2)
 			i++
 			if c == 0 || y >= ch || x >= cw {
 				continue

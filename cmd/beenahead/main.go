@@ -8,6 +8,9 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"strconv"
+
+	"leapemu/core/arm"
 	"strings"
 	"time"
 
@@ -36,6 +39,10 @@ func main() {
 		}
 	}
 	m := beena.New(b, c)
+	if os.Getenv("FIXTIME") != "" {
+		t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+		m.Now = func() time.Time { return t0.Add(time.Duration(m.Frames) * time.Second / 60) }
+	}
 	m.Page = *page
 	fmt.Println("cart:", m.CartTitle())
 	t0 := time.Now()
@@ -63,6 +70,15 @@ func main() {
 		}
 		if pg, ok := pv[f]; ok {
 			m.Page = pg
+		}
+		if tf, _ := strconv.Atoi(os.Getenv("TRACEFRAME")); tf == f {
+			tw, _ := os.Create("trace.txt")
+			defer tw.Close()
+			m.CPU.Trace = func(c *arm.CPU, pc, insn uint32, thumb bool) {
+				fmt.Fprintf(tw, "%08x %08x %08x %08x %08x %08x\n", pc, insn, c.R[0], c.R[1], c.R[2], c.R[3])
+			}
+		} else {
+			m.CPU.Trace = nil
 		}
 		m.RunFrame()
 		if (*every > 0 && f%*every == 0) || f == *frames {
