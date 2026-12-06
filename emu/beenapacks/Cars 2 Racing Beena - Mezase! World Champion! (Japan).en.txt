@@ -1,0 +1,7 @@
+# English translation pack for Cars 2 Racing Beena - Mezase! World Champion! (Japan) (Beena).
+# T switches English on and off in Hopper; F8 saves a screen to add more.
+
+# Book page 1
+[screen 56463e1592988482 8]
+418 384 96 28 Race
+528 392 104 30 Paintball

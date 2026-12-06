@@ -1,0 +1,8 @@
+# English translation pack for Point Gakushuu 10-masu Keisan (Japan) (Beena).
+# T switches English on and off in Hopper; F8 saves a screen to add more.
+
+# Book page 1
+[screen 26a3e96a46ede94c 8]
+172 88 140 36 Addition
+420 182 226 60 Practice
+420 302 226 62 Challenge

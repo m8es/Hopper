@@ -1,0 +1,245 @@
+package ui
+
+import (
+	"archive/zip"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Subtitle tools: for the Beena's optional spoken-line subtitles, Hopper
+// can fetch whisper.cpp (MIT), an LGPL build of ffmpeg and a Whisper model
+// (MIT) from their own release pages into Tools\whisper, only when asked.
+
+type toolFetch struct {
+	mu      sync.Mutex
+	busy    bool
+	what    string // what is being fetched
+	got     int64
+	total   int64
+	done    string // message to show when finished (taken once)
+	started time.Time
+}
+
+const whisperModel = "ggml-large-v3-q5_0.bin"
+
+func (a *App) whisperDir() string { return filepath.Join(a.Dir, "Tools", "whisper") }
+
+// subtitleToolsReady reports whether Tools\whisper has all three parts.
+func (a *App) subtitleToolsReady() bool {
+	d := a.whisperDir()
+	ms, _ := filepath.Glob(filepath.Join(d, "ggml-*.bin"))
+	_, e1 := os.Stat(filepath.Join(d, "ffmpeg.exe"))
+	_, e2 := os.Stat(filepath.Join(d, "whisper-cli.exe"))
+	return e1 == nil && e2 == nil && len(ms) > 0
+}
+
+// subtitleToolsLabel is the play bar's label for the fetch, and shows the
+// finished message once.
+func (a *App) subtitleToolsLabel() string {
+	f := &a.tools
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.done != "" {
+		a.toast(f.done)
+		f.done = ""
+	}
+	if f.busy {
+		if f.total > 0 {
+			return fmt.Sprintf("%s %d%%", f.what, f.got*100/f.total)
+		}
+		return f.what + "..."
+	}
+	return "Get subtitle tools"
+}
+
+func (a *App) getSubtitleTools() {
+	f := &a.tools
+	f.mu.Lock()
+	if f.busy {
+		f.mu.Unlock()
+		return
+	}
+	f.busy, f.started = true, time.Now()
+	f.mu.Unlock()
+	go func() {
+		err := a.fetchSubtitleTools()
+		f.mu.Lock()
+		f.busy = false
+		if err != nil {
+			f.done = "Could not get the subtitle tools: " + err.Error()
+		} else {
+			f.done = "Subtitle tools are ready. In a Beena game: F7 copies its spoken lines out, then run \"Make English subtitles.cmd\" in that folder; S shows the subtitles"
+		}
+		f.mu.Unlock()
+	}()
+}
+
+func (a *App) fetchSubtitleTools() error {
+	d := a.whisperDir()
+	if err := os.MkdirAll(d, 0o755); err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(d, "whisper-cli.exe")); err != nil {
+		u, err := releaseAsset("ggml-org/whisper.cpp", func(n string) bool { return n == "whisper-bin-x64.zip" })
+		if err != nil {
+			return err
+		}
+		if err := a.fetchZip("whisper.cpp", u, d, func(n string) bool {
+			b := filepath.Base(n)
+			return strings.HasSuffix(b, ".dll") || b == "whisper-cli.exe"
+		}); err != nil {
+			return err
+		}
+	}
+	if _, err := os.Stat(filepath.Join(d, "ffmpeg.exe")); err != nil {
+		u, err := releaseAsset("BtbN/FFmpeg-Builds", func(n string) bool {
+			return strings.HasPrefix(n, "ffmpeg-n") && strings.Contains(n, "-win64-lgpl-") && !strings.Contains(n, "shared") && strings.HasSuffix(n, ".zip")
+		})
+		if err != nil {
+			return err
+		}
+		if err := a.fetchZip("ffmpeg", u, d, func(n string) bool { return strings.HasSuffix(n, "/bin/ffmpeg.exe") }); err != nil {
+			return err
+		}
+	}
+	if ms, _ := filepath.Glob(filepath.Join(d, "ggml-*.bin")); len(ms) == 0 {
+		u := "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + whisperModel
+		if err := a.fetchFile("Whisper model", u, filepath.Join(d, whisperModel)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// releaseAsset finds the download address of the newest release asset of
+// a GitHub project that pick accepts (looking back a few releases, as some
+// carry no files).
+func releaseAsset(repo string, pick func(string) bool) (string, error) {
+	req, _ := http.NewRequest("GET", "https://api.github.com/repos/"+repo+"/releases?per_page=8", nil)
+	req.Header.Set("User-Agent", AppName+"/"+Version)
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return "", fmt.Errorf("GitHub answered %s for %s", resp.Status, repo)
+	}
+	var rels []struct {
+		Assets []struct {
+			Name string `json:"name"`
+			URL  string `json:"browser_download_url"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rels); err != nil {
+		return "", err
+	}
+	for _, r := range rels {
+		for _, as := range r.Assets {
+			if pick(as.Name) {
+				return as.URL, nil
+			}
+		}
+	}
+	return "", errors.New("no suitable download found for " + repo)
+}
+
+func (a *App) fetchFile(what, url, dst string) error {
+	f := &a.tools
+	f.mu.Lock()
+	f.what, f.got, f.total = what, 0, 0
+	f.mu.Unlock()
+	req, _ := http.NewRequest("GET", url, nil)
+	req.Header.Set("User-Agent", AppName+"/"+Version)
+	resp, err := (&http.Client{Timeout: 2 * time.Hour}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("%s: the server answered %s", what, resp.Status)
+	}
+	f.mu.Lock()
+	f.total = resp.ContentLength
+	f.mu.Unlock()
+	tmp := dst + ".part"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 256<<10)
+	for {
+		k, rerr := resp.Body.Read(buf)
+		if k > 0 {
+			if _, err := out.Write(buf[:k]); err != nil {
+				out.Close()
+				os.Remove(tmp)
+				return err
+			}
+			f.mu.Lock()
+			f.got += int64(k)
+			f.mu.Unlock()
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			out.Close()
+			os.Remove(tmp)
+			return rerr
+		}
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+// fetchZip downloads a zip and puts the files keep accepts into dir (by
+// their base names).
+func (a *App) fetchZip(what, url, dir string, keep func(string) bool) error {
+	tmp := filepath.Join(dir, what+".zip")
+	if err := a.fetchFile(what, url, tmp); err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	z, err := zip.OpenReader(tmp)
+	if err != nil {
+		return err
+	}
+	defer z.Close()
+	n := 0
+	for _, e := range z.File {
+		if e.FileInfo().IsDir() || !keep(e.Name) {
+			continue
+		}
+		r, err := e.Open()
+		if err != nil {
+			return err
+		}
+		out, err := os.Create(filepath.Join(dir, filepath.Base(e.Name)))
+		if err != nil {
+			r.Close()
+			return err
+		}
+		_, err = io.Copy(out, r)
+		r.Close()
+		out.Close()
+		if err != nil {
+			return err
+		}
+		n++
+	}
+	if n == 0 {
+		return errors.New(what + ": the download did not hold the expected files")
+	}
+	return nil
+}

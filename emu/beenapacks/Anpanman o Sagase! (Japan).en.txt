@@ -1,0 +1,6 @@
+# English translation pack for Anpanman o Sagase! (Japan) (Beena).
+# T switches English on and off in Hopper; F8 saves a screen to add more.
+
+# Book page 1
+[screen 5a25e66abbd23278 8]
+58 57 588 76 Find the friends who will help out!

@@ -1,0 +1,8 @@
+# English translation pack for Soreike! Anpanman o-Mise ga Ippai! TV de o-Ryouri Tsukutchao (Japan) (Beena).
+# T switches English on and off in Hopper; F8 saves a screen to add more.
+
+# Book page 1
+[screen d3945c3635859e6c 8]
+85 52 250 58 Restaurant
+366 102 164 46 Lunch Boxes
+546 70 154 40 Burgers

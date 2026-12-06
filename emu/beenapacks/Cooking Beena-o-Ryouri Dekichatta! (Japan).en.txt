@@ -1,0 +1,6 @@
+# English translation pack for Cooking Beena-o-Ryouri Dekichatta! (Japan) (Beena).
+# T switches English on and off in Hopper; F8 saves a screen to add more.
+
+# Book page 1
+[screen c26329cdbbcecadd 8]
+62 68 225 80 Family\nRestaurant

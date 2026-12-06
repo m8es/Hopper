@@ -1,0 +1,9 @@
+# English translation pack for Kazoku Minna no Nouryoku Trainer (Japan) (Beena).
+# T switches English on and off in Hopper; F8 saves a screen to add more.
+
+# Book page 1
+[screen c551e40e96d5d513 8]
+95 45 515 58 Training with Colors and Shapes
+85 140 280 68 Colors and Shapes\nin Order
+210 235 280 68 Which shape is it?
+340 333 280 68 Balloon Catch

@@ -199,6 +199,7 @@ type App struct {
 	drops          dropQueue // dropped files waiting to be added
 	workSeen       int
 	upd            updater
+	tools          toolFetch // the Beena subtitle tools being fetched
 	autoChecked    bool
 	// ProgramDir is the folder holding the program (updates are written
 	// there); InstallUpdate swaps a downloaded program in and restarts.
@@ -1537,6 +1538,44 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 				}}
 				bar = append(bar[:len(bar)-2], vb, bar[len(bar)-2], bar[len(bar)-1])
 			}
+		}
+	}
+	if a.Sess.IsBeena() {
+		eng := "English: on"
+		if on, have := a.Sess.BeenaEnglish(false); !on || !have {
+			eng = "English: off"
+		}
+		sub := "Subtitles: off"
+		if on, _ := a.Sess.BeenaSubtitles(false); on {
+			sub = "Subtitles: on"
+		}
+		pen := "Pen: TV"
+		if a.Sess.BeenaBookPen(false) {
+			pen = "Pen: book"
+		}
+		page := fmt.Sprintf("Page %d", a.Sess.BeenaPageNow())
+		if a.Sess.BeenaPageNow() == 0 {
+			page = "Book closed"
+		}
+		bar = []barButton{{"< Page", func() { a.Sess.BeenaPage(a.Sess.BeenaPageNow() - 1) }}, {page, func() {}}, {"Page >", func() { a.Sess.BeenaPage(a.Sess.BeenaPageNow() + 1) }},
+			{pen, func() { a.Sess.BeenaBookPen(true) }}, {eng, func() {
+				if _, have := a.Sess.BeenaEnglish(true); !have {
+					a.toast("This cartridge has no English translation pack yet")
+				}
+			}}, {sub, func() {
+				if on, have := a.Sess.BeenaSubtitles(true); on && !have {
+					a.toast("This cartridge has no subtitles yet: F7 copies its spoken lines out to make them")
+				}
+			}}}
+		bar = append(bar, barButton{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, barButton{"Save", func() { a.SaveSlot(0) }},
+			barButton{"Load", func() { a.LoadSlot(0) }}, barButton{"Full screen", a.toggleFS}, barButton{"Controls", a.showControls})
+		if !a.subtitleToolsReady() {
+			bar = append(bar, barButton{a.subtitleToolsLabel(), func() {
+				a.toast("Fetching whisper.cpp, ffmpeg and a Whisper model (about 1.3 GB) into Tools\\whisper, for the optional subtitles")
+				a.getSubtitleTools()
+			}})
+		} else {
+			a.subtitleToolsLabel()
 		}
 	}
 	barEnd := x + w - a.px(8)

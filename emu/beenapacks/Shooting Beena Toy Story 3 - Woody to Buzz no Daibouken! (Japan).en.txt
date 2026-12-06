@@ -1,0 +1,8 @@
+# English translation pack for Shooting Beena Toy Story 3 - Woody to Buzz no Daibouken! (Japan) (Beena).
+# T switches English on and off in Hopper; F8 saves a screen to add more.
+
+# Book page 1
+[screen 92d65eb6b9e183f2 8]
+352 366 84 38 Game 1
+446 366 84 38 Game 2
+541 362 84 38 Game 3

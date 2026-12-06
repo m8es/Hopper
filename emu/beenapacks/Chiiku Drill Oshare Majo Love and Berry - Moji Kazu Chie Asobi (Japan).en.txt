@@ -1,0 +1,9 @@
+# English translation pack for Chiiku Drill Oshare Majo Love and Berry - Moji Kazu Chie Asobi (Japan) (Beena).
+# T switches English on and off in Hopper; F8 saves a screen to add more.
+
+# Book page 1
+[screen ab8ea8e846d8a887 8]
+176 112 160 76 Let's trace
+366 112 160 76 Where is it?
+176 282 160 76 Which one\nis the same?
+366 282 160 76 Coloring

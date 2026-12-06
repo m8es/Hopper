@@ -46,13 +46,18 @@ type transPack struct {
 
 // loadTransPack reads a pack; nil if there is none.
 func loadTransPack(path string) (*transPack, error) {
-	f, err := os.Open(path)
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil
 	}
-	defer f.Close()
+	return parseTransPack(path, string(b))
+}
+
+// parseTransPack reads a pack's text (path names it in errors).
+func parseTransPack(path, text string) (*transPack, error) {
+	var err error
 	p := &transPack{}
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(strings.NewReader(text))
 	n := 0
 	for sc.Scan() {
 		n++

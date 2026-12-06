@@ -1,0 +1,8 @@
+# English translation pack for Tomica de Asobou! (Beena).
+# Each [screen] line is a picture's fingerprint; the boxes under it are drawn
+# over that picture. In Hopper, T switches English on and off, and F8 saves
+# the picture with its fingerprint in its name (for adding more screens).
+
+# Title screen
+[screen efcf98ab97a95a7b 8]
+150 246 410 40 Beena: Let's Play with Tomica!

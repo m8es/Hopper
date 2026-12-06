@@ -1,0 +1,8 @@
+# English translation pack for Chiiku Drill Pocket Monsters Diamond & Pearl - Moji Kazu Chie Asobi (Japan) (Beena).
+# T switches English on and off in Hopper; F8 saves a screen to add more.
+
+# Book page 1
+[screen ab50cacad4d686aa 8]
+185 102 345 44 Letters and Words
+185 212 345 44 Do you remember?
+185 322 345 44 Word Search

@@ -1,6 +1,7 @@
 package emu
 
 import (
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,11 +28,12 @@ type beenaCore struct {
 	resamp  float64
 	bookPen bool // the mouse points at the Storyware book's page, not the TV
 
-	packPath string     // the cartridge's English translation pack
-	pack     *transPack // as last read
-	packMod  time.Time
-	packErr  string
-	english  bool // draw the pack's English
+	packPath     string     // the cartridge's English translation pack
+	pack         *transPack // as last read
+	packMod      time.Time
+	packErr      string
+	english      bool // draw the pack's English
+	builtinTried bool
 
 	subs    map[int]string // spoken lines' English, by voice number
 	subsMod time.Time
@@ -405,11 +407,23 @@ func (s *Session) BeenaBookPen(toggle bool) bool {
 	return s.bn.bookPen
 }
 
-// reloadPack reads the translation pack again if it has changed.
+//go:embed beenapacks/*.en.txt
+var builtinPacks embed.FS
+
+// reloadPack reads the translation pack again if it has changed. A pack
+// beside the cartridge wins; otherwise Hopper's own for that cartridge is
+// used.
 func (c *beenaCore) reloadPack() {
 	fi, err := os.Stat(c.packPath)
 	if err != nil {
-		c.pack, c.packErr = nil, ""
+		if c.pack == nil && !c.builtinTried {
+			c.builtinTried = true
+			if b, err := builtinPacks.ReadFile("beenapacks/" + filepath.Base(c.packPath)); err == nil {
+				if p, err := parseTransPack(c.packPath, string(b)); err == nil {
+					c.pack = p
+				}
+			}
+		}
 		return
 	}
 	if fi.ModTime().Equal(c.packMod) {
@@ -580,10 +594,10 @@ const voiceReadme = `These are the cartridge's spoken lines (Ogg Speex files, nu
 
 To make English subtitles for them:
 
-1. Put ffmpeg.exe (a recent build; it decodes Speex) and whisper-cli.exe
-   (from whisper.cpp) in Hopper's
-   Tools\whisper folder, with a Whisper model file (for example
-   ggml-small.bin or ggml-medium.bin; bigger is better and slower).
+1. Get the tools: "Get subtitle tools" on Hopper's play bar (while a
+   Beena game runs) fetches them into Tools\whisper. Or put them there
+   yourself: ffmpeg.exe, whisper-cli.exe (from whisper.cpp) and a Whisper
+   model such as ggml-large-v3-q5_0.bin.
 2. Double-click "Make English subtitles.cmd" here. It turns each line into
    a WAV file, has Whisper listen to the Japanese and write it in English,
    and saves the subtitles file beside the cartridge.

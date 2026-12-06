@@ -1,0 +1,7 @@
+# English translation pack for Go! Go! Advance Drive (Beena).
+# T switches English on and off in Hopper; F8 saves a screen to add more.
+
+# Mode select (book page 1)
+[screen 40ccecaaaece9cca 8]
+74 390 242 40 Town Drive
+392 390 242 40 Time Attack
