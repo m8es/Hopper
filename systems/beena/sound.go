@@ -16,10 +16,12 @@ type PCM struct {
 	cur    int16
 	Out    []int16 // samples at OutRate, taken by the host
 
-	prev   int16  // the sample before cur, to interpolate between them
-	lp     biquad // smooths the speech's steps (it is 8 or 16 kHz)
-	lpRate int    // the rate lp is set for
-	musLP  biquad // the same for the music
+	prev     int16  // the sample before cur, to interpolate between them
+	lp       biquad // smooths the speech's steps (it is 8 or 16 kHz)
+	lpRate   int    // the rate lp is set for
+	musLP    biquad // the same for the music
+	dcOn     bool
+	dcX, dcY float64 // the speaker coupling: takes away the DC level (the BIOS ramps it up at power-on)
 }
 
 // biquad is a second-order low-pass filter (RBJ cookbook).
@@ -58,11 +60,18 @@ func (p *PCM) reset() {
 
 func (p *PCM) read(r uint32) uint32 {
 	switch r {
-	case 0:
-		if p.regs[1] != 0 {
-			return 0x0f
+	case 0: // bit 0: room in the FIFO, bit 2: room in the priority FIFO
+		if p.regs[1] == 0 {
+			return 0
 		}
-		return 0
+		v := uint32(0x0f)
+		if len(p.fifo) > 0x1ff {
+			v &^= 1
+		}
+		if len(p.fast) > 0x1ff {
+			v &^= 4
+		}
+		return v
 	case 1:
 		if len(p.fifo) > 0x1ff {
 			return p.regs[1] &^ 1
@@ -139,8 +148,17 @@ func (p *PCM) next() float64 {
 		p.lpRate = p.rate
 		p.lp.set(float64(p.rate) * 0.45)
 	}
+	if !p.dcOn { // silent until the first sound, which the speaker was already at
+		if p.cur == 0 {
+			return 0
+		}
+		p.prev, p.dcX, p.dcOn = p.cur, float64(p.cur), true
+	}
 	x := float64(p.prev) + (float64(p.cur)-float64(p.prev))*p.acc
-	return p.lp.run(x) * p.volume
+	const r = 1 - 2*math.Pi*20/OutRate // 20 Hz high-pass
+	p.dcY = x - p.dcX + r*p.dcY
+	p.dcX = x
+	return p.lp.run(p.dcY) * p.volume
 }
 
 // audioTick plays dt seconds of speech and music.
