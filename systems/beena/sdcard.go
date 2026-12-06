@@ -30,6 +30,9 @@ type SDCard struct {
 	queue  []byte // bytes to send
 	idle   bool
 
+	Cmds    int    // commands received (for tests)
+	Unknown []byte // commands it did not know (for tests)
+
 	readAt int // multiple-block read: the next block (-1 none)
 	wr     int // writing: 0 no, 1 waiting for a data token, 2 receiving a block
 	wrAt   int
@@ -189,6 +192,7 @@ func (s *SDCard) store(at int, b []byte) {
 }
 
 func (s *SDCard) command(c byte, arg uint32) {
+	s.Cmds++
 	app := s.app
 	s.app = false
 	r1 := byte(0)
@@ -257,6 +261,9 @@ func (s *SDCard) command(c byte, arg uint32) {
 	case app && (c == 13 || c == 22 || c == 23 || c == 51):
 		resp(r1, 0x00) // statuses the games do not look into
 	default:
+		if len(s.Unknown) < 16 {
+			s.Unknown = append(s.Unknown, c)
+		}
 		resp(r1 | 0x04) // illegal command
 	}
 }
