@@ -255,7 +255,7 @@ func (m *Machine) renderUnit(u *audioUnit) bool {
 		var l, r float32
 		if !silent {
 			if inter {
-				base := m.r32(u.abl + 12) + f*bpf
+				base := m.r32(u.abl+12) + f*bpf
 				l = sample(base)
 				r = l
 				if u.ch > 1 {
