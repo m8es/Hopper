@@ -1200,7 +1200,8 @@ func (a *App) clickKey(vk uint32, down bool) bool {
 // that page and 0 (or the ` key) closes it, Page Up/Page Down turn back and
 // on; the arrows and Space are the left pad and its red button; I J K L and
 // Enter the right pad; B switches the pen between the TV and the book's
-// page; End resets.
+// page; T switches English translation on and off; F8 saves the picture
+// for writing a translation pack; End resets.
 func (a *App) beenaKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsBeena() || !a.PlayOpen {
 		return false
@@ -1233,6 +1234,27 @@ func (a *App) beenaKey(vk uint32, down bool) bool {
 	case vk == 0x23: // End
 		if down {
 			a.Sess.BeenaReset()
+		}
+		return true
+	case vk == 'T':
+		if down {
+			switch on, have := a.Sess.BeenaEnglish(true); {
+			case !have:
+				a.toast("This cartridge has no English translation pack yet")
+			case on:
+				a.toast("English on")
+			default:
+				a.toast("English off: the game's own Japanese")
+			}
+		}
+		return true
+	case vk == 0x77: // F8
+		if down {
+			if name, err := a.Sess.BeenaCapture(); err != nil {
+				a.toast("Could not save the capture: " + err.Error())
+			} else {
+				a.toast("Saved " + filepath.Base(name) + " for the translation pack")
+			}
 		}
 		return true
 	case vk == 'B':

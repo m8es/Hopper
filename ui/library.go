@@ -112,6 +112,7 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.readable = emu.BeenaCartOK(p)
+				g.title = emu.BeenaCartTitle(p)
 			} else if sys.ID == "explorer" {
 				if ext != ".bin" && ext != ".img" {
 					continue
