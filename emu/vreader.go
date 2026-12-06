@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -622,6 +623,13 @@ func (s *Session) vreaderLoad(path string) (string, error) {
 // becomes "Dora and the 3 Little Pigs".
 func VReaderCartTitle(file string) string {
 	base := strings.TrimSuffix(file, filepath.Ext(file))
+	// VTech's own file names: "Title280000Shrek4_V18"
+	if m := vtechTitleName.FindStringSubmatch(base); m != nil {
+		if t := vtechTitles[m[1]]; t != "" {
+			return t
+		}
+		base = splitCamel(m[2])
+	}
 	low := strings.ToLower(base)
 	// a VTech part number in front ("80-230403-103 - Mickey Mouse")
 	if i := strings.Index(base, " - "); i > 0 && strings.Trim(base[:i], "0123456789-") == "" {
@@ -673,4 +681,26 @@ func isChipWord(w string) bool {
 		}
 	}
 	return digits >= 3 && letters >= 1
+}
+
+var vtechTitleName = regexp.MustCompile(`^Title(\d{6})([A-Za-z0-9]+?)(?:_V\d+(?:_\d+)?)?$`)
+
+// vtechTitles names the cartridges VTech's own file names number.
+var vtechTitles = map[string]string{
+	"280000": "Shrek Forever After",
+}
+
+// splitCamel puts spaces into a run-together name ("Shrek4" -> "Shrek 4").
+func splitCamel(s string) string {
+	var b strings.Builder
+	for i, r := range s {
+		if i > 0 {
+			p := rune(s[i-1])
+			if r >= 'A' && r <= 'Z' && p >= 'a' && p <= 'z' || r >= '0' && r <= '9' && !(p >= '0' && p <= '9') {
+				b.WriteByte(' ')
+			}
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

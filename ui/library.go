@@ -137,7 +137,7 @@ func (a *App) scanGames(force bool) {
 					g.title = t
 				}
 			} else if sys.ID == "vreader" {
-				if ext != ".bin" {
+				if ext != ".bin" && ext != ".img" { // .img: a plain disk image of the cartridge
 					continue
 				}
 				g.readable = emu.VReaderCartOK(p)
