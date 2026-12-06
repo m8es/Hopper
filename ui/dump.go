@@ -212,7 +212,7 @@ func (a *App) drawDump(c *Canvas, x, y, w int) {
 		if sys.ID == "ios" {
 			state = "nothing to copy"
 		}
-		if sys.ID == "leappad1" {
+		if sys.ID == "leappad1" || sys.ID == "ltleappad" {
 			state = "no USB link"
 		}
 		sx := x + pad + a.F.Strong.Width(sys.Name) + a.px(14)

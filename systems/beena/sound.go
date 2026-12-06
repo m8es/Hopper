@@ -168,7 +168,15 @@ func (m *Machine) audioTick(dt float64) {
 	p.phase += dt*OutRate - float64(n)
 	for i := 0; i < n; i++ {
 		m.Music.step(1.0 / OutRate)
-		v := p.next() + p.musLP.run(m.Music.sample()*32767*MusicVolume)
+		sp := p.next()
+		if m.SpeechMute {
+			sp = 0
+		}
+		v := sp + p.musLP.run(m.Music.sample()*32767*MusicVolume)
+		if m.dubPos < len(m.Dub) { // a line spoken in English in its place
+			v += float64(m.Dub[m.dubPos])
+			m.dubPos++
+		}
 		if v > 32767 {
 			v = 32767
 		} else if v < -32768 {

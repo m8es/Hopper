@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.30.0"
+const Version = "0.31.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -79,8 +79,10 @@ type Settings struct {
 	// Beena games listed by their original (romanised Japanese) titles
 	BeenaJapanese bool `json:"beenaJapaneseTitles"`
 	// Beena: English subtitles for spoken lines, kept on between games
-	BeenaSubs  bool `json:"beenaSubtitles"`
-	SignInSlot int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
+	BeenaSubs bool `json:"beenaSubtitles"`
+	// BeenaSubsAll makes every Beena game's subtitles in the background
+	BeenaSubsAll bool `json:"beenaSubtitlesAll"`
+	SignInSlot   int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
 	// LeapPad without its base ROM: play the books' speech with Hopper's
 	// stand-in codebook (0 off, 1 on)
 	PadVoice int `json:"leappadVoice"`
@@ -204,8 +206,11 @@ type App struct {
 	drops          dropQueue // dropped files waiting to be added
 	workSeen       int
 	upd            updater
-	tools          toolFetch       // the Beena subtitle tools being fetched
-	subsErrShown   string          // the last subtitle error shown
+	tools          toolFetch         // the Beena subtitle tools being fetched
+	subsErrShown   string            // the last subtitle error shown
+	subsAll        *emu.BeenaSubsAll // making all Beena games' subtitles
+	subsAllAt      time.Time
+	vrShift        bool            // Shift is held (Shift+8 is the V.Reader's * key)
 	bookChecks     []emu.BookCheck // the working LeapPad books, as found in the folder
 	booksAt        time.Time
 	bookArts       map[string]*bookArt
@@ -1187,6 +1192,7 @@ func (a *App) PlayStamp() uint64 {
 
 // Draw renders the whole window.
 func (a *App) Draw(c *Canvas) {
+	a.keepSubsAll()
 	a.hits = a.hits[:0]
 	a.tipSeen = false
 	a.syncWork()
@@ -1766,7 +1772,8 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	a.choice(c, x, y, half, "Colours", "Hopper's own look.", themeNames, a.Set.Theme, func(i int) { a.Set.Theme = i; a.save(); a.applyLook() })
 	y += a.choice(c, x2, y, half, "Size", "Text and buttons.", []string{"Normal", "Large", "Largest"}, a.Set.TextSize, func(i int) { a.Set.TextSize = i; a.save(); a.applyLook() })
 	a.toggle(c, x, y, half, "Keep my place", "Closing a game saves the moment for \"Continue\".", !a.Set.NoResume, func() { a.Set.NoResume = !a.Set.NoResume; a.save() })
-	a.toggle(c, x2, y, half, "Use the PC's microphone", "Only while the LeapPad2 records your voice.", !a.Set.NoMic, func() { a.Set.NoMic = !a.Set.NoMic; a.save() })
+	y += a.toggle(c, x2, y, half, "Use the PC's microphone", "Only while the LeapPad2 records your voice.", !a.Set.NoMic, func() { a.Set.NoMic = !a.Set.NoMic; a.save() })
+	y += a.toggle(c, x, y, w, "Make Beena subtitles for all games", a.subsAllNote(), a.Set.BeenaSubsAll, a.toggleSubsAll)
 }
 
 func (a *App) drawConsole(c *Canvas, x, y, w, h int) {

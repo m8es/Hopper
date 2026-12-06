@@ -134,12 +134,50 @@ const (
 	subLines    = 40   // lines in one clip at most
 )
 
+// subSrc is where subtitles are made from and go to: a running game, or a
+// cartridge on its own (making all games' subtitles in the background).
+type subSrc interface {
+	lines() int
+	now() int // the line being spoken, or -1
+	data(i int) []byte
+	done(i int) bool
+	add(nums []int, texts []string)
+}
+
+// sessionSubs is a running Beena game as a subSrc (taking s.mu as needed).
+type sessionSubs struct{ s *Session }
+
+func (q sessionSubs) lines() int {
+	q.s.mu.Lock()
+	defer q.s.mu.Unlock()
+	return len(q.s.bn.m.Voices())
+}
+
+func (q sessionSubs) now() int {
+	q.s.mu.Lock()
+	defer q.s.mu.Unlock()
+	return q.s.bn.m.VoiceNow
+}
+
+func (q sessionSubs) data(i int) []byte {
+	q.s.mu.Lock()
+	defer q.s.mu.Unlock()
+	return q.s.bn.m.VoiceData(i)
+}
+
+func (q sessionSubs) done(i int) bool {
+	q.s.mu.Lock()
+	defer q.s.mu.Unlock()
+	return q.s.bn.subsDone[i]
+}
+
+func (q sessionSubs) add(nums []int, texts []string) {
+	q.s.mu.Lock()
+	defer q.s.mu.Unlock()
+	q.s.bn.addSubs(nums, texts)
+}
+
 func (s *Session) makeSubs(ctx context.Context, j *subJob, ffmpeg, cli, model string) error {
-	tmp, err := os.MkdirTemp("", "hopper-subs-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmp)
 	threads := runtime.NumCPU() - 1
 	if threads < 2 {
 		threads = 2
@@ -147,6 +185,18 @@ func (s *Session) makeSubs(ctx context.Context, j *subJob, ffmpeg, cli, model st
 	if threads > 16 {
 		threads = 16
 	}
+	return makeSubsFrom(ctx, sessionSubs{s}, j, ffmpeg, cli, model, threads)
+}
+
+// makeSubsFrom has Whisper write the English of src's lines that have none
+// yet, the line being spoken first, in clips of many lines; j follows the
+// progress.
+func makeSubsFrom(ctx context.Context, src subSrc, j *subJob, ffmpeg, cli, model string, threads int) error {
+	tmp, err := os.MkdirTemp("", "hopper-subs-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
 	pcmOf := func(n int, data []byte) []byte {
 		spx := filepath.Join(tmp, fmt.Sprintf("%04d.spx", n))
 		raw := filepath.Join(tmp, fmt.Sprintf("%04d.raw", n))
@@ -163,28 +213,22 @@ func (s *Session) makeSubs(ctx context.Context, j *subJob, ffmpeg, cli, model st
 		b, _ := os.ReadFile(raw)
 		return b
 	}
+	total := src.lines()
 	tried := map[int]bool{} // lines already in a clip this run
 	for ctx.Err() == nil {
 		// the lines for the next clip: the one playing now, if it has no
 		// English yet, then the lowest numbers still missing
 		var order []int
-		s.mu.Lock()
-		c := s.bn
 		limit := subClip
-		if v := c.m.VoiceNow; v >= 0 && v < j.total && !c.subsDone[v] && !tried[v] {
+		if v := src.now(); v >= 0 && v < total && !src.done(v) && !tried[v] {
 			order = append(order, v)
 			limit = subClipNow
 		}
-		for i := 0; i < j.total && len(order) < subLines; i++ {
-			if !c.subsDone[i] && !tried[i] && (len(order) == 0 || order[0] != i) {
+		for i := 0; i < total && len(order) < subLines; i++ {
+			if !src.done(i) && !tried[i] && (len(order) == 0 || order[0] != i) {
 				order = append(order, i)
 			}
 		}
-		data := make([][]byte, len(order))
-		for k, v := range order {
-			data[k] = c.m.VoiceData(v)
-		}
-		s.mu.Unlock()
 		if len(order) == 0 {
 			return nil
 		}
@@ -194,8 +238,8 @@ func (s *Session) makeSubs(ctx context.Context, j *subJob, ffmpeg, cli, model st
 		var spans [][2]float64 // each line's place in the clip, in seconds
 		gap := make([]byte, int(subGap*subRate)*2)
 		gapShort := make([]byte, int(subGapShort*subRate)*2)
-		for k, v := range order {
-			pcm := pcmOf(v, data[k])
+		for _, v := range order {
+			pcm := pcmOf(v, src.data(v))
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -205,9 +249,7 @@ func (s *Session) makeSubs(ctx context.Context, j *subJob, ffmpeg, cli, model st
 			}
 			tried[v] = true
 			if len(pcm) == 0 {
-				s.mu.Lock()
-				s.bn.addSubs([]int{v}, []string{""}) // a line ffmpeg cannot read
-				s.mu.Unlock()
+				src.add([]int{v}, []string{""}) // a line ffmpeg cannot read
 				continue
 			}
 			start := float64(len(clip)) / 2 / subRate
@@ -228,19 +270,16 @@ func (s *Session) makeSubs(ctx context.Context, j *subJob, ffmpeg, cli, model st
 			if err != nil {
 				return err
 			}
-			s.mu.Lock()
-			s.bn.addSubs(nums, texts)
-			s.mu.Unlock()
+			src.add(nums, texts)
 		}
-		j.mu.Lock()
-		j.done = 0
-		s.mu.Lock()
-		for k := range s.bn.subsDone {
-			if k < j.total {
-				j.done++
+		n := 0
+		for i := 0; i < total; i++ {
+			if src.done(i) {
+				n++
 			}
 		}
-		s.mu.Unlock()
+		j.mu.Lock()
+		j.done = n
 		j.mu.Unlock()
 	}
 	return nil

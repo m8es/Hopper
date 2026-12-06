@@ -311,3 +311,67 @@ func (a *App) toggleBeenaSubs() {
 		a.toast("Subtitles on, but Hopper found no spoken lines in this cartridge")
 	}
 }
+
+// keepSubsAll starts the background making of all Beena games' subtitles
+// when it is switched on and the tools are there (checked every few
+// seconds), and stops it when it is switched off.
+func (a *App) keepSubsAll() {
+	if !a.Set.BeenaSubsAll {
+		if a.subsAll != nil {
+			a.subsAll.Stop()
+			a.subsAll = nil
+		}
+		return
+	}
+	if time.Now().Before(a.subsAllAt) {
+		return
+	}
+	a.subsAllAt = time.Now().Add(5 * time.Second)
+	if a.subsAll != nil {
+		if _, _, _, _, _, running, err := a.subsAll.Progress(); running || err != "" {
+			return
+		}
+	}
+	if !a.subtitleToolsReady() {
+		return
+	}
+	// (again after a finished run: for cartridges added since)
+	emu.WhisperDir = a.whisperDir()
+	sys, _ := emu.SystemByID("beena")
+	a.subsAll = emu.StartBeenaSubsAll(a.cartDirOf(sys))
+	a.subsAllAt = time.Now().Add(10 * time.Minute)
+}
+
+func (a *App) toggleSubsAll() {
+	a.Set.BeenaSubsAll = !a.Set.BeenaSubsAll
+	a.save()
+	a.subsAllAt = time.Time{}
+	switch {
+	case !a.Set.BeenaSubsAll:
+		a.toast("Stopped making subtitles in the background. What is done is kept")
+	case !a.subtitleToolsReady():
+		a.toast("Fetching the subtitle tools first (whisper.cpp, ffmpeg and the Large model) into Tools\\whisper")
+		a.getSubtitleTools(whisperModels[2].File)
+	default:
+		a.toast("Making the subtitles of every Beena game while Hopper is open, one game after another")
+	}
+}
+
+// subsAllNote says how the background subtitles are getting on.
+func (a *App) subsAllNote() string {
+	const what = "While Hopper is open, writes English subtitles for every Beena game, at low priority."
+	if !a.Set.BeenaSubsAll || a.subsAll == nil {
+		return what
+	}
+	done, all, game, lines, total, running, err := a.subsAll.Progress()
+	switch {
+	case err != "":
+		return "Stopped: " + err
+	case running && game != "":
+		t := emu.BeenaCartTitle(game)
+		return fmt.Sprintf("Now: %s, %d of %d lines. %d of %d games done.", t, lines, total, done, all)
+	case running:
+		return "Looking through the Beena games..."
+	}
+	return fmt.Sprintf("All %d Beena games have their subtitles.", all)
+}

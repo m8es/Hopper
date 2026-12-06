@@ -145,6 +145,7 @@ func StartBeena(fwDir, cart string) (*Session, error) {
 	if cart != "" {
 		s.cartName = filepath.Base(cart)
 		bc.packPath = strings.TrimSuffix(cart, filepath.Ext(cart)) + ".en.txt"
+		setActiveBeena(cart) // the background maker of all games' subtitles leaves it to this one
 		bc.english = true
 		bc.reloadPack()
 		bc.reloadSubs()
@@ -282,6 +283,7 @@ func (s *Session) beenaTouch(x, y int, down bool) {
 func (s *Session) beenaStop() {
 	close(s.stop)
 	<-s.done
+	setActiveBeena("")
 	s.mu.Lock()
 	s.bn.saveSD()
 	s.mu.Unlock()

@@ -21,7 +21,7 @@ var stateCodec = &snap.Codec{
 	},
 	SkipTypes: map[string]bool{"beena.Machine": true},
 	// filter state: not kept, so states from before it load
-	Transient: map[string]bool{"Machine.palDirty": true, "Machine.linePal": true, "Machine.palFor": true, "PCM.prev": true, "PCM.dcX": true, "PCM.dcOn": true, "PCM.dcY": true, "PCM.lp": true, "PCM.lpRate": true, "PCM.musLP": true},
+	Transient: map[string]bool{"Machine.SpeechMute": true, "Machine.Dub": true, "Machine.dubPos": true, "Machine.palDirty": true, "Machine.linePal": true, "Machine.palFor": true, "PCM.prev": true, "PCM.dcX": true, "PCM.dcOn": true, "PCM.dcY": true, "PCM.lp": true, "PCM.lpRate": true, "PCM.musLP": true},
 }
 
 const stateMagic = "HOPBEE01"

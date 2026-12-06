@@ -54,6 +54,12 @@ type Machine struct {
 	// frame VoiceFrame.
 	VoiceNow   int
 	VoiceFrame uint64
+	// SpeechMute silences the speech channel (the game's line is being
+	// spoken in English instead); Dub is that English, at OutRate, mixed
+	// in from its start by PlayDub.
+	SpeechMute bool
+	Dub        []int16
+	dubPos     int
 
 	PCM   PCM
 	Music Midi
@@ -611,3 +617,9 @@ func (m *Machine) VReg(off uint32) uint32 { return m.vregs[off/4] }
 
 // MidiLog, when set, sees every write to the MIDI block (for tests).
 var MidiLog func(r, v uint32, size int)
+
+// PlayDub starts playing samples (at OutRate) over the machine's sound.
+func (m *Machine) PlayDub(samples []int16) { m.Dub, m.dubPos = samples, 0 }
+
+// DubPlaying reports whether PlayDub's samples are still playing.
+func (m *Machine) DubPlaying() bool { return m.dubPos < len(m.Dub) }
