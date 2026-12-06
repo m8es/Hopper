@@ -448,7 +448,7 @@ func (m *Machine) fillPenCal() {
 }
 
 // serialLine follows the kernel's log for spread changes: a GO touch logs
-// "[SpreadX]", then "hSpread:5:Spread_1011".
+// "[SpreadX]", then "hSpread:5:Spread_1011" or "hSpread:2:Page02_03".
 func (m *Machine) serialLine(v byte) {
 	if v != '\n' {
 		if len(m.line) < 200 {
@@ -463,9 +463,23 @@ func (m *Machine) serialLine(v byte) {
 		m.sinceX = 0
 		return
 	}
-	if i := strings.Index(l, "Spread_"); i >= 0 && strings.HasPrefix(l, "hSpread:") && m.sinceX <= 30 {
-		name := l[i+len("Spread_"):]
-		m.Spread = name
+	if strings.HasPrefix(l, "hSpread:") && m.sinceX <= 30 {
+		// "hSpread:5:Spread_1011" (Finding Nemo) or "hSpread:2:Page02_03"
+		// (Scooby-Doo): the page numbers, run together
+		name := l[len("hSpread:"):]
+		if i := strings.IndexByte(name, ':'); i >= 0 {
+			name = name[i+1:]
+		}
+		var digits []byte
+		for i := 0; i < len(name); i++ {
+			if name[i] >= '0' && name[i] <= '9' {
+				digits = append(digits, name[i])
+			}
+		}
+		if len(digits) == 0 {
+			return
+		}
+		m.Spread = string(digits)
 		m.SpreadSeq++
 		m.sinceX = 1 << 20
 	}

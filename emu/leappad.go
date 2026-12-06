@@ -8,6 +8,7 @@ import (
 	"image/draw"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -104,7 +105,7 @@ func StartLeapPad(path, storageDir string, firmwareDir ...string) (*Session, err
 	if err != nil {
 		return nil, err
 	}
-	if len(cart) < 0x18000 || !strings.Contains(string(cart[0x30:0x80]), "LeapPad") {
+	if !isLeapPadCart(cart) {
 		return nil, errors.New(filepath.Base(path) + " is not a LeapPad book cartridge")
 	}
 	m := leappad.New(cart)
@@ -728,9 +729,22 @@ func LeapPadCartOK(path string) bool {
 		return false
 	}
 	defer f.Close()
-	b := make([]byte, 0x100)
-	if n, _ := f.Read(b); n < 0x100 {
+	b := make([]byte, 0x30000)
+	n, _ := io.ReadFull(f, b)
+	return isLeapPadCart(b[:n])
+}
+
+// isLeapPadCart: the cartridge names its kernel near the start ("gToolPad
+// ... LeapPad Univ Cart"), or (books whose header holds other data there,
+// such as Scooby-Doo and the Disappearing Donuts) its system library
+// carries the LeapPad kernel's messages.
+func isLeapPadCart(b []byte) bool {
+	if len(b) < 0x18000 {
 		return false
 	}
-	return strings.Contains(string(b[0x30:0x80]), "LeapPad")
+	if strings.Contains(string(b[0x30:0x80]), "LeapPad") {
+		return true
+	}
+	return len(b) >= 0x30000 && b[0] == 0x02 && strings.Contains(string(b[0x10000:0x30000]), "LeapPad cart\n") &&
+		strings.Contains(string(b[0x10000:0x30000]), "LeapPad Classic RIB")
 }
