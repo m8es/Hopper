@@ -1,9 +1,29 @@
 # English translation pack for Kazoku Minna no Nouryoku Trainer (Japan) (Beena).
-# T switches English on and off in Hopper; F8 saves a screen to add more.
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
 
-# Book page 1
-[screen c551e40e96d5d513 8]
+[text 95 45 515 58 ffffffffffffffffed122e27e0000827e0808657e0432627ffffffffffffffff 4]
 95 45 515 58 Training with Colors and Shapes
+[text 85 140 280 68 000000006f26444f6c2404077720460f7fffffff73ec2fff76254fff732057ff 4]
 85 140 280 68 Colors and Shapes\nin Order
+[text 210 235 280 68 000000007cc8971f7f81841f7c0c921f7ffdffff7c88ffff7d88ffff7c85ffff 4]
 210 235 280 68 Which shape is it?
+[text 340 333 280 68 000000007fd99bff7f8813ff7f8891ff7ffffdff7f8b91ff7f8891ff7fdd9bff 4]
 340 333 280 68 Balloon Catch
+[text 95 45 515 58 7ffffffffffffffffc11713ffc10403ffc8432bffe09303fffffffffffffffff 4]
+95 45 515 58 Training with Numbers
+[text 85 140 280 68 000000007ffffffe7ffffffe60a2ce4e6ab6548e6a65004e7ffffffe7ffffffe 4]
+85 140 280 68 Let's Calculate
+[text 210 235 280 68 000000007fffffff7fffffff723224c771026c4f600266777fffffff7fffffff 4]
+210 235 280 68 Compare Sizes
+[text 340 333 280 68 000000007e227fff7e803fff7e727fff7f7efeff7e2264ff7e86477f7e6006ff 4]
+340 333 280 68 Let's Count
+[text 95 45 515 58 7ffffffffffffffffc01713ffc20403ffc8832bffc01303fffffffffffffffff 4]
+95 45 515 58 General Training
+[text 85 140 280 68 000000007ffffffe7ffffffe7922c44e6236041e7b22c84e7ffffffe7ffffffe 4]
+85 140 280 68 Picture Memory
+[text 210 235 280 68 000000007fffffff7fffffff57d8909b5c98913344a080b77fffffff7fffffff 4]
+210 235 280 68 Rock, Paper, Scissors!
+[text 340 333 280 68 000000007fa8b1ff7f8d99ff7fc809ff7fffebff7f8811ff7f891dff7f881bff 4]
+340 333 280 68 Play with Rhythm

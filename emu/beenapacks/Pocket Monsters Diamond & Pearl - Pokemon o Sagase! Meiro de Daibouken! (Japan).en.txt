@@ -1,6 +1,7 @@
 # English translation pack for Pocket Monsters Diamond & Pearl - Pokemon o Sagase! Meiro de Daibouken! (Japan) (Beena).
-# T switches English on and off in Hopper; F8 saves a screen to add more.
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
 
-# Book page 1
-[region 500 200 200 280 71713ab1b9f46968 6]
-60 64 520 38 Where is it? (the Pokemon named above)
+[text 60 64 260 36 ffffffffafafbb9f8f88800f0f9f88df4fbf819f0f33909f8f88d89ffffff9ff 4]
+60 64 260 36 Where is it? (named above)

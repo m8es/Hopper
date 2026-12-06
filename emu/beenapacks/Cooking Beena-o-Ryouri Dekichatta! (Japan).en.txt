@@ -1,6 +1,13 @@
 # English translation pack for Cooking Beena-o-Ryouri Dekichatta! (Japan) (Beena).
-# T switches English on and off in Hopper; F8 saves a screen to add more.
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
 
-# Book page 1
-[screen c26329cdbbcecadd 8]
+[text 62 68 225 80 0edf66b47ffe2bfc7fba2a3c7e763bfc3ffffffc3ffeff7e1cd6c43e00000010 4]
 62 68 225 80 Family\nRestaurant
+[text 62 75 255 62 9e6672b980667e3ff6ff8ddff07f7e81e0188c0be01005dbe30fa55bf7ffff97 4]
+62 75 255 62 Juice
+[text 360 80 150 60 41efff705a6bfa103843800018000404be307c39ce388ee3e4030007fffff05f 4]
+360 80 150 60 Crepes
+[text 535 75 115 70 03d7dbe0c2659ee6e2ca51c7c31c83a3e02e9068f9d8107cf800d7e1fe001e07 4]
+535 75 115 70 Soft\nServe

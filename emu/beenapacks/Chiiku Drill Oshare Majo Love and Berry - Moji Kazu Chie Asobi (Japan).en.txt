@@ -1,9 +1,21 @@
 # English translation pack for Chiiku Drill Oshare Majo Love and Berry - Moji Kazu Chie Asobi (Japan) (Beena).
-# T switches English on and off in Hopper; F8 saves a screen to add more.
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
 
-# Book page 1
-[screen ab8ea8e846d8a887 8]
+[text 176 112 160 76 fff7ff1ff0a0a61ff074c33ff4b9c7dfffdf7fff7f0e18fe3f201c789fce7df0 4]
 176 112 160 76 Let's trace
+[text 366 112 160 76 fffffffffffffffff9bf5effe9fe2c9dc38e843d1bcebe1c1ffffffc8ffffff0 4]
 366 112 160 76 Where is it?
+[text 176 282 160 76 ffffffff9e6be78fd20b619b928c3093ffffef9f7db8619e3d18cdec9e386cf9 4]
 176 282 160 76 Which one\nis the same?
+[text 366 282 160 76 ffffffffffffffffffffbf3ff83e9e1ff83e3e1f791f1e4e3ffffffc9ffffff8 4]
 366 282 160 76 Coloring
+[text 176 112 160 76 fceddff7b468def39e21a2289fbffbb7ff4da19f7f6c65ce3f0074d89ffffff1 4]
+176 112 160 76 Which one is\nat the bottom?
+[text 366 112 160 76 ffffffffe38618c3c3263a61edb43a3dffbf7dff7f87547e3f4a8efc8f4f9ff8 4]
+366 112 160 76 Which shape\nis it?
+[text 176 282 160 76 fffffffffffffffffefffe3ff83dbf1ff83ccc1f7d3c7f0c3ffffff89ffffff1 4]
+176 282 160 76 Maze
+[text 366 282 160 76 ffffffffffffffffffffffffffe47fffff44197f7f2c343f3f7496fc1ffffff8 4]
+366 282 160 76 Puzzle

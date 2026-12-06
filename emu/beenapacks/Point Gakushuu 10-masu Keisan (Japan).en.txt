@@ -1,8 +1,15 @@
 # English translation pack for Point Gakushuu 10-masu Keisan (Japan) (Beena).
-# T switches English on and off in Hopper; F8 saves a screen to add more.
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
 
-# Book page 1
-[screen 26a3e96a46ede94c 8]
+[text 172 88 140 36 fffffffee7dfe39fc1df839fe8dde31bc7d9b303d0c18247ffe7fffffffffffe 4]
 172 88 140 36 Addition
+[text 420 182 226 60 3ffffffc6fdeffc6419cf5c64188f0824800c072482210c27ff77bfe7ffffffc 4]
 420 182 226 60 Practice
+[text 420 302 226 62 3ffffffc7ffffffe41dc659e61c8408e609f2182700c60227ffffffe3ffffffc 4]
 420 302 226 62 Challenge
+[text 172 88 140 36 ffffffffe5e7e9dfc0c1819fec41838bccd9932be1c18323f3e1e367fffffffe 4]
+172 88 140 36 Subtraction
+[text 172 88 140 36 fffffffff7dde9dfc0c0819fe441f38be5c9932bc1d38363fff7fffffffffffe 4]
+172 88 140 36 Multiplication

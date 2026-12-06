@@ -20,6 +20,7 @@ import (
 //	[screen 3c3c7e7e00ff1818 8]            a whole picture's fingerprint
 //	                                       (and how many of its 64 bits may differ)
 //	[region 120 40 460 90 0f0f00ff11223344 6]   only part of the picture
+//	[text 120 40 460 90 <64 hex digits> 4]    words: a finer, 256-bit fingerprint
 //	120 40 460 90 Let's play with Tomica!  a box (x y w h on the 704 x 480
 //	                                       picture) and its English; \n breaks a line
 //
@@ -34,8 +35,10 @@ type transBox struct {
 
 type transRule struct {
 	region     bool
+	text       bool // a [text] rule: thash, finer, for words
 	x, y, w, h int
 	hash       uint64
+	th         [4]uint64
 	tol        int
 	boxes      []transBox
 }
@@ -74,6 +77,18 @@ func parseTransPack(path, text string) (*transPack, error) {
 				r.hash, err = strconv.ParseUint(f[1], 16, 64)
 				if len(f) >= 3 {
 					r.tol, _ = strconv.Atoi(f[2])
+				}
+			case len(f) >= 6 && f[0] == "text" && len(f[5]) == 64:
+				r.text, r.tol = true, 4
+				r.x, _ = strconv.Atoi(f[1])
+				r.y, _ = strconv.Atoi(f[2])
+				r.w, _ = strconv.Atoi(f[3])
+				r.h, _ = strconv.Atoi(f[4])
+				for k := 0; k < 4 && err == nil; k++ {
+					r.th[k], err = strconv.ParseUint(f[5][k*16:k*16+16], 16, 64)
+				}
+				if len(f) >= 7 {
+					r.tol, _ = strconv.Atoi(f[6])
 				}
 			case len(f) >= 6 && f[0] == "region":
 				r.region = true
@@ -143,6 +158,42 @@ func dhash(pix []byte, pw, ph, x, y, w, h int) uint64 {
 	return hsh
 }
 
+// thash fingerprints words: the area shrunk to 32 x 8 greys, one bit each
+// for brighter than the area's average (256 bits).
+func thash(pix []byte, pw, ph, x, y, w, h int) [4]uint64 {
+	var g [8][32]int
+	sum := 0
+	for gy := 0; gy < 8; gy++ {
+		for gx := 0; gx < 32; gx++ {
+			t, n := 0, 0
+			for sy := 0; sy < 3; sy++ {
+				for sx := 0; sx < 3; sx++ {
+					px := x + (gx*3+sx)*w/96
+					py := y + (gy*3+sy)*h/24
+					if px < 0 || py < 0 || px >= pw || py >= ph {
+						continue
+					}
+					o := (py*pw + px) * 4
+					t += int(pix[o])*30 + int(pix[o+1])*59 + int(pix[o+2])*11
+					n++
+				}
+			}
+			if n > 0 {
+				g[gy][gx] = t / n
+			}
+			sum += g[gy][gx]
+		}
+	}
+	avg := sum / 256
+	var out [4]uint64
+	for i := 0; i < 256; i++ {
+		if g[i/32][i%32] > avg {
+			out[i/64] |= 1 << (63 - uint(i%64))
+		}
+	}
+	return out
+}
+
 // apply draws the English of every rule the picture matches; it reports
 // whether any did.
 func (p *transPack) apply(pix []byte, w, h int) bool {
@@ -150,12 +201,23 @@ func (p *transPack) apply(pix []byte, w, h int) bool {
 	any := false
 	for i := range p.rules {
 		r := &p.rules[i]
-		hs := full
-		if r.region {
-			hs = dhash(pix, w, h, r.x, r.y, r.w, r.h)
-		}
-		if bits.OnesCount64(hs^r.hash) > r.tol {
-			continue
+		if r.text {
+			th := thash(pix, w, h, r.x, r.y, r.w, r.h)
+			d := 0
+			for k := range th {
+				d += bits.OnesCount64(th[k] ^ r.th[k])
+			}
+			if d > r.tol {
+				continue
+			}
+		} else {
+			hs := full
+			if r.region {
+				hs = dhash(pix, w, h, r.x, r.y, r.w, r.h)
+			}
+			if bits.OnesCount64(hs^r.hash) > r.tol {
+				continue
+			}
 		}
 		any = true
 		for _, b := range r.boxes {

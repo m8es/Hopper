@@ -1,7 +1,13 @@
-# English translation pack for Go! Go! Advance Drive (Beena).
-# T switches English on and off in Hopper; F8 saves a screen to add more.
+# English translation pack for Go! Go! Advance Drive - Muttsu no Machine ni Chousen da! (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
 
-# Mode select (book page 1)
-[screen 40ccecaaaece9cca 8]
+[text 74 390 242 40 ffffffbf000000017f7ffdde6a89180e7102640e48092d3e689020be6601103e 4]
 74 390 242 40 Town Drive
+[text 392 390 242 40 fbffffdf000000007fbffffe7114079e6024200e6422000e6000000e6300881e 4]
 392 390 242 40 Time Attack
+[text 74 390 242 40 fbffff9f000000007f1f3ffe7e003cfe7e0000fe7c00007e7c00407e7c00787e 4]
+74 390 242 40 Bus Game
+[text 392 390 242 40 fbffffdf000000007bfff9fe74871be678501c02404094124050221e400603c0 4]
+392 390 242 40 Patrol Game

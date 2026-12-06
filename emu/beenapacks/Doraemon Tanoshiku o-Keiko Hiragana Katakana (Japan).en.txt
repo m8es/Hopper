@@ -1,0 +1,9 @@
+# English translation pack for Doraemon Tanoshiku o-Keiko Hiragana Katakana (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 28 62 170 46 fdfff36dffffe267fff3233fffc363fffdc22ff88016ff808007f800a87f8000 4]
+28 62 170 46 Goldfish Scooping
+[text 470 15 210 50 fffffffffcffc8ff703fc9ff700041ff792041ff703fcffff23fcfffffffffff 4]
+470 15 210 50 Cards

@@ -1,0 +1,9 @@
+# English translation pack for Anpanman no Waku Waku Game Oekaki (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 222 135 130 40 f0f97fa70038ff07e0204106c070c00b8020e3808120410082307880efe0c1ce 4]
+222 135 130 40 Toys
+[text 585 212 115 34 78ffdf80f00f0fefe00e03fffe4003fff07b83ff00ff8fff00038fff0000007f 4]
+585 212 115 34 Cakes

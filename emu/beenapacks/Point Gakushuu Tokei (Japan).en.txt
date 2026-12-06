@@ -1,0 +1,17 @@
+# English translation pack for Point Gakushuu Tokei (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 87 189 146 26 fe9f803fffffffff80f8404bf07c7053923d0001803d3691ffffffffffffffff 4]
+87 189 146 26 7:30 AM
+[text 292 132 146 26 7fffffffedfdf7cf8178124bf03c3a48803812005bfdbffd00000000fff8001d 4]
+292 132 146 26 8:30 AM
+[text 522 164 106 26 e000020fe75ffedfc85fe417dc4fe51f8407e447ee77feef00040083000001ff 4]
+522 164 106 26 10 AM
+[text 529 374 84 26 7fe00ffdf9c7f37fe30fe14fef7ff16fc10fe10e7fffffbc00000001ffffffcf 4]
+529 374 84 26 3 PM
+[text 314 431 89 26 c03ffffffffffffff087e10f7fffe13e7087e10eb8c7f39e80000001e0000003 4]
+314 431 89 26 8 PM
+[text 99 384 84 26 077f8000ffffffffe18fe12fffffe13fe107e10f718ff39e00000000c0ede13f 4]
+99 384 84 26 9 PM
