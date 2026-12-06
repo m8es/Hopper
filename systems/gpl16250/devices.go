@@ -25,16 +25,19 @@ type NAND struct {
 	Small uint64 // 1: small pages (8 bytes, the struct's alignment, so the saved layout is unchanged)
 }
 
-// smallID is a small-page part's ID by its size: Toshiba TC58DVM92 (64 MB)
-// or TC58NVM9 (128 MB, also for the larger dumps). The JAKKS games' own
-// loaders know only some Toshiba, SanDisk and Samsung parts and fall back to
-// the boot ROM's USB mode on others; Samsung's 71 makes them treat the chip
-// as large-page.
+// smallID is a small-page part's ID by its size: SanDisk 45 76 (64 MB) or
+// Toshiba TC58NVM9 98 79 (128 MB, also for the larger dumps). The JAKKS
+// games' own loaders know only some Toshiba, SanDisk, Macronix and Samsung
+// parts and fall back to the boot ROM's USB mode on others; Samsung's 71
+// makes them treat the chip as large-page. Toy Story Mania's loader takes a
+// shortcut on the Toshiba and Macronix 64 MB parts that reloads its own
+// first block, so the 64 MB answer is SanDisk's (its general path, which
+// reads the second stage at page 0x60).
 func (n *NAND) smallID() [5]uint16 {
 	if mb := len(n.Bytes) / 528 * 512 >> 20; mb >= 128 {
 		return [5]uint16{0x98, 0x79, 0xff, 0xff, 0xff}
 	}
-	return [5]uint16{0x98, 0x76, 0xff, 0xff, 0xff}
+	return [5]uint16{0x45, 0x76, 0xff, 0xff, 0xff}
 }
 
 func (n *NAND) dataBytes() uint32 {
@@ -60,6 +63,9 @@ func (n *NAND) init() {
 func (n *NAND) packedLargePage() bool { return n.Type&0x0f == 0x07 }
 
 func (n *NAND) selectedPage() uint32 {
+	if n.Small != 0 && n.Type&0x0f != 0 { // the controller sends column 0 itself
+		return uint32(n.AddrLow) | uint32(n.AddrHigh)<<16
+	}
 	if n.Small != 0 { // small pages: a byte of column, then the page
 		return uint32(n.AddrLow)>>8 | uint32(n.AddrHigh)<<8
 	}
@@ -95,7 +101,9 @@ func (n *NAND) recalc() {
 	}
 	column := uint32(0)
 	if n.Small != 0 {
-		column = uint32(n.AddrLow) & 0xff
+		if n.Type&0x0f == 0 {
+			column = uint32(n.AddrLow) & 0xff
+		}
 		switch n.Command {
 		case 0x01: // the page's second half
 			column += 256

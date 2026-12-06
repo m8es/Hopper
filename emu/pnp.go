@@ -249,6 +249,15 @@ func gpPlugNPlayButton(b *gpl16250.Bus, name string, down, swapAB bool) {
 	} else {
 		*in |= p.bit
 	}
+	if bit := map[string]uint16{"a": 1, "b": 2, "c": 4}[name]; b.NAND.Small != 0 && bit != 0 {
+		// Toy Story Mania's blaster buttons are port A 0-2 (on pull-downs,
+		// so pressed reads high); the other NAND games leave those pins be.
+		if down {
+			b.GPIOAInput &^= bit
+		} else {
+			b.GPIOAInput |= bit
+		}
+	}
 }
 
 func startGPPlugNPlay(path string) (*Session, error) {

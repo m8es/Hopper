@@ -677,6 +677,10 @@ func (c *CPU) execFxxx(op uint16) {
 	}
 
 	group := (op >> 6) & 7
+	if op&0x0080 != 0 { // MULS (bits 8 and 12 say which side is signed)
+		c.execMuls(op)
+		return
+	}
 	if group == 0 || group == 4 {
 		a, b := (op>>9)&7, op&7
 		ra, rb := uint32(uint16(c.R[a])), uint32(uint16(c.R[b]))
@@ -1150,3 +1154,4 @@ func (c *CPU) step() {
 
 // FR returns the flag register.
 func (c *CPU) FR() uint16 { return c.getFR() }
+

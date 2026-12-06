@@ -728,7 +728,7 @@ func (b *Bus) gpioPadRead(dataAddr uint32, in uint16) uint16 {
 		var pad uint16
 		switch dataAddr {
 		case 0x7860:
-			pad = 0x7c00 // A10-A14
+			pad = 0x7c07 // A10-A14; A0-A2 (Toy Story Mania's buttons)
 		case 0x7868:
 			pad = 0x0180 // B7, B8
 		case 0x7870:
