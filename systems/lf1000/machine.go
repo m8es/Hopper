@@ -99,6 +99,7 @@ type Machine struct {
 	swapVsync         uint64
 	glAddr            uint32
 	ResetRequested    bool
+	i2c               *i2cState // the Explorer's I2C buses (nil on the Didj); last, and not saved
 }
 
 func New() *Machine { return NewRAM(RAMSize) }
@@ -341,6 +342,8 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 			}
 		case off>>12 == 5 && off&0xf80 == 0:
 			return m.adc.read(off & 0x7f)
+		case off>>12 == 0xE && m.i2c != nil && off&0x7ff < 0x100:
+			return m.i2c.bus[(off>>11)&1].read(off & 0xff)
 		case off >= 0x7800 && off < 0x9000 && off&0x780 == 0:
 			return m.ssps[(off-0x7800)>>11].read(off & 0x7f)
 		}
@@ -396,6 +399,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 			}
 		case off>>12 == 5 && off&0xf80 == 0:
 			m.adc.write(off&0x7f, v)
+			return
+		case off>>12 == 0xE && m.i2c != nil && off&0x7ff < 0x100:
+			m.i2c.bus[(off>>11)&1].write(off&0xff, v)
 			return
 		case off >= 0x7800 && off < 0x9000 && off&0x780 == 0:
 			m.ssps[(off-0x7800)>>11].write(off&0x7f, v, size)
@@ -586,6 +592,7 @@ func NewExplorer() *Machine {
 	m := NewRAM(ExplorerRAMSize)
 	m.MachID = ExplorerMachID
 	m.Cmdline = ExplorerCmdline
+	m.i2c = newI2C(m)
 	m.CPU.SetStaleSection(0xfc000000, 0xc0000000)
 	m.CPU.SetRAMMirror(0x80000000)
 	return m
