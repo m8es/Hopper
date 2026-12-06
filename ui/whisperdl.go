@@ -278,6 +278,8 @@ func (a *App) subtitleChoose(on bool) {
 func (a *App) toggleBeenaSubs() {
 	emu.WhisperDir = a.whisperDir()
 	on, have := a.Sess.BeenaSubtitles(true)
+	a.Set.BeenaSubs = on
+	a.save()
 	_, total, running, _ := a.Sess.BeenaSubsProgress()
 	switch {
 	case !on:

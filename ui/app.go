@@ -78,7 +78,9 @@ type Settings struct {
 	KeepNag    bool `json:"keepConnectReminder"`
 	// Beena games listed by their original (romanised Japanese) titles
 	BeenaJapanese bool `json:"beenaJapaneseTitles"`
-	SignInSlot    int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
+	// Beena: English subtitles for spoken lines, kept on between games
+	BeenaSubs  bool `json:"beenaSubtitles"`
+	SignInSlot int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
 	// LeapPad without its base ROM: play the books' speech with Hopper's
 	// stand-in codebook (0 off, 1 on)
 	PadVoice int `json:"leappadVoice"`
@@ -203,6 +205,7 @@ type App struct {
 	workSeen       int
 	upd            updater
 	tools          toolFetch // the Beena subtitle tools being fetched
+	subsErrShown   string    // the last subtitle error shown
 	autoChecked    bool
 	// ProgramDir is the folder holding the program (updates are written
 	// there); InstallUpdate swaps a downloaded program in and restarts.
@@ -570,6 +573,10 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
+		if a.Set.BeenaSubs { // subtitles stay on (and carry on being made)
+			emu.WhisperDir = a.whisperDir()
+			s.BeenaSubtitles(true)
+		}
 		a.toast("Beena: the mouse is the pen (B: on the book's page instead of the TV), keys 1-6 open the book at that page (0 closes it), arrows and Space are the left pad")
 	case "vreader":
 		path := ""
@@ -1562,11 +1569,17 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		}
 	}
 	if a.Sess.IsBeena() {
-		engOn, _ := a.Sess.BeenaEnglish(false)
+		engOn, engHave := a.Sess.BeenaEnglish(false)
+		engOn = engOn && engHave // green only when there is English to show
 		subOn, _ := a.Sess.BeenaSubtitles(false)
 		sub := "Subtitles"
-		if done, total, running, _ := a.Sess.BeenaSubsProgress(); running && total > 0 {
+		done, total, running, serr := a.Sess.BeenaSubsProgress()
+		if running && total > 0 {
 			sub = fmt.Sprintf("Subtitles %d/%d", done, total)
+		}
+		if serr != "" && serr != a.subsErrShown { // say once why they stopped
+			a.subsErrShown = serr
+			a.toast(serr)
 		}
 		pen := "Pen: TV"
 		if a.Sess.BeenaBookPen(false) {
