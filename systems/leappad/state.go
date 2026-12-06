@@ -57,6 +57,7 @@ type State struct {
 
 	base   []byte // the base unit's ROM the machine runs with (not saved)
 	realBs bool
+	boot   bool
 }
 
 // copyFrom makes a machine in the state st, for probing on the side: with
@@ -67,6 +68,7 @@ func copyFrom(cart []byte, geom PenGeom, st *State) *Machine {
 	if st.realBs {
 		c.Base, c.realBase = st.base, true
 	}
+	c.BootBase = st.boot
 	if c.RestoreState(st) != nil {
 		return nil
 	}
@@ -79,7 +81,7 @@ func (m *Machine) CaptureState() *State {
 	s := &State{CartSum: sha1.Sum(m.Cart), CPU: m.CPU.Capture(), XRAM: append([]byte(nil), m.XRAM[:]...),
 		Bank: m.Bank, Reg: m.Reg, DelayAt: m.delayAt, T0acc: m.t0acc, T1acc: m.t1acc, AckAt: m.ackAt, AdcAt: m.adcAt,
 		AdcCmd: append([]byte(nil), m.adcCmd...), AdcOut: append([]uint16(nil), m.adcOut...),
-		Samples: m.snd.samples, Last: m.snd.last, Acc: m.snd.acc, PenSeen: m.penSeen, Spread: m.Spread, base: m.Base, realBs: m.realBase}
+		Samples: m.snd.samples, Last: m.snd.last, Acc: m.snd.acc, PenSeen: m.penSeen, Spread: m.Spread, base: m.Base, realBs: m.realBase, boot: m.BootBase}
 	for i, v := range m.snd.v {
 		s.Voices[i] = voiceState{v.on, v.addr, v.pos, v.loopS, v.loopE, v.cur, v.speechTo, v.rel}
 	}

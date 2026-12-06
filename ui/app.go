@@ -499,15 +499,15 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
-	case "leappad1":
+	case "leappad1", "ltleappad":
 		if cart == "" {
-			a.toast("Choose a book from the LeapPad list (put cartridge .bin files in Cartridges\\LeapPad)")
+			a.toast("Choose a book from the " + sys.Name + " list (put cartridge .bin files in Cartridges\\" + sys.Folder + ")")
 			return
 		}
 		cp := filepath.Join(a.cartDirOf(sys), cart)
 		s, err := emu.StartLeapPad(cp, filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.Dir, "Firmware", sys.Folder))
 		if err != nil {
-			a.fail("starting the book", "LeapPad: "+err.Error())
+			a.fail("starting the book", sys.Name+": "+err.Error())
 			return
 		}
 		s.SetTurbo(a.Set.Turbo)
