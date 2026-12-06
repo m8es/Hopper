@@ -57,6 +57,7 @@ type padCore struct {
 	goFile  string // where the GO spots found are kept for next time
 	goBusy  bool
 	goNext  uint64 // frame from which to look for GO again
+	goSure  bool   // the spots were confirmed by a second look (or came from Storage)
 
 	penShown bool    // draw the pen on the picture
 	penDown  bool    // touching (else hovering just after a touch)
@@ -156,7 +157,7 @@ func StartLeapPad(path, storageDir string, firmwareDir ...string) (*Session, err
 			if b, err := os.ReadFile(c.goFile); err == nil {
 				var z map[string]leappad.GoSpot
 				if json.Unmarshal(b, &z) == nil && len(z) > 0 {
-					c.goSpots = z // found on an earlier run: GO works from the start
+					c.goSpots, c.goSure = z, true // found on an earlier run: GO works from the start
 				}
 			}
 		}
@@ -620,7 +621,11 @@ func (s *Session) padLoop() {
 						}()
 					}
 				}
-				if !c.little && c.goSpots == nil && !c.goBusy && c.frames > 300 && c.frames >= c.goNext && c.goTries < 4 {
+				// Books list their GO zones about two seconds after starting (the
+				// 2001 kernel a few at a time), so look from 3.3 s on, then once
+				// more 5 s later to confirm before keeping the spots in Storage.
+				look := c.goSpots == nil && c.goTries < 4 || c.goSpots != nil && !c.goSure && c.goTries < 6
+				if !c.little && look && !c.goBusy && c.frames > 200 && c.frames >= c.goNext {
 					c.goBusy = true
 					c.goTries++
 					st, cart, geom := c.m.CaptureState(), c.m.Cart, c.m.Geom
@@ -630,18 +635,33 @@ func (s *Session) padLoop() {
 							z = renameViews(z, bk.FirstView)
 						}
 						s.mu.Lock()
-						if len(z) == 0 {
+						defer s.mu.Unlock()
+						c.goBusy = false
+						switch {
+						case len(z) == 0 && c.goSpots == nil:
 							// nothing yet (the book still starting up): look again in a
 							// few seconds
-							z, c.goNext = nil, c.frames+300
-						}
-						c.goSpots, c.goBusy = z, false
-						if len(z) > 0 && c.goFile != "" {
-							if b, err := json.Marshal(z); err == nil {
-								os.WriteFile(c.goFile, b, 0o644)
+							c.goNext = c.frames + 120
+						case c.goSpots == nil:
+							c.goSpots, c.goNext = z, c.frames+300 // use them now; confirm later
+						case len(z) == 0:
+							// busy at the moment (speaking): confirm a little later
+							if c.goTries < 6 {
+								c.goNext = c.frames + 300
+							} else {
+								c.goSure = true
+							}
+						default:
+							if len(z) >= len(c.goSpots) {
+								c.goSpots = z
+							}
+							c.goSure = true
+							if len(c.goSpots) > 0 && c.goFile != "" {
+								if b, err := json.Marshal(c.goSpots); err == nil {
+									os.WriteFile(c.goFile, b, 0o644)
+								}
 							}
 						}
-						s.mu.Unlock()
 					}()
 				}
 				c.penWas = c.m.PenDown
