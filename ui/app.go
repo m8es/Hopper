@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.29.1"
+const Version = "0.30.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -204,8 +204,11 @@ type App struct {
 	drops          dropQueue // dropped files waiting to be added
 	workSeen       int
 	upd            updater
-	tools          toolFetch // the Beena subtitle tools being fetched
-	subsErrShown   string    // the last subtitle error shown
+	tools          toolFetch       // the Beena subtitle tools being fetched
+	subsErrShown   string          // the last subtitle error shown
+	bookChecks     []emu.BookCheck // the working LeapPad books, as found in the folder
+	booksAt        time.Time
+	bookArts       map[string]*bookArt
 	autoChecked    bool
 	// ProgramDir is the folder holding the program (updates are written
 	// there); InstallUpdate swaps a downloaded program in and restarts.
@@ -954,6 +957,7 @@ const (
 	pgStatus
 	pgTest
 	pgProblems
+	pgBooks // the working LeapPad books (from the Games page)
 )
 
 func (a *App) toggleFS() {
@@ -1303,6 +1307,8 @@ func (a *App) Draw(c *Canvas) {
 	case pgProblems:
 		a.sb.shown = false
 		a.drawProblems(c, x0, y0, w0, h0)
+	case pgBooks:
+		a.drawScrolled(c, rail, &a.pgScroll[a.page], func(pc *Canvas) { a.drawBooks(pc, x0, y0, w0) })
 	}
 	a.drawTip(c, rail)
 	a.drawToast(c, rail)
@@ -1576,6 +1582,14 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 			}
 		}
 	}
+	if a.Sess.IsVReader() { // out of an activity, or back to the console's menu
+		sess := a.Sess
+		exit := func() { // the V.Reader's Exit key: back a step, to the game's menu
+			sess.VReaderKey("exit", true)
+			time.AfterFunc(150*time.Millisecond, func() { sess.VReaderKey("exit", false) })
+		}
+		bar = append([]barButton{{"Exit", exit}, {"Main menu", a.mobigoMenu}}, bar...)
+	}
 	if a.Sess.IsBeena() {
 		engOn, engHave := a.Sess.BeenaEnglish(false)
 		engOn = engOn && engHave // green only when there is English to show
@@ -1650,16 +1664,19 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 	}
 }
 
-// mobigoMenu takes a MobiGo back to its main menu the way the console's
+// mobigoMenu (also the V.Reader's) takes a MobiGo back to its main menu the way the console's
 // owner would: it is switched off and on again, the cartridge still in.
 // (Esc, the console's Exit key, leaves a game's activities for its menu.)
 func (a *App) mobigoMenu() {
 	sys, cart, title := a.runSys, a.runCart, a.playTitle
 	a.endSessionFor(sys) // the same console: no moment kept to continue
 	a.Launch(sys, cart, title)
-	if sys == "mobigo2" {
+	switch sys {
+	case "mobigo2":
 		a.toast("MobiGo 2 restarted at its main menu: tap Cartridge to play the game again")
-	} else {
+	case "vreader":
+		a.toast("V.Reader restarted with the cartridge in: it starts up again at its menu")
+	default:
 		a.toast("MobiGo restarted (the first MobiGo goes straight into its cartridge)")
 	}
 }

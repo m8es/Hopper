@@ -9,6 +9,7 @@
 package leappad
 
 import (
+	"bytes"
 	"strings"
 
 	"leapemu/core/mcs51"
@@ -73,12 +74,14 @@ type Machine struct {
 	line      []byte
 	sinceX    int // lines since "[SpreadX]"; large when not expecting one
 
+	Clock int // CPU speed multiplier (see clock)
+
 	shapeHook *shapeHook // TouchAreas' copies only
 	shapeAt   func()
 }
 
 func New(cart []byte) *Machine {
-	m := &Machine{Cart: cart, Base: makeBase(cart), Geom: DefaultGeom, sinceX: 1 << 20, EE: newEEPROM(2048), pc: findPenCal(cart)}
+	m := &Machine{Cart: cart, Base: makeBase(cart), Geom: DefaultGeom, sinceX: 1 << 20, EE: newEEPROM(2048), pc: findPenCal(cart), Clock: kernelClock(cart)}
 	defaultEEPROM(m.EE)
 	m.CPU.Bus = m
 	m.CPU.Serial = func(v byte) {
@@ -205,7 +208,7 @@ func (m *Machine) readReg(r byte) byte {
 		}
 		return 0
 	case 0xE5: // delay counter: counts down to zero
-		d := (m.CPU.Cycles - m.delayAt) / delayStep
+		d := (m.CPU.Cycles - m.delayAt) / (delayStep * uint64(m.clock()))
 		if d >= uint64(m.Reg[r]) {
 			return 0
 		}
@@ -233,7 +236,7 @@ func (m *Machine) writeReg(r byte, v byte) {
 		m.Reg[r] = v
 		m.adcCmd = append(m.adcCmd, v)
 		if len(m.adcCmd) == 1 {
-			m.adcAt = m.CPU.Cycles + adcCycles
+			m.adcAt = m.CPU.Cycles + adcCycles*uint64(m.clock())
 		}
 		return
 	case 0x1C: // sound unit command: acknowledged by status bit 4 and INT1
@@ -250,7 +253,7 @@ func (m *Machine) writeReg(r byte, v byte) {
 		if m.CmdTrace != nil {
 			m.CmdTrace(v)
 		}
-		m.ackAt = m.CPU.Cycles + 50
+		m.ackAt = m.CPU.Cycles + 50*uint64(m.clock())
 		return
 	}
 	m.Reg[r] = v
@@ -263,6 +266,32 @@ func (m *Machine) writeReg(r byte, v byte) {
 	}
 }
 
+// atCode reports whether the CPU is about to run the cartridge code at
+// bank:pc (pc as in the upper window), through either code window: the
+// 2001 kernel also runs library code through the lower one.
+func (m *Machine) atCode(bank, pc uint16) bool {
+	if m.CPU.PC >= 0x8000 {
+		return m.CPU.PC == pc && m.Bank[1] == bank
+	}
+	return m.CPU.PC == pc-0x8000 && m.Bank[0] == bank
+}
+
+// Clock is how many times faster than CPUHz the CPU runs against the rest
+// of the machine (0 or 1: as fast). The 1999 kernels (Bounce, Tigger,
+// Bounce) sequence their sound in software, which takes nearly all of a
+// 1 MHz CPU: they answer the pen only after seconds, and not at all while a
+// page's music plays. At six times the speed they run as books do. Later
+// kernels are timed at 1.
+func (m *Machine) clock() int {
+	if m.Clock > 1 {
+		return m.Clock
+	}
+	return 1
+}
+
+// hz is the CPU's machine cycles per second.
+func (m *Machine) hz() uint64 { return CPUHz * uint64(m.clock()) }
+
 // Clock rates (guesses until measured).
 const (
 	CPUHz   = 1000000 // machine cycles per second
@@ -272,11 +301,13 @@ const (
 
 // Run runs n machine cycles.
 func (m *Machine) Run(n int) {
+	n *= m.clock()
+	hz := m.hz()
 	for n > 0 {
-		if p := m.pc; p != nil && m.CPU.PC == p.entry && m.Bank[1] == p.bank {
+		if p := m.pc; p != nil && m.atCode(p.bank, p.entry) {
 			m.fillPenCal()
 		}
-		if h := m.shapeHook; h != nil && m.CPU.PC == h.pc && m.Bank[1] == h.bank {
+		if h := m.shapeHook; h != nil && m.atCode(h.bank, h.pc) {
 			m.shapeAt()
 		}
 		k := m.CPU.Step()
@@ -291,7 +322,7 @@ func (m *Machine) Run(n int) {
 			}
 			m.adcOut = append(m.adcOut, v)
 			m.CPU.SFR[mcs51.TCON-0x80] |= 0x02
-			m.adcAt = m.CPU.Cycles + adcCycles
+			m.adcAt = m.CPU.Cycles + adcCycles*uint64(m.clock())
 		}
 		if m.ackAt != 0 && m.CPU.Cycles >= m.ackAt {
 			m.ackAt = 0
@@ -299,13 +330,13 @@ func (m *Machine) Run(n int) {
 			m.CPU.SFR[mcs51.TCON-0x80] |= 0x08
 		}
 		m.t0acc += uint64(k) * T0PinHz
-		for m.t0acc >= CPUHz {
-			m.t0acc -= CPUHz
+		for m.t0acc >= hz {
+			m.t0acc -= hz
 			m.CPU.Pulse(0, 1)
 		}
 		m.t1acc += uint64(k) * T1PinHz
-		for m.t1acc >= CPUHz {
-			m.t1acc -= CPUHz
+		for m.t1acc >= hz {
+			m.t1acc -= hz
 			m.CPU.Pulse(1, 1)
 		}
 	}
@@ -360,36 +391,68 @@ type penCal struct {
 // libraries by its opening bytes.
 func findPenCal(cart []byte) *penCal {
 	// MOV n,R6 / MOV n+1,R7 / MOV n+2,R4 / MOV n+3,R5 / MOV n+4,R3 /
-	// MOV DPTR,#F0D9: n is 60h in older libraries, 64h in later ones
-	match := func(f []byte) bool {
+	// [MOV n+5,R2 / MOV n+6,R1 /] MOV DPTR,#F0Dx: n is 60h or 64h in the
+	// "Prebuilt TnT" libraries, 25h in the 2001 kernel (Monsters, Inc.),
+	// which also keeps a generic pointer in R1-R3
+	match := func(f []byte) int {
 		n := f[1]
-		return f[0] == 0x8E && f[2] == 0x8F && f[3] == n+1 && f[4] == 0x8C && f[5] == n+2 &&
-			f[6] == 0x8D && f[7] == n+3 && f[8] == 0x8B && f[9] == n+4 && f[10] == 0x90 && f[11] == 0xF0 && f[12] == 0xD9
+		if !(f[0] == 0x8E && f[2] == 0x8F && f[3] == n+1 && f[4] == 0x8C && f[5] == n+2 &&
+			f[6] == 0x8D && f[7] == n+3 && f[8] == 0x8B && f[9] == n+4) {
+			return 0
+		}
+		k := 10
+		if f[k] == 0x8A && f[k+1] == n+5 && f[k+2] == 0x89 && f[k+3] == n+6 {
+			k += 4
+		}
+		if f[k] == 0x90 && f[k+1] == 0xF0 && f[k+2]&0xF0 == 0xD0 {
+			return k
+		}
+		return 0
 	}
-	for i := 0; i+0x100 < len(cart); i++ {
-		if cart[i] != 0x8E || !match(cart[i:]) {
+	// hiAfter finds the high byte that follows a table's low byte: ADDC
+	// A,#hi (34 hi) or MOV A,#hi (74 hi) within the next few bytes
+	hiAfter := func(f []byte, j int) (byte, bool) {
+		for k := j; k < j+8 && k+1 < len(f); k++ {
+			if f[k] == 0x34 || f[k] == 0x74 {
+				return f[k+1], true
+			}
+		}
+		return 0, false
+	}
+	for i := 0; i+0x120 < len(cart); i++ {
+		if cart[i] != 0x8E || match(cart[i:]) == 0 {
 			continue
 		}
 		f := cart[i:]
-		// MOV DPTR,#F5D8 at +0x1C; tables: ADD A,#lo / ADDC A,#hi pairs
 		p := &penCal{entry: uint16(0x8000 + i%0x8000), bank: uint16(CartBank + i/0x8000)}
 		p.xTab = 0xF5C0
 		p.yTab = 0xF0AD
-		for j := 0; j < 0xC0; j++ {
-			switch {
-			case f[j] == 0x24 && f[j+1] == 0xC0 && f[j+5] == 0x34:
-				p.xTab = uint16(f[j+6])<<8 | 0xC0
-			case f[j] == 0x24 && f[j+1] == 0xAD && f[j+5] == 0x34:
-				p.yTab = uint16(f[j+6])<<8 | 0xAD
+		// the breakpoint tables: MOV B,#16h / MUL AB / ADD A,#lo / ... #hi,
+		// x first, then y
+		var tabs []uint16
+		var outs []uint32
+		for j := 0; j < 0x110 && (len(tabs) < 2 || len(outs) < 2); j++ {
+			if f[j] != 0x75 || f[j+1] != 0xF0 || f[j+3] != 0xA4 || f[j+4] != 0x24 {
+				continue
+			}
+			hi, ok := hiAfter(f, j+6)
+			if !ok {
+				continue
+			}
+			a := uint16(hi)<<8 | uint16(f[j+5])
+			switch f[j+2] {
+			case 0x16:
+				if len(tabs) < 2 {
+					tabs = append(tabs, a)
+				}
+			case 0x22: // the routine's output tables, in its own bank
+				if len(outs) < 2 {
+					outs = append(outs, uint32(p.bank-CartBank)*0x8000+uint32(a-0x8000))
+				}
 			}
 		}
-		// output tables: MOV B,#22h / MUL AB / ADD A,#lo / MOV DPL,A / CLR A / ADDC A,#hi
-		var outs []uint32
-		for j := 0; j < 0xC0 && len(outs) < 2; j++ {
-			if f[j] == 0x75 && f[j+1] == 0xF0 && f[j+2] == 0x22 && f[j+3] == 0xA4 && f[j+4] == 0x24 {
-				a := uint16(f[j+10])<<8 | uint16(f[j+5])
-				outs = append(outs, uint32(p.bank-CartBank)*0x8000+uint32(a-0x8000))
-			}
+		if len(tabs) == 2 {
+			p.xTab, p.yTab = tabs[0], tabs[1]
 		}
 		if len(outs) != 2 {
 			return nil
@@ -470,6 +533,41 @@ func (m *Machine) serialLine(v byte) {
 		m.sinceX = 0
 		return
 	}
+	// a GO touch names the view it turns to: "DT:v_ X 3 Z 5(0: 47, 97)
+	// GlobalPP: S:32769 V:3" (the 1999 kernel says no more than this; later
+	// ones name the spread better below)
+	if i := strings.Index(l, "GlobalPP: S:"); i >= 0 {
+		if j := strings.Index(l[i:], " V:"); j >= 0 {
+			v := l[i+j+3:]
+			if k := strings.IndexByte(v, ' '); k > 0 {
+				v = v[:k]
+			}
+			if allDigits(v) {
+				m.Spread = "v" + v
+				m.SpreadSeq++
+			}
+		}
+		return
+	}
+	// the 2001 kernel names the view it turns to: "CurView:15 PrevView:14
+	// Touch(899,8255)" ("CurView:0 PrevView:65535 PowerOn" at power on)
+	if strings.HasPrefix(l, "CurView:") && m.sinceX <= 30 && strings.Contains(l, "Touch(") {
+		v := l[len("CurView:"):]
+		if i := strings.IndexByte(v, ' '); i > 0 {
+			v = v[:i]
+		}
+		m.Spread = "v" + v
+		m.SpreadSeq++
+		m.sinceX = 1 << 20
+		return
+	}
+	// the 2000 kernel names the spread by its pages: "P0203TT1:4:3 Touch(44,425)"
+	if len(l) > 5 && l[0] == 'P' && m.sinceX <= 30 && strings.Contains(l, "Touch(") && allDigits(l[1:5]) {
+		m.Spread = l[1:5]
+		m.SpreadSeq++
+		m.sinceX = 1 << 20
+		return
+	}
 	if strings.HasPrefix(l, "hSpread:") && m.sinceX <= 30 {
 		// "hSpread:5:Spread_1011" (Finding Nemo) or "hSpread:2:Page02_03"
 		// (Scooby-Doo): the page numbers, run together
@@ -491,3 +589,32 @@ func (m *Machine) serialLine(v byte) {
 		m.sinceX = 1 << 20
 	}
 }
+
+func allDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// kernelClock picks the CPU speed for the cartridge's kernel: six times
+// for the 1999 kernels (their banner's build date ends in /99).
+func kernelClock(cart []byte) int {
+	if len(cart) < 0x10400 {
+		return 1
+	}
+	b := cart[0x10000:0x10400]
+	if !bytes.Contains(b, []byte("Have you copied our ROM?")) {
+		return 1
+	}
+	for i := 0; i+8 <= len(b); i++ {
+		if b[i+2] == '/' && b[i+5] == '/' && b[i+6] == '9' && b[i+7] == '9' && isDig(b[i]) && isDig(b[i+1]) && isDig(b[i+3]) && isDig(b[i+4]) {
+			return 6
+		}
+	}
+	return 1
+}
+
+func isDig(c byte) bool { return c >= '0' && c <= '9' }

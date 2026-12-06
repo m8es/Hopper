@@ -1,6 +1,10 @@
 package leappad
 
-import "bytes"
+import (
+	"bytes"
+	"fmt"
+	"strconv"
+)
 
 // Touch areas: the book engine tests the pen against shapes stored in the
 // cartridge, lists of 4-byte points (x in the low 13 bits of the first
@@ -23,6 +27,7 @@ type shapeHook struct {
 	bank   uint16
 	pc     uint16
 	lo, hi byte // internal RAM holding the shape's address
+	dptr   bool // the address is in DPTR (the hook is the MOVX itself)
 }
 
 func findShapeHook(cart []byte) *shapeHook {
@@ -45,6 +50,25 @@ func findShapeHook(cart []byte) *shapeHook {
 		}
 		if ok && i >= 0x20000 {
 			return &shapeHook{bank: uint16(CartBank + i/0x8000), pc: uint16(0x8000 + i%0x8000), lo: cart[i+1], hi: cart[i+4]}
+		}
+	}
+	// the 2001 kernel (Monsters, Inc.) loads DPTR some other way just
+	// before: MOV DPH,... / MOVX A,@DPTR / SWAP A / RRC A / ANL A,#3 /
+	// XRL A,#1 / JZ; hook the MOVX and read DPTR there
+	// (the 2000 kernel, Mother Goose Songbook, masks with ANL A,#7 as well)
+	for _, sig2 := range [][]byte{
+		{0xE0, 0xC4, 0x13, 0x54, 0x03, 0x64, 0x01, 0x60, 0x03},
+		{0xE0, 0xC4, 0x13, 0x54, 0x07, 0x54, 0x03, 0x64, 0x01, 0x60, 0x03},
+	} {
+		for i := 0x10000; i+len(sig2) <= len(cart); i++ {
+			j := bytes.Index(cart[i:], sig2)
+			if j < 0 {
+				break
+			}
+			i += j
+			if cart[i-1] == 0x83 && i%0x8000 != 0 {
+				return &shapeHook{bank: uint16(CartBank + i/0x8000), pc: uint16(0x8000 + i%0x8000), dptr: true}
+			}
 		}
 	}
 	return nil
@@ -116,16 +140,17 @@ func TouchAreasOf(cart []byte, geom PenGeom, st *State) []Shape {
 	// shapes the engine tests, adding new ones to out.
 	probe := func(p [2]float64) map[uint32]bool {
 		tested := map[uint32]bool{}
-		c := New(cart)
-		c.Geom = geom
-		if c.RestoreState(st) != nil {
+		c := copyFrom(cart, geom, st)
+		if c == nil {
 			return tested
 		}
-		c.snd.Mute = true
 		var last uint64
 		c.shapeAt = func() {
 			last = c.CPU.Cycles
 			lo, hi := c.CPU.IRAM[h.lo], c.CPU.IRAM[h.hi]
+			if h.dptr {
+				lo, hi = c.CPU.SFR[0x82-0x80], c.CPU.SFR[0x83-0x80]
+			}
 			if hi >= 0x80 {
 				return
 			}
@@ -154,7 +179,7 @@ func TouchAreasOf(cart []byte, geom PenGeom, st *State) []Shape {
 		last = 0
 		for t := 0; t < 40; t++ {
 			c.Run(CPUHz / 50)
-			if last != 0 && c.CPU.Cycles-last > CPUHz/4 {
+			if last != 0 && c.CPU.Cycles-last > c.hz()/4 {
 				break
 			}
 		}
@@ -275,7 +300,8 @@ func GoTargets(cart []byte, geom PenGeom, st *State, areas []Shape) map[string]G
 	}
 	xs := map[bool]int{false: 52, true: 0}
 	for _, sh := range areas {
-		if sh.Right && !sh.Poly && len(sh.Pts) >= 2 && sh.Pts[1][0] >= 900 && sh.Pts[1][1]-sh.Pts[0][1] >= 50 {
+		if sh.Right && !sh.Poly && len(sh.Pts) >= 2 && sh.Pts[1][0] >= 900 && sh.Pts[1][1]-sh.Pts[0][1] >= 50 &&
+			sh.Pts[1][1]-sh.Pts[0][1] <= 130 && sh.Pts[1][0]-sh.Pts[0][0] <= 110 { // a GO tab, not a whole-page area
 			xs[true] = (sh.Pts[0][0] + sh.Pts[1][0]) / 2
 		}
 	}
@@ -299,12 +325,10 @@ func GoTargets(cart []byte, geom PenGeom, st *State, areas []Shape) map[string]G
 	}
 	out := map[string]GoSpot{}
 	for _, cd := range cands {
-		c := New(cart)
-		c.Geom = geom
-		if c.RestoreState(st) != nil {
+		c := copyFrom(cart, geom, st)
+		if c == nil {
 			return out
 		}
-		c.snd.Mute = true
 		fx := geom.AX*float64(cd.x) + geom.LeftX
 		if cd.right {
 			fx = geom.AX*float64(cd.x) + geom.RightX
@@ -322,13 +346,48 @@ func GoTargets(cart []byte, geom PenGeom, st *State, areas []Shape) map[string]G
 			}
 		}
 	}
+	return nameViews(out)
+}
+
+// nameViews gives spreads known only by their view number ("v15", the 2001
+// kernel) page numbers: the views run in page order, so the lowest is pages
+// 0-1, the next 2-3 and so on. The view stays in GoSpot.View.
+func nameViews(out map[string]GoSpot) map[string]GoSpot {
+	var views []int
+	for k, sp := range out {
+		if v, ok := ViewOf(k); ok {
+			sp.View = v
+			out[k] = sp
+			views = append(views, v)
+		}
+	}
+	if len(views) == 0 {
+		return out
+	}
+	sortInts(views)
+	for i, v := range views {
+		k := fmt.Sprintf("v%d", v)
+		sp := out[k]
+		delete(out, k)
+		out[fmt.Sprintf("%02d%02d", 2*i, 2*i+1)] = sp
+	}
 	return out
+}
+
+// ViewOf reads a view spread name, "v15".
+func ViewOf(s string) (int, bool) {
+	if len(s) < 2 || s[0] != 'v' {
+		return 0, false
+	}
+	v, err := strconv.Atoi(s[1:])
+	return v, err == nil
 }
 
 // GoSpot is where GO is for a spread, in page coordinates.
 type GoSpot struct {
 	Right bool
 	X, Y  float64
+	View  int // the 2001 kernel's view number for the spread (0 if named by pages)
 }
 
 func sortInts(a []int) {

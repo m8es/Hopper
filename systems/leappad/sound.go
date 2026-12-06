@@ -317,8 +317,8 @@ func (m *Machine) soundSample() int32 {
 func (m *Machine) soundTick(k int) {
 	s := &m.snd
 	s.acc += uint64(k) * SoundRate
-	for s.acc >= CPUHz {
-		s.acc -= CPUHz
+	for hz := m.hz(); s.acc >= hz; {
+		s.acc -= hz
 		v := m.soundSample()
 		if s.Mute {
 			v = 0

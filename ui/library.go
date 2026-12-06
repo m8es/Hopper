@@ -72,9 +72,14 @@ func (a *App) scanGames(force bool) {
 			p := filepath.Join(dir, e.Name())
 			base := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
 			pic := names[strings.ToLower(base)]
+			if pic != "" {
+				pic = filepath.Join(dir, pic)
+			} else if sys.ID == "leappad1" {
+				pic = emu.LeapPadCover(p) // the book's front cover, in its pages folder
+			}
 			stamp := fi.ModTime()
 			if pic != "" {
-				if pf, err := os.Stat(filepath.Join(dir, pic)); err == nil && pf.ModTime().After(stamp) {
+				if pf, err := os.Stat(pic); err == nil && pf.ModTime().After(stamp) {
 					stamp = pf.ModTime()
 				}
 			}
@@ -161,7 +166,7 @@ func (a *App) scanGames(force bool) {
 				g.title, g.version, icon, g.readable = info.Title, info.Version, info.Icon, true
 			}
 			if pic != "" {
-				if b, err := os.ReadFile(filepath.Join(dir, pic)); err == nil {
+				if b, err := os.ReadFile(pic); err == nil {
 					if g.art, g.aw, g.ah = decodeRGBA(b); g.art != nil {
 						g.boxArt = true
 					}
@@ -351,6 +356,11 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	rw := a.F.Strong.Width("Refresh") + a.px(36)
 	bx -= rw
 	a.button(c, bx, y-a.px(2), rw, "Refresh", false, func() { a.scanGames(true); a.toast("Games list refreshed") })
+	if a.sysTab == "leappad1" { // the books known to work, and what of them is here
+		tw := a.F.Strong.Width("Working books") + a.px(36)
+		bx -= tw + a.px(10)
+		a.button(c, bx, y-a.px(2), tw, "Working books", false, a.showBooks)
+	}
 	if a.sysTab == "beena" { // English or original Japanese titles
 		lbl := "Japanese titles"
 		if a.Set.BeenaJapanese {
