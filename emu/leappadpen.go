@@ -66,7 +66,7 @@ func drawPen(dst *image.RGBA, x, y float64, down bool) {
 	const ang = 0.62                       // radians from straight down, towards the right
 	dx, dy := math.Sin(ang), math.Cos(ang) // along the pen, tip → end
 	nx, ny := -dy, dx                      // across it
-	const k = 1.3 // size
+	const k = 1.3                          // size
 	at := func(along, across float64) penPt {
 		along, across = along*k, across*k*1.25
 		return penPt{x + dx*along + nx*across, y + dy*along + ny*across}
