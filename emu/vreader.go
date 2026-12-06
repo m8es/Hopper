@@ -123,18 +123,53 @@ func VReaderCardCheck(img []byte) error {
 }
 
 // VReaderCartOK checks that a file can be a V.Reader cartridge dump: whole
-// 528-byte NAND pages (512 bytes and 16 spare), 1 to 128 MB.
+// 528-byte NAND pages (512 bytes and 16 spare), 1 to 128 MB, or a plain
+// image of the cartridge's FAT file system (512-byte sectors, no spare
+// bytes), as some dumping tools save it.
 func VReaderCartOK(path string) bool {
 	fi, err := os.Stat(path)
-	return err == nil && fi.Size() >= 1<<20 && fi.Size() <= 140<<20 && fi.Size()%528 == 0
+	if err != nil || fi.Size() < 1<<20 || fi.Size() > 140<<20 {
+		return false
+	}
+	return fi.Size()%528 == 0 || vrPlainImage(path)
 }
 
+// vrPlainImage reports a file of whole 512-byte sectors that starts with a
+// FAT boot sector and is not laid out in 528-byte pages.
+func vrPlainImage(path string) bool {
+	fi, err := os.Stat(path)
+	if err != nil || fi.Size()%512 != 0 || fi.Size() > vrCartChip {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var b [512]byte
+	if _, err := io.ReadFull(f, b[:]); err != nil {
+		return false
+	}
+	return fatBoot(b[:])
+}
+
+func fatBoot(b []byte) bool {
+	return b[510] == 0x55 && b[511] == 0xaa && (string(b[54:57]) == "FAT" || string(b[82:85]) == "FAT")
+}
+
+// vrCartChip is the cartridges' NAND chip: Macronix 64 MB, 512-byte pages.
+const vrCartChip = 64 << 20
+
 // VReaderCartLooksRight checks the start of a dump too: a FAT boot sector
-// in the first page, followed by that page's 16 spare bytes. (InnoTab
-// cartridges are made the same way on a chip twice the size.)
+// in the first page, followed by that page's 16 spare bytes, or a plain
+// file-system image. (InnoTab cartridges are made the same way on a chip
+// twice the size.)
 func VReaderCartLooksRight(path string) bool {
 	if !VReaderCartOK(path) || InnoTabCartOK(path) {
 		return false
+	}
+	if vrPlainImage(path) {
+		return true
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -145,14 +180,33 @@ func VReaderCartLooksRight(path string) bool {
 	if _, err := io.ReadFull(f, b[:]); err != nil {
 		return false
 	}
-	return b[510] == 0x55 && b[511] == 0xaa && (string(b[54:57]) == "FAT" || string(b[82:85]) == "FAT")
+	return fatBoot(b[:512])
 }
 
 func readVReaderCart(path string) ([]byte, error) {
 	if !VReaderCartOK(path) {
-		return nil, fmt.Errorf("%s is not a V.Reader cartridge dump (whole 528-byte pages expected)", filepath.Base(path))
+		return nil, fmt.Errorf("%s is not a V.Reader cartridge dump (whole 528-byte pages, or a FAT image of the cartridge, expected)", filepath.Base(path))
 	}
-	return os.ReadFile(path)
+	b, err := os.ReadFile(path)
+	if err != nil || !vrPlainImage(path) {
+		return b, err
+	}
+	return vrPages(b), nil
+}
+
+// vrPages lays a plain file-system image out as the cartridge chip holds
+// it: each 512-byte sector followed by 16 spare bytes of 0xFF, and the
+// rest of the 64 MB chip erased.
+func vrPages(img []byte) []byte {
+	const n = vrCartChip / 512
+	out := make([]byte, n*528)
+	for i := range out {
+		out[i] = 0xff
+	}
+	for s := 0; s*512 < len(img) && s < n; s++ {
+		copy(out[s*528:s*528+512], img[s*512:])
+	}
+	return out
 }
 
 // StartVReader turns on a V.Reader with the update card in fwDir and the
