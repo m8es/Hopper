@@ -566,7 +566,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
-		a.toast("Beena: the mouse is the pen, keys 1-6 open the book at that page (0 closes it), arrows and Space are the left pad")
+		a.toast("Beena: the mouse is the pen (B: on the book's page instead of the TV), keys 1-6 open the book at that page (0 closes it), arrows and Space are the left pad")
 	case "vreader":
 		path := ""
 		if cart != "" {

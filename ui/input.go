@@ -1199,7 +1199,8 @@ func (a *App) clickKey(vk uint32, down bool) bool {
 // beenaKey passes the PC keyboard to a running Beena: 1-6 open the book at
 // that page and 0 (or the ` key) closes it, Page Up/Page Down turn back and
 // on; the arrows and Space are the left pad and its red button; I J K L and
-// Enter the right pad; End resets.
+// Enter the right pad; B switches the pen between the TV and the book's
+// page; End resets.
 func (a *App) beenaKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsBeena() || !a.PlayOpen {
 		return false
@@ -1232,6 +1233,15 @@ func (a *App) beenaKey(vk uint32, down bool) bool {
 	case vk == 0x23: // End
 		if down {
 			a.Sess.BeenaReset()
+		}
+		return true
+	case vk == 'B':
+		if down {
+			if a.Sess.BeenaBookPen(true) {
+				a.toast("The pen now touches the book's open page (the picture stands for the page). B again for the TV")
+			} else {
+				a.toast("The pen now touches the TV picture")
+			}
 		}
 		return true
 	}

@@ -16,12 +16,13 @@ import (
 
 // beenaCore is a running Advanced Pico Beena.
 type beenaCore struct {
-	m      *beena.Machine
-	frames uint64
-	pix    []byte // RGBA of the last picture
-	picGen uint64
-	pcmAt  int // output samples already passed on
-	resamp float64
+	m       *beena.Machine
+	frames  uint64
+	pix     []byte // RGBA of the last picture
+	picGen  uint64
+	pcmAt   int // output samples already passed on
+	resamp  float64
+	bookPen bool // the mouse points at the Storyware book's page, not the TV
 }
 
 const beenaBIOSCRC = 0x5471aaf8
@@ -208,7 +209,7 @@ func (s *Session) beenaTouch(x, y int, down bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := s.bn.m
-	m.PenOnBook = false
+	m.PenOnBook = s.bn.bookPen
 	m.PenX = clamp01(float64(x) / beena.ScreenW)
 	m.PenY = clamp01(float64(y) / beena.ScreenH)
 	m.PenDown = down
@@ -362,4 +363,19 @@ func readBeenaStateInfo(f *os.File) (*StateInfo, bool) {
 	json.Unmarshal(st.Meta, info)
 	info.ThumbW, info.ThumbH, info.Thumb = st.ThumbW, st.ThumbH, st.Thumb
 	return info, true
+}
+
+// BeenaBookPen makes the mouse point at the open Storyware page (the whole
+// picture standing for the page) instead of the TV picture; it reports the
+// new setting.
+func (s *Session) BeenaBookPen(toggle bool) bool {
+	if s.bn == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if toggle {
+		s.bn.bookPen = !s.bn.bookPen
+	}
+	return s.bn.bookPen
 }
