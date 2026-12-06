@@ -45,8 +45,18 @@ func (a *App) subtitleToolsReady() bool {
 	d := a.whisperDir()
 	ms, _ := filepath.Glob(filepath.Join(d, "ggml-*.bin"))
 	_, e1 := os.Stat(filepath.Join(d, "ffmpeg.exe"))
-	_, e2 := os.Stat(filepath.Join(d, "whisper-cli.exe"))
-	return e1 == nil && e2 == nil && len(ms) > 0
+	return e1 == nil && whisperCLIReady(d) && len(ms) > 0
+}
+
+// whisperCLIReady reports whether whisper.cpp's program and the libraries
+// it needs are all in d (an unpacking cut short leaves some out).
+func whisperCLIReady(d string) bool {
+	for _, f := range []string{"whisper-cli.exe", "whisper.dll", "ggml.dll", "ggml-base.dll"} {
+		if _, err := os.Stat(filepath.Join(d, f)); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // subtitleToolsLabel is the play bar's label for the fetch, and shows the
@@ -99,7 +109,7 @@ func (a *App) fetchSubtitleTools() error {
 	if err := os.MkdirAll(d, 0o755); err != nil {
 		return err
 	}
-	if _, err := os.Stat(filepath.Join(d, "whisper-cli.exe")); err != nil {
+	if !whisperCLIReady(d) {
 		u, err := releaseAsset("ggml-org/whisper.cpp", func(n string) bool { return n == "whisper-bin-x64.zip" })
 		if err != nil {
 			return err
@@ -240,15 +250,22 @@ func (a *App) fetchZip(what, url, dir string, keep func(string) bool) error {
 		if err != nil {
 			return err
 		}
-		out, err := os.Create(filepath.Join(dir, filepath.Base(e.Name)))
+		dst := filepath.Join(dir, filepath.Base(e.Name))
+		out, err := os.Create(dst + ".part")
 		if err != nil {
 			r.Close()
 			return err
 		}
 		_, err = io.Copy(out, r)
 		r.Close()
-		out.Close()
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil {
+			err = os.Rename(dst+".part", dst) // whole files only
+		}
 		if err != nil {
+			os.Remove(dst + ".part")
 			return err
 		}
 		n++
