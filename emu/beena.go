@@ -40,6 +40,8 @@ type beenaCore struct {
 	subsMod  time.Time
 	subsOn   bool    // show them (off until switched on)
 	job      *subJob // making the missing ones in the background
+
+	sdPath string // the SD card's image file ("" none)
 }
 
 const beenaBIOSCRC = 0x5471aaf8
@@ -136,6 +138,7 @@ func StartBeena(fwDir, cart string) (*Session, error) {
 	}
 	bc := &beenaCore{m: beena.New(bios, c)}
 	bc.m.Music.SetWaveROM(beena.ParseWaveROM(BeenaWaveROM(fwDir)))
+	bc.m.SD, bc.sdPath = openBeenaSD(beenaStorageDir(fwDir))
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: beena.ScreenW, nativeH: beena.ScreenH}
 	s.bn = bc
@@ -171,6 +174,9 @@ func (s *Session) beenaLoop() {
 				if c.packPath != "" && c.frames%120 == 0 {
 					c.reloadPack()
 					c.reloadSubs()
+				}
+				if c.frames%120 == 60 {
+					c.saveSD()
 				}
 				if pcm := c.audio(); len(pcm) > 0 && !turbo {
 					s.audioIn(pcm)
@@ -276,6 +282,9 @@ func (s *Session) beenaTouch(x, y int, down bool) {
 func (s *Session) beenaStop() {
 	close(s.stop)
 	<-s.done
+	s.mu.Lock()
+	s.bn.saveSD()
+	s.mu.Unlock()
 }
 
 func (s *Session) beenaUptime() time.Duration { return time.Duration(s.bn.frames) * time.Second / 60 }
@@ -568,7 +577,7 @@ func (c *beenaCore) drawSubtitle() {
 	if t == "" {
 		return
 	}
-	drawTransBox(c.pix, beena.ScreenW, beena.ScreenH, transBox{x: 20, y: beena.ScreenH - 96, w: beena.ScreenW - 40, h: 84, text: t})
+	drawSubtitleBox(c.pix, beena.ScreenW, beena.ScreenH, t)
 }
 
 // BeenaSubtitles switches the spoken-line subtitles on or off (when toggle)

@@ -57,6 +57,7 @@ type Machine struct {
 
 	PCM   PCM
 	Music Midi
+	SD    *SDCard // the SD card reader's card (nil: none)
 	mc    memcache
 
 	fiqWanted bool
@@ -64,6 +65,9 @@ type Machine struct {
 	line      int
 	palLine   [lines][256]uint32 // palette written during each line (0 = not)
 	palCur    [256]uint32
+	palDirty  [lines]bool         // palLine[l] has entries (not kept in states)
+	linePal   [lines][256]uint32  // palCur with palLine[l] over it, for drawing
+	palFor    [lines]*[256]uint32 // each line's palette while drawing
 
 	// Inputs, set by the host.
 	PenX, PenY float64 // 0..1 over the target
@@ -301,7 +305,7 @@ func (m *Machine) Read(a uint32, size int) uint32 {
 			var v uint32
 			switch r {
 			case 0x0c / 4:
-				v = 0
+				v = m.SD.status()
 			case 0xbc / 4:
 				v = m.mc.status()
 			default:
@@ -401,6 +405,9 @@ func (m *Machine) Write(a uint32, size int, v uint32) {
 			if r == 0xc0/4 {
 				m.mc.push(byte(v))
 			}
+			if r == 0x08/4 {
+				m.SD.control(m.aux[r])
+			}
 		}
 	case 0x6:
 		if a < 0x60010000 {
@@ -437,6 +444,7 @@ func (m *Machine) palWrite(o uint32) {
 	c := rgb555(e)
 	m.palCur[i] = c
 	m.palLine[m.line][i] = c | 0xff000000
+	m.palDirty[m.line] = true
 	m.fiqWanted = true
 }
 
@@ -451,7 +459,7 @@ func (m *Machine) updateRTC() {
 	m.rtc[0] = uint16(t.Second())
 	m.rtc[1] = uint16(t.Minute())
 	m.rtc[2] = uint16(t.Hour())
-	m.rtc[3] = uint16(t.Day())
+	m.rtc[3] = uint16(t.Day() - 1) // counted from 0, as the month is (the games add 1)
 	m.rtc[4] = uint16(t.Weekday())
 	m.rtc[5] = uint16(t.Month() - 1)
 	m.rtc[6] = uint16(t.Year() - 2000)
@@ -564,7 +572,10 @@ func (m *Machine) pulse(fiq bool) {
 // RunFrame runs one sixtieth of a second and draws the picture.
 func (m *Machine) RunFrame() {
 	for i := range m.palLine {
-		m.palLine[i] = [256]uint32{}
+		if m.palDirty[i] {
+			m.palLine[i] = [256]uint32{}
+			m.palDirty[i] = false
+		}
 	}
 	for l := 0; l < lines; l++ {
 		m.line = l / m.scale

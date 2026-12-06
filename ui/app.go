@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.28.1"
+const Version = "0.29.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -78,7 +78,9 @@ type Settings struct {
 	KeepNag    bool `json:"keepConnectReminder"`
 	// Beena games listed by their original (romanised Japanese) titles
 	BeenaJapanese bool `json:"beenaJapaneseTitles"`
-	SignInSlot    int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
+	// Beena: English subtitles for spoken lines, kept on between games
+	BeenaSubs  bool `json:"beenaSubtitles"`
+	SignInSlot int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
 	// LeapPad without its base ROM: play the books' speech with Hopper's
 	// stand-in codebook (0 off, 1 on)
 	PadVoice int `json:"leappadVoice"`
@@ -203,6 +205,7 @@ type App struct {
 	workSeen       int
 	upd            updater
 	tools          toolFetch // the Beena subtitle tools being fetched
+	subsErrShown   string    // the last subtitle error shown
 	autoChecked    bool
 	// ProgramDir is the folder holding the program (updates are written
 	// there); InstallUpdate swaps a downloaded program in and restarts.
@@ -570,6 +573,10 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
+		if a.Set.BeenaSubs { // subtitles stay on (and carry on being made)
+			emu.WhisperDir = a.whisperDir()
+			s.BeenaSubtitles(true)
+		}
 		a.toast("Beena: the mouse is the pen (B: on the book's page instead of the TV), keys 1-6 open the book at that page (0 closes it), arrows and Space are the left pad")
 	case "vreader":
 		path := ""
@@ -1526,6 +1533,9 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+		if a.Sess.IsMobiGo() { // back to the console's menu: it starts again, the cartridge still in
+			bar = append([]barButton{{"Main menu", a.mobigoMenu}}, bar...)
+		}
 		if a.Sess.IsIXL() { // Home, and stories are read with the iXL turned on its side
 			bar = append([]barButton{{"Home", a.tapHome}, {"Rotate", a.rotate}}, bar...)
 		}
@@ -1562,11 +1572,17 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		}
 	}
 	if a.Sess.IsBeena() {
-		engOn, _ := a.Sess.BeenaEnglish(false)
+		engOn, engHave := a.Sess.BeenaEnglish(false)
+		engOn = engOn && engHave // green only when there is English to show
 		subOn, _ := a.Sess.BeenaSubtitles(false)
 		sub := "Subtitles"
-		if done, total, running, _ := a.Sess.BeenaSubsProgress(); running && total > 0 {
+		done, total, running, serr := a.Sess.BeenaSubsProgress()
+		if running && total > 0 {
 			sub = fmt.Sprintf("Subtitles %d/%d", done, total)
+		}
+		if serr != "" && serr != a.subsErrShown { // say once why they stopped
+			a.subsErrShown = serr
+			a.toast(serr)
 		}
 		pen := "Pen: TV"
 		if a.Sess.BeenaBookPen(false) {
@@ -1626,6 +1642,20 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 			continue
 		}
 		bxn += a.button(c, bxn, ty, bw, b.label, false, b.fn) + a.px(8)
+	}
+}
+
+// mobigoMenu takes a MobiGo back to its main menu the way the console's
+// owner would: it is switched off and on again, the cartridge still in.
+// (Esc, the console's Exit key, leaves a game's activities for its menu.)
+func (a *App) mobigoMenu() {
+	sys, cart, title := a.runSys, a.runCart, a.playTitle
+	a.endSessionFor(sys) // the same console: no moment kept to continue
+	a.Launch(sys, cart, title)
+	if sys == "mobigo2" {
+		a.toast("MobiGo 2 restarted at its main menu: tap Cartridge to play the game again")
+	} else {
+		a.toast("MobiGo restarted (the first MobiGo goes straight into its cartridge)")
 	}
 }
 

@@ -1,5 +1,7 @@
 package beena
 
+import "encoding/binary"
+
 // The picture: 704 x 480 (or 352 x 240 doubled), from back to front a
 // direct bitmap (its place set by register 0x10 bits 12-13), the
 // background and foreground tile layers, sprites, the layers' "overlay"
@@ -20,11 +22,29 @@ func sext10(v uint32) int { return int(int32(v<<22) >> 22) }
 
 func (m *Machine) color(y int, px byte) uint32 {
 	if l := y / m.scale; l >= 0 && l < lines {
-		if c := m.palLine[l][px]; c != 0 {
-			return c &^ 0xff000000
-		}
+		return m.palFor[l][px]
 	}
 	return m.palCur[px]
+}
+
+// linePalettes works out each line's palette for drawing: the palette as it
+// ends the frame, with the colours written during that line over it.
+func (m *Machine) linePalettes() {
+	for l := range m.palFor {
+		if !m.palDirty[l] {
+			m.palFor[l] = &m.palCur
+			continue
+		}
+		p := &m.linePal[l]
+		for i, c := range m.palLine[l] {
+			if c != 0 {
+				p[i] = c &^ 0xff000000
+			} else {
+				p[i] = m.palCur[i]
+			}
+		}
+		m.palFor[l] = p
+	}
 }
 
 func (m *Machine) scrollX(x, i int) int {
@@ -61,30 +81,55 @@ func (m *Machine) tile(base uint32, idx int, flipX, flipY bool, dx, dy, scale in
 	}
 	t := m.ram[offMain+base+uint32(idx&0x7ff)*256:]
 	t = t[:256]
+	inside := dx >= 0 && dx+16*scale <= ScreenW
 	for ty := 0; ty < 16; ty++ {
 		sy := ty
 		if flipY {
 			sy = 15 - ty
 		}
-		for tx := 0; tx < 16; tx++ {
-			sx := tx
-			if flipX {
-				sx = 15 - tx
-			}
-			px := t[(sy*16+sx)^3]
-			if px == 0 {
+		src := t[sy*16 : sy*16+16] // a row's bytes are swapped in fours (index ^3)
+		for yy := 0; yy < scale; yy++ {
+			y := dy + ty*scale + yy
+			if y < 0 || y >= ScreenH {
 				continue
 			}
-			for yy := 0; yy < scale; yy++ {
-				y := dy + ty*scale + yy
-				if y < 0 || y >= ScreenH {
+			pal := m.palFor[y/scale]
+			row := m.Frame[y*ScreenW : y*ScreenW+ScreenW]
+			if scale == 1 && inside {
+				row = row[dx : dx+16]
+				// four pixels at a time: each word of the row holds four,
+				// the first in its top byte; empty words are skipped
+				for g := 0; g < 4; g++ {
+					w := binary.LittleEndian.Uint32(src[g*4:])
+					if w == 0 {
+						continue
+					}
+					for k := 0; k < 4; k++ {
+						px := byte(w >> (24 - 8*k))
+						if px == 0 {
+							continue
+						}
+						tx := g*4 + k
+						if flipX {
+							tx = 15 - tx
+						}
+						row[tx] = pal[px]
+					}
+				}
+				continue
+			}
+			for tx := 0; tx < 16; tx++ {
+				sx := tx
+				if flipX {
+					sx = 15 - tx
+				}
+				px := src[sx^3]
+				if px == 0 {
 					continue
 				}
-				c := m.color(y, px)
-				row := m.Frame[y*ScreenW:]
+				c := pal[px]
 				for xx := 0; xx < scale; xx++ {
-					x := dx + tx*scale + xx
-					if x >= 0 && x < ScreenW {
+					if x := dx + tx*scale + xx; x >= 0 && x < ScreenW {
 						row[x] = c
 					}
 				}
@@ -177,34 +222,54 @@ func (m *Machine) bitmap() {
 	ox, oy := int(m.vregs[0x24/4]&0x3ff), int(m.vregs[0x24/4]>>16&0x3ff)
 	sx, sy := int(m.vregs[0x28/4]&0x3ff), int(m.vregs[0x28/4]>>16&0x3ff)
 	cw, ch := int(m.vregs[0x2c/4]&0x3ff), int(m.vregs[0x2c/4]>>16&0x3ff)
-	i := oy*fw + ox
 	s := m.scale
-	for y := 0; y < fh; y++ {
-		for x := 0; x < fw; x++ {
-			if i >= 0xc6000/2 {
-				return
-			}
-			c := m.H(uint32(i) * 2)
-			i++
-			if c == 0 || y >= ch || x >= cw {
+	const end = 0xc6000 / 2 // the bitmap stops before the scroll table
+	w := min(fw, cw)        // the columns drawn of each row
+	for y := 0; y < min(fh, ch); y++ {
+		row := (oy+y)*fw + ox // the row's first pixel, counted in pixels
+		if row >= end {
+			return
+		}
+		if (y+sy)*s >= ScreenH {
+			continue
+		}
+		n := min(w, end-row)
+		for yy := 0; yy < s; yy++ {
+			Y := (y+sy)*s + yy
+			if Y >= ScreenH {
 				continue
 			}
-			rgb := rgb555(c)
-			for yy := 0; yy < s; yy++ {
-				Y := (y+sy)*s + yy
-				if Y >= ScreenH {
+			out := m.Frame[Y*ScreenW : Y*ScreenW+ScreenW]
+			for x := 0; x < n; x++ {
+				c := m.H(uint32(row+x) * 2)
+				if c == 0 {
+					continue
+				}
+				rgb := rgb555tab[c&0x7fff]
+				X := (x + sx) * s
+				if s == 1 {
+					if X < ScreenW {
+						out[X] = rgb
+					}
 					continue
 				}
 				for xx := 0; xx < s; xx++ {
-					X := (x+sx)*s + xx
-					if X < ScreenW {
-						m.Frame[Y*ScreenW+X] = rgb
+					if X+xx < ScreenW {
+						out[X+xx] = rgb
 					}
 				}
 			}
 		}
 	}
 }
+
+// rgb555tab is rgb555 for every 15-bit colour.
+var rgb555tab = func() (t [0x8000]uint32) {
+	for i := range t {
+		t[i] = rgb555(uint32(i))
+	}
+	return
+}()
 
 func alphaStep(step uint32) uint32 {
 	if step < 0x20 {
@@ -238,6 +303,7 @@ func (m *Machine) fade() {
 }
 
 func (m *Machine) render() {
+	m.linePalettes()
 	bg := m.palCur[0]
 	for i := range m.Frame {
 		m.Frame[i] = bg

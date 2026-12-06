@@ -2,7 +2,10 @@ package emu
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/csv"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,99 +119,210 @@ func (s *Session) startSubs() bool {
 	return true
 }
 
+// Whisper hears sound 30 seconds at a time, padding what is shorter, and
+// the cartridges' lines are mostly a second or two, so lines are joined,
+// with silence between them, into clips; each clip is heard once and the
+// English sorted back to its lines by the times Whisper gives. A clip with
+// the line being spoken now is kept short, so its English comes quickly;
+// the others are long, so the model is loaded fewer times.
+const (
+	subRate     = 16000
+	subClipNow  = 28.0 // seconds of sound in a clip with the line being spoken
+	subClip     = 85.0 // in the others
+	subGap      = 1.0  // seconds of silence after each line
+	subGapShort = 1.6  // after a very short line, so Whisper keeps it apart
+	subLines    = 40   // lines in one clip at most
+)
+
 func (s *Session) makeSubs(ctx context.Context, j *subJob, ffmpeg, cli, model string) error {
 	tmp, err := os.MkdirTemp("", "hopper-subs-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	threads := runtime.NumCPU() / 2
+	threads := runtime.NumCPU() - 1
 	if threads < 2 {
 		threads = 2
 	}
-	if threads > 8 {
-		threads = 8
+	if threads > 16 {
+		threads = 16
 	}
+	pcmOf := func(n int, data []byte) []byte {
+		spx := filepath.Join(tmp, fmt.Sprintf("%04d.spx", n))
+		raw := filepath.Join(tmp, fmt.Sprintf("%04d.raw", n))
+		defer os.Remove(spx)
+		defer os.Remove(raw)
+		if os.WriteFile(spx, data, 0o644) != nil {
+			return nil
+		}
+		cmd := exec.CommandContext(ctx, ffmpeg, "-y", "-loglevel", "error", "-i", spx, "-f", "s16le", "-ar", strconv.Itoa(subRate), "-ac", "1", raw)
+		hideWindow(cmd)
+		if cmd.Run() != nil {
+			return nil
+		}
+		b, _ := os.ReadFile(raw)
+		return b
+	}
+	tried := map[int]bool{} // lines already in a clip this run
 	for ctx.Err() == nil {
-		// the next lines to do: the one playing now, if it has none yet,
-		// then the lowest numbers still missing
+		// the lines for the next clip: the one playing now, if it has no
+		// English yet, then the lowest numbers still missing
+		var order []int
 		s.mu.Lock()
 		c := s.bn
-		var batch []int
-		if v := c.m.VoiceNow; v >= 0 && !c.subsDone[v] {
-			batch = append(batch, v)
+		limit := subClip
+		if v := c.m.VoiceNow; v >= 0 && v < j.total && !c.subsDone[v] && !tried[v] {
+			order = append(order, v)
+			limit = subClipNow
 		}
-		for i := 0; i < j.total && len(batch) < 6; i++ {
-			if !c.subsDone[i] && (len(batch) == 0 || batch[0] != i) {
-				batch = append(batch, i)
+		for i := 0; i < j.total && len(order) < subLines; i++ {
+			if !c.subsDone[i] && !tried[i] && (len(order) == 0 || order[0] != i) {
+				order = append(order, i)
 			}
 		}
-		data := make([][]byte, len(batch))
-		for k, v := range batch {
+		data := make([][]byte, len(order))
+		for k, v := range order {
 			data[k] = c.m.VoiceData(v)
 		}
 		s.mu.Unlock()
-		if len(batch) == 0 {
+		if len(order) == 0 {
 			return nil
 		}
-		args := []string{"-m", model, "-l", "ja", "-tr", "-nt", "-np", "-otxt", "-t", strconv.Itoa(threads)}
-		var wavs []string
-		for k, v := range batch {
-			spx := filepath.Join(tmp, fmt.Sprintf("%04d.spx", v))
-			wav := filepath.Join(tmp, fmt.Sprintf("%04d.wav", v))
-			if err := os.WriteFile(spx, data[k], 0o644); err != nil {
-				return err
+		// join them
+		var clip []byte
+		var nums []int
+		var spans [][2]float64 // each line's place in the clip, in seconds
+		gap := make([]byte, int(subGap*subRate)*2)
+		gapShort := make([]byte, int(subGapShort*subRate)*2)
+		for k, v := range order {
+			pcm := pcmOf(v, data[k])
+			if ctx.Err() != nil {
+				return nil
 			}
-			cmd := exec.CommandContext(ctx, ffmpeg, "-y", "-loglevel", "error", "-i", spx, "-ar", "16000", "-ac", "1", wav)
-			hideWindow(cmd)
-			if err := cmd.Run(); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				wav = "" // a line ffmpeg cannot read: counted as done, silent
+			secs := float64(len(pcm)) / 2 / subRate
+			if len(nums) > 0 && float64(len(clip))/2/subRate+secs > limit {
+				break // the rest wait for the next clip
 			}
-			wavs = append(wavs, wav)
-			if wav != "" {
-				args = append(args, "-f", wav)
-			}
-		}
-		if len(args) > 11 {
-			cmd := exec.CommandContext(ctx, cli, args...)
-			hideWindow(cmd)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				msg := strings.TrimSpace(string(out))
-				if i := strings.LastIndex(msg, "\n"); i >= 0 {
-					msg = msg[i+1:]
-				}
-				return fmt.Errorf("Whisper could not make the subtitles: %v %s", err, msg)
-			}
-		}
-		texts := make([]string, len(batch))
-		for k, w := range wavs {
-			if w == "" {
+			tried[v] = true
+			if len(pcm) == 0 {
+				s.mu.Lock()
+				s.bn.addSubs([]int{v}, []string{""}) // a line ffmpeg cannot read
+				s.mu.Unlock()
 				continue
 			}
-			b, _ := os.ReadFile(w + ".txt")
-			texts[k] = cleanWhisper(string(b))
-			os.Remove(w + ".txt")
-			os.Remove(w)
+			start := float64(len(clip)) / 2 / subRate
+			clip = append(clip, pcm...)
+			if secs < 0.6 {
+				clip = append(clip, gapShort...)
+			} else {
+				clip = append(clip, gap...)
+			}
+			nums = append(nums, v)
+			spans = append(spans, [2]float64{start, start + secs})
 		}
-		s.mu.Lock()
-		s.bn.addSubs(batch, texts)
-		s.mu.Unlock()
+		if len(nums) > 0 {
+			texts, err := whisperClip(ctx, cli, model, threads, tmp, clip, spans)
+			if ctx.Err() != nil {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			s.mu.Lock()
+			s.bn.addSubs(nums, texts)
+			s.mu.Unlock()
+		}
 		j.mu.Lock()
 		j.done = 0
+		s.mu.Lock()
 		for k := range s.bn.subsDone {
 			if k < j.total {
 				j.done++
 			}
 		}
+		s.mu.Unlock()
 		j.mu.Unlock()
 	}
 	return nil
+}
+
+// whisperClip has Whisper hear one clip of 16 kHz mono samples and gives
+// the English of each span of it: each piece Whisper writes goes to the
+// span its middle falls in (or the nearest).
+func whisperClip(ctx context.Context, cli, model string, threads int, tmp string, pcm []byte, spans [][2]float64) ([]string, error) {
+	wav := filepath.Join(tmp, "clip.wav")
+	if err := os.WriteFile(wav, wavFile(pcm, subRate), 0o644); err != nil {
+		return nil, err
+	}
+	base := filepath.Join(tmp, "clip")
+	defer os.Remove(wav)
+	defer os.Remove(base + ".csv")
+	cmd := exec.CommandContext(ctx, cli, "-m", model, "-l", "ja", "-tr", "-np", "-t", strconv.Itoa(threads), "-ocsv", "-of", base, "-f", wav)
+	hideWindow(cmd)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		msg := strings.TrimSpace(string(out))
+		if i := strings.LastIndex(msg, "\n"); i >= 0 {
+			msg = msg[i+1:]
+		}
+		return nil, fmt.Errorf("Whisper could not make the subtitles: %v %s", err, msg)
+	}
+	f, err := os.Open(base + ".csv")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	r := csv.NewReader(f)
+	r.LazyQuotes = true
+	r.FieldsPerRecord = -1
+	rows, _ := r.ReadAll()
+	parts := make([][]string, len(spans))
+	for _, row := range rows {
+		if len(row) < 3 {
+			continue
+		}
+		t0, e0 := strconv.ParseFloat(strings.TrimSpace(row[0]), 64)
+		t1, e1 := strconv.ParseFloat(strings.TrimSpace(row[1]), 64)
+		if e0 != nil || e1 != nil {
+			continue // the header
+		}
+		mid := (t0 + t1) / 2 / 1000
+		best, bd := 0, math.Inf(1)
+		for k, sp := range spans {
+			d := 0.0
+			if mid < sp[0] {
+				d = sp[0] - mid
+			} else if mid > sp[1] {
+				d = mid - sp[1]
+			}
+			if d < bd {
+				best, bd = k, d
+			}
+		}
+		parts[best] = append(parts[best], strings.Join(row[2:], ","))
+	}
+	texts := make([]string, len(spans))
+	for k := range parts {
+		texts[k] = cleanWhisper(strings.Join(parts[k], " "))
+	}
+	return texts, nil
+}
+
+// wavFile wraps 16-bit mono samples in a WAV header.
+func wavFile(pcm []byte, rate int) []byte {
+	h := make([]byte, 44, 44+len(pcm))
+	copy(h, "RIFF")
+	binary.LittleEndian.PutUint32(h[4:], uint32(36+len(pcm)))
+	copy(h[8:], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(h[16:], 16)
+	binary.LittleEndian.PutUint16(h[20:], 1)
+	binary.LittleEndian.PutUint16(h[22:], 1)
+	binary.LittleEndian.PutUint32(h[24:], uint32(rate))
+	binary.LittleEndian.PutUint32(h[28:], uint32(rate*2))
+	binary.LittleEndian.PutUint16(h[32:], 2)
+	binary.LittleEndian.PutUint16(h[34:], 16)
+	copy(h[36:], "data")
+	binary.LittleEndian.PutUint32(h[40:], uint32(len(pcm)))
+	return append(h, pcm...)
 }
 
 // cleanWhisper turns Whisper's text into one subtitle line; sounds it
