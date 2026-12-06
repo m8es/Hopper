@@ -138,11 +138,11 @@ func (b *Bus) readMMIO(addr uint32) uint16 {
 		}
 		return b.SPI.readRX()
 	case 0x7945:
-		if b.TV != 0 { // SPI: transmitter ready (bit 1), a byte received (bit 2)
+		if b.TV != 0 { // SPI: idle (bit 0), transmitter ready (bit 1), a byte received (bit 2)
 			if b.spiRx > 0 {
-				return 0x0006
+				return 0x0007
 			}
-			return 0x0002
+			return 0x0003
 		}
 		return 0
 	case 0x7962:

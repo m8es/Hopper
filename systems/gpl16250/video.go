@@ -207,7 +207,11 @@ func drawLinemap(b *Bus, line []uint16, y int, gfxbase uint32, scrollReg, attrRe
 	attr, ctrl := b.mm(attrReg), b.mm(ctrlReg)
 	tilemap, palmap := uint32(b.mm(tilemapReg)), uint32(b.mm(attrmapReg))
 	yscroll := uint32(b.mm(scrollReg + 1))
-	realline := (uint32(y) + yscroll) & 0xff
+	lineMask := uint32(0xff)
+	if len(line) > W { // 640x480: 480 lines
+		lineMask = 0x1ff
+	}
+	realline := (uint32(y) + yscroll) & lineMask
 	tile := uint32(b.Read(tilemap + realline))
 	pal := b.Read(palmap + realline/2)
 	if y&1 != 0 {

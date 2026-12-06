@@ -587,7 +587,19 @@ func (b *Bus) audioFIQAsserted() bool {
 	a := b.mm(0x78f0)&0xc000 == 0xc000 && p&0x0010 != 0
 	c := b.mm(0x78f8)&0xc000 == 0xc000 && p&0x0020 != 0
 	spu := b.intStatus3()&b.mm(0x78a6)&7 != 0
-	return a || c || spu
+	return a || c || spu || b.timerFIQ()
+}
+
+// timerFIQ is a timer interrupt routed to the FIQ by its 0x78a5 bit (the
+// Disney Ultimotion game's timer C).
+func (b *Bus) timerFIQ() bool {
+	p2 := b.mm(0x78a5)
+	for i := range timerCtrl {
+		if b.mm(timerCtrl[i])&0xc000 == 0xc000 && p2&(0x1000<<i) != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *Bus) adcIRQ1Asserted() bool {
@@ -685,7 +697,8 @@ func (b *Bus) fastFIQ() bool {
 	p := r[oPri1]
 	return (r[oChA]&0xc000 == 0xc000 && p&0x0010 != 0) ||
 		(r[oChB]&0xc000 == 0xc000 && p&0x0020 != 0) ||
-		spuStatus(r)&r[oPri3]&7 != 0
+		spuStatus(r)&r[oPri3]&7 != 0 ||
+		r[oPri2]&0xf000 != 0 && b.timerFIQ()
 }
 
 // fastIRQLine is the CPU's pendingIRQLine: the highest-priority asserted
