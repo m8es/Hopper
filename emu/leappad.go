@@ -69,6 +69,7 @@ type padCore struct {
 	out       *image.RGBA
 	touchWas  bool // the pen was down at the last touch (for the power button)
 	little    bool // a LittleTouch LeapPad: touch switches, no pen
+	vol       int  // the LittleTouch's volume buttons: steps below full (0 is full)
 }
 
 // LeapPadPagesDir is where the page pictures of the cartridge at cartPath go.
@@ -641,6 +642,9 @@ func (s *Session) padLoop() {
 					s.fmu.Unlock()
 				}
 				if pcm := c.m.TakeAudio(); len(pcm) > 0 && !turbo {
+					if c.vol > 0 {
+						ltScale(pcm, c.vol)
+					}
 					s.audioIn(pcm)
 				}
 				s.fmu.Lock()
@@ -721,6 +725,14 @@ func (s *Session) padTouch(x, y int, down bool) {
 	c.touchWas = down
 	if press && (!c.little && onPowerButton(x, y) || c.little && onCircle(x, y, ltPower)) {
 		c.m.Reset()
+		return
+	}
+	if c.little && press && onCircle(x, y, ltVolDn) && c.vol < ltVolSteps {
+		c.vol++
+		return
+	}
+	if c.little && press && onCircle(x, y, ltVolUp) && c.vol > 0 {
+		c.vol--
 		return
 	}
 	s.fmu.Lock()
