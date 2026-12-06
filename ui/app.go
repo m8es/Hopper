@@ -553,6 +553,20 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.connectCamera(s)
 		a.Sess = s
+	case "beena":
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartBeena(filepath.Join(a.Dir, "Firmware", sys.Folder), path)
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("Beena: the mouse is the pen, keys 1-6 open the book at that page (0 closes it), arrows and Space are the left pad")
 	case "vreader":
 		path := ""
 		if cart != "" {

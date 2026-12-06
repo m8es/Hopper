@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"strings"
 	"time"
 
 	"leapemu/systems/beena"
@@ -19,6 +20,8 @@ func main() {
 	frames := flag.Int("frames", 600, "frames to run")
 	every := flag.Int("every", 120, "save shot-N.png every this many frames (0: only the last)")
 	page := flag.Int("page", 0, "storybook page open (0 closed)")
+	taps := flag.String("tap", "", "pen touches on the screen, \"x,y@frame;...\" (704 x 480), each held 6 frames")
+	pages := flag.String("pages", "", "page changes, \"page@frame;...\"")
 	flag.Parse()
 	b, err := os.ReadFile(*bios)
 	if err != nil {
@@ -36,7 +39,31 @@ func main() {
 	m.Page = *page
 	fmt.Println("cart:", m.CartTitle())
 	t0 := time.Now()
+	type ev struct{ x, y, f int }
+	var tv []ev
+	for _, p := range strings.Split(*taps, ";") {
+		var e ev
+		if _, err := fmt.Sscanf(p, "%d,%d@%d", &e.x, &e.y, &e.f); err == nil {
+			tv = append(tv, e)
+		}
+	}
+	pv := map[int]int{}
+	for _, p := range strings.Split(*pages, ";") {
+		var pg, f int
+		if _, err := fmt.Sscanf(p, "%d@%d", &pg, &f); err == nil {
+			pv[f] = pg
+		}
+	}
 	for f := 1; f <= *frames; f++ {
+		m.PenDown = false
+		for _, e := range tv {
+			if f >= e.f && f < e.f+6 {
+				m.PenX, m.PenY, m.PenDown = float64(e.x)/beena.ScreenW, float64(e.y)/beena.ScreenH, true
+			}
+		}
+		if pg, ok := pv[f]; ok {
+			m.Page = pg
+		}
 		m.RunFrame()
 		if (*every > 0 && f%*every == 0) || f == *frames {
 			save(fmt.Sprintf("shot-%04d.png", f), m.Frame)

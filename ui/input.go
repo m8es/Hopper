@@ -194,6 +194,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.leappadKey(vk, down) {
 		return true
 	}
+	if a.beenaKey(vk, down) {
+		return true
+	}
 	if a.vreaderKey(vk, down) {
 		return true
 	}
@@ -1191,4 +1194,56 @@ func (a *App) clickKey(vk uint32, down bool) bool {
 	a.testKeySent("ClickStart key", keyName(vk), down)
 	a.Sess.ClickKeys(k1, k2)
 	return true
+}
+
+// beenaKey passes the PC keyboard to a running Beena: 1-6 open the book at
+// that page and 0 (or the ` key) closes it, Page Up/Page Down turn back and
+// on; the arrows and Space are the left pad and its red button; I J K L and
+// Enter the right pad; End resets.
+func (a *App) beenaKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsBeena() || !a.PlayOpen {
+		return false
+	}
+	switch {
+	case vk >= '0' && vk <= '6':
+		if down {
+			a.Sess.BeenaPage(int(vk - '0'))
+		}
+		return true
+	case vk >= 0x60 && vk <= 0x66: // number pad
+		if down {
+			a.Sess.BeenaPage(int(vk - 0x60))
+		}
+		return true
+	case vk == 0xC0: // `
+		if down {
+			a.Sess.BeenaPage(0)
+		}
+		return true
+	case vk == 0x21 || vk == 0x22: // Page Up, Page Down
+		if down {
+			d := 1
+			if vk == 0x21 {
+				d = -1
+			}
+			a.Sess.BeenaPage(a.Sess.BeenaPageNow() + d)
+		}
+		return true
+	case vk == 0x23: // End
+		if down {
+			a.Sess.BeenaReset()
+		}
+		return true
+	}
+	left := map[uint32]string{0x26: "up", 0x28: "down", 0x25: "left", 0x27: "right", 0x20: "red"}
+	right := map[uint32]string{'I': "up", 'K': "down", 'J': "left", 'L': "right", 0x0D: "red"}
+	if n, ok := left[vk]; ok {
+		a.Sess.BeenaPad(false, n, down)
+		return true
+	}
+	if n, ok := right[vk]; ok {
+		a.Sess.BeenaPad(true, n, down)
+		return true
+	}
+	return false
 }
