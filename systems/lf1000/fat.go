@@ -190,6 +190,40 @@ func CartTitle(path string) string {
 	return ""
 }
 
+// CartMeta reads the game's meta.inf from a cartridge's FAT file system:
+// its name, the consoles it is for (Device) and the packages it needs
+// (Depends); ok is false when there is none.
+func CartMeta(path string) (name, device, depends string, ok bool) {
+	fh, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer fh.Close()
+	f, fat := openFAT(fh)
+	if !fat {
+		return
+	}
+	for _, d := range f.list(f.rootDir()) {
+		if !d.dir || d.name == "." || d.name == ".." {
+			continue
+		}
+		for _, e := range f.list(f.read(d.clus, 1<<20)) {
+			if strings.EqualFold(e.name, "meta.inf") && !e.dir && e.size < 64<<10 {
+				b := f.read(e.clus, e.size)
+				if len(b) > e.size {
+					b = b[:e.size]
+				}
+				t := string(b)
+				if metaField(t, "Type") != "Application" && metaField(t, "AppSo") == "" {
+					continue // a library folder's meta.inf
+				}
+				return metaField(t, "Name"), metaField(t, "Device"), metaField(t, "Depends"), true
+			}
+		}
+	}
+	return
+}
+
 // metaField reads Key="value" from a LeapFrog meta.inf.
 func metaField(s, key string) string {
 	for _, l := range strings.Split(s, "\n") {

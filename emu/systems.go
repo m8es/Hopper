@@ -42,7 +42,7 @@ var Systems = []System{
 		Note: "LeapFrog's 2008 handheld: its own menu and profiles from your flash dump, buttons, sound, 3D and cartridges.",
 		Dump: "Not ready. Over USB a Didj shows only its storage area; its system and cartridges need a helper on the console, as with the V.Reader."},
 	{ID: "explorer", Name: "Leapster Explorer", Folder: "LeapsterExplorer", Screen: "320 x 240", Chip: "LeapFrog LF1000", Supported: true,
-		Note: "LeapFrog's 2010 handheld, the Didj's successor: its own menu from the packages LeapFrog Connect downloads, with the buttons. Touch, sound, cartridges and save states are still to come.",
+		Note: "LeapFrog's 2010 handheld, the Didj's successor: its own menu from the packages LeapFrog Connect downloads, with touch, buttons and sound, and its cartridges (also those kept with the LeapPad2's). Games that need LeapFrog's Lightning package do not start yet. Save states are still to come.",
 		Dump: "Not ready through Hopper yet. Its system software is the set of packages LeapFrog Connect downloads (Firmware Base.lfp, Firmware Bulk Empty.lfp and the language packs)."},
 	{ID: "ixl", Name: "iXL", Folder: "iXL", Screen: "320 x 240", Chip: "Nuvoton W55VA91", Supported: true,
 		Note: "Fisher-Price's 2010 handheld, on the V.Reader's chip: its own menu, music, photos, stories and games from Fisher-Price's DeviceFiles package, with titles from the iXL PC discs.",

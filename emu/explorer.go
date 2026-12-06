@@ -435,5 +435,21 @@ func ExplorerCartOK(path string) bool {
 	return boot[510] == 0x55 && boot[511] == 0xaa
 }
 
+// ExplorerGameIn reports whether a cartridge file (a LeapPad2 one, say) is
+// a Leapster Explorer game that runs here, with its name: its meta.inf names
+// the Leapster Explorer, and it does not need LeapFrog's Lightning package
+// (LST3-0x00170030), which Connect installs separately and Hopper does not
+// have.
+func ExplorerGameIn(path string) (title string, ok bool) {
+	if !ExplorerCartOK(path) {
+		return "", false
+	}
+	name, device, depends, found := lf1000.CartMeta(path)
+	if !found || !strings.Contains(device, "LeapsterExplorer") || strings.Contains(depends, "0x00170030") {
+		return "", false
+	}
+	return name, true
+}
+
 // IsExplorer reports whether this session is a Leapster Explorer.
 func (s *Session) IsExplorer() bool { return s.dj != nil && s.dj.explorer }

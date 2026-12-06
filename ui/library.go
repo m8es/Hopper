@@ -187,9 +187,49 @@ func (a *App) scanGames(force bool) {
 			}
 			list = append(list, g)
 		}
+		if sys.ID == "explorer" {
+			list = append(list, a.explorerGamesInLeapPad2(sys, old)...)
+		}
 	}
 	sort.SliceStable(list, func(i, j int) bool { return strings.ToLower(list[i].title) < strings.ToLower(list[j].title) })
 	a.games, a.gamesAt = list, time.Now()
+}
+
+// explorerGamesInLeapPad2 lists the Leapster Explorer games among the
+// LeapPad2 cartridges (the LeapPad2 plays the Explorer's cartridges, so they
+// are usually kept there): those the Explorer runs, under the Explorer too.
+func (a *App) explorerGamesInLeapPad2(sys emu.System, old map[string]*game) []*game {
+	lp2, ok := emu.SystemByID("leappad2")
+	if !ok {
+		return nil
+	}
+	dir := a.cartDirOf(lp2)
+	ents, _ := os.ReadDir(dir)
+	var out []*game
+	for _, e := range ents {
+		if e.IsDir() || strings.ToLower(filepath.Ext(e.Name())) != ".bin" {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if g := old[sys.ID+"|"+p]; g != nil && g.mod.Equal(fi.ModTime()) {
+			out = append(out, g)
+			continue
+		}
+		title, ok := emu.ExplorerGameIn(p)
+		if !ok {
+			continue
+		}
+		g := &game{sys: sys, file: filepath.Join("..", lp2.CartFolder(), e.Name()), path: p, title: title, mod: fi.ModTime(), readable: true}
+		if info, err := emu.ReadCartInfo(p); err == nil && info.Icon != nil {
+			g.art, g.aw, g.ah = decodeRGBA(info.Icon)
+		}
+		out = append(out, g)
+	}
+	return out
 }
 
 func decodeRGBA(b []byte) ([]byte, int, int) {
