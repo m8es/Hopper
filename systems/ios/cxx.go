@@ -113,7 +113,35 @@ func registerCxx(m *Machine) {
 	reg("__ZNKSs6lengthEv", func(m *Machine) { m.Ret(uint32(len(m.stdString(m.Arg(0))))) })
 	reg("__ZNKSs4sizeEv", m.importFn("__ZNKSs6lengthEv"))
 	reg("__ZNSs5clearEv", func(m *Machine) { m.setStdString(m.Arg(0), "") })
-	reg("__ZNSs7reserveEm", func(m *Machine) {})
+	// reserve really makes room: inline code may write up to the
+	// capacity it asked for without calling back in
+	reg("__ZNSs7reserveEm", func(m *Machine) {
+		obj, want := m.Arg(0), m.Arg(1)
+		d := m.r32(obj)
+		if d == 0 {
+			return
+		}
+		n := m.r32(d - 12)
+		want = max(want, n)
+		if d-12 != m.emptyRep && m.r32(d-8) >= want && int32(m.r32(d-4)) <= 0 {
+			return
+		}
+		str := m.stdString(obj)
+		p := m.malloc(12 + want + 1)
+		m.w32(p, n)
+		m.w32(p+4, want)
+		m.w32(p+8, 0)
+		copy(m.RAM[p+12:], str)
+		m.RAM[p+12+n] = 0
+		m.w32(obj, p+12)
+		if d-12 != m.emptyRep {
+			if rc := int32(m.r32(d - 4)); rc > 0 {
+				m.w32(d-4, uint32(rc-1))
+			} else {
+				m.free(d - 12)
+			}
+		}
+	})
 	// searching and comparing
 	npos := uint32(0xffffffff)
 	reg("__ZNKSs4findEcm", func(m *Machine) {
