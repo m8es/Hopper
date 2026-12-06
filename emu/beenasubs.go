@@ -119,15 +119,19 @@ func (s *Session) startSubs() bool {
 	return true
 }
 
-// Whisper pads every clip it hears to 30 seconds, and the cartridges' lines
-// are mostly a second or two, so lines are joined, with silence between
-// them, into clips of up to subClip seconds; each clip is heard once and
-// the English sorted back to its lines by the times Whisper gives.
+// Whisper hears sound 30 seconds at a time, padding what is shorter, and
+// the cartridges' lines are mostly a second or two, so lines are joined,
+// with silence between them, into clips; each clip is heard once and the
+// English sorted back to its lines by the times Whisper gives. A clip with
+// the line being spoken now is kept short, so its English comes quickly;
+// the others are long, so the model is loaded fewer times.
 const (
-	subRate  = 16000
-	subClip  = 25.0 // seconds of sound in one clip
-	subGap   = 1.5  // seconds of silence after each line
-	subLines = 16   // lines in one clip at most
+	subRate     = 16000
+	subClipNow  = 28.0 // seconds of sound in a clip with the line being spoken
+	subClip     = 85.0 // in the others
+	subGap      = 1.0  // seconds of silence after each line
+	subGapShort = 1.6  // after a very short line, so Whisper keeps it apart
+	subLines    = 40   // lines in one clip at most
 )
 
 func (s *Session) makeSubs(ctx context.Context, j *subJob, ffmpeg, cli, model string) error {
@@ -166,8 +170,10 @@ func (s *Session) makeSubs(ctx context.Context, j *subJob, ffmpeg, cli, model st
 		var order []int
 		s.mu.Lock()
 		c := s.bn
+		limit := subClip
 		if v := c.m.VoiceNow; v >= 0 && v < j.total && !c.subsDone[v] && !tried[v] {
 			order = append(order, v)
+			limit = subClipNow
 		}
 		for i := 0; i < j.total && len(order) < subLines; i++ {
 			if !c.subsDone[i] && !tried[i] && (len(order) == 0 || order[0] != i) {
@@ -187,13 +193,14 @@ func (s *Session) makeSubs(ctx context.Context, j *subJob, ffmpeg, cli, model st
 		var nums []int
 		var spans [][2]float64 // each line's place in the clip, in seconds
 		gap := make([]byte, int(subGap*subRate)*2)
+		gapShort := make([]byte, int(subGapShort*subRate)*2)
 		for k, v := range order {
 			pcm := pcmOf(v, data[k])
 			if ctx.Err() != nil {
 				return nil
 			}
 			secs := float64(len(pcm)) / 2 / subRate
-			if len(nums) > 0 && float64(len(clip))/2/subRate+secs > subClip {
+			if len(nums) > 0 && float64(len(clip))/2/subRate+secs > limit {
 				break // the rest wait for the next clip
 			}
 			tried[v] = true
@@ -205,7 +212,11 @@ func (s *Session) makeSubs(ctx context.Context, j *subJob, ffmpeg, cli, model st
 			}
 			start := float64(len(clip)) / 2 / subRate
 			clip = append(clip, pcm...)
-			clip = append(clip, gap...)
+			if secs < 0.6 {
+				clip = append(clip, gapShort...)
+			} else {
+				clip = append(clip, gap...)
+			}
 			nums = append(nums, v)
 			spans = append(spans, [2]float64{start, start + secs})
 		}
