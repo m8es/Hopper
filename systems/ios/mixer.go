@@ -42,6 +42,26 @@ type mixer struct {
 	done   int    // output frames made
 	out    []byte // waiting for TakeAudio
 	cache  map[string]*sound
+	pulls  []mixPull // sources that render on demand (audio units)
+}
+
+type mixPull struct {
+	id uint32
+	fn func(n int, buf []float32)
+}
+
+func (x *mixer) addPull(id uint32, fn func(n int, buf []float32)) {
+	x.removePull(id)
+	x.pulls = append(x.pulls, mixPull{id, fn})
+}
+
+func (x *mixer) removePull(id uint32) {
+	for i, p := range x.pulls {
+		if p.id == id {
+			x.pulls = append(x.pulls[:i], x.pulls[i+1:]...)
+			return
+		}
+	}
 }
 
 func (m *Machine) mix() *mixer {
@@ -63,7 +83,7 @@ func (m *Machine) mixFrame() {
 		n = AudioRate / 5 // after a long stall, don't make a backlog
 	}
 	x.done = want
-	if len(x.voices) == 0 {
+	if len(x.voices) == 0 && len(x.pulls) == 0 {
 		// silence, unless nobody takes it
 		if len(x.out) < AudioRate*4 {
 			x.out = append(x.out, make([]byte, 4*n)...)
@@ -110,6 +130,9 @@ func (m *Machine) mixFrame() {
 			v.pos += step
 		}
 		_ = id
+	}
+	for _, p := range append([]mixPull(nil), x.pulls...) {
+		p.fn(n, buf)
 	}
 	out := make([]byte, 4*n)
 	for i, s := range buf {

@@ -4,6 +4,8 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
+	"encoding/binary"
+	"math"
 	"strings"
 	"unicode/utf16"
 )
@@ -220,6 +222,14 @@ func registerMisc(m *Machine) {
 				n = max(m.r32(m.Arg(1)), 4)
 			}
 			clear(m.bytes(p, min(n, 64)))
+			switch m.Arg(0) {
+			case 0x63687372: // 'chsr' hardware sample rate
+				binary.LittleEndian.PutUint64(m.bytes(p, 8), math.Float64bits(44100))
+			case 0x63686264: // 'chbd' IO buffer duration
+				m.w32(p, math.Float32bits(0.0232))
+			case 0x63686f63: // 'choc' output channels
+				m.w32(p, 2)
+			}
 		}
 		m.Ret(0)
 	})
