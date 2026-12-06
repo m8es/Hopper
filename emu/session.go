@@ -1292,7 +1292,7 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 		return false // not yet for iOS apps
 	}
 	if s.bn != nil {
-		return false // not yet for the Beena
+		return s.beenaSave(path, version, done)
 	}
 	if s.lp != nil {
 		return s.padSave(path, version, done)
@@ -1459,6 +1459,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 		return info, nil // an original LeapPad state
 	}
 	f.Seek(0, 0)
+	if info, ok := readBeenaStateInfo(f); ok {
+		return info, nil // a Beena state
+	}
+	f.Seek(0, 0)
 	st, err := lf2000.ReadState(f, true)
 	if err != nil {
 		// Not a LeapPad2 state: a ClickStart one?
@@ -1520,7 +1524,7 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 		return "", errors.New("save states are not available for iOS apps yet")
 	}
 	if s.bn != nil {
-		return "", errors.New("save states are not available for the Beena yet")
+		return s.beenaLoad(path)
 	}
 	if s.lp != nil {
 		return s.padLoad(path)

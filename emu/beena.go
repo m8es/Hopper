@@ -1,7 +1,9 @@
 package emu
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"os"
 	"path/filepath"
@@ -276,4 +278,88 @@ func (s *Session) BeenaReset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.bn.m.Reset()
+}
+
+func (s *Session) beenaSave(path, version string, done func(error)) bool {
+	s.mu.Lock()
+	if s.off {
+		s.mu.Unlock()
+		return false
+	}
+	c := s.bn
+	st := c.m.CaptureState()
+	info := StateInfo{Version: version, Cart: s.cartName, Saved: time.Now(), Uptime: c.beenaSeconds()}
+	s.mu.Unlock()
+	st.Meta, _ = json.Marshal(info)
+	go func() {
+		err := func() error {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				return err
+			}
+			f, err := os.Create(path + ".tmp")
+			if err != nil {
+				return err
+			}
+			if _, err := st.WriteTo(f); err != nil {
+				f.Close()
+				os.Remove(path + ".tmp")
+				return err
+			}
+			if err := f.Close(); err != nil {
+				return err
+			}
+			return os.Rename(path+".tmp", path)
+		}()
+		if done != nil {
+			done(err)
+		}
+	}()
+	return true
+}
+
+func (c *beenaCore) beenaSeconds() float64 { return float64(c.frames) / 60 }
+
+func (s *Session) beenaLoad(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	st, err := beena.ReadState(f, false)
+	if err != nil {
+		return "", err
+	}
+	var info StateInfo
+	json.Unmarshal(st.Meta, &info)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if info.Cart != s.cartName {
+		if info.Cart == "" {
+			return "", errors.New("this state was saved with no cartridge in")
+		}
+		return "", fmt.Errorf("this state belongs to %s; start that cartridge first", info.Cart)
+	}
+	if err := s.bn.m.RestoreState(st); err != nil {
+		return "", err
+	}
+	s.fmu.Lock()
+	s.bn.draw()
+	s.fmu.Unlock()
+	s.setOff(false)
+	s.amu.Lock()
+	s.abuf = s.abuf[:0]
+	s.amu.Unlock()
+	return info.Cart, nil
+}
+
+// readBeenaStateInfo reads a Beena save state's description and thumbnail.
+func readBeenaStateInfo(f *os.File) (*StateInfo, bool) {
+	st, err := beena.ReadState(f, true)
+	if err != nil {
+		return nil, false
+	}
+	info := &StateInfo{}
+	json.Unmarshal(st.Meta, info)
+	info.ThumbW, info.ThumbH, info.Thumb = st.ThumbW, st.ThumbH, st.Thumb
+	return info, true
 }
