@@ -1,6 +1,7 @@
 package emu
 
 import (
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,9 @@ func StartPlugNPlay(path, memFile string) (*Session, error) {
 		return nil, err
 	}
 	m := spg2xx.NewJAKKS(rom)
+	if spg110Games[romCRC(path)] {
+		m.UseSPG110()
+	}
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: spg2xx.ScreenW, nativeH: spg2xx.ScreenH}
 	s.cs = &clickCore{m: m, pix: make([]byte, spg2xx.ScreenW*spg2xx.ScreenH*4), wantX: -1, started: time.Now(),
@@ -178,4 +182,24 @@ func startGPPlugNPlay(path string) (*Session, error) {
 	s.rw.every = 60
 	go s.mobigoLoop()
 	return s, nil
+}
+
+// spg110Games are the JAKKS games on the SPG110, by their ROM's CRC-32: the
+// chip runs the same programs as the SPG2xx but keeps its registers
+// elsewhere, and nothing in the ROM says which it is.
+var spg110Games = map[uint32]bool{
+	0xf43d5d12: true, // Thomas & Friends (US)
+	0x2bbfa218: true, // Thomas & Friends (UK)
+	0x797b10f4: true, // Blue's Room
+	0x16b0b39f: true, // Bob the Builder
+	0xe88e117f: true, // Disney (red)
+	0x8a815acc: true, // SpongeBob: Dunk-a-Doodle-Do / pineapple
+}
+
+func romCRC(path string) uint32 {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	return crc32.ChecksumIEEE(b)
 }

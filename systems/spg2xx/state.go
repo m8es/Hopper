@@ -19,7 +19,7 @@ var stateCodec = &snap.Codec{
 		"CPU.Hist": true, "CPU.HistN": true,
 	},
 	SkipTypes: map[string]bool{"spg2xx.Machine": true},
-	Transient: map[string]bool{"Machine.ExtRAM": true, "Machine.Board": true, "Machine.analogPad": true},
+	Transient: map[string]bool{"Machine.ExtRAM": true, "Machine.s110": true, "Machine.Board": true, "Machine.analogPad": true},
 }
 
 const stateMagic = "HOPCLK01"
@@ -64,6 +64,9 @@ func (m *Machine) CaptureCore(dst []byte) []byte {
 			dst = append(dst, byte(w), byte(w>>8))
 		}
 	}
+	if m.s110 != nil {
+		dst = m.s110.save(dst)
+	}
 	return dst
 }
 
@@ -76,13 +79,17 @@ func (m *Machine) RestoreCore(blob []byte) error {
 	if err != nil {
 		return err
 	}
-	if len(rest) == 4+2*(0x400000-extRAMBase) && string(rest[:4]) == "XRAM" {
+	m.ExtRAM = nil
+	const xramLen = 4 + 2*(0x400000-extRAMBase)
+	if len(rest) >= xramLen && string(rest[:4]) == "XRAM" {
 		m.ExtRAM = make([]uint16, 0x400000-extRAMBase)
 		for i := range m.ExtRAM {
 			m.ExtRAM[i] = uint16(rest[4+2*i]) | uint16(rest[5+2*i])<<8
 		}
-	} else {
-		m.ExtRAM = nil
+		rest = rest[xramLen:]
+	}
+	if m.s110 != nil && len(rest) >= s110StateLen && string(rest[:4]) == "S110" {
+		m.s110.load(rest)
 	}
 	m.BIOS, m.Cart, m.seen, m.Debug, m.Trap = bios, cart, seen, dbg, trap
 	m.AudioOut, m.VoiceLog, m.PortLog, m.CPU.Bus, m.CPU.Unknown = out, vlog, plog, bus, unk
