@@ -1,6 +1,7 @@
 package beena
 
 import (
+	"math"
 	"os"
 	"testing"
 )
@@ -30,6 +31,21 @@ func TestWaveROM(t *testing.T) {
 	}
 	if f := waveRate * r.tune / float64(r.loop); f < 690 || f > 706 {
 		t.Errorf("pitch %.1f Hz", f)
+	}
+	// the violin's vibrato: about 10 cents either way, starting at once
+	if r := wb.region(40, false, 60); r.vib == nil || r.vib.delay > OutRate/10 {
+		t.Fatalf("violin vibrato %+v", r.vib)
+	} else {
+		var sv sVoice
+		sv.start(r)
+		lo, hi := 0.0, 0.0
+		for i := 0; i < OutRate; i++ {
+			sv.out(60, true, wb)
+			lo, hi = math.Min(lo, sv.vib), math.Max(hi, sv.vib)
+		}
+		if c := 1200 * math.Log2(1+hi); c < 8 || c > 12 || lo > -0.004 {
+			t.Errorf("vibrato %.1f cents (%.4f..%.4f)", c, lo, hi)
+		}
 	}
 	// every program and drum plays something that sounds
 	for p := 0; p < 128; p++ {
