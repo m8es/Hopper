@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.28.0 (6 December 2026)
+- Advanced Pico Beena: new console. Cartridges (.bin) go in Cartridges\Beena and the BIOS
+  (9h0-0008.bios.ic1) in Firmware\Beena. The pen is the mouse: B switches it between the TV picture
+  and the book's page; the page keys (0-6, PgUp/PgDn) turn the book, and the arrows and Space (or IJKL
+  and Enter) are the pads. Every known cartridge boots, the library lists them by English title (a
+  Japanese titles button on the Beena tab switches back to the original titles), and save states work.
+- Beena music: with the synthesizer's wave ROM (9h0-0008.midipcm) also in Firmware\Beena, the music
+  plays with the console's own instruments and drums; without it, a stand-in synthesizer plays it.
+- Beena in English: translation packs built into Hopper draw English over the screens and book pages
+  they recognise (T turns them off and on; a pack next to a cartridge replaces the built-in one).
+  Optional English subtitles for the spoken lines (S): Get subtitle tools on the play bar downloads
+  Whisper and a model of the size you choose (small, medium or large), and F7 copies the game's voices
+  out to be transcribed.
+- LeapPad (original): the book pages now look like an open printed book, with the touch spots
+  realigned to match. Touching the printed GO circle counts as GO, even where the scan cuts the page
+  edge; later kernels (Leap and the Lost Dinosaur) and cartridges without a header name are recognised.
+- MobiGo 2: the child's name chosen in Hopper now sticks even after the console has saved its settings.
+- InnoTab 2: the firmware dump is found under other spellings of its folder name, and Hopper says what
+  goes in it when it is missing.
+- V.Reader: cartridges dumped as plain FAT images (512-byte sectors) play.
+- iOS apps: Planes: Fire & Rescue boots and reaches its story pages; OpenGL ES 2 shaders, GLKit,
+  NSKeyedArchiver, NSXMLParser and more of Foundation and the C libraries; sound through RemoteIO.
+
 ## 0.27.0 (5 December 2026)
 - iOS apps: sound. AVAudioPlayer and OpenAL sounds play (CAF and WAV: linear PCM and IMA ADPCM); on
   Windows, AAC (.m4a) and MP3 sounds are decoded by Windows' own Media Foundation, so Frozen Story
