@@ -1,0 +1,7 @@
+# English translation pack for Omoiyari o Hagukumu Katarikake Ehon Miffy to Asobou Utaou (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 300 28 112 32 ffffffff00000000fffef7ff781020f98e903444dcf067ee5cf3ebeaff386c7f 4]
+300 28 112 32 Done

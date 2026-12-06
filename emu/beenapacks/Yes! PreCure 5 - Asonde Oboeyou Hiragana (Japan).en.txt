@@ -1,0 +1,7 @@
+# English translation pack for Yes! PreCure 5 - Asonde Oboeyou Hiragana (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 52 216 68 40 ffffffff801ff007000300018020180fe61c1987e5a7197ff0f01f07e007801f 4]
+52 216 68 40 Done

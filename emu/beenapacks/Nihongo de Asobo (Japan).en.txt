@@ -1,0 +1,7 @@
+# English translation pack for Nihongo de Asobo (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 60 88 236 44 a3ffa0efa7ffa0cfbfc723df9f9b33c58dfb238591c303919fcfe3bbdfffffff 4]
+60 88 236 44 Japan

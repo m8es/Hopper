@@ -1,0 +1,9 @@
+# English translation pack for Issho ni Henshin Fresh Pretty Cure (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 160 44 380 40 ffffffffffffffffffffffffef7dfd7d00383929002b392ba9ab3d2b18c93982 4]
+160 44 380 40 Pick a song you like
+[text 76 380 124 36 ffffffffc4ffffffc17f001151217e555f9e105251012742d142215292469870 4]
+76 380 124 36 OK

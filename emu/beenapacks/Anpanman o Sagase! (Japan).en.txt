@@ -7,3 +7,7 @@
 58 57 588 76 Find the friends who will help out!
 [text 58 57 588 76 00000000484a03ff640201ff450a10ff7fffffff7fffffff7fffffff7fffffff 4]
 58 57 588 76 Help find the friends!
+[text 96 92 264 34 fdbbffffffffffff7fabf7b30f9117355f9b17151f7715590f3735db0f91311f 4]
+96 92 264 34 Where is (named above)?
+[text 64 96 84 40 c00000033ffffffd77f7b6fd406700e5644322e5611086357bf9c77dbffffffd 4]
+64 96 84 40 Done

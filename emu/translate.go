@@ -237,15 +237,33 @@ func drawTransBox(pix []byte, w, h int, b transBox) {
 			pix[o+2] = byte(int(pix[o+2])/10 + 24)
 		}
 	}
-	lines := overlayfont.Wrap(b.text, b.w-12)
-	lh := overlayfont.LineHeight()
+	face := overlayfont.Big
+	lines := face.Wrap(b.text, b.w-8)
+	if !fits(face, lines, b) {
+		face = overlayfont.Small
+		lines = face.Wrap(b.text, b.w-6)
+	}
+	lh := face.LineHeight()
 	ty := b.y + (b.h-lh*len(lines))/2
 	for _, l := range lines {
-		tx := b.x + (b.w-overlayfont.Width(l))/2
-		overlayfont.Draw(pix, w, h, tx+1, ty+1, l, 0, 0, 0)
-		overlayfont.Draw(pix, w, h, tx, ty, l, 255, 250, 200)
+		tx := b.x + (b.w-face.Width(l))/2
+		face.Draw(pix, w, h, tx+1, ty+1, l, 0, 0, 0)
+		face.Draw(pix, w, h, tx, ty, l, 255, 250, 200)
 		ty += lh
 	}
+}
+
+// fits reports whether lines of face fit in the box.
+func fits(f *overlayfont.Face, lines []string, b transBox) bool {
+	if len(lines)*f.LineHeight() > b.h+6 {
+		return false
+	}
+	for _, l := range lines {
+		if f.Width(l) > b.w {
+			return false
+		}
+	}
+	return true
 }
 
 // ScreenHash is the current picture's whole-screen fingerprint, for writing

@@ -1,0 +1,11 @@
+# English translation pack for Pocket Monsters Advanced Generation Pokemon Suuji Battle!! (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 240 66 230 24 0000000035f30bf476ffebf43fcf6f9637c92db676fa69f464f2417c00000000 4]
+240 66 230 24 Pokemon Caught List
+[text 206 294 90 46 fffffffcd87f8478d8678438cfffde70c7e7cde0c0e18600c0c58600803e7000 4]
+206 294 90 46 View\nData
+[text 406 294 94 46 7ffffffc6e3fc6786c33863867ffef3063fdffe060608700606dc60040131800 4]
+406 294 94 46 Erase\nData

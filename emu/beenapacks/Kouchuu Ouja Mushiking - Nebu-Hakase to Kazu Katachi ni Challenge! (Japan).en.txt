@@ -1,0 +1,11 @@
+# English translation pack for Kouchuu Ouja Mushiking - Nebu-Hakase to Kazu Katachi ni Challenge! (Japan) (Beena).
+# Each [text] line is the fingerprint of a piece of Japanese on screen; the box
+# under it is drawn over it while it shows. T switches English on and off in
+# Hopper; F8 saves a screen to add more.
+
+[text 250 124 220 32 fffffffdc30f001e803cffe2bf83417ca082a160a7df0fbc883059a0f77da6de 4]
+250 124 220 32 Data Library
+[text 250 226 220 30 020c00083fffef9c24c779742dc7757428d7735407e751a43fb9fdf400240000 4]
+250 226 220 30 Battle Calculator
+[text 250 316 220 34 003f8000003f420001f3e78003ff9f80027bd88002d2ff8002fe6c8001fee780 4]
+250 316 220 34 Drawing

@@ -27,3 +27,17 @@
 210 235 280 68 Rock, Paper, Scissors!
 [text 340 333 280 68 000000007fa8b1ff7f8d99ff7fc809ff7fffebff7f8811ff7f891dff7f881bff 4]
 340 333 280 68 Play with Rhythm
+[text 95 45 515 58 7ffffffffffffffffe22e27ffe00807ffe48657fff12607fffffffffffffffff 4]
+95 45 515 58 Training with the Pen
+[text 85 140 280 68 000000007f8851fe7fe849fe7fc839fe7ffffffe7f8811fe7f8811fe7f891bfe 4]
+85 140 280 68 Connect and Play
+[text 210 235 280 68 000000007ccdbfff7c199fff7c498fff7fffffff7c8999bf7f009b1f7e98819f 4]
+210 235 280 68 Catch Lots!
+[text 340 333 280 68 000000007fffffff7fffffff72220e4f612014876026444f7fffffff7fffffff 4]
+340 333 280 68 Let's Draw
+[text 95 45 515 58 7ffffffffffffffff0045c4ffc04100ff0010caff0024c0fffffffffffffffff 4]
+95 45 515 58 Training Out Loud
+[text 146 156 290 72 0000000070347ffe722e7ffe71727ffe7ffffdfe72e250de743c449e7f7fddfe 4]
+146 156 290 72 Tongue Twister\nTraining!
+[text 272 282 290 72 00000000736b7ffe7126fffe70027ffe7ffffdfe737e4c4e712266de773e4cfe 4]
+272 282 290 72 Read-Aloud\nTraining!

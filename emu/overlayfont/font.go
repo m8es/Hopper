@@ -14,6 +14,9 @@ import (
 //go:embed strong15.png
 var atlasPNG []byte
 
+//go:embed strong1.png
+var atlasSmallPNG []byte
+
 // Glyph is one character's place in the atlas: X, Y, W, H, offsets, advance.
 type Glyph struct{ X, Y, W, H, OX, OY, Adv int }
 
@@ -22,31 +25,52 @@ type metrics struct {
 	Glyphs          map[rune]Glyph
 }
 
-var (
+// Face is one size of the text.
+type Face struct {
+	met   *metrics
+	png   []byte
 	once  sync.Once
 	alpha []byte
 	aw    int
+}
+
+// Big and Small are the two sizes.
+var (
+	Big   = &Face{met: &met, png: atlasPNG}
+	Small = &Face{met: &metSmall, png: atlasSmallPNG}
 )
 
-func load() {
-	img, err := png.Decode(bytes.NewReader(atlasPNG))
+func (f *Face) load() {
+	img, err := png.Decode(bytes.NewReader(f.png))
 	if err != nil {
 		panic(err)
 	}
 	g := img.(*image.Gray)
-	alpha, aw = g.Pix, g.Stride
+	f.alpha, f.aw = g.Pix, g.Stride
 }
 
+// LineHeight is the height of a line of text in the big face.
+func LineHeight() int { return Big.LineHeight() }
+
+// Width is the width of s in the big face.
+func Width(s string) int { return Big.Width(s) }
+
+// Wrap breaks s into lines of the big face.
+func Wrap(s string, w int) []string { return Big.Wrap(s, w) }
+
+// Draw writes s in the big face.
+func Draw(pix []byte, w, h, x, y int, s string, r, g, b byte) { Big.Draw(pix, w, h, x, y, s, r, g, b) }
+
 // LineHeight is the height of a line of text.
-func LineHeight() int { return met.Ascent + met.Descent }
+func (f *Face) LineHeight() int { return f.met.Ascent + f.met.Descent }
 
 // Width is the width of s.
-func Width(s string) int {
+func (f *Face) Width(s string) int {
 	w := 0
 	for _, r := range s {
-		g, ok := met.Glyphs[r]
+		g, ok := f.met.Glyphs[r]
 		if !ok {
-			g = met.Glyphs['?']
+			g = f.met.Glyphs['?']
 		}
 		w += g.Adv
 	}
@@ -54,7 +78,7 @@ func Width(s string) int {
 }
 
 // Wrap breaks s into lines no wider than w (explicit "\n" breaks too).
-func Wrap(s string, w int) []string {
+func (f *Face) Wrap(s string, w int) []string {
 	var out []string
 	for _, para := range strings.Split(s, `\n`) {
 		line := ""
@@ -63,7 +87,7 @@ func Wrap(s string, w int) []string {
 			if line != "" {
 				try = line + " " + word
 			}
-			if Width(try) > w && line != "" {
+			if f.Width(try) > w && line != "" {
 				out = append(out, line)
 				line = word
 			} else {
@@ -77,12 +101,13 @@ func Wrap(s string, w int) []string {
 
 // Draw writes s with its top left at (x, y) onto pix (RGBA, w x h) in
 // colour (r, g, b).
-func Draw(pix []byte, w, h, x, y int, s string, r, g, b byte) {
-	once.Do(load)
+func (f *Face) Draw(pix []byte, w, h, x, y int, s string, r, g, b byte) {
+	f.once.Do(f.load)
+	alpha, aw := f.alpha, f.aw
 	for _, ch := range s {
-		gl, ok := met.Glyphs[ch]
+		gl, ok := f.met.Glyphs[ch]
 		if !ok {
-			gl = met.Glyphs['?']
+			gl = f.met.Glyphs['?']
 		}
 		for j := 0; j < gl.H; j++ {
 			py := y + gl.OY + j
