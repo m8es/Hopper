@@ -562,8 +562,35 @@ func registerLibc(m *Machine) {
 		m.Ret(p)
 	})
 	reg("_system", func(m *Machine) { m.Ret(0xffffffff) })
-	reg("_dlsym", func(m *Machine) { m.Ret(0) })
-	reg("_dlopen", func(m *Machine) { m.Ret(0) })
+	// dlopen hands out one handle for the app itself; dlsym finds the
+	// app's own exported symbols (Unity's Mono resolves P/Invoke plugin
+	// functions this way) and then the functions Hopper implements.
+	reg("_dlsym", func(m *Machine) {
+		name := "_" + m.cstring(m.Arg(1))
+		if v, ok := m.Exe.Symbols[name]; ok && v != 0 {
+			m.Ret(v)
+			return
+		}
+		if i, ok := m.importIdx[name]; ok && m.imports[i].fn != nil {
+			m.Ret(m.imports[i].stub)
+			return
+		}
+		if m.Trace {
+			m.Log("ios: dlsym: no %s", name)
+		}
+		m.Ret(0)
+	})
+	reg("_dlopen", func(m *Machine) {
+		if m.Arg(0) == 0 {
+			// the app itself: old dyld answers RTLD_DEFAULT, and Mono
+			// relies on that to fall back to its registered symbols
+			m.Ret(0xfffffffe)
+			return
+		}
+		m.Ret(0x7f000001)
+	})
+	reg("_dlclose", func(m *Machine) { m.Ret(0) })
+	reg("_dlerror", func(m *Machine) { m.Ret(0) })
 	reg("_backtrace", func(m *Machine) { m.Ret(0) })
 	reg("_backtrace_symbols", func(m *Machine) { m.Ret(m.malloc(4)) })
 	reg("_uname", func(m *Machine) {
@@ -754,6 +781,7 @@ func registerLibc(m *Machine) {
 	})
 	keys := map[uint32]uint32{}
 	var nextKey uint32 = 100
+	reg("_pthread_key_delete", func(m *Machine) { m.Ret(0) })
 	reg("_pthread_key_create", func(m *Machine) { m.w32(m.Arg(0), nextKey); nextKey++; m.Ret(0) })
 	reg("_pthread_getspecific", func(m *Machine) { m.Ret(keys[m.Arg(0)]) })
 	reg("_pthread_setspecific", func(m *Machine) { keys[m.Arg(0)] = m.Arg(1); m.Ret(0) })

@@ -798,14 +798,24 @@ func registerFoundation2(m *Machine) {
 	// a run loop spun from inside the app (waiting for a callback) lets
 	// emulated time pass up to the next timer or delayed message, so what
 	// it waits for arrives
+	var spinUntil func(m *Machine, limit float64)
 	spin := func(m *Machine, until uint32) {
-		if m.curThread != nil {
-			m.block(1.0 / 60) // a worker's run loop: let the others run
-			return
-		}
 		limit := math.Inf(1)
 		if until != 0 {
 			limit = o.date(until).Sub(m.start).Seconds()
+		}
+		spinUntil(m, limit)
+	}
+	// CFRunLoopRunInMode(mode, seconds, returnAfterSourceHandled)
+	m.Register("_CFRunLoopRunInMode", func(m *Machine) {
+		secs := math.Float64frombits(uint64(m.Arg(1)) | uint64(m.Arg(2))<<32)
+		spinUntil(m, m.clock()+math.Max(secs, 0))
+		m.Ret(3) // kCFRunLoopRunTimedOut
+	})
+	spinUntil = func(m *Machine, limit float64) {
+		if m.curThread != nil {
+			m.block(1.0 / 60) // a worker's run loop: let the others run
+			return
 		}
 		now := m.clock()
 		next := now + 1.0/60

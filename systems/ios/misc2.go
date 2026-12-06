@@ -14,6 +14,48 @@ func registerMisc2(m *Machine) {
 	reg := m.Register
 	i64 := func(m *Machine) int64 { return int64(uint64(m.Arg(0)) | uint64(m.Arg(1))<<32) }
 	u64 := func(m *Machine) uint64 { return uint64(m.Arg(0)) | uint64(m.Arg(1))<<32 }
+	// atomics: only one thread runs at a time, so plain memory will do
+	add32 := func(m *Machine) {
+		p := m.Arg(1)
+		v := m.r32(p) + m.Arg(0)
+		m.w32(p, v)
+		m.Ret(v)
+	}
+	reg("_OSAtomicAdd32", add32)
+	reg("_OSAtomicAdd32Barrier", add32)
+	inc := func(d uint32) HostFunc {
+		return func(m *Machine) { v := m.r32(m.Arg(0)) + d; m.w32(m.Arg(0), v); m.Ret(v) }
+	}
+	reg("_OSAtomicIncrement32", inc(1))
+	reg("_OSAtomicIncrement32Barrier", inc(1))
+	reg("_OSAtomicDecrement32", inc(0xffffffff))
+	reg("_OSAtomicDecrement32Barrier", inc(0xffffffff))
+	cas := func(m *Machine) {
+		if m.r32(m.Arg(2)) == m.Arg(0) {
+			m.w32(m.Arg(2), m.Arg(1))
+			m.Ret(1)
+			return
+		}
+		m.Ret(0)
+	}
+	for _, n := range []string{"_OSAtomicCompareAndSwap32", "_OSAtomicCompareAndSwap32Barrier", "_OSAtomicCompareAndSwapInt",
+		"_OSAtomicCompareAndSwapIntBarrier", "_OSAtomicCompareAndSwapPtr", "_OSAtomicCompareAndSwapPtrBarrier",
+		"_OSAtomicCompareAndSwapLong", "_OSAtomicCompareAndSwapLongBarrier"} {
+		reg(n, cas)
+	}
+	reg("_OSMemoryBarrier", func(m *Machine) {})
+	reg("_pthread_condattr_init", func(m *Machine) { m.Ret(0) })
+	reg("_pthread_condattr_destroy", func(m *Machine) { m.Ret(0) })
+	reg("_pthread_attr_getdetachstate", func(m *Machine) { m.w32(m.Arg(1), 1); m.Ret(0) }) // PTHREAD_CREATE_JOINABLE
+	reg("_pthread_getschedparam", func(m *Machine) {
+		if m.Arg(1) != 0 {
+			m.w32(m.Arg(1), 1) // SCHED_OTHER
+		}
+		if m.Arg(2) != 0 {
+			m.w32(m.Arg(2), 31)
+		}
+		m.Ret(0)
+	})
 	reg("___floatdisf", func(m *Machine) { m.RetF(float32(i64(m))) })
 	reg("___floatdidf", func(m *Machine) { m.RetD(float64(i64(m))) })
 	reg("___floatundisf", func(m *Machine) { m.RetF(float32(u64(m))) })

@@ -182,6 +182,33 @@ func registerCxx(m *Machine) {
 		m.w32(out, m.newStdRep(s[pos:pos+n]))
 		m.Ret(out)
 	})
+	// begin/end on a non-const string make it unique first, since the
+	// caller may write through the iterator
+	unshare := func(m *Machine, obj uint32) uint32 {
+		if d := m.r32(obj); d != 0 && (d-12 == m.emptyRep || int32(m.r32(d-4)) > 0) {
+			m.setStdString(obj, m.stdString(obj))
+		}
+		return m.r32(obj)
+	}
+	reg("__ZNSs5beginEv", func(m *Machine) { m.Ret(unshare(m, m.Arg(0))) })
+	reg("__ZNSs3endEv", func(m *Machine) {
+		d := unshare(m, m.Arg(0))
+		m.Ret(d + m.r32(d-12))
+	})
+	replace := func(m *Machine) {
+		s, pos, n1 := m.stdString(m.Arg(0)), int(m.Arg(1)), int(m.Arg(2))
+		with := string(m.bytes(m.Arg(3), m.Arg(4)))
+		if pos > len(s) {
+			pos = len(s)
+		}
+		if n1 < 0 || pos+n1 > len(s) {
+			n1 = len(s) - pos
+		}
+		m.setStdString(m.Arg(0), s[:pos]+with+s[pos+n1:])
+		m.Ret(m.Arg(0))
+	}
+	reg("__ZNSs15_M_replace_safeEmmPKcm", replace)
+	reg("__ZNSs7replaceEmmPKcm", replace)
 	reg("__ZNSs5eraseEmm", func(m *Machine) {
 		s, pos, n := m.stdString(m.Arg(0)), int(m.Arg(1)), int(m.Arg(2))
 		if pos > len(s) {
