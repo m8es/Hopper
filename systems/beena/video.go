@@ -210,34 +210,54 @@ func (m *Machine) bitmap() {
 	ox, oy := int(m.vregs[0x24/4]&0x3ff), int(m.vregs[0x24/4]>>16&0x3ff)
 	sx, sy := int(m.vregs[0x28/4]&0x3ff), int(m.vregs[0x28/4]>>16&0x3ff)
 	cw, ch := int(m.vregs[0x2c/4]&0x3ff), int(m.vregs[0x2c/4]>>16&0x3ff)
-	i := oy*fw + ox
 	s := m.scale
-	for y := 0; y < fh; y++ {
-		for x := 0; x < fw; x++ {
-			if i >= 0xc6000/2 {
-				return
-			}
-			c := m.H(uint32(i) * 2)
-			i++
-			if c == 0 || y >= ch || x >= cw {
+	const end = 0xc6000 / 2 // the bitmap stops before the scroll table
+	w := min(fw, cw)        // the columns drawn of each row
+	for y := 0; y < min(fh, ch); y++ {
+		row := (oy+y)*fw + ox // the row's first pixel, counted in pixels
+		if row >= end {
+			return
+		}
+		if (y+sy)*s >= ScreenH {
+			continue
+		}
+		n := min(w, end-row)
+		for yy := 0; yy < s; yy++ {
+			Y := (y+sy)*s + yy
+			if Y >= ScreenH {
 				continue
 			}
-			rgb := rgb555(c)
-			for yy := 0; yy < s; yy++ {
-				Y := (y+sy)*s + yy
-				if Y >= ScreenH {
+			out := m.Frame[Y*ScreenW : Y*ScreenW+ScreenW]
+			for x := 0; x < n; x++ {
+				c := m.H(uint32(row+x) * 2)
+				if c == 0 {
+					continue
+				}
+				rgb := rgb555tab[c&0x7fff]
+				X := (x + sx) * s
+				if s == 1 {
+					if X < ScreenW {
+						out[X] = rgb
+					}
 					continue
 				}
 				for xx := 0; xx < s; xx++ {
-					X := (x+sx)*s + xx
-					if X < ScreenW {
-						m.Frame[Y*ScreenW+X] = rgb
+					if X+xx < ScreenW {
+						out[X+xx] = rgb
 					}
 				}
 			}
 		}
 	}
 }
+
+// rgb555tab is rgb555 for every 15-bit colour.
+var rgb555tab = func() (t [0x8000]uint32) {
+	for i := range t {
+		t[i] = rgb555(uint32(i))
+	}
+	return
+}()
 
 func alphaStep(step uint32) uint32 {
 	if step < 0x20 {
