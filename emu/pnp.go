@@ -1,6 +1,7 @@
 package emu
 
 import (
+	"errors"
 	"hash/crc32"
 	"os"
 	"path/filepath"
@@ -36,7 +37,11 @@ var (
 
 // StartPlugNPlay starts the game in the ROM file at path; memFile keeps its
 // save memory.
-func StartPlugNPlay(path, memFile string) (*Session, error) {
+func StartPlugNPlay(path, memFile string, firmwareDir ...string) (*Session, error) {
+	if isNANDGame(path) {
+		dirs := append([]string{filepath.Dir(path)}, firmwareDir...)
+		return startNANDPlugNPlay(path, dirs)
+	}
 	if isGPL16250Game(path) {
 		return startGPPlugNPlay(path)
 	}
@@ -117,7 +122,67 @@ func PlugNPlayGameOK(path string) bool {
 	default:
 		return false
 	}
-	return fi.Size() >= 1<<20 && fi.Size() <= 8<<20
+	return fi.Size() >= 1<<20 && fi.Size() <= 8<<20 || isNANDGame(path)
+}
+
+// isNANDGame reports whether path is a dump of a JAKKS game's NAND flash
+// (Cars 2, Toy Story Mania, ...): 512-byte pages with 16 spare bytes each,
+// 32 MB or more.
+func isNANDGame(path string) bool {
+	fi, err := os.Stat(path)
+	if err != nil || fi.IsDir() || strings.ToLower(filepath.Ext(path)) != ".bin" {
+		return false
+	}
+	n := fi.Size()
+	return n >= 32<<20 && n <= 512<<20 && n%528 == 0
+}
+
+// findGPBootROM looks in dirs for the GPL16250VA's boot ROM (128 KB), which
+// starts the NAND games: a file named like gpl16250va_bootrom_v7.bin first.
+func findGPBootROM(dirs []string) []byte {
+	var any []byte
+	for _, d := range dirs {
+		ents, err := os.ReadDir(d)
+		if err != nil {
+			continue
+		}
+		for _, e := range ents {
+			if e.IsDir() {
+				continue
+			}
+			if fi, err := e.Info(); err != nil || fi.Size() != 0x20000 {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(d, e.Name()))
+			if err != nil {
+				continue
+			}
+			name := strings.ToLower(e.Name())
+			if strings.Contains(name, "v7") {
+				return b
+			}
+			if any == nil {
+				any = b
+			}
+		}
+	}
+	return any
+}
+
+func startNANDPlugNPlay(path string, dirs []string) (*Session, error) {
+	boot := findGPBootROM(dirs)
+	if boot == nil {
+		return nil, errors.New("this game is on NAND flash and starts from the GPL16250VA's boot ROM: put gpl16250va_bootrom_v7.bin (128 KB, it comes with the game's dump) in Firmware\\PlugNPlay")
+	}
+	nand, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	m, err := gpl16250.New(gpl16250.Firmware{InternalROM: boot, NAND: nand})
+	if err != nil {
+		return nil, err
+	}
+	return gpPlugNPlaySession(m, path, false), nil
 }
 
 // The GeneralPlus GPL16250 games (JAKKS' later ones: Phineas and Ferb,
@@ -200,17 +265,21 @@ func startGPPlugNPlay(path string) (*Session, error) {
 		return nil, err
 	}
 	m.Bus.TV = 1
+	return gpPlugNPlaySession(m, path, crc32.ChecksumIEEE(rom0) == 0x6ba1d335), nil
+}
+
+func gpPlugNPlaySession(m *gpl16250.Machine, path string, swapAB bool) *Session {
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: gpl16250.W, nativeH: gpl16250.H}
 	s.cartName = filepath.Base(path)
-	c := &mobigoCore{pix: make([]byte, gpl16250.W*gpl16250.H*4), m: m, model: gpl16250.MobiGo1, pnp: true,
-		swapAB: crc32.ChecksumIEEE(rom0) == 0x6ba1d335}
+	c := &mobigoCore{pix: make([]byte, gpl16250.W*gpl16250.H*4), m: m, model: m.Model, pnp: true,
+		swapAB: swapAB}
 	c.lastSave = time.Now()
 	c.store = &s.store
 	s.mg = c
 	s.rw.every = 60
 	go s.mobigoLoop()
-	return s, nil
+	return s
 }
 
 // spg110Games are the JAKKS games on the SPG110, by their ROM's CRC-32: the

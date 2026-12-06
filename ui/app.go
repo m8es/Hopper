@@ -468,7 +468,8 @@ func (a *App) Launch(sysID, cart, title string) {
 			return
 		}
 		s, err := emu.StartPlugNPlay(filepath.Join(a.cartDirOf(sys), cart),
-			filepath.Join(a.Dir, "Storage", sys.Folder, strings.TrimSuffix(cart, filepath.Ext(cart))+".eeprom"))
+			filepath.Join(a.Dir, "Storage", sys.Folder, strings.TrimSuffix(cart, filepath.Ext(cart))+".eeprom"),
+			filepath.Join(a.Dir, "Firmware", sys.Folder))
 		if err != nil {
 			a.fail("starting the game", "Plug & Play: "+err.Error())
 			return
