@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +32,10 @@ type beenaCore struct {
 	packMod  time.Time
 	packErr  string
 	english  bool // draw the pack's English
+
+	subs    map[int]string // spoken lines' English, by voice number
+	subsMod time.Time
+	subsOn  bool // show them (off until switched on)
 }
 
 const beenaBIOSCRC = 0x5471aaf8
@@ -106,6 +111,7 @@ func StartBeena(fwDir, cart string) (*Session, error) {
 		bc.packPath = strings.TrimSuffix(cart, filepath.Ext(cart)) + ".en.txt"
 		bc.english = true
 		bc.reloadPack()
+		bc.reloadSubs()
 	}
 	go s.beenaLoop()
 	return s, nil
@@ -131,6 +137,7 @@ func (s *Session) beenaLoop() {
 				c.frames++
 				if c.packPath != "" && c.frames%120 == 0 {
 					c.reloadPack()
+					c.reloadSubs()
 				}
 				if pcm := c.audio(); len(pcm) > 0 && !turbo {
 					s.audioIn(pcm)
@@ -200,6 +207,7 @@ func (c *beenaCore) draw() {
 	if c.english && c.pack != nil {
 		c.pack.apply(c.pix, beena.ScreenW, beena.ScreenH)
 	}
+	c.drawSubtitle()
 	c.picGen++
 }
 
@@ -459,3 +467,155 @@ func (s *Session) BeenaCapture() (string, error) {
 	img := &image.RGBA{Pix: pix, Stride: beena.ScreenW * 4, Rect: image.Rect(0, 0, beena.ScreenW, beena.ScreenH)}
 	return name, png.Encode(f, img)
 }
+
+// Voice subtitles: a cartridge's speech lines, copied out with
+// BeenaExportVoices and transcribed (by the script written beside them),
+// come back as "<cartridge>.subs.txt" beside the cartridge: one line per
+// voice, its number, a tab and the English. Shown only when switched on.
+
+func (c *beenaCore) subsPath() string {
+	return strings.TrimSuffix(c.packPath, ".en.txt") + ".subs.txt"
+}
+
+func (c *beenaCore) reloadSubs() {
+	p := c.subsPath()
+	fi, err := os.Stat(p)
+	if err != nil {
+		c.subs = nil
+		return
+	}
+	if fi.ModTime().Equal(c.subsMod) {
+		return
+	}
+	c.subsMod = fi.ModTime()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	subs := map[int]string{}
+	for _, l := range strings.Split(string(b), "\n") {
+		l = strings.TrimRight(l, "\r")
+		k, v, ok := strings.Cut(l, "\t")
+		if !ok {
+			continue
+		}
+		if n, err := strconv.Atoi(strings.TrimSpace(k)); err == nil && strings.TrimSpace(v) != "" {
+			subs[n] = strings.TrimSpace(v)
+		}
+	}
+	c.subs = subs
+}
+
+// subtitle is the line to show now, or "".
+func (c *beenaCore) subtitle() string {
+	m := c.m
+	if !c.subsOn || c.subs == nil || m.VoiceNow < 0 || m.Frames-m.VoiceFrame > 45 {
+		return ""
+	}
+	return c.subs[m.VoiceNow]
+}
+
+func (c *beenaCore) drawSubtitle() {
+	t := c.subtitle()
+	if t == "" {
+		return
+	}
+	drawTransBox(c.pix, beena.ScreenW, beena.ScreenH, transBox{x: 20, y: beena.ScreenH - 96, w: beena.ScreenW - 40, h: 84, text: t})
+}
+
+// BeenaSubtitles switches the spoken-line subtitles on or off (when toggle)
+// and reports whether they are on and whether the cartridge has any.
+func (s *Session) BeenaSubtitles(toggle bool) (on, have bool) {
+	if s.bn == nil {
+		return false, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if toggle {
+		s.bn.subsOn = !s.bn.subsOn
+	}
+	return s.bn.subsOn, s.bn.subs != nil
+}
+
+// BeenaExportVoices copies every speech line out of the cartridge, as
+// numbered Ogg Speex files in a folder beside it, with a script that
+// transcribes and translates them into the subtitles file. It returns the
+// folder and how many lines were written.
+func (s *Session) BeenaExportVoices() (string, int, error) {
+	if s.bn == nil || s.bn.packPath == "" {
+		return "", 0, errors.New("no cartridge")
+	}
+	s.mu.Lock()
+	m := s.bn.m
+	n := len(m.Voices())
+	data := make([][]byte, n)
+	for i := range data {
+		data[i] = m.VoiceData(i)
+	}
+	base := strings.TrimSuffix(s.bn.packPath, ".en.txt")
+	s.mu.Unlock()
+	if n == 0 {
+		return "", 0, errors.New("this cartridge has no speech lines Hopper can find")
+	}
+	dir := base + " voices"
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", 0, err
+	}
+	for i, d := range data {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%04d.spx", i)), d, 0o644); err != nil {
+			return dir, i, err
+		}
+	}
+	script := strings.ReplaceAll(voiceScript, "\n", "\r\n")
+	script = strings.ReplaceAll(script, "SUBSNAME", filepath.Base(base)+".subs.txt")
+	if err := os.WriteFile(filepath.Join(dir, "Make English subtitles.cmd"), []byte(script), 0o644); err != nil {
+		return dir, n, err
+	}
+	readme := strings.ReplaceAll(voiceReadme, "\n", "\r\n")
+	os.WriteFile(filepath.Join(dir, "README.txt"), []byte(readme), 0o644)
+	return dir, n, nil
+}
+
+const voiceReadme = `These are the cartridge's spoken lines (Ogg Speex files, numbered).
+
+To make English subtitles for them:
+
+1. Put ffmpeg.exe (a recent build; it decodes Speex) and whisper-cli.exe
+   (from whisper.cpp) in Hopper's
+   Tools\whisper folder, with a Whisper model file (for example
+   ggml-small.bin or ggml-medium.bin; bigger is better and slower).
+2. Double-click "Make English subtitles.cmd" here. It turns each line into
+   a WAV file, has Whisper listen to the Japanese and write it in English,
+   and saves the subtitles file beside the cartridge.
+3. In Hopper, press S while the Beena runs to switch subtitles on or off.
+
+You can also edit the subtitles file in Notepad: one line per voice, its
+number, a tab, and the English.
+`
+
+const voiceScript = `@echo off
+setlocal enabledelayedexpansion
+rem Transcribes and translates the spoken lines into English subtitles.
+set HERE=%~dp0
+set TOOLS=%HERE%..\..\..\Tools\whisper
+if not exist "%TOOLS%\ffmpeg.exe" (echo Put ffmpeg.exe in %TOOLS% first. & pause & exit /b 1)
+if not exist "%TOOLS%\whisper-cli.exe" (echo Put whisper-cli.exe from whisper.cpp in %TOOLS% first. & pause & exit /b 1)
+set MODEL=
+for %%m in ("%TOOLS%\ggml-*.bin") do set MODEL=%%m
+if "%MODEL%"=="" (echo Put a Whisper model, such as ggml-small.bin, in %TOOLS% first. & pause & exit /b 1)
+set OUT=%HERE%..\SUBSNAME
+if exist "%OUT%" copy /y "%OUT%" "%OUT%.bak" >nul
+type nul > "%OUT%"
+for %%f in ("%HERE%*.spx") do (
+  set N=%%~nf
+  echo Line !N!...
+  "%TOOLS%\ffmpeg.exe" -y -loglevel error -i "%%f" -ar 16000 -ac 1 "%HERE%!N!.wav"
+  "%TOOLS%\whisper-cli.exe" -m "%MODEL%" -l ja -tr -nt -np -f "%HERE%!N!.wav" -otxt -of "%HERE%!N!" >nul 2>nul
+  set T=
+  if exist "%HERE%!N!.txt" for /f "usebackq delims=" %%l in ("%HERE%!N!.txt") do set T=!T! %%l
+  if not "!T!"=="" (echo !N!	!T!>> "%OUT%")
+  del "%HERE%!N!.wav" 2>nul
+)
+echo Done: %OUT%
+pause
+`

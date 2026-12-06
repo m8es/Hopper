@@ -1200,7 +1200,8 @@ func (a *App) clickKey(vk uint32, down bool) bool {
 // that page and 0 (or the ` key) closes it, Page Up/Page Down turn back and
 // on; the arrows and Space are the left pad and its red button; I J K L and
 // Enter the right pad; B switches the pen between the TV and the book's
-// page; T switches English translation on and off; F8 saves the picture
+// page; T switches English translation on and off; S the spoken-line
+// subtitles (off at first); F7 copies the spoken lines out for transcribing; F8 saves the picture
 // for writing a translation pack; End resets.
 func (a *App) beenaKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsBeena() || !a.PlayOpen {
@@ -1245,6 +1246,27 @@ func (a *App) beenaKey(vk uint32, down bool) bool {
 				a.toast("English on")
 			default:
 				a.toast("English off: the game's own Japanese")
+			}
+		}
+		return true
+	case vk == 'S':
+		if down {
+			switch on, have := a.Sess.BeenaSubtitles(true); {
+			case on && !have:
+				a.toast("Subtitles on, but this cartridge has none yet: F7 copies its spoken lines out to make them")
+			case on:
+				a.toast("Subtitles on")
+			default:
+				a.toast("Subtitles off")
+			}
+		}
+		return true
+	case vk == 0x76: // F7
+		if down {
+			if dir, n, err := a.Sess.BeenaExportVoices(); err != nil {
+				a.toast("Could not copy the spoken lines: " + err.Error())
+			} else {
+				a.toast(fmt.Sprintf("Copied %d spoken lines to %s (see the README there)", n, filepath.Base(dir)))
 			}
 		}
 		return true

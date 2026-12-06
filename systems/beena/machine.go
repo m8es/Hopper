@@ -48,6 +48,12 @@ type Machine struct {
 	ram7    [0x30000]byte // 0x70010000-0x7003ffff
 	cartLen uint32
 	cartAt  uint32
+	voices  []Voice
+
+	// VoiceNow is the speech stream the game last read from (-1 none), at
+	// frame VoiceFrame.
+	VoiceNow   int
+	VoiceFrame uint64
 
 	PCM   PCM
 	Music Midi
@@ -79,7 +85,7 @@ type Machine struct {
 // New builds a Beena with the BIOS (9h0-0008.bios.ic1) and a cartridge
 // dump as distributed (16-bit words byte-swapped); cart may be nil.
 func New(bios, cart []byte) *Machine {
-	m := &Machine{Now: time.Now}
+	m := &Machine{Now: time.Now, VoiceNow: -1}
 	cl := len(cart) &^ 3
 	if cl > cartMax {
 		cl = cartMax
@@ -94,6 +100,7 @@ func New(bios, cart []byte) *Machine {
 			be[i], be[i+1] = cart[i+1], cart[i]
 		}
 		putBE(m.ram[offCart:offCart+cartMax], be)
+		m.voices = findVoices(be)
 		m.cartAt = romMask
 		if cl >= 0xe0 && binary.BigEndian.Uint32(be[0xdc:]) == romFlash {
 			m.cartAt = romFlash
@@ -157,7 +164,7 @@ func (m *Machine) pageMap(pp uint32, write bool) (uint32, bool) {
 		return offIRAM + pp&(iramLen-1), true
 	case 0x8, 0x9, 0xa, 0xb:
 		if !write && pp&0xe0000000 == m.cartAt&0xe0000000 && pp&0x1f000000 == 0 {
-			if o := pp & (cartMax - 1); o < m.cartLen {
+			if o := pp & (cartMax - 1); o < m.cartLen && !m.voicePage(o) {
 				return offCart + o, true
 			}
 		}
@@ -326,6 +333,7 @@ func (m *Machine) Read(a uint32, size int) uint32 {
 	case 0x8, 0x9, 0xa, 0xb:
 		if a&0xe0000000 == m.cartAt&0xe0000000 && a&0x1f000000 == 0 {
 			if o := a & (cartMax - 1); o < m.cartLen {
+				m.noteVoice(o)
 				return m.mem(offCart+o, size)
 			}
 		}
