@@ -77,7 +77,7 @@ type mgNamer struct {
 // image nand holds; it does nothing when name is "" or nand has no record.
 func newMGNamer(name string, nand []byte) mgNamer {
 	var n mgNamer
-	at := bytes.Index(nand, []byte("E2PM\xa1\x00"))
+	at := mgRecord(nand)
 	if name == "" || at < 0 || at+12+2*mgSigWords > len(nand) {
 		return n
 	}
@@ -89,6 +89,24 @@ func newMGNamer(name string, nand []byte) mgNamer {
 		n.name[i/2] |= uint16(name[i]) << (8 * (i % 2))
 	}
 	return n
+}
+
+// mgRecord finds a settings record in nand: an "E2PM" header followed by
+// its sequence number. The number grows each time the console saves its
+// settings, so it is not part of what is searched for; a header followed by
+// erased bytes (0xff) is the flash's spare data, not a record.
+func mgRecord(nand []byte) int {
+	for off := 0; ; {
+		i := bytes.Index(nand[off:], []byte("E2PM"))
+		if i < 0 {
+			return -1
+		}
+		at := off + i
+		if at+12 <= len(nand) && !bytes.Equal(nand[at+4:at+8], []byte{0xff, 0xff, 0xff, 0xff}) {
+			return at
+		}
+		off = at + 4
+	}
 }
 
 // record reports whether mem[i:] holds the settings record.
