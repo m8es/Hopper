@@ -86,27 +86,42 @@ func push(q *[]int16, s uint16) {
 	*q = append(*q, int16(s))
 }
 
-// tick plays dt seconds.
-func (p *PCM) tick(dt float64) {
+// next is the PCM channel's next output sample.
+func (p *PCM) next() float64 {
+	p.acc += float64(p.rate) / OutRate
+	for p.acc >= 1 {
+		p.acc--
+		switch {
+		case len(p.fast) > 0:
+			p.cur, p.fast = p.fast[0], p.fast[1:]
+		case len(p.fifo) > 0:
+			p.cur, p.fifo = p.fifo[0], p.fifo[1:]
+		default:
+			p.cur = 0
+		}
+	}
+	return float64(p.cur) * p.volume
+}
+
+// audioTick plays dt seconds of speech and music.
+func (m *Machine) audioTick(dt float64) {
+	p := &m.PCM
 	n := int(dt*OutRate + p.phase)
 	p.phase += dt*OutRate - float64(n)
 	for i := 0; i < n; i++ {
-		// each output sample advances the source by rate/OutRate
-		p.acc += float64(p.rate) / OutRate
-		for p.acc >= 1 {
-			p.acc--
-			switch {
-			case len(p.fast) > 0:
-				p.cur, p.fast = p.fast[0], p.fast[1:]
-			case len(p.fifo) > 0:
-				p.cur, p.fifo = p.fifo[0], p.fifo[1:]
-			default:
-				p.cur = 0
-			}
+		m.Music.step(1.0 / OutRate)
+		v := p.next() + m.Music.sample()*32767*MusicVolume
+		if v > 32767 {
+			v = 32767
+		} else if v < -32768 {
+			v = -32768
 		}
-		p.Out = append(p.Out, int16(float64(p.cur)*p.volume))
+		p.Out = append(p.Out, int16(v))
 	}
 	if len(p.Out) > OutRate {
 		p.Out = p.Out[len(p.Out)-OutRate:]
 	}
 }
+
+// MusicVolume scales Hopper's stand-in for the MIDI synthesizer.
+var MusicVolume = 0.8

@@ -47,9 +47,9 @@ type Machine struct {
 	cart   []byte         // big-endian
 	cartAt uint32
 
-	midiBusy int
-	PCM      PCM
-	mc       memcache
+	PCM   PCM
+	Music Midi
+	mc    memcache
 
 	fiqWanted bool
 	scale     int
@@ -112,6 +112,7 @@ func (m *Machine) Reset() {
 	m.midi = [8]uint32{}
 	m.mc = memcache{}
 	m.PCM.reset()
+	m.Music.reset()
 	m.updateRTC()
 }
 
@@ -227,9 +228,12 @@ func (m *Machine) Read(a uint32, size int) uint32 {
 	case 0x7:
 		if a < 0x70010000 {
 			r := a & 0x1f >> 2
-			if r == 0 && m.midiBusy > 0 {
-				m.midiBusy--
-				return part(2, a, size)
+			if r == 0 {
+				v := m.midi[0] &^ 2
+				if m.Music.busy() {
+					v |= 2
+				}
+				return part(v, a, size)
 			}
 			return part(m.midi[r], a, size)
 		}
@@ -318,10 +322,11 @@ func (m *Machine) Write(a uint32, size int, v uint32) {
 	case 0x7:
 		if a < 0x70010000 {
 			r := a & 0x1f >> 2
-			if r == 0x8/4 {
-				m.midiBusy = 1
+			if MidiLog != nil {
+				MidiLog(r, v, size)
 			}
 			m.midi[r] = merge(m.midi[r], a, size, v)
+			m.Music.write(r, m.midi[r])
 			return
 		}
 		if o := a - 0x70010000; o < uint32(len(m.ram7)) {
@@ -498,7 +503,7 @@ func (m *Machine) RunFrame() {
 				break
 			}
 		}
-		m.PCM.tick(1.0 / 60 / lines)
+		m.audioTick(1.0 / 60 / lines)
 	}
 	m.Frames++
 	m.render()
@@ -506,3 +511,6 @@ func (m *Machine) RunFrame() {
 
 // VReg reads a video register, for tests.
 func (m *Machine) VReg(off uint32) uint32 { return m.vregs[off/4] }
+
+// MidiLog, when set, sees every write to the MIDI block (for tests).
+var MidiLog func(r, v uint32, size int)
