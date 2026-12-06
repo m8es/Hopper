@@ -9,6 +9,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -547,10 +548,42 @@ func (s *Session) padTouch(x, y int, down bool) {
 	if down && (u < 0 || u > 1 || v < 0 || v > 1) {
 		down = false
 	}
-	c.m.PenX, c.m.PenY, c.m.PenDown = clamp01(u), clamp01(v), down
+	u, v = clamp01(u), clamp01(v)
+	if down {
+		u, v = c.snapGo(u, v)
+	}
+	c.m.PenX, c.m.PenY, c.m.PenDown = u, v, down
 	s.fmu.Lock()
 	c.showPenAt(float64(x), float64(y), down)
 	s.fmu.Unlock()
+}
+
+// snapGo moves a touch on or near the GO circle printed on the page onto
+// the spot the book answers as GO. The book's GO is a tab at the very edge
+// of the page, which scans often cut, while the circle is printed a little
+// further in; touching the circle should still work.
+func (c *padCore) snapGo(u, v float64) (float64, float64) {
+	if c.cur >= len(c.names) || c.goSpots == nil {
+		return u, v
+	}
+	n := firstNumber(c.names[c.cur])
+	if n < 0 {
+		return u, v
+	}
+	sp, ok := c.goSpots[fmt.Sprintf("%02d%02d", n, n+1)]
+	if !ok {
+		return u, v
+	}
+	g := c.m.Geom
+	gx := g.AX*sp.X + g.LeftX
+	if sp.Right {
+		gx = g.AX*sp.X + g.RightX
+	}
+	gy := g.PageY(sp.Right, sp.Y)
+	if math.Abs(u-gx) < 0.065 && math.Abs(v-gy) < 0.035 {
+		return gx, gy
+	}
+	return u, v
 }
 
 // showPenAt puts the pen on the picture at (x, y): touching, or lifted
