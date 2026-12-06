@@ -46,7 +46,9 @@ func (f *biquad) run(x float64) float64 {
 	return y
 }
 
-const OutRate = 48000
+// OutRate is the sample rate the Beena's sound is made at: the rate Hopper
+// plays it at, so it needs no converting.
+const OutRate = 32000
 const fifoMax = 0x400
 
 func (p *PCM) reset() {

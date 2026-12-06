@@ -515,11 +515,11 @@ func (v *voice) drumSample(dt float64) float64 {
 // (Schroeder), mixed in quietly.
 func (s *Midi) reverb(x float64) float64 {
 	if s.combs == nil {
-		for _, n := range []int{1557, 1617, 1491, 1422} {
-			s.combs = append(s.combs, make([]float64, n))
+		for _, n := range []int{1557, 1617, 1491, 1422} { // lengths at 48 kHz
+			s.combs = append(s.combs, make([]float64, n*OutRate/48000))
 		}
 		for _, n := range []int{225, 556} {
-			s.aps = append(s.aps, make([]float64, n))
+			s.aps = append(s.aps, make([]float64, n*OutRate/48000))
 		}
 		s.combPos = make([]int, 6)
 	}
