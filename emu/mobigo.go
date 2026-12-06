@@ -31,6 +31,7 @@ type mobigoCore struct {
 	nandChanged bool // the flash has changes not yet written to Storage
 	lastSave    time.Time
 	namer       mgNamer // the child's name chosen in Hopper (MobiGo 2)
+	pnp         bool    // a GeneralPlus Plug & Play TV game, not a MobiGo
 	// 48 kHz to 32 kHz
 	rsPos  float64
 	rsPrev [2]int16
@@ -375,7 +376,7 @@ func (s *Session) mobigoFrame() (pix []byte, w, h int, on bool, gen uint64) {
 }
 
 // IsMobiGo reports whether this session is a MobiGo or MobiGo 2.
-func (s *Session) IsMobiGo() bool { return s.mg != nil }
+func (s *Session) IsMobiGo() bool { return s.mg != nil && !s.mg.pnp }
 
 // Upright reports a console whose picture is never turned and which has no
 // tablet controls (ClickStart, MobiGo, V.Reader).

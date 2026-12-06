@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"leapemu/systems/gpl16250"
 	"leapemu/systems/spg2xx"
 )
 
@@ -35,6 +36,9 @@ var (
 // StartPlugNPlay starts the game in the ROM file at path; memFile keeps its
 // save memory.
 func StartPlugNPlay(path, memFile string) (*Session, error) {
+	if isGPL16250Game(path) {
+		return startGPPlugNPlay(path)
+	}
 	rom, err := loadWords(path)
 	if err != nil {
 		return nil, err
@@ -63,7 +67,9 @@ func StartPlugNPlay(path, memFile string) (*Session, error) {
 }
 
 // IsPlugNPlay reports whether this session is a Plug & Play TV game.
-func (s *Session) IsPlugNPlay() bool { return s.cs != nil && s.cs.pnp }
+func (s *Session) IsPlugNPlay() bool {
+	return s.cs != nil && s.cs.pnp || s.mg != nil && s.mg.pnp
+}
 
 // PlugNPlayButton presses or releases a controller input: "up", "down",
 // "left", "right", "a", "b", "c" or "menu".
@@ -73,6 +79,10 @@ func (s *Session) PlugNPlayButton(name string, down bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.mg != nil {
+		gpPlugNPlayButton(s.mg.m.Bus, name, down)
+		return
+	}
 	m := s.cs.m
 	bit := map[string]uint16{"up": pnpUp, "down": pnpDown, "left": pnpLeft, "right": pnpRight}[name]
 	if bit == 0 {
@@ -104,4 +114,68 @@ func PlugNPlayGameOK(path string) bool {
 		return false
 	}
 	return fi.Size() >= 1<<20 && fi.Size() <= 8<<20
+}
+
+// The GeneralPlus GPL16250 games (JAKKS' later ones: Phineas and Ferb,
+// Spider-Man Spider Sense, Toy Story Toys on the Move...) run from their ROM
+// on the MobiGo's chip core, on a TV board. They are told from the SPG2xx
+// games by their reset vector (word 0xfff7), which is 0xf800 on every one.
+func isGPL16250Game(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b := make([]byte, 2)
+	if _, err := f.ReadAt(b, 0xfff7*2); err != nil {
+		return false
+	}
+	return b[0] == 0x00 && b[1] == 0xf8
+}
+
+// The GPL16250 games' controller: pressed pulls a pin low.
+var gpPads = map[string]struct {
+	port int // 0 A, 1 B, 2 C
+	bit  uint16
+}{
+	"up": {0, 1 << 13}, "down": {0, 1 << 10}, "left": {0, 1 << 12}, "right": {0, 1 << 11},
+	"a": {1, 1 << 7}, "b": {1, 1 << 8}, "c": {2, 1 << 11}, "menu": {2, 1 << 12},
+}
+
+func gpPlugNPlayButton(b *gpl16250.Bus, name string, down bool) {
+	p, ok := gpPads[name]
+	if !ok {
+		return
+	}
+	in := [3]*uint16{&b.GPIOAInput, &b.GPIOBInput, &b.GPIOCInput}[p.port]
+	if down {
+		*in &^= p.bit
+	} else {
+		*in |= p.bit
+	}
+}
+
+func startGPPlugNPlay(path string) (*Session, error) {
+	rom, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	for len(rom) < 0x800000 { // the chip sees the ROM repeated through 8 MB
+		rom = append(rom, rom...)
+	}
+	m, err := gpl16250.New(gpl16250.Firmware{BoardROM: rom[:0x800000]})
+	if err != nil {
+		return nil, err
+	}
+	m.Bus.TV = 1
+	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
+		frameCh: make(chan struct{}, 1), nativeW: gpl16250.W, nativeH: gpl16250.H}
+	s.cartName = filepath.Base(path)
+	c := &mobigoCore{pix: make([]byte, gpl16250.W*gpl16250.H*4), m: m, model: gpl16250.MobiGo1, pnp: true}
+	c.lastSave = time.Now()
+	c.store = &s.store
+	s.mg = c
+	s.rw.every = 60
+	go s.mobigoLoop()
+	return s, nil
 }
