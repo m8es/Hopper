@@ -126,7 +126,7 @@ func (m *Machine) rom(addr uint32) uint16 {
 	if m.ExtRAM != nil && addr >= extRAMBase {
 		return m.ExtRAM[addr-extRAMBase]
 	}
-	if addr < 0x200000 {
+	if addr < 0x200000 && m.Board != BoardJAKKS { // the ClickStart's cartridge swap; JAKKS boards have none
 		swap := m.IO[0x08]&0x80 != 0 && m.IO[0x07]&0x80 == 0
 		if (m.Cart != nil) != swap {
 			if m.Cart == nil {
