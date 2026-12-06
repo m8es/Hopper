@@ -568,7 +568,7 @@ func (c *beenaCore) drawSubtitle() {
 	if t == "" {
 		return
 	}
-	drawTransBox(c.pix, beena.ScreenW, beena.ScreenH, transBox{x: 20, y: beena.ScreenH - 96, w: beena.ScreenW - 40, h: 84, text: t})
+	drawSubtitleBox(c.pix, beena.ScreenW, beena.ScreenH, t)
 }
 
 // BeenaSubtitles switches the spoken-line subtitles on or off (when toggle)

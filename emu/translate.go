@@ -253,6 +253,37 @@ func drawTransBox(pix []byte, w, h int, b transBox) {
 	}
 }
 
+// drawSubtitleBox draws a subtitle along the bottom of the picture: the big
+// face with room round it, the panel growing upward to three lines, and
+// the small face only for longer ones.
+func drawSubtitleBox(pix []byte, w, h int, text string) {
+	const margin, pad = 20, 22
+	face := overlayfont.Big
+	lines := face.Wrap(text, w-2*margin-2*pad)
+	if len(lines) > 3 {
+		face = overlayfont.Small
+		lines = face.Wrap(text, w-2*margin-2*pad)
+	}
+	lh := face.LineHeight()
+	bh := max(84, len(lines)*lh+24)
+	b := transBox{x: margin, y: h - 12 - bh, w: w - 2*margin, h: bh}
+	for y := max(b.y, 0); y < min(b.y+b.h, h); y++ {
+		for x := b.x; x < b.x+b.w; x++ {
+			o := (y*w + x) * 4
+			pix[o] = byte(int(pix[o]) / 10)
+			pix[o+1] = byte(int(pix[o+1]) / 10)
+			pix[o+2] = byte(int(pix[o+2])/10 + 24)
+		}
+	}
+	ty := b.y + (b.h-lh*len(lines))/2
+	for _, l := range lines {
+		tx := b.x + (b.w-face.Width(l))/2
+		face.Draw(pix, w, h, tx+1, ty+1, l, 0, 0, 0)
+		face.Draw(pix, w, h, tx, ty, l, 255, 250, 200)
+		ty += lh
+	}
+}
+
 // fits reports whether lines of face fit in the box.
 func fits(f *overlayfont.Face, lines []string, b transBox) bool {
 	if len(lines)*f.LineHeight() > b.h+6 {
