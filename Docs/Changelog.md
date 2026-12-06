@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.1 (6 December 2026)
+- MobiGo: an Exit button on the play bar, and F3 as a second Exit key that also works in full screen
+  (where Esc leaves full screen), to leave an activity for the game's menu. Main menu still restarts
+  the console at its menu with the cartridge in.
+- V.Reader: cartridges dumped as .img disk images now appear in the games list, and VTech's own file
+  names (such as Title280000Shrek4_V18) are shown with their proper titles (Shrek Forever After).
+
 ## 0.29.0 (6 December 2026)
 - Advanced Pico Beena: the SD card reader. Games that save drawings and progress to an SD card (15
   cartridges, such as Pokemon Best Wishes, the PreCure and Sentai games and Anpanman) said the card
