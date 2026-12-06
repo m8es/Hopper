@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.28.0"
+const Version = "0.28.1"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -861,6 +861,23 @@ func (a *App) button(c *Canvas, x, y, w int, label string, primary bool, fn func
 	return w
 }
 
+// switchButton is a play bar button that switches something on and off:
+// green while on, grey while off.
+func (a *App) switchButton(c *Canvas, x, y, w int, label string, on bool, fn func()) int {
+	if on {
+		return a.button(c, x, y, w, label, true, fn)
+	}
+	h := a.px(38)
+	bg := Color(0xC9CFCB)
+	if a.hover(x, y, w, h) {
+		bg = 0xB8BFBA
+	}
+	c.RoundRect(x, y, w, h, a.px(10), bg)
+	c.Text(a.F.Strong, x+(w-a.F.Strong.Width(label))/2, y+(h-a.F.Strong.Height())/2, label, 0x4A524D)
+	a.hits = append(a.hits, hit{x, y, w, h, fn})
+	return w
+}
+
 func (a *App) toggle(c *Canvas, x, y, w int, title, desc string, on bool, fn func()) int {
 	h := a.px(72)
 	c.Outline(x, y, w, h, a.px(12), 1, cLine, cCard)
@@ -1504,6 +1521,7 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		label string
 		fn    func()
 	}
+	switches := map[string]bool{} // buttons that switch something: green on, grey off
 	bar := []barButton{{"Home", a.tapHome}, {"Shake", a.Shake}, {"Rotate", a.rotate}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
 		{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
@@ -1544,13 +1562,11 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		}
 	}
 	if a.Sess.IsBeena() {
-		eng := "English: on"
-		if on, have := a.Sess.BeenaEnglish(false); !on || !have {
-			eng = "English: off"
-		}
-		sub := "Subtitles: off"
-		if on, _ := a.Sess.BeenaSubtitles(false); on {
-			sub = "Subtitles: on"
+		engOn, _ := a.Sess.BeenaEnglish(false)
+		subOn, _ := a.Sess.BeenaSubtitles(false)
+		sub := "Subtitles"
+		if done, total, running, _ := a.Sess.BeenaSubsProgress(); running && total > 0 {
+			sub = fmt.Sprintf("Subtitles %d/%d", done, total)
 		}
 		pen := "Pen: TV"
 		if a.Sess.BeenaBookPen(false) {
@@ -1561,15 +1577,12 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 			page = "Book closed"
 		}
 		bar = []barButton{{"< Page", func() { a.Sess.BeenaPage(a.Sess.BeenaPageNow() - 1) }}, {page, func() {}}, {"Page >", func() { a.Sess.BeenaPage(a.Sess.BeenaPageNow() + 1) }},
-			{pen, func() { a.Sess.BeenaBookPen(true) }}, {eng, func() {
+			{pen, func() { a.Sess.BeenaBookPen(true) }}, {"English", func() {
 				if _, have := a.Sess.BeenaEnglish(true); !have {
 					a.toast("This cartridge has no English translation pack yet")
 				}
-			}}, {sub, func() {
-				if on, have := a.Sess.BeenaSubtitles(true); on && !have {
-					a.toast("This cartridge has no subtitles yet: F7 copies its spoken lines out to make them")
-				}
-			}}}
+			}}, {sub, a.toggleBeenaSubs}}
+		switches["English"], switches[sub] = engOn, subOn
 		bar = append(bar, barButton{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, barButton{"Save", func() { a.SaveSlot(0) }},
 			barButton{"Load", func() { a.LoadSlot(0) }}, barButton{"Full screen", a.toggleFS}, barButton{"Controls", a.showControls})
 		if !a.subtitleToolsReady() {
@@ -1578,15 +1591,15 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 				var pick []barButton
 				for _, wm := range whisperModels {
 					wm := wm
-					pick = append(pick, barButton{wm.Label, func() {
+					pick = append(pick, barButton{label: wm.Label, fn: func() {
 						a.toast("Fetching whisper.cpp, ffmpeg and the " + strings.SplitN(wm.Label, ":", 2)[0] + " Whisper model into Tools\\whisper, for the optional subtitles")
 						a.getSubtitleTools(wm.File)
 					}})
 				}
-				pick = append(pick, barButton{"Cancel", func() { a.subtitleChoose(false) }})
+				pick = append(pick, barButton{label: "Cancel", fn: func() { a.subtitleChoose(false) }})
 				bar = pick
 			} else {
-				bar = append(bar, barButton{a.subtitleToolsLabel(), func() {
+				bar = append(bar, barButton{label: a.subtitleToolsLabel(), fn: func() {
 					a.toast("Choose a model size: Small is quickest, Large gives the best English (it takes longer to make the subtitles)")
 					a.subtitleChoose(true)
 				}})
@@ -1607,6 +1620,10 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		bw := a.F.Strong.Width(b.label) + a.px(28)
 		if bxn+bw > barEnd {
 			break // narrow window: the rest are on the keyboard
+		}
+		if on, ok := switches[b.label]; ok {
+			bxn += a.switchButton(c, bxn, ty, bw, b.label, on, b.fn) + a.px(8)
+			continue
 		}
 		bxn += a.button(c, bxn, ty, bw, b.label, false, b.fn) + a.px(8)
 	}

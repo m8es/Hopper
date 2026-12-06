@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.28.1 (6 December 2026)
+- Advanced Pico Beena: the sound no longer comes out garbled and shrill. Hopper skips the time a game
+  spends waiting, and was skipping that time's sound too; speech and music now also play smoothly,
+  without the harsh hiss above them.
+- Beena subtitles are now made by Hopper itself: with the subtitle tools in place, switching Subtitles
+  on has Whisper write English for the cartridge's spoken lines in the background, the line being
+  spoken first. Each line is kept as it is done, and the Subtitles button shows the progress. No
+  script to run and no windows popping up.
+- The Beena's English and Subtitles buttons are green when on and grey when off.
+- Beena music: the instruments' vibrato from the console's wave ROM (strings, choir, trumpet, reeds).
+
 ## 0.28.0 (6 December 2026)
 - Advanced Pico Beena: new console. Cartridges (.bin) go in Cartridges\Beena and the BIOS
   (9h0-0008.bios.ic1) in Firmware\Beena. The pen is the mouse: B switches it between the TV picture

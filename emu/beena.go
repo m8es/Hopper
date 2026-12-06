@@ -35,9 +35,11 @@ type beenaCore struct {
 	english      bool // draw the pack's English
 	builtinTried bool
 
-	subs    map[int]string // spoken lines' English, by voice number
-	subsMod time.Time
-	subsOn  bool // show them (off until switched on)
+	subs     map[int]string // spoken lines' English, by voice number
+	subsDone map[int]bool   // the lines the subtitles file covers (some have no words)
+	subsMod  time.Time
+	subsOn   bool    // show them (off until switched on)
+	job      *subJob // making the missing ones in the background
 }
 
 const beenaBIOSCRC = 0x5471aaf8
@@ -524,7 +526,7 @@ func (c *beenaCore) reloadSubs() {
 	p := c.subsPath()
 	fi, err := os.Stat(p)
 	if err != nil {
-		c.subs = nil
+		c.subs, c.subsDone = nil, nil
 		return
 	}
 	if fi.ModTime().Equal(c.subsMod) {
@@ -535,18 +537,21 @@ func (c *beenaCore) reloadSubs() {
 	if err != nil {
 		return
 	}
-	subs := map[int]string{}
+	subs, done := map[int]string{}, map[int]bool{}
 	for _, l := range strings.Split(string(b), "\n") {
 		l = strings.TrimRight(l, "\r")
 		k, v, ok := strings.Cut(l, "\t")
 		if !ok {
 			continue
 		}
-		if n, err := strconv.Atoi(strings.TrimSpace(k)); err == nil && strings.TrimSpace(v) != "" {
-			subs[n] = strings.TrimSpace(v)
+		if n, err := strconv.Atoi(strings.TrimSpace(k)); err == nil {
+			done[n] = true
+			if strings.TrimSpace(v) != "" {
+				subs[n] = strings.TrimSpace(v)
+			}
 		}
 	}
-	c.subs = subs
+	c.subs, c.subsDone = subs, done
 }
 
 // subtitle is the line to show now, or "".
@@ -576,9 +581,39 @@ func (s *Session) BeenaSubtitles(toggle bool) (on, have bool) {
 	defer s.mu.Unlock()
 	if toggle {
 		s.bn.subsOn = !s.bn.subsOn
+		if s.bn.subsOn {
+			s.startSubs()
+		}
 	}
 	return s.bn.subsOn, s.bn.subs != nil
 }
+
+// BeenaStartSubs starts making the missing subtitles in the background if
+// they are switched on (as when the subtitle tools have just arrived).
+func (s *Session) BeenaStartSubs() {
+	if s.bn == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bn.subsOn {
+		s.startSubs()
+	}
+}
+
+// BeenaSubsProgress reports the background subtitle making: lines done,
+// lines in all, whether it is working, and why it stopped if it failed.
+func (s *Session) BeenaSubsProgress() (done, total int, running bool, err string) {
+	if s.bn == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bn.subsProgress()
+}
+
+// SubtitleToolsReady reports whether the subtitle tools are in WhisperDir.
+func SubtitleToolsReady() bool { _, _, _, ok := whisperTools(); return ok }
 
 // BeenaExportVoices copies every speech line out of the cartridge, as
 // numbered Ogg Speex files in a folder beside it, with a script that

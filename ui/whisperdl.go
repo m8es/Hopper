@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"leapemu/emu"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -57,6 +58,10 @@ func (a *App) subtitleToolsLabel() string {
 	if f.done != "" {
 		a.toast(f.done)
 		f.done = ""
+		if a.Sess != nil {
+			emu.WhisperDir = a.whisperDir()
+			go a.Sess.BeenaStartSubs()
+		}
 	}
 	if f.busy {
 		if f.total > 0 {
@@ -265,4 +270,25 @@ func (a *App) subtitleChoose(on bool) {
 	a.tools.mu.Lock()
 	a.tools.choose = on
 	a.tools.mu.Unlock()
+}
+
+// toggleBeenaSubs switches the Beena's English subtitles for spoken lines
+// on or off. While on, Hopper makes the missing ones in the background
+// (when the subtitle tools are there), the line being spoken first.
+func (a *App) toggleBeenaSubs() {
+	emu.WhisperDir = a.whisperDir()
+	on, have := a.Sess.BeenaSubtitles(true)
+	_, total, running, _ := a.Sess.BeenaSubsProgress()
+	switch {
+	case !on:
+		a.toast("Subtitles off")
+	case running:
+		a.toast(fmt.Sprintf("Subtitles on. Hopper is writing English for the %d spoken lines in the background; each appears once it is done, and they are kept for next time", total))
+	case have:
+		a.toast("Subtitles on")
+	case !a.subtitleToolsReady():
+		a.toast("Subtitles on. To make them, Hopper needs the subtitle tools: Get subtitle tools on the play bar")
+	default:
+		a.toast("Subtitles on, but Hopper found no spoken lines in this cartridge")
+	}
 }

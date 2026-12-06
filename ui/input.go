@@ -1251,14 +1251,7 @@ func (a *App) beenaKey(vk uint32, down bool) bool {
 		return true
 	case vk == 'S':
 		if down {
-			switch on, have := a.Sess.BeenaSubtitles(true); {
-			case on && !have:
-				a.toast("Subtitles on, but this cartridge has none yet: F7 copies its spoken lines out to make them")
-			case on:
-				a.toast("Subtitles on")
-			default:
-				a.toast("Subtitles off")
-			}
+			a.toggleBeenaSubs()
 		}
 		return true
 	case vk == 0x76: // F7

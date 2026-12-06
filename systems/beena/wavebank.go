@@ -15,9 +15,12 @@ import (
 //   - each region (20 bytes): the highest key it plays, its root key, the
 //     address of its sample (bit 15 set), the length of its loop (the last
 //     samples; 0 plays the sample once), the sample's length, a tuning ratio
-//     (big-endian float), a pointer to its envelope, a pointer Hopper does
-//     not use yet (vibrato), and its release rate (a float the level is
+//     (big-endian float), a pointer to its envelope, a pointer to its
+//     vibrato (0: none), and its release rate (a float the level is
 //     multiplied by each sample after the key is let go);
+//   - each vibrato: the samples before it starts, the samples each step of
+//     it lasts, and a pointer to 16 floats, one per step, added each sample
+//     to the pitch (as a fraction of it): a cycle of 5-6 Hz and 2-10 cents;
 //   - each envelope: its starting level (a float), then stages of a word
 //     (top byte: 0 a level added each sample, 1 a factor the level is
 //     multiplied by; the rest: the number of samples; with factor and 0
@@ -46,6 +49,12 @@ type waveRegion struct {
 	env      []envStage
 	release  float64
 	relOut   float64 // release factor per output sample
+	vib      *vibrato
+}
+
+type vibrato struct {
+	delay, period float64     // in output samples
+	step          [16]float64 // added to the pitch each output sample
 }
 
 // WaveBank is the decoded wave ROM.
@@ -119,6 +128,16 @@ func ParseWaveROM(b []byte) *WaveBank {
 				reg.env = append(reg.env, st)
 			}
 			reg.relOut = math.Pow(reg.release, rateRatio)
+			if x := u16(r+14) & 0x7fff; x != 0 && x+8 <= len(b) {
+				tp := u16(x+4) & 0x7fff
+				if per := u16(x + 2); per > 0 && tp+64 <= len(b) {
+					v := &vibrato{delay: float64(u16(x)) / rateRatio, period: float64(per) / rateRatio}
+					for i := range v.step {
+						v.step[i] = f32(tp+4*i) * rateRatio
+					}
+					reg.vib = v
+				}
+			}
 			wb.progs[prog] = append(wb.progs[prog], reg)
 		}
 		found++
@@ -162,6 +181,8 @@ type sVoice struct {
 	left  float64 // output samples left in the stage
 	note  float64 // pitch step is worked out for
 	step  float64
+	age   float64 // output samples since the note started
+	vib   float64 // the vibrato's pitch offset (a fraction)
 }
 
 const rateRatio = float64(waveRate) / OutRate
@@ -230,7 +251,15 @@ func (sv *sVoice) out(note float64, held bool, bank *WaveBank) (float64, bool) {
 	if note != sv.note || sv.step == 0 {
 		sv.note, sv.step = note, r.tune*math.Exp2((note-float64(r.root))/12)*rateRatio
 	}
-	sv.pos += sv.step
+	if v := r.vib; v != nil {
+		sv.age++
+		if sv.age > v.delay {
+			sv.vib += v.step[int((sv.age-v.delay)/v.period)&15]
+		}
+		sv.pos += sv.step * (1 + sv.vib)
+	} else {
+		sv.pos += sv.step
+	}
 	if sv.pos >= float64(r.n) {
 		if r.loop > 0 {
 			for sv.pos >= float64(r.n) {
