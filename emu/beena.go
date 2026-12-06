@@ -38,8 +38,9 @@ type beenaCore struct {
 	subs     map[int]string // spoken lines' English, by voice number
 	subsDone map[int]bool   // the lines the subtitles file covers (some have no words)
 	subsMod  time.Time
-	subsOn   bool    // show them (off until switched on)
-	job      *subJob // making the missing ones in the background
+	subsOn   bool       // show them (off until switched on)
+	job      *subJob    // making the missing ones in the background
+	voice    beenaVoice // the English voice, read from the subtitles
 
 	sdPath string // the SD card's image file ("" none)
 }
@@ -284,6 +285,9 @@ func (s *Session) beenaStop() {
 	close(s.stop)
 	<-s.done
 	setActiveBeena("")
+	if s.bn != nil && s.bn.voice.gen != nil {
+		s.bn.voice.gen.stop()
+	}
 	s.mu.Lock()
 	s.bn.saveSD()
 	s.mu.Unlock()

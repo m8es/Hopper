@@ -80,7 +80,11 @@ func (m *Machine) noteVoice(o uint32) {
 		if o-v.Start < 160 {
 			return
 		}
+		start := i != m.VoiceNow || m.Frames-m.VoiceFrame > 30
 		m.VoiceNow, m.VoiceFrame = i, m.Frames
+		if start && m.OnVoice != nil {
+			m.OnVoice(i)
+		}
 	}
 }
 

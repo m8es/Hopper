@@ -375,3 +375,22 @@ func (a *App) subsAllNote() string {
 	}
 	return fmt.Sprintf("All %d Beena games have their subtitles.", all)
 }
+
+// toggleBeenaVoice switches the Beena's English voice: each spoken line
+// with an English subtitle is read aloud by Windows' English voice in
+// place of the Japanese. The recordings are made in the background from
+// the subtitles (so the subtitles have to be made first).
+func (a *App) toggleBeenaVoice() {
+	on := a.Sess.BeenaVoice(true)
+	a.Set.BeenaVoice = on
+	a.save()
+	if !on {
+		a.toast("Japanese voice")
+		return
+	}
+	if _, have := a.Sess.BeenaSubtitles(false); !have {
+		a.toast("English voice on. It reads the subtitles aloud, so this game's subtitles need making first: switch Subtitles on")
+		return
+	}
+	a.toast("English voice on. Windows reads each subtitle aloud in English; lines not recorded yet stay in Japanese")
+}
