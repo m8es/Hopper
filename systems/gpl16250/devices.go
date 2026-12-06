@@ -20,6 +20,35 @@ type NAND struct {
 	ColumnOK   bool
 	Status     uint8
 	Dirty      bool
+	// Small marks a small-page part (512 data + 16 spare bytes a page; the
+	// TV games' 64 and 256 MB chips) instead of the MobiGo 2's 2 KB pages.
+	Small uint64 // 1: small pages (8 bytes, the struct's alignment, so the saved layout is unchanged)
+}
+
+// smallID is a small-page part's ID by its size: Hynix HY27US08121A
+// (64 MB, what JAKKS' GPR27P512A answers as), or 128 and 256 MB parts.
+func (n *NAND) smallID() [5]uint16 {
+	switch mb := len(n.Bytes) / 528 * 512 >> 20; {
+	case mb >= 256:
+		return [5]uint16{0xec, 0x71, 0xff, 0xff, 0xff}
+	case mb >= 128:
+		return [5]uint16{0xec, 0x79, 0xff, 0xff, 0xff}
+	}
+	return [5]uint16{0xad, 0x76, 0xff, 0xff, 0xff}
+}
+
+func (n *NAND) dataBytes() uint32 {
+	if n.Small != 0 {
+		return 512
+	}
+	return nandDataBytes
+}
+
+func (n *NAND) pageBytes() uint32 {
+	if n.Small != 0 {
+		return 528
+	}
+	return nandPageBytes
 }
 
 func (n *NAND) init() {
@@ -31,6 +60,9 @@ func (n *NAND) init() {
 func (n *NAND) packedLargePage() bool { return n.Type&0x0f == 0x07 }
 
 func (n *NAND) selectedPage() uint32 {
+	if n.Small != 0 { // small pages: a byte of column, then the page
+		return uint32(n.AddrLow)>>8 | uint32(n.AddrHigh)<<8
+	}
 	if n.packedLargePage() {
 		return uint32(n.AddrLow) | uint32(n.AddrHigh)<<16
 	}
@@ -38,11 +70,11 @@ func (n *NAND) selectedPage() uint32 {
 }
 
 func (n *NAND) pageProgrammed(p uint32) bool {
-	first := uint64(p) * nandPageBytes
+	first := uint64(p) * uint64(n.pageBytes())
 	if first >= uint64(len(n.Bytes)) {
 		return false
 	}
-	end := first + nandPageBytes
+	end := first + uint64(n.pageBytes())
 	if end > uint64(len(n.Bytes)) {
 		end = uint64(len(n.Bytes))
 	}
@@ -56,25 +88,33 @@ func (n *NAND) pageProgrammed(p uint32) bool {
 
 func (n *NAND) recalc() {
 	page := n.selectedPage()
-	if n.packedLargePage() && page >= 0x1000 {
+	if n.Small == 0 && n.packedLargePage() && page >= 0x1000 {
 		if sh := page >> 4; !n.pageProgrammed(page) && n.pageProgrammed(sh) {
 			page = sh
 		}
 	}
 	column := uint32(0)
-	if !n.packedLargePage() {
+	if n.Small != 0 {
+		column = uint32(n.AddrLow) & 0xff
+		switch n.Command {
+		case 0x01: // the page's second half
+			column += 256
+		case 0x50: // its spare bytes
+			column = 512 + column&0x0f
+		}
+	} else if !n.packedLargePage() {
 		column = uint32(n.AddrLow)
 	}
-	if n.Ctrl&0x4000 != 0 {
+	if n.Ctrl&0x4000 != 0 && n.Small == 0 {
 		column *= 2
 	}
-	base := page * nandPageBytes
+	base := page * n.pageBytes()
 	switch {
-	case column < nandDataBytes:
+	case column < n.dataBytes():
 		n.Effective = base + column
 		n.ColumnOK = true
-	case column < nandPageBytes:
-		n.Effective = base + nandDataBytes + (column - nandDataBytes)
+	case column < n.pageBytes():
+		n.Effective = base + n.dataBytes() + (column - n.dataBytes())
 		n.ColumnOK = true
 	default:
 		n.Effective = base
@@ -84,12 +124,12 @@ func (n *NAND) recalc() {
 
 func (n *NAND) eraseSelectedBlock() {
 	firstPage := n.selectedPage() &^ 63
-	first := uint64(firstPage) * nandPageBytes
+	first := uint64(firstPage) * uint64(n.pageBytes())
 	if first >= uint64(len(n.Bytes)) {
 		n.Status = 0x41
 		return
 	}
-	end := first + 64*nandPageBytes
+	end := first + 64*uint64(n.pageBytes())
 	if end > uint64(len(n.Bytes)) {
 		end = uint64(len(n.Bytes))
 	}
@@ -124,6 +164,9 @@ func (n *NAND) readData() uint16 {
 	switch n.Command {
 	case 0x90:
 		id := [5]uint16{0x98, 0xf1, 0x80, 0x15, 0x40}
+		if n.Small != 0 {
+			id = n.smallID()
+		}
 		i := n.Cursor
 		n.Cursor++
 		if i > 4 {
@@ -135,7 +178,7 @@ func (n *NAND) readData() uint16 {
 	case 0x00, 0x01, 0x30, 0x50:
 		p := n.Effective + n.Cursor
 		n.Cursor++
-		inPage := n.ColumnOK && n.Cursor <= nandPageBytes-n.Effective%nandPageBytes
+		inPage := n.ColumnOK && n.Cursor <= n.pageBytes()-n.Effective%n.pageBytes()
 		if inPage && p < uint32(len(n.Bytes)) {
 			return uint16(n.Bytes[p])
 		}

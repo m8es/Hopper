@@ -56,6 +56,16 @@ func New(fw Firmware) (*Machine, error) {
 		if len(fw.InternalROM) != 0x20000 {
 			return nil, fmt.Errorf("the internal ROM must be 128 KiB (it is %d bytes)", len(fw.InternalROM))
 		}
+		if len(fw.SPI) == 0 && len(fw.NAND) != 138412032 && len(fw.NAND)%528 == 0 {
+			// a TV game on a small-page NAND (JAKKS' later games): the
+			// boot ROM loads the game from the flash
+			m.Model = MobiGo2
+			b.InternalROM = bytesToWords(fw.InternalROM)
+			b.NAND.Bytes = fw.NAND
+			b.NAND.Small = 1
+			b.TV = 1
+			goto built
+		}
 		if len(fw.SPI) != 0x200000 {
 			return nil, fmt.Errorf("the SPI image must be 2 MiB (it is %d bytes)", len(fw.SPI))
 		}
@@ -66,6 +76,7 @@ func New(fw Firmware) (*Machine, error) {
 		b.SPI.Bytes = fw.SPI
 		b.NAND.Bytes = fw.NAND
 	}
+built:
 	if len(fw.Cart) != 0 {
 		b.CartMem = bytesToWords(fw.Cart)
 	}
