@@ -579,11 +579,8 @@ func (m *Machine) RunFrame() {
 			m.fiqWanted = false
 			m.pulse(true)
 		}
-		if m.idle() {
-			continue
-		}
-		n := insnsLine
-		for n > 0 {
+		// a line the game spends waiting is skipped, but its sound plays
+		for n := insnsLine; n > 0 && !m.idle(); {
 			k := 256
 			if k > n {
 				k = n
@@ -591,9 +588,6 @@ func (m *Machine) RunFrame() {
 			m.Insns += uint64(m.CPU.Run(k))
 			n -= k
 			m.findIdle(m.CPU.R[15])
-			if m.idle() {
-				break
-			}
 		}
 		m.audioTick(1.0 / 60 / lines)
 	}

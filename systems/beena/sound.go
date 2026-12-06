@@ -1,5 +1,7 @@
 package beena
 
+import "math"
+
 // PCM is the chip's speech and sample channel: 16-bit mono samples pushed
 // into a FIFO (0x5001000C) and a priority FIFO (0x50010010), played at
 // 8 or 16 kHz.
@@ -13,6 +15,35 @@ type PCM struct {
 	acc    float64
 	cur    int16
 	Out    []int16 // samples at OutRate, taken by the host
+
+	prev   int16  // the sample before cur, to interpolate between them
+	lp     biquad // smooths the speech's steps (it is 8 or 16 kHz)
+	lpRate int    // the rate lp is set for
+	musLP  biquad // the same for the music
+}
+
+// biquad is a second-order low-pass filter (RBJ cookbook).
+type biquad struct {
+	b0, b1, b2, a1, a2 float64
+	x1, x2, y1, y2     float64
+}
+
+func (f *biquad) set(cut float64) {
+	w := 2 * math.Pi * cut / OutRate
+	alpha := math.Sin(w) / (2 * 0.7071)
+	c := math.Cos(w)
+	a0 := 1 + alpha
+	f.b0 = (1 - c) / 2 / a0
+	f.b1 = (1 - c) / a0
+	f.b2 = f.b0
+	f.a1 = -2 * c / a0
+	f.a2 = (1 - alpha) / a0
+}
+
+func (f *biquad) run(x float64) float64 {
+	y := f.b0*x + f.b1*f.x1 + f.b2*f.x2 - f.a1*f.y1 - f.a2*f.y2
+	f.x2, f.x1, f.y2, f.y1 = f.x1, x, f.y1, y
+	return y
 }
 
 const OutRate = 48000
@@ -20,6 +51,7 @@ const fifoMax = 0x400
 
 func (p *PCM) reset() {
 	*p = PCM{rate: 8000, volume: 1}
+	p.musLP.set(10000)
 }
 
 func (p *PCM) read(r uint32) uint32 {
@@ -91,6 +123,7 @@ func (p *PCM) next() float64 {
 	p.acc += float64(p.rate) / OutRate
 	for p.acc >= 1 {
 		p.acc--
+		p.prev = p.cur
 		switch {
 		case len(p.fast) > 0:
 			p.cur, p.fast = p.fast[0], p.fast[1:]
@@ -100,7 +133,12 @@ func (p *PCM) next() float64 {
 			p.cur = 0
 		}
 	}
-	return float64(p.cur) * p.volume
+	if p.lpRate != p.rate {
+		p.lpRate = p.rate
+		p.lp.set(float64(p.rate) * 0.45)
+	}
+	x := float64(p.prev) + (float64(p.cur)-float64(p.prev))*p.acc
+	return p.lp.run(x) * p.volume
 }
 
 // audioTick plays dt seconds of speech and music.
@@ -110,7 +148,7 @@ func (m *Machine) audioTick(dt float64) {
 	p.phase += dt*OutRate - float64(n)
 	for i := 0; i < n; i++ {
 		m.Music.step(1.0 / OutRate)
-		v := p.next() + m.Music.sample()*32767*MusicVolume
+		v := p.next() + p.musLP.run(m.Music.sample()*32767*MusicVolume)
 		if v > 32767 {
 			v = 32767
 		} else if v < -32768 {

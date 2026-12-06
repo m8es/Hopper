@@ -20,6 +20,8 @@ var stateCodec = &snap.Codec{
 		"PCM.Out": true, "Midi.bank": true, "Midi.sv": true,
 	},
 	SkipTypes: map[string]bool{"beena.Machine": true},
+	// filter state: not kept, so states from before it load
+	Transient: map[string]bool{"PCM.prev": true, "PCM.lp": true, "PCM.lpRate": true, "PCM.musLP": true},
 }
 
 const stateMagic = "HOPBEE01"
