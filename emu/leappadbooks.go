@@ -1,10 +1,13 @@
 package emu
 
 import (
+	"fmt"
 	"hash/crc32"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"leapemu/systems/leappad"
 )
 
 // The LeapPad books checked from cover to cover in Hopper: every spread's
@@ -18,17 +21,21 @@ type LeapPadBook struct {
 	CRC     uint32
 	Spreads int  // page pictures: the "How to play" spread and the story's
 	NeedROM bool // its kernel (2000-2001) plays sounds from the base unit's ROM
+	// FirstView, for a book whose kernel names spreads by view number, is
+	// the view of pages 0-1 (0: the lowest view found is pages 0-1).
+	FirstView int
 }
 
 var LeapPadBooks = []LeapPadBook{
-	{"Finding Nemo", "Leap 1 Reading", 0xb299286b, 12, false},
-	{"Leap and the Lost Dinosaur", "1st Grade Science", 0xeb3b01c7, 13, false},
-	{"Monsters, Inc.", "Leap 2 Reading", 0x2ee10183, 14, true},
-	{"Mother Goose Songbook", "Leap 1 Music", 0xdcd2170b, 11, true},
-	{"Scooby-Doo and the Disappearing Donuts", "Leap 1 Reading", 0xcd887b33, 12, false},
-	{"The Amazing Spider-Man", "1st Grade Reading", 0xf319ec1c, 13, false},
-	{"The Lion King", "Pre-Reading", 0x66126bc1, 15, false},
-	{"Toy Story 2", "1st Grade Reading", 0xa5e841e2, 13, false},
+	{"Bounce, Tigger, Bounce!", "Leap 1 Reading", 0xf7d8c924, 13, true, 3},
+	{"Finding Nemo", "Leap 1 Reading", 0xb299286b, 12, false, 0},
+	{"Leap and the Lost Dinosaur", "1st Grade Science", 0xeb3b01c7, 13, false, 0},
+	{"Monsters, Inc.", "Leap 2 Reading", 0x2ee10183, 14, true, 0},
+	{"Mother Goose Songbook", "Leap 1 Music", 0xdcd2170b, 11, true, 0},
+	{"Scooby-Doo and the Disappearing Donuts", "Leap 1 Reading", 0xcd887b33, 12, false, 0},
+	{"The Amazing Spider-Man", "1st Grade Reading", 0xf319ec1c, 13, false, 0},
+	{"The Lion King", "Pre-Reading", 0x66126bc1, 15, false, 0},
+	{"Toy Story 2", "1st Grade Reading", 0xa5e841e2, 13, false, 0},
 }
 
 // BookCheck is how one of the known books stands in the owner's folder.
@@ -83,6 +90,33 @@ func CheckLeapPadBooks(dir, fwDir string) []BookCheck {
 			ck.Complete = ck.Pages >= bk.Spreads && ck.Cover != "" && ck.Aligned && ck.ROM
 		}
 		out = append(out, ck)
+	}
+	return out
+}
+
+// bookOf is the known book whose cartridge is cart, if it is one.
+func bookOf(cart []byte) (LeapPadBook, bool) {
+	crc := crc32.ChecksumIEEE(cart)
+	for _, b := range LeapPadBooks {
+		if b.CRC == crc {
+			return b, true
+		}
+	}
+	return LeapPadBook{}, false
+}
+
+// renameViews names GO spots by page from their view numbers, counting
+// from first (the view of pages 0-1); views before it are dropped.
+func renameViews(z map[string]leappad.GoSpot, first int) map[string]leappad.GoSpot {
+	out := map[string]leappad.GoSpot{}
+	for k, sp := range z {
+		if sp.View == 0 {
+			out[k] = sp
+			continue
+		}
+		if n := sp.View - first; n >= 0 {
+			out[fmt.Sprintf("%02d%02d", 2*n, 2*n+1)] = sp
+		}
 	}
 	return out
 }

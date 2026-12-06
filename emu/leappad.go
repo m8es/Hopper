@@ -614,6 +614,9 @@ func (s *Session) padLoop() {
 					st, cart, geom := c.m.CaptureState(), c.m.Cart, c.m.Geom
 					go func() {
 						z := leappad.GoTargets(cart, geom, st, leappad.TouchAreasOf(cart, geom, st))
+						if bk, ok := bookOf(cart); ok && bk.FirstView > 0 {
+							z = renameViews(z, bk.FirstView)
+						}
 						s.mu.Lock()
 						if len(z) == 0 {
 							// nothing yet (the book still starting up): look again in a
