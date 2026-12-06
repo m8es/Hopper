@@ -52,7 +52,8 @@ type padCore struct {
 	spreadSeq int  // the book's spread changes already followed
 	tapLeft   int  // frames left of a tap Hopper makes (PadGo)
 
-	goZones []float64 // page y of each GO zone's centre, in page order (from the book's touch areas)
+	goSpots map[string]leappad.GoSpot // where GO is for each spread (found by trying the book's margin buttons)
+	goTries int
 	goBusy  bool
 
 	penShown bool    // draw the pen on the picture
@@ -430,13 +431,14 @@ func (s *Session) padLoop() {
 						}()
 					}
 				}
-				if c.goZones == nil && !c.goBusy && c.frames > 300 {
+				if c.goSpots == nil && !c.goBusy && c.frames > 300 && c.goTries < 3 {
 					c.goBusy = true
+					c.goTries++
 					st, cart, geom := c.m.CaptureState(), c.m.Cart, c.m.Geom
 					go func() {
-						z := goZonesOf(leappad.TouchAreasOf(cart, geom, st))
+						z := leappad.GoTargets(cart, geom, st, leappad.TouchAreasOf(cart, geom, st))
 						s.mu.Lock()
-						c.goZones = z
+						c.goSpots, c.goBusy = z, false
 						s.mu.Unlock()
 					}()
 				}
@@ -610,24 +612,38 @@ func (s *Session) PadGo() {
 	}
 	s.fmu.Lock()
 	c := s.lp
-	zone := c.cur
+	zone, key := c.cur, ""
 	if c.cur < len(c.names) {
 		if n := firstNumber(c.names[c.cur]); n >= 0 {
 			zone = n / 2
+			key = fmt.Sprintf("%02d%02d", n, n+1)
 		}
 	}
 	s.fmu.Unlock()
-	if zone > 15 {
-		return
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g := c.m.Geom
-	y := 86 + 83*float64(zone) // Finding Nemo's zones, if the book's own aren't known yet
-	if zone < len(c.goZones) {
-		y = c.goZones[zone]
+	if sp, ok := c.goSpots[key]; ok {
+		fx := g.AX*sp.X + g.LeftX
+		if sp.Right {
+			fx = g.AX*sp.X + g.RightX
+		}
+		c.m.PenX, c.m.PenY, c.m.PenDown = fx, g.PageY(sp.Right, sp.Y), true
+	} else {
+		if c.goSpots != nil {
+			// this spread has no GO the book answers (sample pages for other
+			// books): look again from here once in case, but don't guess
+			if !c.goBusy && c.goTries < 3 {
+				c.goSpots = nil
+			}
+			return
+		}
+		if zone > 15 {
+			return
+		}
+		y := 86 + 83*float64(zone) // Finding Nemo's spacing
+		c.m.PenX, c.m.PenY, c.m.PenDown = g.AX*47+g.LeftX, g.AY*y+g.Y, true
 	}
-	c.m.PenX, c.m.PenY, c.m.PenDown = g.AX*47+g.LeftX, g.AY*y+g.Y, true
 	c.tapLeft = 20 // about a third of a second (later kernels want longer than 0.15 s)
 	s.fmu.Lock()
 	r := c.rect
@@ -759,24 +775,4 @@ func isLeapPadCart(b []byte) bool {
 	}
 	return len(b) >= 0x30000 && b[0] == 0x02 && strings.Contains(string(b[0x10000:0x30000]), "LeapPad cart\n") &&
 		strings.Contains(string(b[0x10000:0x30000]), "LeapPad Classic RIB")
-}
-
-// goZonesOf picks the GO zones from a book's touch areas: the column of
-// rectangles down the left page's outer margin, one per spread.
-func goZonesOf(areas []leappad.Shape) []float64 {
-	var ys []float64
-	for _, sh := range areas {
-		if sh.Poly || sh.Right || len(sh.Pts) < 2 {
-			continue
-		}
-		x0, y0, x1, y1 := sh.Pts[0][0], sh.Pts[0][1], sh.Pts[1][0], sh.Pts[1][1]
-		if x0 <= 20 && x1 >= 60 && x1 <= 110 && y1-y0 >= 50 && y1-y0 <= 120 && y1 < 1200 {
-			ys = append(ys, float64(y0+y1)/2)
-		}
-	}
-	sort.Float64s(ys)
-	if len(ys) < 8 {
-		return []float64{} // not found: keep the default spacing
-	}
-	return ys
 }
