@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.0 (not released yet)
+## 0.29.0 (6 December 2026)
 - Advanced Pico Beena: the SD card reader. Games that save drawings and progress to an SD card (15
   cartridges, such as Pokemon Best Wishes, the PreCure and Sentai games and Anpanman) said the card
   could not be used; now they have one. It is the file Storage\Beena\SD card.img, made the first
@@ -14,6 +14,9 @@
   game to the next, and carry on being made where they left off; if Whisper fails, Hopper says why.
   The English is larger and easier to read, wrapping onto up to three lines.
 - Beena: the English button is green only on cartridges that have English to show.
+- MobiGo: a Main menu button on the play bar starts the console again at its menu, the cartridge
+  still in (Esc, the MobiGo's Exit key, leaves a game's activities for the game's own menu).
+- Subtitle tools: an install that was cut short is noticed and fetched again.
 
 ## 0.28.1 (6 December 2026)
 - Advanced Pico Beena: the sound no longer comes out garbled and shrill. Hopper skips the time a game
