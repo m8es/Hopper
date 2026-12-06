@@ -74,7 +74,7 @@ func (a *App) scanGames(force bool) {
 			pic := names[strings.ToLower(base)]
 			if pic != "" {
 				pic = filepath.Join(dir, pic)
-			} else if sys.ID == "leappad1" {
+			} else if sys.ID == "leappad1" || sys.ID == "ltleappad" {
 				pic = emu.LeapPadCover(p) // the book's front cover, in its pages folder
 			}
 			stamp := fi.ModTime()
@@ -115,6 +115,11 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.readable = emu.LeapPadCartOK(p)
+			} else if sys.ID == "ltleappad" {
+				if ext != ".bin" {
+					continue
+				}
+				g.readable = emu.LittleTouchCartOK(p)
 			} else if sys.ID == "beena" {
 				if ext != ".bin" {
 					continue
@@ -744,6 +749,15 @@ func (a *App) systemReady(sys emu.System) bool {
 				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
 			}
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
+		}
+		return a.mgFwOK[sys.ID]
+	case "ltleappad":
+		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 10*time.Second {
+			ok := emu.LittleTouchBaseThere(filepath.Join(a.Dir, "Firmware", sys.Folder))
+			if a.mgFwAt == nil {
+				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
+			}
+			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = ok, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
 	case "ios", "leappad1":

@@ -755,7 +755,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"Slow motion steps through half speed, quarter speed and normal. Step one frame pauses the game, then moves it on one frame each time.",
 		"ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.",
 		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc or F3 is Exit (back to the game's menu; F3 also in full screen, where Esc leaves full screen), F2 is Help, [ and ] are its arrow keys, / is ?. The tilt keys above (W, A, S, D unless changed), Home, End, Page Up and Page Down tilt it; the tilt keys do not type.",
-		"V.Reader: click or drag to touch; letters, digits, Space and Backspace type; Enter is OK, the arrows are its arrows, Esc is Exit, F2 Help, = and - volume, F3 brightness, F4 music, Insert Backpack, Home Game; hold End for power.",
+		"V.Reader: click or drag to touch; letters, digits, Space and Backspace type; Enter is OK, the arrows are its arrows, Esc or * is Exit (back to the game's menu), F2 Help, = and - volume, F3 brightness, F4 music, Insert Backpack, Home Game; hold End for power.",
 		"Didj and Leapster Explorer: the arrows are the direction pad, Z and X are A and B, Q and E the shoulder buttons, P Pause, H Hint, Home the Home button, Page Up and Page Down volume.",
 		"InnoTab 2: click or drag to touch; Esc or Home is its Home button, F1 Help, = and - volume, F3 and F4 brightness, F5 the camera's shutter, End power. Its menus are drawn for holding it upright: Rotate (F9) turns the picture.",
 		"iXL: click or drag to touch; Home is its Home button, Page Up and Page Down its volume. Stories are read with the iXL on its side: Rotate (F9) turns the picture.",
@@ -1056,7 +1056,8 @@ func (a *App) innotabKey(vk uint32, down bool) bool {
 }
 
 // vreaderKey passes the PC keyboard to a running V.Reader: typing, OK,
-// the arrows, Exit, Help (F2), volume and its other buttons; End is power.
+// the arrows, Exit (Esc, or *), Help (F2), volume and its other buttons;
+// End is power.
 // Tab is left to Hopper's fast-forward.
 func (a *App) vreaderKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsVReader() || !a.PlayOpen {
@@ -1064,6 +1065,15 @@ func (a *App) vreaderKey(vk uint32, down bool) bool {
 	}
 	if vk == 0x23 { // End
 		a.Sess.VReaderPower(down)
+		return true
+	}
+	if vk == 0x10 || vk == 0xA0 || vk == 0xA1 { // Shift: for Shift+8, the * key
+		a.vrShift = down
+		return false
+	}
+	if vk == 0x6A || vk == '8' && a.vrShift { // *: the Exit key, out of an activity to the game's menu
+		a.testKeySent("V.Reader key", "exit", down)
+		a.Sess.VReaderKey("exit", down)
 		return true
 	}
 	name := ""

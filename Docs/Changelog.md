@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.31.0 (6 December 2026)
+- V.Reader: the * key (Shift+8, or * on the number pad) is Exit: it leaves an activity for the
+  game's main menu, like Esc.
+- LittleTouch LeapPad: a new system. Its books play in a drawn LittleTouch console, touched with a
+  finger on the switch grid; it needs the LittleTouch's own ROM in Firmware\LittleTouch.
+- Beena: a setting, "Make Beena subtitles for all games", makes the subtitles of every game in your
+  folder in the background while Hopper is open (the game you are playing is done last).
+
 ## 0.30.0 (6 December 2026)
 - LeapPad: the book now lies in a drawn LeapPad Original, with its blue tray, spine clip, speaker
   (which lights while the book speaks), pen, cartridge slot and a power button that can be clicked.

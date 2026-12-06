@@ -76,6 +76,12 @@ type Machine struct {
 
 	Clock int // CPU speed multiplier (see clock)
 
+	// Switches is the LittleTouch LeapPad's grid of touch switches under the
+	// book: bit c of Switches[r] is row r (0-4, top to bottom), column c
+	// (0-11, left to right across the open book) pressed.
+	Switches [5]uint16
+	BootBase bool // start from the base unit's ROM (the LittleTouch LeapPad)
+
 	shapeHook *shapeHook // TouchAreas' copies only
 	shapeAt   func()
 }
@@ -102,7 +108,28 @@ func (m *Machine) Reset() {
 	m.adcCmd, m.adcOut = nil, nil
 	m.ackAt = 0
 	m.Bank = [3]uint16{CartBank, CartBank, 0}
+	if m.BootBase {
+		m.Bank = [3]uint16{0, 0, 0} // the base unit's kernel starts, and launches the cartridge
+	}
 	m.setBankRegs()
+}
+
+// UseLittleTouchBase puts the LittleTouch LeapPad's base ROM at address 0
+// and starts the machine from it, as the console does: its kernel finds the
+// cartridge and launches it. (LittleTouch cartridges do not start on their
+// own.) The ROM is used as it is.
+func (m *Machine) UseLittleTouchBase(rom []byte) {
+	n := 1
+	for n < len(rom) {
+		n <<= 1
+	}
+	b := make([]byte, n)
+	copy(b, rom)
+	for i := len(rom); i < n; i++ {
+		b[i] = 0xFF
+	}
+	m.Base, m.realBase, m.BootBase = b, true, true
+	m.Reset()
 }
 
 func (m *Machine) setBankRegs() {
@@ -174,6 +201,8 @@ func (m *Machine) XWrite(addr uint16, v byte) {
 
 func (m *Machine) readReg(r byte) byte {
 	switch r {
+	case 0x48, 0x49: // LittleTouch: the switch grid's columns, low when pressed
+		return m.switchCols(r)
 	case 0x06: // high bits of the lower (0-1) and upper (2-3) code windows
 		return byte(m.Bank[0]>>8)&3 | byte(m.Bank[1]>>8)&3<<2
 	case 0x08, 0x0A:
@@ -618,3 +647,36 @@ func kernelClock(cart []byte) int {
 }
 
 func isDig(c byte) bool { return c >= '0' && c <= '9' }
+
+// switchCols answers a read of FC48 or FC49 on the LittleTouch LeapPad: the
+// columns with a pressed switch in the rows being strobed (FC33 bits 0-4),
+// active low. Columns 0-5 are FC49 bits 0-5, 6 is FC48 bit 4, 7-8 are FC49
+// bits 6-7 and 9-11 FC48 bits 0, 1 and 3 (the kernel's column table).
+func (m *Machine) switchCols(r byte) byte {
+	var cols uint16
+	for row := 0; row < 5; row++ {
+		if m.Reg[0x33]&(1<<row) != 0 {
+			cols |= m.Switches[row]
+		}
+	}
+	var lo, hi byte // FC49, FC48
+	for c := 0; c < 12; c++ {
+		if cols&(1<<c) == 0 {
+			continue
+		}
+		switch {
+		case c <= 5:
+			lo |= 1 << c
+		case c == 6:
+			hi |= 0x10
+		case c <= 8:
+			lo |= 1 << (c - 1)
+		default:
+			hi |= [3]byte{0x01, 0x02, 0x08}[c-9]
+		}
+	}
+	if r == 0x49 {
+		return ^lo
+	}
+	return ^hi
+}

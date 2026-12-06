@@ -68,6 +68,7 @@ type padCore struct {
 	baseKey   string // what base shows (redrawn when it changes)
 	out       *image.RGBA
 	touchWas  bool // the pen was down at the last touch (for the power button)
+	little    bool // a LittleTouch LeapPad: touch switches, no pen
 }
 
 // LeapPadPagesDir is where the page pictures of the cartridge at cartPath go.
@@ -125,14 +126,25 @@ func StartLeapPad(path, storageDir string, firmwareDir ...string) (*Session, err
 		return nil, errors.New(filepath.Base(path) + " is not a LeapPad book cartridge")
 	}
 	m := leappad.New(cart)
-	if len(firmwareDir) > 0 {
+	little := isLittleTouchCart(cart)
+	if little {
+		// the LittleTouch's own base ROM starts the machine and launches the book
+		var rom []byte
+		if len(firmwareDir) > 0 {
+			rom = FindLittleTouchBase(firmwareDir[0])
+		}
+		if rom == nil {
+			return nil, errors.New("this is a LittleTouch LeapPad book: put your LittleTouch LeapPad's ROM dump in Firmware\\LittleTouch")
+		}
+		m.UseLittleTouchBase(rom)
+	} else if len(firmwareDir) > 0 {
 		if rom, cb, _ := FindLeapPadBase(firmwareDir[0]); rom != nil {
 			m.UseBaseROM(rom)
 		} else {
 			m.Codebook = cb
 		}
 	}
-	c := &padCore{m: m, pagesAt: LeapPadPagesDir(path), dirty: true}
+	c := &padCore{m: m, pagesAt: LeapPadPagesDir(path), dirty: true, little: little}
 	if err := os.MkdirAll(storageDir, 0o755); err == nil {
 		c.eeFile = filepath.Join(storageDir, safeName(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))+".eeprom")
 		if b, err := os.ReadFile(c.eeFile); err == nil && len(b) == len(m.EE.Data) {
@@ -297,6 +309,9 @@ func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 // changes; each frame copies base and adds the outlines and the pen.
 func (c *padCore) draw() {
 	body, lit, litR := padBody()
+	if c.little {
+		body, lit, litR = ltBodyImg()
+	}
 	key := fmt.Sprint(c.cur, c.closed, len(c.pages))
 	if c.base == nil || key != c.baseKey {
 		c.drawBase(body)
@@ -312,10 +327,14 @@ func (c *padCore) draw() {
 	}
 	// the outlines belong to the spread the book is on: hide them while
 	// another page is shown (until GO is touched there)
-	if !c.closed && c.showAreas && (c.spreadName() == "" || pageForSpread(c.names, c.spreadName()) < 0 || pageForSpread(c.names, c.spreadName()) == c.cur) {
+	if !c.closed && c.showAreas && c.little {
+		drawLTGrid(dst, c.rect)
+	} else if !c.closed && c.showAreas && (c.spreadName() == "" || pageForSpread(c.names, c.spreadName()) < 0 || pageForSpread(c.names, c.spreadName()) == c.cur) {
 		c.drawAreas(dst)
 	}
-	if c.penShown {
+	if c.penShown && c.little {
+		drawFinger(dst, c.penX, c.penY, c.penDown)
+	} else if c.penShown {
 		drawPen(dst, c.penX, c.penY, c.penDown)
 	}
 	c.pix = dst.Pix
@@ -326,7 +345,7 @@ func (c *padCore) draw() {
 // bookRect is where the open book lies in the tray: as large as fits, keeping
 // the page pictures' shape.
 func (c *padCore) bookRect() image.Rectangle {
-	t := trayRect().Inset(6)
+	t := c.tray().Inset(6)
 	w, h := t.Dx(), int(float64(t.Dx())/c.bookShape)
 	if h > t.Dy() {
 		h, w = t.Dy(), int(float64(t.Dy())*c.bookShape)
@@ -354,7 +373,17 @@ func (c *padCore) drawBase(body *image.RGBA) {
 		draw.Draw(dst, r, pg, image.Point{}, draw.Src)
 		draw.Draw(dst, image.Rect((r.Min.X+r.Max.X)/2-2, r.Min.Y, (r.Min.X+r.Max.X)/2+2, r.Max.Y), image.NewUniform(color.RGBA{0xC0, 0xB8, 0xA8, 255}), image.Point{}, draw.Src)
 	}
-	drawPadClip(dst)
+	if !c.little {
+		drawPadClip(dst)
+	}
+}
+
+// tray is where the book lies on the console.
+func (c *padCore) tray() image.Rectangle {
+	if c.little {
+		return ltTrayRect()
+	}
+	return trayRect()
 }
 
 // drawCover lays the shut book in the tray: its front cover over where the
@@ -539,6 +568,7 @@ func (s *Session) padLoop() {
 			if c.tapLeft > 0 {
 				if c.tapLeft--; c.tapLeft == 0 {
 					c.m.PenDown = false
+					c.m.Switches = [5]uint16{}
 					s.fmu.Lock()
 					c.showPenAt(c.penX, c.penY, false)
 					s.fmu.Unlock()
@@ -554,7 +584,7 @@ func (s *Session) padLoop() {
 			ok := s.guard(func() { c.m.Run(leappad.CPUHz / 60) })
 			if ok {
 				c.frames++
-				if c.showAreas {
+				if c.showAreas && !c.little {
 					if c.penWas && !c.m.PenDown {
 						c.areasAt = c.frames + 60 // the spread may have changed
 					}
@@ -577,7 +607,7 @@ func (s *Session) padLoop() {
 						}()
 					}
 				}
-				if c.goSpots == nil && !c.goBusy && c.frames > 300 && c.frames >= c.goNext && c.goTries < 4 {
+				if !c.little && c.goSpots == nil && !c.goBusy && c.frames > 300 && c.frames >= c.goNext && c.goTries < 4 {
 					c.goBusy = true
 					c.goTries++
 					st, cart, geom := c.m.CaptureState(), c.m.Cart, c.m.Geom
@@ -599,7 +629,7 @@ func (s *Session) padLoop() {
 					if c.showAreas {
 						c.areasAt = c.frames + 45 // the book is on another spread
 					}
-					if i := pageForSpread(c.names, c.spreadName()); i >= 0 && (i != c.cur || c.closed) {
+					if i := pageForSpread(c.names, c.spreadName()); !c.little && i >= 0 && (i != c.cur || c.closed) {
 						s.fmu.Lock()
 						c.cur, c.closed, c.dirty = i, false, true
 						s.fmu.Unlock()
@@ -689,7 +719,7 @@ func (s *Session) padTouch(x, y int, down bool) {
 	c := s.lp
 	press := down && !c.touchWas
 	c.touchWas = down
-	if press && onPowerButton(x, y) {
+	if press && (!c.little && onPowerButton(x, y) || c.little && onCircle(x, y, ltPower)) {
 		c.m.Reset()
 		return
 	}
@@ -697,7 +727,7 @@ func (s *Session) padTouch(x, y int, down bool) {
 	r := c.rect
 	if c.closed {
 		// a shut book: touching it opens it at its first pages
-		if press && (image.Point{x, y}).In(trayRect()) {
+		if press && (image.Point{x, y}).In(c.tray()) {
 			c.openBook()
 		}
 		s.fmu.Unlock()
@@ -709,6 +739,19 @@ func (s *Session) padTouch(x, y int, down bool) {
 	}
 	u := float64(x-r.Min.X) / float64(r.Dx())
 	v := float64(y-r.Min.Y) / float64(r.Dy())
+	if c.little { // the switch under the finger
+		// (the book's own spread names need not match the printed pages,
+		// so the picture shown stays the one the reader turned to: GO is
+		// touched on the page in front of them)
+		c.m.Switches = [5]uint16{}
+		if row, col, ok := ltSwitchAt(u, v); ok && down {
+			c.m.Switches[row] |= 1 << col
+		}
+		s.fmu.Lock()
+		c.showPenAt(float64(x), float64(y), down)
+		s.fmu.Unlock()
+		return
+	}
 	if down && (u < 0 || u > 1 || v < 0 || v > 1) {
 		down = false
 	}
@@ -849,6 +892,27 @@ func (s *Session) PadGo() {
 	c := s.lp
 	if c.closed { // open the book first; GO is on its pages
 		c.openBook()
+	}
+	if c.little {
+		n := -1
+		if c.cur < len(c.names) {
+			n = firstNumber(c.names[c.cur])
+		}
+		r := c.rect
+		s.fmu.Unlock()
+		row, col, ok := ltGoSwitch(n)
+		if !ok {
+			return
+		}
+		s.mu.Lock()
+		c.m.Switches = [5]uint16{}
+		c.m.Switches[row] |= 1 << col
+		c.tapLeft = 20
+		s.mu.Unlock()
+		s.fmu.Lock()
+		c.showPenAt(float64(r.Min.X)+(float64(col)+0.5)*float64(r.Dx())/ltCols, float64(r.Min.Y)+(float64(row)+0.5)*float64(r.Dy())/ltRows, true)
+		s.fmu.Unlock()
+		return
 	}
 	zone, key := c.cur, ""
 	if c.cur < len(c.names) {

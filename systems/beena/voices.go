@@ -83,3 +83,15 @@ func (m *Machine) noteVoice(o uint32) {
 		m.VoiceNow, m.VoiceFrame = i, m.Frames
 	}
 }
+
+// CartVoices finds the speech streams in a cartridge dump as it is on disk
+// (each 16-bit word byte-swapped): the cartridge's bytes in order, and the
+// streams' places in them (a stream is be[v.Start:v.End]).
+func CartVoices(cart []byte) (be []byte, voices []Voice) {
+	n := len(cart) &^ 1
+	be = make([]byte, n)
+	for i := 0; i+1 < n; i += 2 {
+		be[i], be[i+1] = cart[i+1], cart[i]
+	}
+	return be, findVoices(be)
+}
