@@ -32,6 +32,7 @@ type mobigoCore struct {
 	lastSave    time.Time
 	namer       mgNamer // the child's name chosen in Hopper (MobiGo 2)
 	pnp         bool    // a GeneralPlus Plug & Play TV game, not a MobiGo
+	swapAB      bool    // its A and B buttons are the other way round
 	// 48 kHz to 32 kHz
 	rsPos  float64
 	rsPrev [2]int16

@@ -23,6 +23,11 @@ type Machine struct {
 
 	clockGen uint64
 	segClock uint64
+	wait     struct { // a TV game's wait loop as last seen
+		pc            uint32
+		regs          [16]uint32
+		writes, reads uint64
+	}
 }
 
 // Firmware is the set of images a machine boots from.
@@ -108,10 +113,43 @@ func (m *Machine) RunCycles(n uint64) {
 		if m.Bus.Cycles < before { // a system reset restarts the count
 			end = m.Bus.Cycles + n/4
 		}
-		if to := c.LPC(); to < pc && pc-to < 16 && !NoIdleSkip {
-			m.idleSkip(to, end)
+		if to := c.LPC(); to < pc && pc-to < 32 && !NoIdleSkip {
+			if pc-to < 16 {
+				m.idleSkip(to, end)
+			}
+			if m.Bus.TV != 0 {
+				m.waitLoop(to, end)
+			}
 		}
 	}
+}
+
+// waitLoop recognises a TV game waiting for an interrupt: a short loop
+// that comes round to pc again with every register the same, having
+// written nothing and read no device register, cannot change anything
+// until an interrupt or another event, so the clock goes to the next one.
+func (m *Machine) waitLoop(pc uint32, end uint64) {
+	c, b := m.CPU, m.Bus
+	w := &m.wait
+	if w.pc != pc || w.regs != c.R || w.writes != b.writes || w.reads != b.mmioReads {
+		w.pc, w.regs, w.writes, w.reads = pc, c.R, b.writes, b.mmioReads
+		return
+	}
+	b.updatePeriodicEvents(false)
+	to := end
+	if t := b.nextPeriodicEventCycles; t != 0 && t < to {
+		to = t
+	}
+	if t := m.Audio.NextMixCycle; t > b.Cycles && t < to {
+		to = t
+	}
+	if b.PPUGoPending && b.PPUGoDueCycles > b.Cycles && b.PPUGoDueCycles < to {
+		to = b.PPUGoDueCycles
+	}
+	if to > b.Cycles {
+		b.Cycles = to
+	}
+	w.pc = 0 // look again from the next round
 }
 
 // NoIdleSkip turns idle-loop skipping off (to compare against).

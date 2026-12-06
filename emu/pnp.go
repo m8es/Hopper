@@ -84,7 +84,7 @@ func (s *Session) PlugNPlayButton(name string, down bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.mg != nil {
-		gpPlugNPlayButton(s.mg.m.Bus, name, down)
+		gpPlugNPlayButton(s.mg.m.Bus, name, down, s.mg.swapAB)
 		return
 	}
 	m := s.cs.m
@@ -146,8 +146,31 @@ var gpPads = map[string]struct {
 	"a": {1, 1 << 7}, "b": {1, 1 << 8}, "c": {2, 1 << 11}, "menu": {2, 1 << 12},
 }
 
-func gpPlugNPlayButton(b *gpl16250.Bus, name string, down bool) {
-	p, ok := gpPads[name]
+// gpPads2 is the newer games' controller (the virtual-3D chip mode, 0x707f
+// bit 9: Phineas and Ferb, Toys on the Move, Spider Sense, Bikini Bottom
+// 500), all on port A: up 8, down 9, right 10, left 11, A 12, B 13.
+var gpPads2 = map[string]struct {
+	port int
+	bit  uint16
+}{
+	"up": {0, 1 << 8}, "down": {0, 1 << 9}, "right": {0, 1 << 10}, "left": {0, 1 << 11},
+	"a": {0, 1 << 12}, "b": {0, 1 << 13}, "c": {0, 1 << 14}, "menu": {0, 1 << 15},
+}
+
+func gpPlugNPlayButton(b *gpl16250.Bus, name string, down, swapAB bool) {
+	pads := gpPads
+	if b.Read(0x707f)&0x0200 != 0 {
+		pads = gpPads2
+		if swapAB { // SpongeBob Bikini Bottom 500 has A and B the other way round
+			switch name {
+			case "a":
+				name = "b"
+			case "b":
+				name = "a"
+			}
+		}
+	}
+	p, ok := pads[name]
 	if !ok {
 		return
 	}
@@ -164,6 +187,7 @@ func startGPPlugNPlay(path string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	rom0 := rom
 	for len(rom) < 0x800000 { // the chip sees the ROM repeated through 8 MB
 		rom = append(rom, rom...)
 	}
@@ -175,7 +199,8 @@ func startGPPlugNPlay(path string) (*Session, error) {
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: gpl16250.W, nativeH: gpl16250.H}
 	s.cartName = filepath.Base(path)
-	c := &mobigoCore{pix: make([]byte, gpl16250.W*gpl16250.H*4), m: m, model: gpl16250.MobiGo1, pnp: true}
+	c := &mobigoCore{pix: make([]byte, gpl16250.W*gpl16250.H*4), m: m, model: gpl16250.MobiGo1, pnp: true,
+		swapAB: crc32.ChecksumIEEE(rom0) == 0x6ba1d335}
 	c.lastSave = time.Now()
 	c.store = &s.store
 	s.mg = c

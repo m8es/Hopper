@@ -129,6 +129,9 @@ type Bus struct {
 	// spiRx counts bytes received on the SPI port and not yet read (TV
 	// boards' status register; not saved).
 	spiRx int
+	// writes and mmioReads count data writes and register reads, so a
+	// TV board's wait loops can be recognised (not saved).
+	writes, mmioReads uint64
 }
 
 // NewBus returns a bus in its power-on state with the MobiGo board's
@@ -437,6 +440,7 @@ func (b *Bus) Read(addr uint32) uint16 {
 	case addr >= 0x7c00 && addr <= 0x7fff:
 		return b.SoundRAM[addr-0x7c00]
 	case addr >= mmioBase && addr <= mmioEnd:
+		b.mmioReads++
 		return b.readMMIO(addr)
 	case b.internalROMBaseContains(addr):
 		return b.internalROMBaseRead(addr)
@@ -454,6 +458,9 @@ func (b *Bus) Read(addr uint32) uint16 {
 // Write is a data write.
 func (b *Bus) Write(addr uint32, v uint16) {
 	addr &= addrMask
+	if addr != 0x780c { // clearing the watchdog does not stop a loop being a wait
+		b.writes++
+	}
 	switch {
 	case addr >= 0x7c00 && addr <= 0x7fff:
 		off := addr - 0x7c00
