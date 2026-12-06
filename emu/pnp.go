@@ -137,18 +137,22 @@ func isGPL16250Game(path string) bool {
 	return b[0] == 0x00 && b[1] == 0xf8
 }
 
-// The GPL16250 games' controller: pressed pulls a pin low.
+// The GPL16250 games' controller: pressed pulls a pin low. The older games
+// (Power Rangers to the Rescue) set pull-ups on exactly these inputs: port A
+// 10-14 (the pad and menu), port B 7-8 (A, B) and port C 11 (C).
 var gpPads = map[string]struct {
 	port int // 0 A, 1 B, 2 C
 	bit  uint16
 }{
 	"up": {0, 1 << 13}, "down": {0, 1 << 10}, "left": {0, 1 << 12}, "right": {0, 1 << 11},
-	"a": {1, 1 << 7}, "b": {1, 1 << 8}, "c": {2, 1 << 11}, "menu": {2, 1 << 12},
+	"a": {1, 1 << 7}, "b": {1, 1 << 8}, "c": {2, 1 << 11}, "menu": {0, 1 << 14},
 }
 
 // gpPads2 is the newer games' controller (the virtual-3D chip mode, 0x707f
 // bit 9: Phineas and Ferb, Toys on the Move, Spider Sense, Bikini Bottom
-// 500), all on port A: up 8, down 9, right 10, left 11, A 12, B 13.
+// 500), all on port A: up 8, down 9, right 10, left 11, A 12, B 13, menu 15
+// (Phineas and Ferb's input code reads bits 8-13 and 15; bit 14 is no
+// button, so these controllers have no C).
 var gpPads2 = map[string]struct {
 	port int
 	bit  uint16
