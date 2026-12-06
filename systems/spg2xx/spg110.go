@@ -91,8 +91,11 @@ func (m *Machine) s110Write(addr uint32, v uint16) {
 			src += sstep
 			dst += dstep
 		}
-		s.Reg[0x60], s.Reg[0x66], s.Reg[0x67] = uint16(dst), uint16(src), uint16(src>>16)
-		s.Reg[0x61] = 0
+		// the addresses move on; both segments go back to 0 (Blue's Room
+		// copies its sprites from RAM setting only the low source word,
+		// after copies from ROM segment 2)
+		s.Reg[0x60], s.Reg[0x66] = uint16(dst), uint16(src)
+		s.Reg[0x61], s.Reg[0x67] = 0, 0
 		s.Reg[0x63] |= 0x02 // finished
 		m.updateIRQ()
 		return
@@ -196,11 +199,15 @@ func (m *Machine) s110Render(y int) {
 	}
 }
 
-// transparent reports whether pen (palette index) is see-through: its
-// bank's control word (0x2050 + bank) names one of its colours as clear.
-func (s *spg110) transparent(pen uint32) bool {
+// transparent reports whether pen (palette index; v the tile's own colour
+// number) is see-through: its bank's control word (0x2050 + bank) names
+// one of its colours as clear, or, naming none, colour 0 of a tile is.
+func (s *spg110) transparent(pen uint32, v uint32) bool {
 	c := s.Reg[0x50+(pen>>4&0xf)]
-	return c&0x10 != 0 && pen&0xf == uint32(c&0xf)
+	if c&0x10 == 0 { // none named: the tile's colour 0 is
+		return v == 0
+	}
+	return pen&0xf == uint32(c&0xf)
 }
 
 // s110Tile draws row row of a tile at x.
@@ -239,7 +246,7 @@ func (m *Machine) s110Tile(line *[ScreenW]uint32, x int, tile uint32, row int, a
 			continue
 		}
 		pen := (bank + v) & 0xff
-		if !s.transparent(pen) {
+		if !s.transparent(pen, v) {
 			line[px] = s.rgb[pen]
 		}
 	}
@@ -277,9 +284,9 @@ func (m *Machine) s110Page(line *[ScreenW]uint32, y int, reg int, pri uint16) {
 		flipX, flipY := attr&4 != 0, attr&8 != 0
 		if !regset { // each tile's own byte in the attribute map
 			w := s.VRAM[s.vaddr(uint32(r[5])+idx/2)]
-			b := w & 0xff // even tiles the low byte, odd the high
+			b := w >> 8 // even tiles the high byte, odd the low
 			if idx&1 != 0 {
-				b = w >> 8
+				b = w & 0xff
 			}
 			if b>>4&3 != pri {
 				continue
