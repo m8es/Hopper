@@ -361,7 +361,7 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	rw := a.F.Strong.Width("Refresh") + a.px(36)
 	bx -= rw
 	a.button(c, bx, y-a.px(2), rw, "Refresh", false, func() { a.scanGames(true); a.toast("Games list refreshed") })
-	if a.sysTab == "leappad1" { // the books known to work, and what of them is here
+	if a.sysTab == "leappad1" || a.sysTab == "ltleappad" { // the books known to work, and what of them is here
 		tw := a.F.Strong.Width("Working books") + a.px(36)
 		bx -= tw + a.px(10)
 		a.button(c, bx, y-a.px(2), tw, "Working books", false, a.showBooks)

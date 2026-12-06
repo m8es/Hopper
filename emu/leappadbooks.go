@@ -38,6 +38,14 @@ var LeapPadBooks = []LeapPadBook{
 	{"Toy Story 2", "1st Grade Reading", 0xa5e841e2, 13, false, 0},
 }
 
+// LittleTouchBooks are the LittleTouch LeapPad books checked the same
+// way. They all need the LittleTouch's own ROM, and have no alignment file
+// (their touch switches sit in a fixed grid).
+var LittleTouchBooks = []LeapPadBook{
+	{"Pooh Loves You!", "6 to 36 months", 0xb91d260f, 10, true, 0},
+	{"What If ...?", "6 to 36 months", 0x297cb62a, 10, true, 0},
+}
+
 // BookCheck is how one of the known books stands in the owner's folder.
 type BookCheck struct {
 	Book     LeapPadBook
@@ -54,6 +62,16 @@ type BookCheck struct {
 // folder (for the base unit's ROM).
 func CheckLeapPadBooks(dir, fwDir string) []BookCheck {
 	rom, _, _ := FindLeapPadBase(fwDir)
+	return checkBooks(LeapPadBooks, dir, rom != nil, false)
+}
+
+// CheckLittleTouchBooks is CheckLeapPadBooks for the LittleTouch LeapPad
+// (dir is Cartridges\LittleTouch, fwDir Firmware\LittleTouch).
+func CheckLittleTouchBooks(dir, fwDir string) []BookCheck {
+	return checkBooks(LittleTouchBooks, dir, LittleTouchBaseThere(fwDir), true)
+}
+
+func checkBooks(books []LeapPadBook, dir string, rom, little bool) []BookCheck {
 	found := map[uint32]string{}
 	if ents, err := os.ReadDir(dir); err == nil {
 		for _, e := range ents {
@@ -69,9 +87,9 @@ func CheckLeapPadBooks(dir, fwDir string) []BookCheck {
 			}
 		}
 	}
-	out := make([]BookCheck, 0, len(LeapPadBooks))
-	for _, bk := range LeapPadBooks {
-		ck := BookCheck{Book: bk, Cart: found[bk.CRC], ROM: !bk.NeedROM || rom != nil}
+	out := make([]BookCheck, 0, len(books))
+	for _, bk := range books {
+		ck := BookCheck{Book: bk, Cart: found[bk.CRC], ROM: !bk.NeedROM || rom}
 		if ck.Cart != "" {
 			pd := LeapPadPagesDir(ck.Cart)
 			if ents, err := os.ReadDir(pd); err == nil {
@@ -86,7 +104,7 @@ func CheckLeapPadBooks(dir, fwDir string) []BookCheck {
 			}
 			ck.Cover = LeapPadCover(ck.Cart)
 			_, err := os.Stat(filepath.Join(pd, "align.txt"))
-			ck.Aligned = err == nil
+			ck.Aligned = err == nil || little
 			ck.Complete = ck.Pages >= bk.Spreads && ck.Cover != "" && ck.Aligned && ck.ROM
 		}
 		out = append(out, ck)
