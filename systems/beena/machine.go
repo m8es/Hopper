@@ -64,6 +64,9 @@ type Machine struct {
 	line      int
 	palLine   [lines][256]uint32 // palette written during each line (0 = not)
 	palCur    [256]uint32
+	palDirty  [lines]bool         // palLine[l] has entries (not kept in states)
+	linePal   [lines][256]uint32  // palCur with palLine[l] over it, for drawing
+	palFor    [lines]*[256]uint32 // each line's palette while drawing
 
 	// Inputs, set by the host.
 	PenX, PenY float64 // 0..1 over the target
@@ -437,6 +440,7 @@ func (m *Machine) palWrite(o uint32) {
 	c := rgb555(e)
 	m.palCur[i] = c
 	m.palLine[m.line][i] = c | 0xff000000
+	m.palDirty[m.line] = true
 	m.fiqWanted = true
 }
 
@@ -564,7 +568,10 @@ func (m *Machine) pulse(fiq bool) {
 // RunFrame runs one sixtieth of a second and draws the picture.
 func (m *Machine) RunFrame() {
 	for i := range m.palLine {
-		m.palLine[i] = [256]uint32{}
+		if m.palDirty[i] {
+			m.palLine[i] = [256]uint32{}
+			m.palDirty[i] = false
+		}
 	}
 	for l := 0; l < lines; l++ {
 		m.line = l / m.scale

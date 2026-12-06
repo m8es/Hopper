@@ -21,7 +21,7 @@ var stateCodec = &snap.Codec{
 	},
 	SkipTypes: map[string]bool{"beena.Machine": true},
 	// filter state: not kept, so states from before it load
-	Transient: map[string]bool{"PCM.prev": true, "PCM.lp": true, "PCM.lpRate": true, "PCM.musLP": true},
+	Transient: map[string]bool{"Machine.palDirty": true, "Machine.linePal": true, "Machine.palFor": true, "PCM.prev": true, "PCM.lp": true, "PCM.lpRate": true, "PCM.musLP": true},
 }
 
 const stateMagic = "HOPBEE01"
@@ -69,6 +69,9 @@ func (m *Machine) RestoreState(st *State) error {
 	copy(m.ram[offMain:], rest[iramLen:])
 	m.CPU.FlushTLB()
 	m.PCM.Out = m.PCM.Out[:0]
+	for i := range m.palDirty { // which lines' palettes were written is not kept
+		m.palDirty[i] = true
+	}
 	if m.Music.bank != nil { // the notes playing from the wave ROM are not kept
 		m.Music.SetWaveROM(m.Music.bank)
 		m.Music.allOff()

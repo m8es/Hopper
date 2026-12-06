@@ -20,11 +20,29 @@ func sext10(v uint32) int { return int(int32(v<<22) >> 22) }
 
 func (m *Machine) color(y int, px byte) uint32 {
 	if l := y / m.scale; l >= 0 && l < lines {
-		if c := m.palLine[l][px]; c != 0 {
-			return c &^ 0xff000000
-		}
+		return m.palFor[l][px]
 	}
 	return m.palCur[px]
+}
+
+// linePalettes works out each line's palette for drawing: the palette as it
+// ends the frame, with the colours written during that line over it.
+func (m *Machine) linePalettes() {
+	for l := range m.palFor {
+		if !m.palDirty[l] {
+			m.palFor[l] = &m.palCur
+			continue
+		}
+		p := &m.linePal[l]
+		for i, c := range m.palLine[l] {
+			if c != 0 {
+				p[i] = c &^ 0xff000000
+			} else {
+				p[i] = m.palCur[i]
+			}
+		}
+		m.palFor[l] = p
+	}
 }
 
 func (m *Machine) scrollX(x, i int) int {
@@ -61,30 +79,45 @@ func (m *Machine) tile(base uint32, idx int, flipX, flipY bool, dx, dy, scale in
 	}
 	t := m.ram[offMain+base+uint32(idx&0x7ff)*256:]
 	t = t[:256]
+	inside := dx >= 0 && dx+16*scale <= ScreenW
 	for ty := 0; ty < 16; ty++ {
 		sy := ty
 		if flipY {
 			sy = 15 - ty
 		}
-		for tx := 0; tx < 16; tx++ {
-			sx := tx
-			if flipX {
-				sx = 15 - tx
-			}
-			px := t[(sy*16+sx)^3]
-			if px == 0 {
+		src := t[sy*16 : sy*16+16] // a row's bytes are swapped in fours (index ^3)
+		for yy := 0; yy < scale; yy++ {
+			y := dy + ty*scale + yy
+			if y < 0 || y >= ScreenH {
 				continue
 			}
-			for yy := 0; yy < scale; yy++ {
-				y := dy + ty*scale + yy
-				if y < 0 || y >= ScreenH {
+			pal := m.palFor[y/scale]
+			row := m.Frame[y*ScreenW : y*ScreenW+ScreenW]
+			if scale == 1 && inside {
+				row = row[dx : dx+16]
+				for tx := 0; tx < 16; tx++ {
+					sx := tx
+					if flipX {
+						sx = 15 - tx
+					}
+					if px := src[sx^3]; px != 0 {
+						row[tx] = pal[px]
+					}
+				}
+				continue
+			}
+			for tx := 0; tx < 16; tx++ {
+				sx := tx
+				if flipX {
+					sx = 15 - tx
+				}
+				px := src[sx^3]
+				if px == 0 {
 					continue
 				}
-				c := m.color(y, px)
-				row := m.Frame[y*ScreenW:]
+				c := pal[px]
 				for xx := 0; xx < scale; xx++ {
-					x := dx + tx*scale + xx
-					if x >= 0 && x < ScreenW {
+					if x := dx + tx*scale + xx; x >= 0 && x < ScreenW {
 						row[x] = c
 					}
 				}
@@ -238,6 +271,7 @@ func (m *Machine) fade() {
 }
 
 func (m *Machine) render() {
+	m.linePalettes()
 	bg := m.palCur[0]
 	for i := range m.Frame {
 		m.Frame[i] = bg
