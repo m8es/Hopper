@@ -58,7 +58,12 @@ const itMinDump = 256 << 20
 func InnoTabFirmware(dir string) (dump, regs string, err error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
-		return "", "", fmt.Errorf("the folder %s does not exist yet", dir)
+		// A dump kept under another spelling of the folder ("InnoTab",
+		// "Innotab 2") is still found.
+		if alt := innotabAltDir(dir); alt != "" {
+			return InnoTabFirmware(alt)
+		}
+		return "", "", fmt.Errorf("the folder %s does not exist yet: put the tablet's userdata.bin (and ecsd_csd.bin) in it", dir)
 	}
 	type cand struct {
 		path string
@@ -528,4 +533,35 @@ func InnoTabCartOK(path string) bool {
 		return false
 	}
 	return b[510] == 0x55 && b[511] == 0xaa && (string(b[54:57]) == "FAT" || string(b[82:85]) == "FAT")
+}
+
+// innotabAltDir looks beside dir for another folder named like the
+// InnoTab's (any spelling starting "innotab") that holds a dump.
+func innotabAltDir(dir string) string {
+	parent := filepath.Dir(dir)
+	ents, err := os.ReadDir(parent)
+	if err != nil {
+		return ""
+	}
+	for _, e := range ents {
+		n := strings.ToLower(strings.ReplaceAll(e.Name(), " ", ""))
+		p := filepath.Join(parent, e.Name())
+		if !e.IsDir() || p == dir || !strings.HasPrefix(n, "innotab") {
+			continue
+		}
+		if _, err := os.Stat(p); err == nil {
+			if d, _, err := InnoTabFirmware2(p); err == nil && d != "" {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+// InnoTabFirmware2 is InnoTabFirmware without the folder fallback.
+func InnoTabFirmware2(dir string) (string, string, error) {
+	if _, err := os.ReadDir(dir); err != nil {
+		return "", "", err
+	}
+	return InnoTabFirmware(dir)
 }
