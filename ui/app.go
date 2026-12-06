@@ -1533,6 +1533,9 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+		if a.Sess.IsMobiGo() { // back to the console's menu: it starts again, the cartridge still in
+			bar = append([]barButton{{"Main menu", a.mobigoMenu}}, bar...)
+		}
 		if a.Sess.IsIXL() { // Home, and stories are read with the iXL turned on its side
 			bar = append([]barButton{{"Home", a.tapHome}, {"Rotate", a.rotate}}, bar...)
 		}
@@ -1639,6 +1642,20 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 			continue
 		}
 		bxn += a.button(c, bxn, ty, bw, b.label, false, b.fn) + a.px(8)
+	}
+}
+
+// mobigoMenu takes a MobiGo back to its main menu the way the console's
+// owner would: it is switched off and on again, the cartridge still in.
+// (Esc, the console's Exit key, leaves a game's activities for its menu.)
+func (a *App) mobigoMenu() {
+	sys, cart, title := a.runSys, a.runCart, a.playTitle
+	a.endSessionFor(sys) // the same console: no moment kept to continue
+	a.Launch(sys, cart, title)
+	if sys == "mobigo2" {
+		a.toast("MobiGo 2 restarted at its main menu: tap Cartridge to play the game again")
+	} else {
+		a.toast("MobiGo restarted (the first MobiGo goes straight into its cartridge)")
 	}
 }
 
