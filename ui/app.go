@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.33.4"
+const Version = "0.33.5"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -78,6 +78,9 @@ type Settings struct {
 	KeepNag    bool `json:"keepConnectReminder"`
 	// Beena games listed by their original (romanised Japanese) titles
 	BeenaJapanese bool `json:"beenaJapaneseTitles"`
+	// AllVersions lists every dump of a game (revisions, alternative
+	// dumps); otherwise the V.Smile family shows one card per title.
+	AllVersions bool `json:"showAllVersions"`
 	// Beena: English subtitles for spoken lines, kept on between games
 	BeenaSubs bool `json:"beenaSubtitles"`
 	// BeenaVoice reads the subtitles aloud in English in place of the
@@ -488,7 +491,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		if model == emu.VSmileBaby {
 			a.toast("V.Smile Baby: Z X C V B are yellow, blue, orange, green, red; N is the cloud, Space the ball, Esc Exit; 1 2 3 the mode switch")
 		} else {
-			a.toast(sys.Name + ": arrows are the joystick, Enter is OK, Z X C V are red, yellow, green, blue, H is Help, Esc is Quit, A is ABC")
+			a.toast(sys.Name + ": arrows are the joystick, Enter is OK, Z X C V are red, yellow, green, blue, H is Help, Esc is Quit, A is ABC. On a controller: A OK, B Quit, X Y and the bumpers red, yellow, green, blue, left trigger Help, Start ABC")
 		}
 	case "telestory":
 		if cart == "" {
