@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.33.10 (7 December 2026)
+- MobiGo and MobiGo 2: the * key (Numpad * or Shift+8) is the Exit key, back to the game's menu,
+  as on the V.Reader. Esc and F3 still work too.
+
 ## 0.33.9 (7 December 2026)
 - MobiGo and MobiGo 2 on a game controller: the pad and left stick are its arrows, B is Exit
   (back), Start is OK and Y is Help (the controller did nothing on a MobiGo before). A still
