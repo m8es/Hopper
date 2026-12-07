@@ -172,3 +172,39 @@ func (a *App) drawEraseButton(c *Canvas, x, y int, armed bool, fn func(), over *
 	c.RoundRect(x+d*53/100, y+d*44/100, d*5/100, d*28/100, d*2/100, bg)
 	*over = append(*over, hit{x - a.px(3), y - a.px(3), d + a.px(6), d + a.px(6), fn})
 }
+
+// eraseRunningSaves is the play window's "Erase saves" button: a first click
+// asks, a second (within five seconds) switches the console off, moves the
+// game's saves to the Erased folder and starts the game again from scratch.
+func (a *App) eraseRunningSaves() {
+	if a.Sess == nil || a.runCart == "" {
+		return
+	}
+	sysID, cart, title := a.runSys, a.runCart, a.playTitle
+	key := "play:" + sysID + ":" + cart
+	if !a.eraseArmedFor(key) {
+		a.eraseArmed = eraseArm{key, time.Now()}
+		a.toast("Click \"Erase saves: sure?\" to erase the saves of " + title + " and start it again")
+		return
+	}
+	a.eraseArmed = eraseArm{}
+	if a.saving {
+		a.toast("Still busy with the last save or load")
+		return
+	}
+	a.endSessionFor(sysID) // the same console next: no "Continue" moment is saved
+	files := a.gameSaveFiles(sysID, cart)
+	n, dest, err := 0, "", error(nil)
+	if len(files) > 0 {
+		n, dest, err = a.moveToErased(sysID, files)
+	}
+	a.Launch(sysID, cart, title)
+	switch {
+	case err != nil:
+		a.fail("erasing saves", err.Error())
+	case n == 0:
+		a.toast(title + " has no save file of its own; it was started again. (Games that save in the console's own memory are erased from the console's menus.)")
+	default:
+		a.toast(fmt.Sprintf("Erased %d save file(s) of %s and started it again. A copy is kept in %s", n, title, dest))
+	}
+}
