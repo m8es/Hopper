@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.33.14 (7 December 2026)
+- Games: every game card and every console tile has a "Reset progress" button, just above
+  Continue and Restart (shown when you point at the card). Click it, then "Click again to reset".
+  - On a game: its "Continue" moment and its own save file (cartridge EEPROM, an iOS app's
+    folder) are reset, so it starts over from the beginning.
+  - On a console: every game of that console, its save slots and the console's own memory (its
+    profiles and the saves games keep inside it) are reset, so it starts as if new. That is how
+    to reset games that save inside the console (LeapPad2, MobiGo 2, the Explorer family, V.Reader,
+    iXL, InnoTab 2, ClickStart, Beena). The console's name is kept.
+  - Nothing is lost for good: the files move to Storage\<console>\Erased.
+- The play window's "Erase saves" button is now "Reset progress" too.
+
 ## 0.33.13 (7 December 2026)
 - MobiGo, MobiGo 2 and V.Reader: Shift+8 (the * key) works every time. When Shift was let go
   before the 8, the console's Exit key was never released, so it worked once at most and then

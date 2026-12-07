@@ -10,12 +10,15 @@ import (
 	"leapemu/emu"
 )
 
-// Erasing saves. A game's saves are the files Hopper keeps for it alone: the
-// moment it was closed in ("Continue") and its own save file next to the
-// console's storage (named after the game, e.g. the cartridge's EEPROM). A
-// console's saves are all of those for its games plus its save-state slots.
-// Games that save inside the console's own memory (the tablets and the
-// Explorer family) keep those saves there; the console's own menus erase them.
+// Resetting progress. A game's progress is what Hopper keeps for it alone:
+// the moment it was closed in ("Continue"), its own save file next to the
+// console's storage (named after the game, e.g. the cartridge's EEPROM) and,
+// for iOS apps, the app's own folder. A console's progress is all of that for
+// every game, its save-state slots and the console's own memory (the flash or
+// card the console keeps its profiles and its games' saves in), which the
+// console rebuilds from its firmware the next time it is turned on, as if new.
+// Games that save inside the console's own memory (the tablets, the MobiGo 2
+// and the Explorer family) can only be reset with the whole console.
 //
 // Nothing is deleted outright: the files are moved into Storage\<console>\
 // Erased\<date and time>, so a mistake can be undone by moving them back.
@@ -63,11 +66,40 @@ func (a *App) gameSaveFiles(sysID, cart string) []string {
 			continue
 		}
 		n := e.Name()
-		if names[strings.TrimSuffix(n, filepath.Ext(n))] {
+		if names[saveStem(n)] {
 			out = append(out, filepath.Join(dir, n))
 		}
 	}
+	if sysID == "ios" {
+		if sys, ok := emu.SystemByID(sysID); ok {
+			if d := emu.IOSSaveDir(dir, filepath.Join(a.cartDirOf(sys), cart)); d != "" && fileExists(d) {
+				out = append(out, d)
+			}
+		}
+	}
 	return out
+}
+
+// saveStem is a save file's name without its extensions (a game's EEPROM
+// and its backup copy: "Game.eeprom", "Game.eeprom.bak").
+func saveStem(n string) string {
+	n = strings.TrimSuffix(n, ".bak")
+	return strings.TrimSuffix(n, filepath.Ext(n))
+}
+
+// consoleMemory lists the files of a console's own memory: what it keeps its
+// profiles, settings and games' saves in. Each is made again from the
+// firmware when it is missing. The console's name and identity stay.
+var consoleMemory = map[string][]string{
+	"leappad2":   {"internal-storage.nand", "internal-storage.nand.bak", "internal-storage.nand.content-installed", "internal-storage.nand.system-version"},
+	"clickstart": {"profiles.bin", "profiles.bin.bak"},
+	"mobigo2":    {"nand.bin", "nand.bin.bak"},
+	"vreader":    {"card.bin"},
+	"ixl":        {"card.bin", "base.bin", "child.txt"},
+	"didj":       {"flash.nand", "flash.nand.bak"},
+	"explorer":   {"flash.nand", "flash.nand.bak", "setup.ok"},
+	"innotab2":   {"changes.bin"},
+	"beena":      {"SD card.img"},
 }
 
 // consoleSaveFiles lists every save of a console that belongs to a game or a
@@ -88,9 +120,22 @@ func (a *App) consoleSaveFiles(sysID string) []string {
 			names[stem], names[emuSafeName(stem)], names[safeFileName(stem)] = true, true, true
 		}
 	}
-	ents, _ := os.ReadDir(dir) // one directory read, not one per game: this runs while the card is pointed at
+	mem := map[string]bool{}
+	for _, n := range consoleMemory[sysID] {
+		mem[n] = true
+	}
+	if sysID == "explorer" {
+		mem[emu.ExplorerSetupFile] = true
+	}
+	ents, _ := os.ReadDir(dir) // one directory read, not one per game
 	for _, e := range ents {
-		if n := e.Name(); !e.IsDir() && names[strings.TrimSuffix(n, filepath.Ext(n))] {
+		n := e.Name()
+		switch {
+		case e.IsDir():
+			if sysID == "ios" && n != "States" && n != "Erased" { // an app's own folder
+				out = append(out, filepath.Join(dir, n))
+			}
+		case names[saveStem(n)] || mem[n]:
 			out = append(out, filepath.Join(dir, n))
 		}
 	}
@@ -125,54 +170,66 @@ func (a *App) moveToErased(sysID string, files []string) (int, string, error) {
 	return n, dest, nil
 }
 
-// eraseClick handles a click on an erase button: the first click arms it,
-// a second one within five seconds erases.
+// eraseClick handles a click on a "Reset progress" button: the first click
+// arms it, a second one within five seconds resets.
 func (a *App) eraseClick(key, what, sysID string, files func() []string, running bool) {
 	if running {
-		a.toast("Close " + what + " first, then erase its saves")
+		a.toast("Close " + what + " first, then reset its progress")
 		return
 	}
 	if a.eraseArmed.key != key || time.Since(a.eraseArmed.at) > 5*time.Second {
 		a.eraseArmed = eraseArm{key, time.Now()}
-		a.toast("Click the red button again to erase the saves of " + what)
+		if strings.HasPrefix(key, "sys:") {
+			a.toast("Click \"Reset progress\" again to reset every game of " + what + " and its memory, as if new")
+		} else {
+			a.toast("Click \"Reset progress\" again to start " + what + " over from the beginning")
+		}
 		return
 	}
 	a.eraseArmed = eraseArm{}
 	fs := files()
 	if len(fs) == 0 {
-		a.toast(what + " has no saves to erase")
+		a.toast(what + " has no progress to reset yet")
 		return
 	}
 	n, dest, err := a.moveToErased(sysID, fs)
 	if err != nil {
-		a.fail("erasing saves", err.Error())
+		a.fail("resetting progress", err.Error())
 		return
 	}
-	a.toast(fmt.Sprintf("Erased %d save file(s) of %s. A copy is kept in %s", n, what, dest))
+	note := ""
+	if !strings.HasPrefix(key, "sys:") && len(consoleMemory[sysID]) > 0 {
+		note = " (saves kept in the console's own memory are reset from the console's tile)"
+	}
+	a.toast(fmt.Sprintf("Reset the progress of %s: %d file(s) moved to %s%s", what, n, dest, note))
 }
 
 func (a *App) eraseArmedFor(key string) bool {
 	return a.eraseArmed.key == key && time.Since(a.eraseArmed.at) <= 5*time.Second
 }
 
-// drawEraseButton draws the small round erase button (a bin) and registers
-// its click.
-func (a *App) drawEraseButton(c *Canvas, x, y, d int, armed bool, fn func(), over *[]hit) {
-	bg, fg := Color(cHover), Color(cInk)
-	if armed {
-		bg, fg = cWarnFg, cCard
+// drawResetButton draws the "Reset progress" button: grey, red once armed
+// (the next click resets).
+func (a *App) drawResetButton(c *Canvas, x, y, w int, armed bool, fn func(), over *[]hit) {
+	h := a.px(34)
+	label := "Reset progress"
+	bg, fg := Color(cCard), Color(cInk)
+	if a.hover(x, y, w, h) {
+		bg = cHover
 	}
-	c.RoundRect(x, y, d, d, d/2, bg)
-	// the bin: lid, body and two slots
-	c.RoundRect(x+d*28/100, y+d*26/100, d*44/100, d*8/100, d*4/100, fg)
-	c.RoundRect(x+d*44/100, y+d*20/100, d*12/100, d*8/100, d*3/100, fg)
-	c.RoundRect(x+d*33/100, y+d*38/100, d*34/100, d*40/100, d*5/100, fg)
-	c.RoundRect(x+d*42/100, y+d*44/100, d*5/100, d*28/100, d*2/100, bg)
-	c.RoundRect(x+d*53/100, y+d*44/100, d*5/100, d*28/100, d*2/100, bg)
-	*over = append(*over, hit{x - a.px(3), y - a.px(3), d + a.px(6), d + a.px(6), fn})
+	if armed {
+		label, bg, fg = "Click again to reset", cWarnFg, cCard
+	}
+	c.Outline(x, y, w, h, a.px(10), a.px(1), cLine, bg)
+	f := a.F.Strong
+	if f.Width(label) > w-a.px(12) {
+		f = a.F.Small
+	}
+	c.Text(f, x+(w-f.Width(label))/2, y+(h-f.Height())/2, fitText(f, label, w-a.px(8)), fg)
+	*over = append(*over, hit{x, y, w, h, fn})
 }
 
-// eraseRunningSaves is the play window's "Erase saves" button: a first click
+// eraseRunningSaves is the play window's "Reset progress" button: a first click
 // asks, a second (within five seconds) switches the console off, moves the
 // game's saves to the Erased folder and starts the game again from scratch.
 func (a *App) eraseRunningSaves() {
@@ -183,7 +240,7 @@ func (a *App) eraseRunningSaves() {
 	key := "play:" + sysID + ":" + cart
 	if !a.eraseArmedFor(key) {
 		a.eraseArmed = eraseArm{key, time.Now()}
-		a.toast("Click \"Erase saves: sure?\" to erase the saves of " + title + " and start it again")
+		a.toast("Click \"Reset progress: sure?\" to start " + title + " over from the beginning")
 		return
 	}
 	a.eraseArmed = eraseArm{}
@@ -200,10 +257,10 @@ func (a *App) eraseRunningSaves() {
 	a.Launch(sysID, cart, title)
 	switch {
 	case err != nil:
-		a.fail("erasing saves", err.Error())
+		a.fail("resetting progress", err.Error())
 	case n == 0:
-		a.toast(title + " has no save file of its own; it was started again. (Games that save in the console's own memory are erased from the console's menus.)")
+		a.toast(title + " had no progress of its own to reset; it was started again. (Saves kept in the console's own memory are reset from the console's tile.)")
 	default:
-		a.toast(fmt.Sprintf("Erased %d save file(s) of %s and started it again. A copy is kept in %s", n, title, dest))
+		a.toast(fmt.Sprintf("Reset the progress of %s and started it again: %d file(s) moved to %s", title, n, dest))
 	}
 }

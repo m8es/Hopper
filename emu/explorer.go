@@ -37,6 +37,9 @@ import (
 // an earlier version's, which left the "doom" marks in place).
 const explorerSetupFile = "setup2.ok"
 
+// ExplorerSetupFile marks a Leapster Explorer storage whose first set-up has run.
+const ExplorerSetupFile = explorerSetupFile
+
 // explorerSetupScript runs on the console's serial shell until it has
 // succeeded once. It unpacks Hopper's partition (the language packs and the
 // OpenGL stand-in) unless that was done, and removes the "doom" marks the
