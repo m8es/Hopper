@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.33.10"
+const Version = "0.33.11"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -1727,6 +1727,13 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		} else {
 			a.subtitleToolsLabel()
 		}
+	}
+	if a.runCart != "" && len(bar) > 0 && bar[0].label != "Cancel" {
+		lbl := "Erase saves"
+		if a.eraseArmedFor("play:" + a.runSys + ":" + a.runCart) {
+			lbl = "Erase saves: sure?"
+		}
+		bar = append(bar, barButton{lbl, a.eraseRunningSaves})
 	}
 	barEnd := x + w - a.px(8)
 	a.tiltPad.r = 0

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.33.11 (7 December 2026)
+- The play window has an "Erase saves" button (at the end of the buttons under the game). Click
+  it, then "Erase saves: sure?": the game's own save file and its "Continue" moment are moved to
+  Storage\<console>\Erased and the game starts again from scratch.
+
 ## 0.33.10 (7 December 2026)
 - MobiGo and MobiGo 2: the * key (Numpad * or Shift+8) is the Exit key, back to the game's menu,
   as on the V.Reader. Esc and F3 still work too.
