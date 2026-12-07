@@ -31,7 +31,7 @@ var Systems = []System{
 		Dump: "Plug & Play TV games have no USB link: their ROM chips are read with a chip programmer."},
 	{ID: "mobigo2", Name: "MobiGo 2", Folder: "MobiGo2", Screen: "320 x 240", Chip: "Generalplus GPL16250", Supported: true, Carts: "MobiGo",
 		Note: "VTech's handheld with touch screen and keyboard: home menu, built-in games, cartridges, sound, motion and save states.",
-		Dump: "Not ready. Over USB a PC can read the MobiGo 2's own files, but the console does not offer the cartridge. Copying one will need a small helper program run on the MobiGo itself; that is being worked on."},
+		Dump: "Hopper puts a small copier program on the MobiGo 2 over USB in place of its first built-in game; started with a cartridge in, it copies the cartridge into the console's memory, and Hopper brings it in and puts the game back. Read the note (i) for the steps."},
 	{ID: "mobigo", Name: "MobiGo", Folder: "MobiGo", Screen: "320 x 240", Chip: "Generalplus GPL16250", Supported: true,
 		Note: "The first MobiGo: system software and cartridges, with the same controls and save states as the MobiGo 2.",
 		Dump: "As the MobiGo 2: not worked out yet."},

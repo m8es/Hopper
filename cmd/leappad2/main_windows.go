@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"leapemu/dump"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -596,6 +597,11 @@ func dataDir() string {
 }
 
 func main() {
+	// Hopper run as administrator for one MobiGo USB step (the Dump page
+	// starts it so; Windows lets only administrators use the drive that way)
+	if len(os.Args) > 1 && os.Args[1] == "--mobigo-usb" {
+		os.Exit(dump.MobiGoHelperMain(os.Args[2:]))
+	}
 	runtime.LockOSThread()
 	dir := dataDir()
 	// One Hopper at a time per data folder: two would write the same
