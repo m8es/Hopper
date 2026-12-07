@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.33.6 (7 December 2026)
+- Controls page: the keys of the V.Smile, V.Smile Baby, Telestory, Plug & Play and Beena are
+  listed with the other consoles' (they were only shown as a message when the console started).
+- Telestory: The Lion King book is recognised and starts like Winnie the Pooh and Cinderella.
+
 ## 0.33.5 (7 December 2026)
 - V.Smile on a game controller: X, Y and the bumpers are the red, yellow, green and blue
   buttons, the left trigger is Help and Start is ABC (A and B stay OK and Quit).
