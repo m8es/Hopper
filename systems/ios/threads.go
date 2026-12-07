@@ -43,6 +43,9 @@ func (m *Machine) curThreadID() uint32 {
 
 const mainThreadID = 0x1000
 
+// workerStack is the size of each thread's stack but the main one's.
+const workerStack = 512 << 10
+
 // runThreads gives each other runnable thread a slice. budget is in
 // instructions per thread.
 func (m *Machine) runThreads(budget int) {
@@ -75,6 +78,10 @@ func (m *Machine) runSlice(t *gThread, budget int) {
 	savedD, savedFPSCR := c.D, c.FPSCR
 	prev := m.curThread
 	prevDepth := m.threadDepth
+	if prev == nil {
+		m.mainSaved = &saved
+		defer func() { m.mainSaved = nil }()
+	}
 	m.curThread = t
 	m.threadDepth = m.depth
 	// the thread's registers
@@ -138,9 +145,8 @@ func (m *Machine) spawnMessage(target, sel, arg uint32) *gThread {
 func (m *Machine) newThread(fn, arg uint32) *gThread {
 	m.nextThreadID += 0x100
 	t := &gThread{id: 0x2000 + m.nextThreadID}
-	const stackSize = 512 << 10
-	t.stack = m.malloc(stackSize)
-	sp := (t.stack + stackSize - 64) &^ 7
+	t.stack = m.malloc(workerStack)
+	sp := (t.stack + workerStack - 64) &^ 7
 	t.run.R[0] = arg
 	t.run.R[13] = sp
 	t.run.R[14] = m.imports[m.importIdx["___hopper_thread_exit"]].stub
@@ -411,4 +417,98 @@ func registerThreads(m *Machine) {
 		semWait(m, float64(m.Arg(1))+float64(m.Arg(2))/1e9)
 	})
 	reg("_semaphore_destroy", func(m *Machine) { delete(sems, m.Arg(0)); m.Ret(0) })
+	// ---- Mach thread ports, for garbage collectors (Boehm's in Mono) ----
+	// A thread's port is its pthread handle | 3. Other threads never run
+	// while one does, so suspending and resuming need do nothing.
+	reg("_mach_thread_self", func(m *Machine) { m.Ret(m.curThreadID() | 3) })
+	reg("_task_threads", func(m *Machine) {
+		ids := []uint32{mainThreadID | 3}
+		for _, t := range m.threads {
+			if !t.done && t.started {
+				ids = append(ids, t.id|3)
+			}
+		}
+		list := m.malloc(uint32(4 * len(ids)))
+		for i, id := range ids {
+			m.w32(list+uint32(4*i), id)
+		}
+		if m.Arg(1) != 0 {
+			m.w32(m.Arg(1), list)
+		}
+		if m.Arg(2) != 0 {
+			m.w32(m.Arg(2), uint32(len(ids)))
+		}
+		m.Ret(0)
+	})
+	reg("_thread_suspend", func(m *Machine) { m.Ret(0) })
+	reg("_thread_resume", func(m *Machine) { m.Ret(0) })
+	// thread_get_state(port, flavor, state, count): ARM_THREAD_STATE (1) is
+	// r0-r12, sp, lr, pc, cpsr; ARM_VFP_STATE (2) the VFP registers.
+	reg("_thread_get_state", func(m *Machine) {
+		id, flavor, out, cnt := m.Arg(0)&^3, m.Arg(1), m.Arg(2), m.Arg(3)
+		var ctx *arm.Context
+		var d *[32]uint64
+		switch {
+		case id == m.curThreadID():
+			c := m.CPU.Save()
+			ctx, d = &c, &m.CPU.D
+		case id == mainThreadID:
+			ctx = m.mainSaved
+		default:
+			for _, t := range m.threads {
+				if t.id == id && !t.done {
+					ctx, d = &t.run, &t.d
+				}
+			}
+		}
+		if ctx == nil || out == 0 || cnt == 0 {
+			m.Ret(5) // KERN_FAILURE
+			return
+		}
+		switch flavor {
+		case 1:
+			if m.r32(cnt) < 17 {
+				m.Ret(4) // KERN_INVALID_ARGUMENT
+				return
+			}
+			for i := 0; i < 16; i++ {
+				m.w32(out+uint32(4*i), ctx.R[i])
+			}
+			m.w32(out+64, ctx.CPSR)
+			m.w32(cnt, 17)
+		case 2:
+			n := min(m.r32(cnt), 65)
+			for i := uint32(0); i < n; i++ {
+				var v uint32
+				if d != nil && i < 64 {
+					v = uint32(d[i/2] >> (32 * (i & 1)))
+				}
+				m.w32(out+4*i, v)
+			}
+			m.w32(cnt, n)
+		default:
+			m.Ret(4)
+			return
+		}
+		m.Ret(0)
+	})
+	// no shared memory objects: Mono then keeps its counters in its own memory
+	reg("_shm_open", func(m *Machine) {
+		if m.errnoP != 0 {
+			m.w32(m.errnoP, 78) // ENOSYS
+		}
+		m.Ret(0xffffffff)
+	})
+	reg("_shm_unlink", func(m *Machine) { m.Ret(0xffffffff) })
+	// each thread's own stack, for collectors that scan it
+	stackOf := func(m *Machine, id uint32) (top, size uint32) {
+		for _, t := range m.threads {
+			if t.id == id {
+				return t.stack + workerStack, workerStack
+			}
+		}
+		return stackTop, stackSize
+	}
+	reg("_pthread_get_stackaddr_np", func(m *Machine) { top, _ := stackOf(m, m.Arg(0)); m.Ret(top) })
+	reg("_pthread_get_stacksize_np", func(m *Machine) { _, n := stackOf(m, m.Arg(0)); m.Ret(n) })
 }
