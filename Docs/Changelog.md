@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.33.12 (7 December 2026)
+- Games: the erase-saves bin is now with a game's Play / Continue / Restart buttons (at the end of
+  the row, or just above it when Continue and Restart fill it), instead of hidden in the
+  picture's corner. Two clicks, as before.
+
 ## 0.33.11 (7 December 2026)
 - The play window has an "Erase saves" button (at the end of the buttons under the game). Click
   it, then "Erase saves: sure?": the game's own save file and its "Continue" moment are moved to
