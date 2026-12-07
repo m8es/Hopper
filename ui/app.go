@@ -462,6 +462,26 @@ func (a *App) Launch(sysID, cart, title string) {
 			a.fail("starting the ClickStart", "ClickStart: "+err.Error())
 			return
 		}
+	case "vsmile", "vsmilemotion":
+		bios, err := emu.FindVSmileBIOS(filepath.Join(a.Dir, "Firmware", sys.Folder))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartVSmile(bios, path, sysID == "vsmilemotion")
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		s.SetRewindEnabled(!a.Set.NoRewind)
+		a.Sess = s
+		a.toast(sys.Name + ": arrows are the joystick, Enter is OK, Z X C V are red, yellow, green, blue, H is Help, Esc is Quit, A is ABC")
 	case "plugnplay":
 		if cart == "" {
 			a.toast("Choose a game: each Plug & Play game is its own console")

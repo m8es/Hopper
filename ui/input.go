@@ -200,6 +200,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.vreaderKey(vk, down) {
 		return true
 	}
+	if a.vsKey(vk, down) {
+		return true
+	}
 	if a.pnpKey(vk, down) {
 		return true
 	}
@@ -248,6 +251,10 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 	}
 	switch ac.id {
 	case "btn_a", "btn_b", "btn_l", "btn_r", "btn_hint", "btn_pause":
+		if s != nil && s.IsVSmile() && (playing || !down) {
+			s.VSmileButton(map[string]string{"btn_a": "ok", "btn_b": "quit", "btn_l": "help", "btn_r": "abc", "btn_hint": "help", "btn_pause": "quit"}[ac.id], down)
+			return
+		}
 		if s != nil && s.IsPlugNPlay() && (playing || !down) {
 			s.PlugNPlayButton(map[string]string{"btn_a": "a", "btn_b": "b", "btn_l": "c", "btn_r": "c", "btn_pause": "menu"}[ac.id], down)
 			return
@@ -1327,5 +1334,23 @@ func (a *App) pnpKey(vk uint32, down bool) bool {
 	}
 	a.testKeySent("Plug & Play", name, down)
 	a.Sess.PlugNPlayButton(name, down)
+	return true
+}
+
+// vsKey passes the PC keyboard to a V.Smile joystick: the arrows are the
+// stick, Enter or Space is OK, Z X C V the red, yellow, green and blue
+// buttons, H Help, Esc or Backspace Quit and A the ABC button.
+func (a *App) vsKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsVSmile() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		0x0d: "ok", 0x20: "ok", 'Z': "red", 'X': "yellow", 'C': "green", 'V': "blue",
+		'H': "help", 0x1b: "quit", 0x08: "quit", 'A': "abc"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("V.Smile", name, down)
+	a.Sess.VSmileButton(name, down)
 	return true
 }
