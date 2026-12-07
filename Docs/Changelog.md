@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.33.5 (7 December 2026)
+- V.Smile on a game controller: X, Y and the bumpers are the red, yellow, green and blue
+  buttons, the left trigger is Help and Start is ABC (A and B stay OK and Quit).
+- Games: the V.Smile tabs show one card per title (the newest full-size revision); "Show all
+  versions" lists every dump again. Favourites always show.
+
 ## 0.33.4 (7 December 2026)
 - V.Smile: Toy Story 2 - Operation Rescue Woody starts (it switched the console straight back
   off, as the ON button did not read as held at power-on).
