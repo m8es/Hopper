@@ -142,7 +142,21 @@ func (m *Machine) vsROM(addr uint32) uint16 {
 	if m.IO[0x08]&2 != 0 && m.IO[0x07]&2 == 0 { // port B bit 1 driven low: the second 8 MB
 		off = 0x400000
 	}
-	return m.Cart[int(addr+off)%len(m.Cart)] // a smaller ROM repeats
+	a := int(addr + off)
+	if n := len(m.Cart); n&(n-1) != 0 {
+		// A 6 MB dump: the board decodes the next power of two, and the
+		// space past the end of the ROM reads open bus rather than a copy
+		// of the start (the game probes it, and boots only if it differs).
+		size := 1
+		for size < n {
+			size <<= 1
+		}
+		if a %= size; a >= n {
+			return 0xffff
+		}
+		return m.Cart[a]
+	}
+	return m.Cart[a%len(m.Cart)] // a smaller ROM repeats
 }
 
 // vsPortIn gives what the V.Smile's pins read on port p.
@@ -160,7 +174,14 @@ func (m *Machine) vsPortIn(p uint32) uint16 {
 		if m.Board == BoardVSmileBaby {
 			return 0x0080
 		}
-		return 0x00c8 // ON and OFF released, restart off
+		// OFF released, restart off. ON (bit 6, low when pressed) is held
+		// for the first half second, as the button that switched the
+		// console on: some cartridges (Toy Story 2) read it at start and
+		// put the console back to sleep when it is not down.
+		if m.Frames < 30 {
+			return 0x0088
+		}
+		return 0x00c8
 	}
 	if m.Board == BoardVSmileBaby {
 		return 0

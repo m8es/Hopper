@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.33.4 (7 December 2026)
+- V.Smile: Toy Story 2 - Operation Rescue Woody starts (it switched the console straight back
+  off, as the ON button did not read as held at power-on).
+- V.Smile: the 6 MB cartridge dumps start (Lion King - Simba's Big Adventure, Alphabet Park
+  Adventure Alt 2 and Alt 3 among them); they hung on a black screen.
+
 ## 0.33.3 (7 December 2026)
 - Telestory: save states and rewind keep the book's memory (a restored state lost it).
 
