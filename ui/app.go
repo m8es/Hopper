@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.32.0"
+const Version = "0.33.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -461,6 +461,34 @@ func (a *App) Launch(sysID, cart, title string) {
 		if err != nil {
 			a.fail("starting the ClickStart", "ClickStart: "+err.Error())
 			return
+		}
+	case "vsmile", "vsmilemotion", "vsmilebaby":
+		find, model := emu.FindVSmileBIOS, map[string]int{"vsmile": emu.VSmile, "vsmilemotion": emu.VSmileMotion, "vsmilebaby": emu.VSmileBaby}[sysID]
+		if sysID == "vsmilebaby" {
+			find = emu.FindVSmileBabyBIOS
+		}
+		bios, err := find(filepath.Join(a.Dir, "Firmware", sys.Folder))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartVSmile(bios, path, model)
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		s.SetRewindEnabled(!a.Set.NoRewind)
+		a.Sess = s
+		if model == emu.VSmileBaby {
+			a.toast("V.Smile Baby: Z X C V B are yellow, blue, orange, green, red; N is the cloud, Space the ball, Esc Exit; 1 2 3 the mode switch")
+		} else {
+			a.toast(sys.Name + ": arrows are the joystick, Enter is OK, Z X C V are red, yellow, green, blue, H is Help, Esc is Quit, A is ABC")
 		}
 	case "plugnplay":
 		if cart == "" {

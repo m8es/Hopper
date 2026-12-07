@@ -157,6 +157,11 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.readable = emu.MobiGoCartOK(p)
+			} else if sys.ID == "vsmile" || sys.ID == "vsmilemotion" || sys.ID == "vsmilebaby" {
+				if !emu.VSmileCartOK(p) {
+					continue
+				}
+				g.readable = true
 			} else if sys.ID == "plugnplay" {
 				if !emu.PlugNPlayGameOK(p) {
 					continue
@@ -807,6 +812,12 @@ func (a *App) systemReady(sys emu.System) bool {
 		return a.mgFwOK[sys.ID]
 	case "ios", "leappad1", "plugnplay":
 		return true // no firmware: Hopper supplies iOS itself; LeapPad books carry their own
+	case "vsmile", "vsmilemotion":
+		_, err := emu.FindVSmileBIOS(filepath.Join(a.Dir, "Firmware", sys.Folder))
+		return err == nil
+	case "vsmilebaby":
+		_, err := emu.FindVSmileBabyBIOS(filepath.Join(a.Dir, "Firmware", sys.Folder))
+		return err == nil
 	case "clickstart":
 	default:
 		return a.fwOK

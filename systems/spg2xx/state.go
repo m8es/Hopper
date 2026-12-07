@@ -19,7 +19,7 @@ var stateCodec = &snap.Codec{
 		"CPU.Hist": true, "CPU.HistN": true,
 	},
 	SkipTypes: map[string]bool{"spg2xx.Machine": true},
-	Transient: map[string]bool{"Machine.ExtRAM": true, "Machine.s110": true, "Machine.Board": true, "Machine.analogPad": true},
+	Transient: map[string]bool{"Machine.ExtRAM": true, "Machine.s110": true, "Machine.Board": true, "Machine.analogPad": true, "Machine.Joy": true},
 }
 
 const stateMagic = "HOPCLK01"

@@ -896,6 +896,18 @@ func (s *Session) FrameTick(timeout time.Duration) bool {
 
 // Button presses or releases one of the tablet's buttons.
 func (s *Session) Button(b lf2000.Button, down bool) {
+	if s.IsVSmileBaby() {
+		if n := map[lf2000.Button]string{lf2000.BtnUp: "yellow", lf2000.BtnRight: "blue", lf2000.BtnDown: "green", lf2000.BtnLeft: "orange", lf2000.BtnHome: "exit"}[b]; n != "" {
+			s.VSmileButton(n, down)
+		}
+		return
+	}
+	if s.IsVSmile() {
+		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "quit"}[b]; n != "" {
+			s.VSmileButton(n, down)
+		}
+		return
+	}
 	if s.IsPlugNPlay() {
 		s.PlugNPlayButton(map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right"}[b], down)
 		return
