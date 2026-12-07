@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -33,6 +34,8 @@ type game struct {
 	boxArt   bool // a picture supplied next to the file (not the cartridge's own small icon)
 	readable bool
 	status   string // iOS apps: how far the app has been tried
+	size     int64
+	extra    bool // another dump of a title already shown (hidden unless every version is asked for)
 }
 
 func (a *App) cartDirOf(sys emu.System) string {
@@ -90,7 +93,7 @@ func (a *App) scanGames(force bool) {
 				list = append(list, g)
 				continue
 			}
-			g := &game{sys: sys, file: e.Name(), path: p, title: base, mod: stamp}
+			g := &game{sys: sys, file: e.Name(), path: p, title: base, mod: stamp, size: fi.Size()}
 			var icon []byte
 			if sys.ID == "didj" {
 				if strings.HasPrefix(e.Name(), ".") || ext == ".png" || ext == ".jpg" || ext == ".txt" || ext == ".json" {
@@ -202,6 +205,7 @@ func (a *App) scanGames(force bool) {
 		}
 	}
 	sort.SliceStable(list, func(i, j int) bool { return strings.ToLower(list[i].title) < strings.ToLower(list[j].title) })
+	markExtraVersions(list)
 	a.games, a.gamesAt = list, time.Now()
 }
 
@@ -261,7 +265,7 @@ func decodeRGBA(b []byte) ([]byte, int, int) {
 func (a *App) countGames(sysID string) int {
 	n := 0
 	for _, g := range a.games {
-		if sysID == "" || g.sys.ID == sysID {
+		if (sysID == "" || g.sys.ID == sysID) && (!g.extra || a.Set.AllVersions) {
 			n++
 		}
 	}
@@ -291,6 +295,11 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	}
 	var secs []section
 	match := func(g *game) bool {
+		if g.extra && !a.Set.AllVersions {
+			if r := a.rec(g.sys.ID, g.file); r == nil || !r.Fav {
+				return false
+			}
+		}
 		return (a.sysTab == "" || g.sys.ID == a.sysTab) && (a.libQuery == "" || strings.Contains(strings.ToLower(g.title), strings.ToLower(a.libQuery)))
 	}
 	if a.libQuery == "" {
@@ -420,6 +429,23 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 		tw := a.F.Strong.Width("Working books") + a.px(36)
 		bx -= tw + a.px(10)
 		a.button(c, bx, y-a.px(2), tw, "Working books", false, a.showBooks)
+	}
+	if a.hasExtraVersions(a.sysTab) { // one card per title, or every dump
+		lbl := "Show all versions"
+		if a.Set.AllVersions {
+			lbl = "One per title"
+		}
+		tw := a.F.Strong.Width(lbl) + a.px(36)
+		bx -= tw + a.px(10)
+		a.button(c, bx, y-a.px(2), tw, lbl, false, func() {
+			a.Set.AllVersions = !a.Set.AllVersions
+			a.save()
+			if a.Set.AllVersions {
+				a.toast("Showing every version of each game (revisions and alternative dumps)")
+			} else {
+				a.toast("Showing one version of each game: the newest revision")
+			}
+		})
 	}
 	if a.sysTab == "beena" { // English or original Japanese titles
 		lbl := "Japanese titles"
@@ -985,4 +1011,59 @@ func (a *App) toggleBeenaTitles() {
 	} else {
 		a.toast("Beena games: English titles")
 	}
+}
+
+// versionTag matches the No-Intro tags that tell dumps of one title apart:
+// (Rev 1), (Alt), (Alt 2), (v1.1) and the like.
+var versionTag = regexp.MustCompile(`(?i)\s*\((rev [0-9a-z.]+|alt( [0-9]+)?|v[0-9][0-9.]*|beta|proto)\)`)
+
+// markExtraVersions marks, among the V.Smile family's games, the dumps
+// that differ from another only by revision: each title keeps its newest
+// revision (a full-size dump over a short one, not an "Alt" dump).
+func markExtraVersions(list []*game) {
+	best := map[string]*game{}
+	for _, g := range list {
+		g.extra = false
+		switch g.sys.ID {
+		case "vsmile", "vsmilemotion", "vsmilebaby":
+		default:
+			continue
+		}
+		k := g.sys.ID + "|" + strings.ToLower(versionTag.ReplaceAllString(g.title, ""))
+		if b := best[k]; b == nil || versionRank(g) > versionRank(b) {
+			if b != nil {
+				b.extra = true
+			}
+			best[k] = g
+		} else {
+			g.extra = true
+		}
+	}
+}
+
+// versionRank orders a title's dumps: bigger dumps first (a 6 MB dump of an
+// 8 MB cartridge is short), then plain over Alt, then the highest revision.
+func versionRank(g *game) int64 {
+	t := strings.ToLower(g.title)
+	r := g.size >> 16 << 16
+	if !strings.Contains(t, "(alt") {
+		r += 1 << 12
+	}
+	if i := strings.Index(t, "(rev "); i >= 0 {
+		n := 0
+		fmt.Sscanf(t[i+5:], "%d", &n)
+		r += int64(n) & 0xfff
+	}
+	return r
+}
+
+// hasExtraVersions reports whether a console's tab has dumps that
+// markExtraVersions folds away.
+func (a *App) hasExtraVersions(sysID string) bool {
+	for _, g := range a.games {
+		if g.extra && g.sys.ID == sysID {
+			return true
+		}
+	}
+	return false
 }
