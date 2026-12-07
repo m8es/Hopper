@@ -860,6 +860,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"V.Smile Baby: Z X C V B are the yellow, blue, orange, green and red keys, N the cloud, Space or Enter the ball, Esc Exit, 1 2 3 the mode switch.",
 		"Telestory: Left and Right turn the page, Z X C V are the red, blue, yellow and green buttons, R Read To Me, Enter or Esc Menu. On a controller: A B X Y red, blue, yellow, green; the bumpers turn the page. On the headphones screen, red (TV) shows the pictures; green (No TV) is the toy's listen-only mode, with a blank screen: Ctrl+R (or Restart rather than Continue) brings the choice back.",
 		"Plug & Play: the arrows are the joystick, Space A, Backspace B, C the C button, Enter or Esc Menu; the blaster games aim with the mouse.",
+		"SmarTV Adventures: the arrows move, Space or Z is OK, Enter or Esc pauses, X (or Backspace), C and D the other buttons. On a controller: A OK, B and the bumpers the others, Start pause.",
 		"Beena: 1 to 6 open the book at that page and 0 closes it, Page Up and Page Down turn it; the arrows and Space are the left pad and its button, I J K L and Enter the right pad; B moves the pen between the TV and the book; T English, S subtitles; End resets.",
 	} {
 		ny = a.wrap(c, a.F.Small, x, ny, colW, note, cMuted) + a.px(6)
@@ -1442,7 +1443,7 @@ func (a *App) pnpKey(vk uint32, down bool) bool {
 		return false
 	}
 	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
-		0x0d: "menu", 0x20: "a", 0x08: "b", 'C': "c", 'V': "menu", 0x1b: "menu"}[vk]
+		0x0d: "menu", 0x20: "a", 0x08: "b", 'C': "c", 'V': "menu", 0x1b: "menu", 'D': "d"}[vk]
 	if name == "" {
 		return false
 	}

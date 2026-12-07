@@ -175,6 +175,11 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.readable = true
+			} else if sys.ID == "smartv" {
+				if !emu.SmarTVCartOK(p) {
+					continue
+				}
+				g.readable = true
 			} else if sys.ID == "clickstart" {
 				if ext != ".zip" && ext != ".bin" {
 					continue
@@ -863,7 +868,7 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = ok, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
-	case "ios", "leappad1", "plugnplay", "telestory":
+	case "ios", "leappad1", "plugnplay", "telestory", "smartv":
 		return true // no firmware: Hopper supplies iOS itself; LeapPad books carry their own
 	case "vsmile", "vsmilemotion":
 		_, err := emu.FindVSmileBIOS(filepath.Join(a.Dir, "Firmware", sys.Folder))
