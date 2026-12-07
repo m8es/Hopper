@@ -490,6 +490,20 @@ func (a *App) Launch(sysID, cart, title string) {
 		} else {
 			a.toast(sys.Name + ": arrows are the joystick, Enter is OK, Z X C V are red, yellow, green, blue, H is Help, Esc is Quit, A is ABC")
 		}
+	case "telestory":
+		if cart == "" {
+			a.toast("Choose a book: each Telestory book holds its own software")
+			return
+		}
+		s, err := emu.StartTelestory(filepath.Join(a.cartDirOf(sys), cart))
+		if err != nil {
+			a.fail("starting the book", "Telestory: "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		s.SetRewindEnabled(!a.Set.NoRewind)
+		a.Sess = s
+		a.toast("Telestory: Left/Right turn the page, Z X C V are red, blue, yellow, green, R is Read To Me, Enter is Menu")
 	case "plugnplay":
 		if cart == "" {
 			a.toast("Choose a game: each Plug & Play game is its own console")

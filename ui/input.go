@@ -200,6 +200,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.vreaderKey(vk, down) {
 		return true
 	}
+	if a.teleKey(vk, down) {
+		return true
+	}
 	if a.vsKey(vk, down) {
 		return true
 	}
@@ -251,6 +254,10 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 	}
 	switch ac.id {
 	case "btn_a", "btn_b", "btn_l", "btn_r", "btn_hint", "btn_pause":
+		if s != nil && s.IsTelestory() && (playing || !down) {
+			s.TelestoryButton(map[string]string{"btn_a": "red", "btn_b": "blue", "btn_l": "prev", "btn_r": "next", "btn_hint": "read", "btn_pause": "menu"}[ac.id], down)
+			return
+		}
 		if s != nil && s.IsVSmileBaby() && (playing || !down) {
 			s.VSmileButton(map[string]string{"btn_a": "ball", "btn_b": "exit", "btn_l": "cloud", "btn_r": "red", "btn_hint": "yellow", "btn_pause": "exit"}[ac.id], down)
 			return
@@ -1366,5 +1373,22 @@ func (a *App) vsKey(vk uint32, down bool) bool {
 	}
 	a.testKeySent("V.Smile", name, down)
 	a.Sess.VSmileButton(name, down)
+	return true
+}
+
+// teleKey passes the PC keyboard to a Telestory: Left and Right turn the
+// page, Z X C V are the red, blue, yellow and green buttons, R is Read To
+// Me and Enter or Esc the Menu button.
+func (a *App) teleKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsTelestory() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "prev", 0x27: "next", 'Z': "red", 'X': "blue", 'C': "yellow", 'V': "green",
+		'R': "read", 0x0d: "menu", 0x1b: "menu"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Telestory", name, down)
+	a.Sess.TelestoryButton(name, down)
 	return true
 }
