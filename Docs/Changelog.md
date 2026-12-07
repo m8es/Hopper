@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.33.1 (7 December 2026)
+- Telestory: JAKKS Pacific's TV storybook, a new system. Put each book's ROM (a .bin, or a .zip
+  holding it) in Cartridges\Telestory; no firmware is needed. Left/Right turn the page, Z X C V
+  are the red, blue, yellow and green buttons, R is Read To Me, Enter is Menu. Winnie the Pooh
+  and Cinderella reach their book menus; SpongeBob, Power Rangers and Thomas do not start yet,
+  and narration is silent for now.
+- Set up page: the ClickStart, MobiGo 2 and MobiGo cards showed the wrong systems' status
+  since 0.33.0.
+
 ## 0.33.0 (7 December 2026)
 - V.Smile, V.Smile Motion and V.Smile Baby: three new systems. Each needs its own system ROM
   (Set up page: 2 MB for the V.Smile and Motion, 8 MB for the Baby); V.Smile and Motion share
