@@ -251,6 +251,10 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 	}
 	switch ac.id {
 	case "btn_a", "btn_b", "btn_l", "btn_r", "btn_hint", "btn_pause":
+		if s != nil && s.IsVSmileBaby() && (playing || !down) {
+			s.VSmileButton(map[string]string{"btn_a": "ball", "btn_b": "exit", "btn_l": "cloud", "btn_r": "red", "btn_hint": "yellow", "btn_pause": "exit"}[ac.id], down)
+			return
+		}
 		if s != nil && s.IsVSmile() && (playing || !down) {
 			s.VSmileButton(map[string]string{"btn_a": "ok", "btn_b": "quit", "btn_l": "help", "btn_r": "abc", "btn_hint": "help", "btn_pause": "quit"}[ac.id], down)
 			return
@@ -1343,6 +1347,16 @@ func (a *App) pnpKey(vk uint32, down bool) bool {
 func (a *App) vsKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsVSmile() || !a.PlayOpen {
 		return false
+	}
+	if a.Sess.IsVSmileBaby() {
+		name := map[uint32]string{'Z': "yellow", 'X': "blue", 'C': "orange", 'V': "green", 'B': "red",
+			'N': "cloud", 0x20: "ball", 0x0d: "ball", 0x1b: "exit", 0x08: "exit", '1': "mode1", '2': "mode2", '3': "mode3"}[vk]
+		if name == "" {
+			return false
+		}
+		a.testKeySent("V.Smile Baby", name, down)
+		a.Sess.VSmileButton(name, down)
+		return true
 	}
 	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
 		0x0d: "ok", 0x20: "ok", 'Z': "red", 'X': "yellow", 'C': "green", 'V': "blue",

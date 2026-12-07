@@ -31,6 +31,7 @@ package spg2xx
 const (
 	BoardVSmile = iota + 2
 	BoardVSmileMotion
+	BoardVSmileBaby
 )
 
 const (
@@ -52,6 +53,7 @@ type VJoy struct {
 	uRxIRQ, uTxIRQ bool
 	uTx            byte
 	uTxWait        int
+	babyMode       uint16 // the V.Smile Baby's switch
 
 	fifo                          []byte
 	sel, rts, txActive, active    bool
@@ -70,7 +72,46 @@ const (
 )
 
 // IsVSmile reports whether this is a V.Smile.
-func (m *Machine) IsVSmile() bool { return m.Board == BoardVSmile || m.Board == BoardVSmileMotion }
+func (m *Machine) IsVSmile() bool { return m.Board >= BoardVSmile && m.Board <= BoardVSmileBaby }
+
+// NewVSmileBaby makes a V.Smile Baby: the V.Smile's chip selects with an
+// 8 MB system ROM, and a keypad that sends two bytes over the UART for each
+// press instead of the joystick's link.
+func NewVSmileBaby(sysrom, cart []uint16) *Machine {
+	m := &Machine{BIOS: sysrom, Cart: cart, seen: map[uint32]bool{}}
+	m.Board = BoardVSmileBaby
+	m.initCore()
+	m.Joy.babyMode = 0x0400
+	return m
+}
+
+// The V.Smile Baby keypad's codes (MAME's vsmileb), and its three-way
+// switch: Play Time, Watch & Learn, Learn & Explore.
+var babyKeys = map[string]uint16{"yellow": 0x01fe, "blue": 0x03ee, "orange": 0x03de, "green": 0x03be,
+	"red": 0x02fe, "cloud": 0x03f6, "ball": 0x03fa, "exit": 0x03fc}
+var babyModes = map[string]uint16{"mode1": 0x0400, "mode2": 0x0800, "mode3": 0x0c00}
+
+// BabyKey presses or releases a V.Smile Baby key, or moves its switch
+// ("mode1" to "mode3", on press).
+func (m *Machine) BabyKey(name string, down bool) {
+	j := &m.Joy
+	if v, ok := babyModes[name]; ok {
+		if down && j.babyMode != v {
+			j.babyMode = v
+			m.UartRx(byte((v|0x80)>>8), byte(v|0x80))
+		}
+		return
+	}
+	k, ok := babyKeys[name]
+	if !ok {
+		return
+	}
+	v := j.babyMode | 0x80
+	if down {
+		v = j.babyMode | k
+	}
+	m.UartRx(byte(v>>8), byte(v))
+}
 
 // NewVSmile makes a V.Smile around its system ROM and a cartridge (nil for
 // none).
@@ -108,9 +149,18 @@ func (m *Machine) vsPortIn(p uint32) uint16 {
 		if m.Board == BoardVSmileMotion {
 			return 0xc000
 		}
+		if m.Board == BoardVSmileBaby {
+			return 0x0382 // VTech intro on
+		}
 		return 0
 	case 1:
+		if m.Board == BoardVSmileBaby {
+			return 0x0080
+		}
 		return 0x00c8 // ON and OFF released, restart off
+	}
+	if m.Board == BoardVSmileBaby {
+		return 0
 	}
 	v := uint16(0x0f | 0x10 | 0x20)
 	if !m.Joy.rts {
@@ -182,6 +232,9 @@ func (m *Machine) joySelect(s bool) {
 
 // joyData is a byte the console sent.
 func (m *Machine) joyData(b byte) {
+	if m.Board == BoardVSmileBaby {
+		return
+	}
 	j := &m.Joy
 	if !j.sel || (b&0xf0 != 0x70 && b&0xf0 != 0xb0) {
 		return
@@ -262,6 +315,9 @@ func (m *Machine) joyTxComplete() {
 // joyLine runs the joystick for one line of the picture.
 func (m *Machine) joyLine() {
 	m.vsUartLine()
+	if m.Board == BoardVSmileBaby {
+		return
+	}
 	j := &m.Joy
 	// changed inputs
 	if j.active {

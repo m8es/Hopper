@@ -19,7 +19,12 @@ import (
 
 // FindVSmileBIOS finds a V.Smile system ROM (2 MB, a .bin or a zip holding
 // one) in dir. With several, the newest known version comes first.
-func FindVSmileBIOS(dir string) (string, error) {
+func FindVSmileBIOS(dir string) (string, error) { return findVSmileROM(dir, 2<<20, "V.Smile") }
+
+// FindVSmileBabyBIOS finds a V.Smile Baby system ROM (8 MB) in dir.
+func FindVSmileBabyBIOS(dir string) (string, error) { return findVSmileROM(dir, 8<<20, "V.Smile Baby") }
+
+func findVSmileROM(dir string, size int, what string) (string, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return "", fmt.Errorf("the folder %s does not exist yet", dir)
@@ -47,11 +52,11 @@ func FindVSmileBIOS(dir string) (string, error) {
 		return names[i] < names[j]
 	})
 	for _, n := range names {
-		if w, err := loadWords(filepath.Join(dir, n)); err == nil && len(w) == 1<<20 {
+		if w, err := loadWords(filepath.Join(dir, n)); err == nil && len(w) == size/2 {
 			return filepath.Join(dir, n), nil
 		}
 	}
-	return "", fmt.Errorf("no V.Smile system ROM (a 2 MB .bin, or a .zip holding one) was found in %s", dir)
+	return "", fmt.Errorf("no %s system ROM (a %d MB .bin, or a .zip holding one) was found in %s", what, size>>20, dir)
 }
 
 // VSmileCartOK reports whether a file can be a V.Smile cartridge: a .bin of
@@ -70,9 +75,16 @@ func VSmileCartOK(path string) bool {
 	return false
 }
 
-// StartVSmile turns on a V.Smile (motion: a V.Smile Motion) with the system
-// ROM at bios and the cartridge at cart (none when empty).
-func StartVSmile(bios, cart string, motion bool) (*Session, error) {
+// The V.Smile models StartVSmile knows.
+const (
+	VSmile = iota
+	VSmileMotion
+	VSmileBaby
+)
+
+// StartVSmile turns on a V.Smile of the given model with the system ROM at
+// bios and the cartridge at cart (none when empty).
+func StartVSmile(bios, cart string, model int) (*Session, error) {
 	bw, err := loadWords(bios)
 	if err != nil {
 		return nil, err
@@ -89,7 +101,10 @@ func StartVSmile(bios, cart string, motion bool) (*Session, error) {
 		}
 		s.cartName = filepath.Base(cart)
 	}
-	m := spg2xx.NewVSmile(bw, cw, motion)
+	m := spg2xx.NewVSmile(bw, cw, model == VSmileMotion)
+	if model == VSmileBaby {
+		m = spg2xx.NewVSmileBaby(bw, cw)
+	}
 	s.cs = &clickCore{m: m, pix: make([]byte, spg2xx.ScreenW*spg2xx.ScreenH*4), wantX: -1, started: time.Now(),
 		store: &s.store, pnp: true, vs: true}
 	m.AudioOut = func(pcm []int16) {
@@ -107,14 +122,23 @@ func StartVSmile(bios, cart string, motion bool) (*Session, error) {
 // IsVSmile reports whether this session is a V.Smile.
 func (s *Session) IsVSmile() bool { return s.cs != nil && s.cs.vs }
 
+// IsVSmileBaby reports whether this session is a V.Smile Baby.
+func (s *Session) IsVSmileBaby() bool { return s.IsVSmile() && s.cs.m.Board == spg2xx.BoardVSmileBaby }
+
 // VSmileButton presses or releases a joystick input: "up", "down", "left",
 // "right", "red", "yellow", "green", "blue", "ok", "quit", "help" or "abc".
+// On a V.Smile Baby the keys are "yellow", "blue", "orange", "green",
+// "red", "cloud", "ball" and "exit", and "mode1" to "mode3" move its switch.
 func (s *Session) VSmileButton(name string, down bool) {
 	if !s.IsVSmile() {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cs.m.Board == spg2xx.BoardVSmileBaby {
+		s.cs.m.BabyKey(name, down)
+		return
+	}
 	j := &s.cs.m.Joy
 	set := func(p *byte, bit byte) {
 		if down {

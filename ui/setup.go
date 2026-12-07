@@ -252,12 +252,15 @@ func (a *App) addClickBIOS(p string, say func(string)) (string, error) {
 
 // chooseVSmileROM adds a V.Smile (or, with motion, V.Smile Motion) system
 // ROM: a 2 MB .bin or a zip holding it.
-func (a *App) chooseVSmileROM(motion bool) {
-	what, folder := "V.Smile", "VSmile"
-	if motion {
+func (a *App) chooseVSmileROM(model int) {
+	what, folder, mb, find := "V.Smile", "VSmile", 2, emu.FindVSmileBIOS
+	switch model {
+	case emu.VSmileMotion:
 		what, folder = "V.Smile Motion", "VSmileMotion"
+	case emu.VSmileBaby:
+		what, folder, mb, find = "V.Smile Baby", "VSmileBaby", 8, emu.FindVSmileBabyBIOS
 	}
-	p := a.pickFile("Choose your "+what+" system ROM (a 2 MB .bin, or a .zip holding it)", []string{what + " system ROM", "*.bin;*.zip", "All files", "*.*"})
+	p := a.pickFile(fmt.Sprintf("Choose your %s system ROM (a %d MB .bin, or a .zip holding it)", what, mb), []string{what + " system ROM", "*.bin;*.zip", "All files", "*.*"})
 	if p == "" {
 		return
 	}
@@ -273,7 +276,7 @@ func (a *App) chooseVSmileROM(motion bool) {
 		if err := copyFile(p, filepath.Join(tmp, name)); err != nil {
 			return "", err
 		}
-		if _, err := emu.FindVSmileBIOS(tmp); err != nil {
+		if _, err := find(tmp); err != nil {
 			return "", fmt.Errorf("%s is not a %s system ROM Hopper can read", name, what)
 		}
 		if err := copyFile(p, filepath.Join(dir, name)); err != nil {
@@ -755,11 +758,13 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 		[]btn{{"Choose DeviceFiles folder…", a.chooseIXLFolder}, {"Child's name…", a.editIXLName}}) + gap
 	vsSys, _ := emu.SystemByID("vsmile")
 	vmSys, _ := emu.SystemByID("vsmilemotion")
-	vsOK, vmOK := a.systemReady(vsSys), a.systemReady(vmSys)
-	vsSt := "V.Smile " + st(vsOK) + ", V.Smile Motion " + st(vmOK)
-	y += card(x, w, 0, "V.Smile and V.Smile Motion", vsOK || vmOK, vsSt,
-		"Each needs its own system ROM (2 MB), read from the console's chip: a .bin, or a .zip holding it. They share the cartridges in Cartridges\\VSmile.",
-		[]btn{{"V.Smile ROM…", func() { a.chooseVSmileROM(false) }}, {"V.Smile Motion ROM…", func() { a.chooseVSmileROM(true) }}}) + gap
+	vbSys, _ := emu.SystemByID("vsmilebaby")
+	vsOK, vmOK, vbOK := a.systemReady(vsSys), a.systemReady(vmSys), a.systemReady(vbSys)
+	vsSt := "V.Smile " + st(vsOK) + ", Motion " + st(vmOK) + ", Baby " + st(vbOK)
+	y += card(x, w, 0, "V.Smile, V.Smile Motion and V.Smile Baby", vsOK || vmOK || vbOK, vsSt,
+		"Each needs its own system ROM, read from the console's chip: a .bin, or a .zip holding it (2 MB for the V.Smile and V.Smile Motion, which share Cartridges\\VSmile; 8 MB for the V.Smile Baby, whose cartridges go in Cartridges\\VSmileBaby).",
+		[]btn{{"V.Smile ROM…", func() { a.chooseVSmileROM(emu.VSmile) }}, {"V.Smile Motion ROM…", func() { a.chooseVSmileROM(emu.VSmileMotion) }},
+			{"V.Smile Baby ROM…", func() { a.chooseVSmileROM(emu.VSmileBaby) }}}) + gap
 	itSys, _ := emu.SystemByID("innotab2")
 	itOK := a.systemReady(itSys)
 	y += card(x, w, 0, "InnoTab 2", itOK, st(itOK),
