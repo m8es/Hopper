@@ -69,6 +69,7 @@ type Machine struct {
 	// (pressed = 1) and there is none of the ClickStart's speech chip,
 	// keyboard link or companion chip. The save EEPROM is the same.
 	Board     int
+	Joy       VJoy // the V.Smile's joystick
 	analogPad int // 1 once a JAKKS game has read an analog joystick (see jakksADC)
 }
 
@@ -91,6 +92,11 @@ func NewJAKKS(rom []uint16) *Machine {
 
 func New(bios []uint16) *Machine {
 	m := &Machine{BIOS: bios, seen: map[uint32]bool{}}
+	m.initCore()
+	return m
+}
+
+func (m *Machine) initCore() {
 	m.CPU = &unsp.CPU{Bus: m}
 	m.CPU.Unknown = func(pc uint32, op uint16) {
 		m.UnknownOp++
@@ -103,7 +109,6 @@ func New(bios []uint16) *Machine {
 	m.ee.reset()
 	m.fiqSel = 7
 	m.CPU.Reset()
-	return m
 }
 
 func (m *Machine) note(kind string, addr uint32, v uint16) {
@@ -123,6 +128,9 @@ func (m *Machine) note(kind string, addr uint32, v uint16) {
 const extRAMBase = 0x3f0000
 
 func (m *Machine) rom(addr uint32) uint16 {
+	if m.IsVSmile() {
+		return m.vsROM(addr)
+	}
 	if m.ExtRAM != nil && addr >= extRAMBase {
 		return m.ExtRAM[addr-extRAMBase]
 	}
@@ -257,6 +265,9 @@ func (m *Machine) ioRead(addr uint32) uint16 {
 		p := (r - 1) / 5
 		dir := m.IO[r+2]
 		in := m.PortIn[p]
+		if m.IsVSmile() {
+			return m.IO[r+1]&dir | m.vsPortIn(p)&^dir
+		}
 		if p == 2 && m.IsJAKKS() {
 			if m.ee.out {
 				in &^= 1
@@ -294,16 +305,25 @@ func (m *Machine) ioRead(addr uint32) uint16 {
 	case 0x2f: // data segment
 		return m.CPU.R[unsp.SR] >> 10
 	case 0x31: // UART status: bit 0 receive ready, bit 1 transmit ready
+		if m.IsVSmile() {
+			return m.vsUartStatus()
+		}
 		v := uint16(0x0002)
 		if m.rxFull {
 			v |= 1
 		}
 		return v
 	case 0x36: // UART receive data
+		if m.IsVSmile() {
+			m.Joy.uStat &^= 0x80 // the buffer is read
+		}
 		return uint16(m.rxByte)
 	case 0x27:
 		if m.IsJAKKS() {
 			return m.jakksADC()
+		}
+		if m.IsVSmile() {
+			return 0x8fff // conversion done (bit 15), nothing on the inputs
 		}
 		return 0x0fff // ADC: battery level, full
 	case 0x51: // serial memory status: always ready
@@ -331,6 +351,13 @@ func (m *Machine) ioWrite(addr uint32, v uint16) {
 		return
 	case 0x24, 0x28: // watchdog, sleep
 		return
+	case 0x12, 0x16: // timer A / B count, and the value it reloads
+		m.IO[r], m.IO[ioTimerPreload+(r-0x12)/4] = v, v
+		return
+	case 0x15, 0x19: // timer A / B interrupt clear
+		m.IO[0x22] &^= map[uint32]uint16{0x15: irqTmrA, 0x19: irqTmrB}[r]
+		m.updateIRQ()
+		return
 	case 0x2e:
 		if m.Debug != nil {
 			fmt.Fprintf(m.Debug, "[io] fiq select %d at %06x frame %d\n", v, m.CPU.LPC(), m.Frames)
@@ -340,6 +367,10 @@ func (m *Machine) ioWrite(addr uint32, v uint16) {
 		m.updateIRQ()
 		return
 	case 0x31: // UART status: writing bit 0 acknowledges the received byte
+		if m.IsVSmile() {
+			m.vsUartStatusWrite(v)
+			return
+		}
 		if v&1 != 0 {
 			m.rxFull = false
 		}
@@ -357,14 +388,22 @@ func (m *Machine) ioWrite(addr uint32, v uint16) {
 		return
 	case 0x35: // UART transmit
 		m.note("uart-tx", addr, v)
+		if m.IsVSmile() {
+			m.vsUartSend(byte(v))
+		}
 		return
 	case 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x20, 0x23, 0x30, 0x32, 0x33, 0x34:
-		oldOut, oldDir := m.IO[0x0c], m.IO[0x0d]
+		oldOut, oldDir, oldCtrl := m.IO[0x0c], m.IO[0x0d], m.IO[0x30]
 		if r == 0x01 || r == 0x06 || r == 0x0b {
 			m.IO[r+1] = v // writing the data register sets the output buffer
 		}
 		m.IO[r] = v
-		if r == 0x0c || r == 0x0b || r == 0x0d {
+		if r == 0x30 && m.IsVSmile() {
+			m.vsUartCtrl(oldCtrl, v)
+		}
+		if (r == 0x0c || r == 0x0b || r == 0x0d) && m.IsVSmile() {
+			m.vsPortCWritten()
+		} else if r == 0x0c || r == 0x0b || r == 0x0d {
 			out, dir := m.IO[0x0c], m.IO[0x0d]
 			if !m.IsJAKKS() {
 				m.voicePins(out, dir, oldOut, oldDir)
@@ -398,6 +437,10 @@ func (m *Machine) uartTick() {
 	}
 	m.rxByte, m.uartRx = m.uartRx[0], m.uartRx[1:]
 	m.rxFull = true
+	if m.IsVSmile() {
+		m.vsUartReceived()
+		return
+	}
 	m.IO[0x22] |= irqUART
 }
 
@@ -464,10 +507,12 @@ func (m *Machine) updateIRQ() {
 
 // RunFrame runs the machine for one frame of the picture.
 func (m *Machine) RunFrame() {
-	if !m.IsJAKKS() {
+	if !m.IsJAKKS() && !m.IsVSmile() {
 		m.sendPad()
 	}
-	m.voiceFrame()
+	if !m.IsVSmile() {
+		m.voiceFrame()
+	}
 	for line := 0; line < linesPerFrame; line++ {
 		m.Line = line
 		m.PPU[0x38] = uint16(line)
@@ -518,8 +563,12 @@ func (m *Machine) RunFrame() {
 		if m.hzCount%7860 == 0 {
 			st |= irq2Hz
 		}
+		st |= m.timersLine()
 		m.IO[0x22] |= st
 		m.spuLine()
+		if m.IsVSmile() {
+			m.joyLine()
+		}
 		if line&7 == 0 {
 			m.uartTick()
 		}
@@ -562,3 +611,53 @@ func (m *Machine) jakksADC() uint16 {
 
 // AnalogPad reports whether the game has read an analog joystick.
 func (m *Machine) AnalogPad() bool { return m.analogPad != 0 }
+
+// Timers A (0x3d12-0x3d15) and B (0x3d16-0x3d19) count up from their
+// preloads and interrupt when they wrap. Timer A's rate is its source A
+// (32768, 8192 or 4096 Hz, 0x3d13 bits 0-2) gated by source B (bits 3-5:
+// 2048, 1024 or 256 Hz, 4 or 2 Hz, or source A itself); timer B runs at
+// source C (0x3d17 bits 0-2, the same choices as source A). Their preloads
+// and line-rate remainders live in register slots the chip does not use, so
+// save states keep them without a new layout.
+const (
+	ioTimerPreload = 0xfc // A, then B
+	ioTimerAcc     = 0xfe // A, then B
+	lineRate       = linesPerFrame * 60 // lines a second
+)
+
+func timerSrc(v uint16) int { return map[uint16]int{2: 32768, 3: 8192, 4: 4096}[v&7] }
+
+func (m *Machine) timersLine() uint16 {
+	st := uint16(0)
+	if m.IO[0x14]&1 != 0 {
+		a := timerSrc(m.IO[0x13])
+		if b := []int{2048, 1024, 256, 0, 4, 2, a, 0}[m.IO[0x13]>>3&7]; b < a {
+			a = b
+		}
+		if m.timerTick(0, a) {
+			st |= irqTmrA
+		}
+	}
+	if m.IO[0x18]&1 != 0 && m.timerTick(1, timerSrc(m.IO[0x17])) {
+		st |= irqTmrB
+	}
+	return st
+}
+
+// timerTick advances timer n by one line at hz; true when it wrapped.
+func (m *Machine) timerTick(n uint32, hz int) bool {
+	if hz == 0 {
+		return false
+	}
+	data := 0x12 + 4*n
+	wrapped := false
+	acc := int(m.IO[ioTimerAcc+n]) + hz
+	for ; acc >= lineRate; acc -= lineRate {
+		if m.IO[data]++; m.IO[data] == 0 {
+			m.IO[data] = m.IO[ioTimerPreload+n]
+			wrapped = true
+		}
+	}
+	m.IO[ioTimerAcc+n] = uint16(acc)
+	return wrapped
+}

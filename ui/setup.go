@@ -250,6 +250,39 @@ func (a *App) addClickBIOS(p string, say func(string)) (string, error) {
 	return "ClickStart BIOS added.", nil
 }
 
+// chooseVSmileROM adds a V.Smile (or, with motion, V.Smile Motion) system
+// ROM: a 2 MB .bin or a zip holding it.
+func (a *App) chooseVSmileROM(motion bool) {
+	what, folder := "V.Smile", "VSmile"
+	if motion {
+		what, folder = "V.Smile Motion", "VSmileMotion"
+	}
+	p := a.pickFile("Choose your "+what+" system ROM (a 2 MB .bin, or a .zip holding it)", []string{what + " system ROM", "*.bin;*.zip", "All files", "*.*"})
+	if p == "" {
+		return
+	}
+	a.run("Checking the system ROM…", func(say func(string)) (string, error) {
+		dir := filepath.Join(a.Dir, "Firmware", folder)
+		tmp := filepath.Join(dir, ".check")
+		os.RemoveAll(tmp)
+		if err := os.MkdirAll(tmp, 0o755); err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(tmp)
+		name := filepath.Base(p)
+		if err := copyFile(p, filepath.Join(tmp, name)); err != nil {
+			return "", err
+		}
+		if _, err := emu.FindVSmileBIOS(tmp); err != nil {
+			return "", fmt.Errorf("%s is not a %s system ROM Hopper can read", name, what)
+		}
+		if err := copyFile(p, filepath.Join(dir, name)); err != nil {
+			return "", err
+		}
+		return what + " system ROM added.", nil
+	})
+}
+
 // mobigoBusy refuses firmware changes while a MobiGo runs.
 func (a *App) mobigoBusy() error {
 	if a.Sess != nil && a.Sess.IsMobiGo() {
@@ -720,6 +753,13 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	y += card(x, w, 0, "iXL", ixOK, st(ixOK),
 		"Needs Fisher-Price's iXL DeviceFiles package (the folder with InitFirmware, InitNand1 and InitNand2). Hopper keeps the console's memory in Storage\\iXL. Titles install from the iXL PC discs in Cartridges\\iXL the first time you start one; pictures and MP3s in its Photos and Music folders join the photo album and music player.",
 		[]btn{{"Choose DeviceFiles folder…", a.chooseIXLFolder}, {"Child's name…", a.editIXLName}}) + gap
+	vsSys, _ := emu.SystemByID("vsmile")
+	vmSys, _ := emu.SystemByID("vsmilemotion")
+	vsOK, vmOK := a.systemReady(vsSys), a.systemReady(vmSys)
+	vsSt := "V.Smile " + st(vsOK) + ", V.Smile Motion " + st(vmOK)
+	y += card(x, w, 0, "V.Smile and V.Smile Motion", vsOK || vmOK, vsSt,
+		"Each needs its own system ROM (2 MB), read from the console's chip: a .bin, or a .zip holding it. They share the cartridges in Cartridges\\VSmile.",
+		[]btn{{"V.Smile ROM…", func() { a.chooseVSmileROM(false) }}, {"V.Smile Motion ROM…", func() { a.chooseVSmileROM(true) }}}) + gap
 	itSys, _ := emu.SystemByID("innotab2")
 	itOK := a.systemReady(itSys)
 	y += card(x, w, 0, "InnoTab 2", itOK, st(itOK),

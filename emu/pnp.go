@@ -77,7 +77,7 @@ func StartPlugNPlay(path, memFile string, firmwareDir ...string) (*Session, erro
 
 // IsPlugNPlay reports whether this session is a Plug & Play TV game.
 func (s *Session) IsPlugNPlay() bool {
-	return s.cs != nil && s.cs.pnp || s.mg != nil && s.mg.pnp
+	return s.cs != nil && s.cs.pnp && !s.cs.vs || s.mg != nil && s.mg.pnp
 }
 
 // PlugNPlayButton presses or releases a controller input: "up", "down",
