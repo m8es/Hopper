@@ -26,6 +26,8 @@ func (a *App) dumpActions(sys emu.System) []struct {
 	switch sys.ID {
 	case "leappad2":
 		return []act{{"Copy the cartridge", a.dumpLeapPadCart}, {"Copy the system software", a.dumpLeapPadFirmware}}
+	case "mobigo2":
+		return []act{{"Put the copier on the MobiGo", a.mobiGoCopier(dump.MobiGoInstall)}, {"Bring in the cartridge", a.mobiGoCopier(dump.MobiGoFetch)}, {"Put the MobiGo back as it was", a.mobiGoCopier(dump.MobiGoRestore)}}
 	case "vreader":
 		// Over USB the V.Reader offers only its own memory, never the
 		// cartridge. Hopper's dumper card (built from the owner's own update
@@ -143,6 +145,27 @@ func (a *App) makeVrdumpCard() {
 		}
 		return fmt.Sprintf("vrdump %s is on %s. Eject the card, then: V.Reader off, card in, switch on, wait for \"VRDUMP %s READY\" at the top, put a book in and wait for DONE. Then bring the copies in here. Read the note (i) for the details.", v, card, v), nil
 	})
+}
+
+// mobiGoCopier runs one step of the MobiGo 2 cartridge copier over USB.
+func (a *App) mobiGoCopier(action dump.MobiGoAction) func() {
+	return func() {
+		sys, _ := emu.SystemByID("mobigo2")
+		cartDir := a.cartDirOf(sys)
+		stateDir := filepath.Join(a.Dir, "Dump", "MobiGo2")
+		title := map[dump.MobiGoAction]string{dump.MobiGoInstall: "Looking for the MobiGo…", dump.MobiGoFetch: "Looking for the MobiGo…", dump.MobiGoRestore: "Looking for the MobiGo…"}[action]
+		a.run(title, func(say func(string)) (string, error) {
+			msg, err := dump.MobiGoUSB(action, stateDir, cartDir, say)
+			if err != nil {
+				return "", err
+			}
+			if action == dump.MobiGoFetch {
+				a.gamesAt = time.Time{}
+				return "The cartridge is in your games (" + filepath.Base(msg) + ") and the MobiGo has its own game back. Rename the file to the game's title if you like.", nil
+			}
+			return msg, nil
+		})
+	}
 }
 
 // makeVReaderDumperCard builds the dumper from the V.Reader update card
