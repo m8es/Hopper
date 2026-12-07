@@ -55,3 +55,27 @@ func TestEraseSaves(t *testing.T) {
 		t.Fatal("the GO cache is not a save")
 	}
 }
+
+// A console's reset also takes its own memory (made again from the firmware)
+// but keeps its name.
+func TestResetConsoleMemory(t *testing.T) {
+	dir := t.TempDir()
+	a := &App{Dir: dir}
+	store := filepath.Join(dir, "Storage", "MobiGo2")
+	for _, n := range []string{"nand.bin", "nand.bin.bak", "name.txt", "States/resume-(console).state"} {
+		os.MkdirAll(filepath.Dir(filepath.Join(store, n)), 0o755)
+		os.WriteFile(filepath.Join(store, n), []byte("x"), 0o644)
+	}
+	got := a.consoleSaveFiles("mobigo2")
+	if len(got) != 3 {
+		t.Fatalf("console reset = %v", got)
+	}
+	for _, f := range got {
+		if filepath.Base(f) == "name.txt" {
+			t.Fatal("the console's name is not progress")
+		}
+	}
+	if saveStem("Game.eeprom.bak") != "Game" || saveStem("Game.eeprom") != "Game" {
+		t.Fatal("saveStem")
+	}
+}
