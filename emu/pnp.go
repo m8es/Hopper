@@ -93,6 +93,18 @@ func (s *Session) PlugNPlayButton(name string, down bool) {
 		return
 	}
 	m := s.cs.m
+	if s.cs.smartv {
+		bit := smartvButtons[name]
+		if bit == 0 {
+			return
+		}
+		if down {
+			m.PortIn[0] |= bit
+		} else {
+			m.PortIn[0] &^= bit
+		}
+		return
+	}
 	bit := map[string]uint16{"up": pnpUp, "down": pnpDown, "left": pnpLeft, "right": pnpRight}[name]
 	if bit == 0 {
 		btns := pnpDigital
@@ -319,4 +331,41 @@ func romCRC(path string) uint32 {
 		return 0
 	}
 	return crc32.ChecksumIEEE(b)
+}
+
+// SmarTV Adventures' controller on port A (pressed = 1), found by pressing
+// each line on Amusement Park: bit 0 up, 1 left, 2 right, 3 down, 14 OK,
+// 5 pause, and 6-8 the other buttons.
+var smartvButtons = map[string]uint16{"up": 1 << 0, "left": 1 << 1, "right": 1 << 2, "down": 1 << 3,
+	"a": 1 << 14, "menu": 1 << 5, "b": 1 << 6, "c": 1 << 7, "d": 1 << 8}
+
+// SmarTVCartOK checks that a file can be a SmarTV Adventures cartridge: a
+// SunPlus ROM of 1 to 16 MB.
+func SmarTVCartOK(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && !fi.IsDir() && strings.EqualFold(filepath.Ext(path), ".bin") && fi.Size() >= 1<<20 && fi.Size() <= 16<<20
+}
+
+// StartSmarTV turns on a SmarTV Adventures with the cartridge at path.
+func StartSmarTV(path string) (*Session, error) {
+	rom, err := loadWords(path)
+	if err != nil {
+		return nil, err
+	}
+	m := spg2xx.NewJAKKS(rom)
+	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
+		frameCh: make(chan struct{}, 1), nativeW: spg2xx.ScreenW, nativeH: spg2xx.ScreenH}
+	s.cs = &clickCore{m: m, pix: make([]byte, spg2xx.ScreenW*spg2xx.ScreenH*4), wantX: -1, started: time.Now(),
+		store: &s.store, pnp: true, smartv: true}
+	s.cartName = filepath.Base(path)
+	m.AudioOut = func(pcm []int16) {
+		b := s.cs.pcm[:0]
+		for _, v := range pcm {
+			b = append(b, byte(v), byte(v>>8))
+		}
+		s.cs.pcm = b
+		s.audioIn(b)
+	}
+	go s.clickLoop()
+	return s, nil
 }

@@ -40,6 +40,7 @@ type clickCore struct {
 	memFile string // where the profile memory is kept
 	store   *storeStatus
 	pnp     bool // a Plug & Play TV game: no pointer, keyboard or speech chip
+	smartv  bool // a SmarTV Adventures cartridge (its buttons sit elsewhere on port A)
 	vs      bool // a V.Smile (pnp is set too: no pointer)
 }
 
