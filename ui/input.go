@@ -242,6 +242,10 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 var vsPad = map[string]string{"shake": "red", "rotate": "yellow", "btn_l": "green", "btn_r": "blue",
 	"tiltmod": "help", "volup": "", "voldown": ""}
 
+// mgPad gives the MobiGo key a controller action presses.
+var mgPad = map[string]string{"up": "up", "down": "down", "left": "left", "right": "right",
+	"btn_b": "exit", "home": "ok", "rotate": "help", "volup": "volup", "voldown": "voldown"}
+
 // doAction carries out an action. fromPad calls arrive on the controller
 // thread: tablet inputs are applied at once, everything else is queued for
 // the window thread.
@@ -262,6 +266,18 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 		if name, ok := vsPad[ac.id]; ok {
 			if name != "" && (playing || !down) {
 				s.VSmileButton(name, down)
+			}
+			return
+		}
+	}
+	if fromPad && s != nil && s.IsMobiGo() {
+		// A MobiGo on a controller: the pad and stick are its arrows, B its
+		// Exit key (back), Start its OK key and Y Help. A stays a touch at
+		// the pointer (the right stick moves it).
+		if name, ok := mgPad[ac.id]; ok {
+			if playing || !down {
+				a.testKeySent("MobiGo key", name, down)
+				s.MobiGoKey(name, down)
 			}
 			return
 		}
@@ -827,7 +843,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"Esc always leaves full screen. Tablet keys act while the game window is open.",
 		"Slow motion steps through half speed, quarter speed and normal. Step one frame pauses the game, then moves it on one frame each time.",
 		"ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.",
-		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc or F3 is Exit (back to the game's menu; F3 also in full screen, where Esc leaves full screen), F2 is Help, [ and ] are its arrow keys, / is ?. The tilt keys above (W, A, S, D unless changed), Home, End, Page Up and Page Down tilt it; the tilt keys do not type.",
+		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc or F3 is Exit (back to the game's menu; F3 also in full screen, where Esc leaves full screen), F2 is Help, [ and ] are its arrow keys, / is ?. The tilt keys above (W, A, S, D unless changed), Home, End, Page Up and Page Down tilt it; the tilt keys do not type. On a game controller the pad or left stick is its arrows, B is Exit (back), Start is OK, Y is Help and A touches at the pointer (moved with the right stick).",
 		"V.Reader: click or drag to touch; letters, digits, Space and Backspace type; Enter is OK, the arrows are its arrows, Esc or * is Exit (back to the game's menu), F2 Help, = and - volume, F3 brightness, F4 music, Insert Backpack, Home Game; hold End for power.",
 		"Didj and Leapster Explorer: the arrows are the direction pad, Z and X are A and B, Q and E the shoulder buttons, P Pause, H Hint, Home the Home button, Page Up and Page Down volume.",
 		"InnoTab 2: click or drag to touch; Esc or Home is its Home button, F1 Help, = and - volume, F3 and F4 brightness, F5 the camera's shutter, End power. Its menus are drawn for holding it upright: Rotate (F9) turns the picture.",

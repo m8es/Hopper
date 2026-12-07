@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.33.9 (7 December 2026)
+- MobiGo and MobiGo 2 on a game controller: the pad and left stick are its arrows, B is Exit
+  (back), Start is OK and Y is Help (the controller did nothing on a MobiGo before). A still
+  touches at the pointer.
+- MobiGo: the bar's Exit button holds the key a little longer, so a busy game cannot miss it.
+
 ## 0.33.8 (7 December 2026)
 - Restart the running game from the beginning with Ctrl+R. "Restart the game" is also on the
   Controls page, where it can be given a key of its own. A restart does not keep the moment
