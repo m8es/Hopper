@@ -275,6 +275,12 @@ func drawBitmap(dst, src *bitmap, t Affine, alpha float32, clip Rect) {
 			sy := int32((p.Y-0.5)*65536 + 0.5)
 			// whole-texel steps from a texel centre: no filtering needed
 			near := exact || steps && sx&0xffff == 0 && sy&0xffff == 0
+			if !near && dsx == 0 {
+				// a quarter turn: the source column is fixed along the row,
+				// so each pixel's top pair is usually the last one's bottom
+				quarterRow(dpix[y*dst.w*4:], spix, sw, sh, sx, sy, dsy, ix0, ix1, al)
+				continue
+			}
 			for x := ix0; x < ix1; x, sx, sy = x+1, sx+dsx, sy+dsy {
 				var px uint32
 				if near {
@@ -315,6 +321,56 @@ func drawBitmap(dst, src *bitmap, t Affine, alpha float32, clip Rect) {
 		}
 	}
 	parallelRows(iy0, iy1, (ix1-ix0)*(iy1-iy0), rows)
+}
+
+// quarterRow is drawBitmap's row for a source walked down one column
+// (x step 0): the same samples and arithmetic, with the horizontal mixes
+// of a source row reused from the pixel before.
+func quarterRow(drow, spix []byte, sw, sh, sx, sy, dsy int32, ix0, ix1 int, al uint32) {
+	if sx < -32768 || sx > (sw<<16)-32768 {
+		return
+	}
+	ix := sx >> 16
+	fx := uint32(sx>>8) & 255
+	c0, c1 := clampI(ix, sw)*4, clampI(ix+1, sw)*4
+	rowMix := func(r int32) uint32 {
+		return lerp32(binary.LittleEndian.Uint32(spix[r+c0:]), binary.LittleEndian.Uint32(spix[r+c1:]), fx)
+	}
+	lastR0, lastR1 := int32(-1), int32(-1)
+	var h0, h1 uint32
+	for x := ix0; x < ix1; x, sy = x+1, sy+dsy {
+		if sy < -32768 || sy > (sh<<16)-32768 {
+			continue
+		}
+		iy := sy >> 16
+		fy := uint32(sy>>8) & 255
+		r0, r1 := clampI(iy, sh)*sw*4, clampI(iy+1, sh)*sw*4
+		switch {
+		case r0 == lastR0 && r1 == lastR1:
+		case r0 == lastR1:
+			h0, h1 = h1, rowMix(r1)
+		case r1 == lastR0:
+			h0, h1 = rowMix(r0), h0
+		default:
+			h0, h1 = rowMix(r0), rowMix(r1)
+		}
+		lastR0, lastR1 = r0, r1
+		px := lerp32(h0, h1, fy)
+		if px>>24 == 0 && px == 0 {
+			continue
+		}
+		if al < 256 {
+			px = scale32(px, al)
+		}
+		o := x * 4
+		a := px >> 24
+		if a == 255 {
+			binary.LittleEndian.PutUint32(drow[o:], px)
+			continue
+		}
+		d := binary.LittleEndian.Uint32(drow[o:])
+		binary.LittleEndian.PutUint32(drow[o:], addSatPM(px, scale32(d, 256-(a+a>>7))))
+	}
 }
 
 func clampI(v, n int32) int32 {

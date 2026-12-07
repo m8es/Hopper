@@ -363,8 +363,12 @@ func (m *Machine) Render() *bitmap {
 		m.screen = newBitmap(int(w), int(h))
 	}
 	s := m.screen
-	for i := 0; i < len(s.pix); i += 4 {
-		s.pix[i], s.pix[i+1], s.pix[i+2], s.pix[i+3] = 0, 0, 0, 255
+	// opaque black, by doubling copies
+	if len(s.pix) >= 4 {
+		s.pix[0], s.pix[1], s.pix[2], s.pix[3] = 0, 0, 0, 255
+		for k := 4; k < len(s.pix); k *= 2 {
+			copy(s.pix[k:], s.pix[:k])
+		}
 	}
 	for _, win := range m.ui.windows {
 		l := m.objc.layerOf(win)
