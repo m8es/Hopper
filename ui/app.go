@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.33.12"
+const Version = "0.33.13"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -140,8 +140,9 @@ type App struct {
 	pmx, pmy       int
 	sysTab         string // console tab shown in the library ("" = all)
 	games          []*game
-	eraseArmed     eraseArm // an erase button clicked once (see erase.go)
-	ctrlHeld       bool     // a Ctrl key is down (Ctrl+R restarts the game)
+	eraseArmed     eraseArm          // an erase button clicked once (see erase.go)
+	ctrlHeld       bool              // a Ctrl key is down (Ctrl+R restarts the game)
+	keyHeldAs      map[uint32]string // console key each held PC key was pressed as (Shift+8 is *)
 	gamesAt        time.Time
 	sel            string // selected card
 	selAt          time.Time
