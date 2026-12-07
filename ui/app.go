@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.33.16"
+const Version = "0.33.17"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -526,6 +526,20 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetRewindEnabled(!a.Set.NoRewind)
 		a.Sess = s
 		a.toast("Plug & Play: the arrows are the joystick, Z is A, X is B, C is C, Enter is Menu (pause)")
+	case "smartv":
+		if cart == "" {
+			a.toast("Choose a cartridge: each SmarTV Adventures cartridge holds its own software")
+			return
+		}
+		s, err := emu.StartSmarTV(filepath.Join(a.cartDirOf(sys), cart))
+		if err != nil {
+			a.fail("starting the game", "SmarTV Adventures: "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		s.SetRewindEnabled(!a.Set.NoRewind)
+		a.Sess = s
+		a.toast("SmarTV Adventures: the arrows move, Space or Z is OK, Enter or Esc pauses, X C D the other buttons")
 	case "mobigo2", "mobigo":
 		path := ""
 		if cart != "" {

@@ -574,6 +574,9 @@ func cartSystem(p string) string {
 	if err != nil || st.Size() > 16<<20 || st.Size() < 64<<10 {
 		return ""
 	}
+	if ext == ".bin" && smartvHeader(p) {
+		return "SmarTV"
+	}
 	if _, err := emu.ClickCartTitle(p); err == nil {
 		return "ClickStart"
 	}
@@ -991,4 +994,18 @@ func copyWithProgress(src, dst, what string, say func(string)) error {
 		return err
 	}
 	return os.Rename(tmp, dst)
+}
+
+// smartvHeader reports whether a ROM starts with the SmarTV Adventures
+// build stamp (chksum:... body:"SPG288_FLASH").
+func smartvHeader(p string) bool {
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b := make([]byte, 96)
+	n, _ := io.ReadFull(f, b)
+	h := string(b[:n])
+	return strings.HasPrefix(h, "chksum:") && strings.Contains(h, `body:"SPG28`)
 }

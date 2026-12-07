@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.33.17 (7 December 2026)
+- New console: **SmarTV Adventures** (Kid Connection's TV learning system, SunPlus SPG288). Put
+  cartridge ROMs (.bin) in Cartridges\SmarTV; no firmware is needed. Amusement Park plays: its
+  menu, the adventure and the pause menu. Arrows move, Space or Z is OK, Enter or Esc pauses,
+  X, C and D are the other buttons; on a controller A is OK and Start pauses. Dropped SmarTV
+  ROMs are recognised by their build stamp.
+
 ## 0.33.16 (7 December 2026)
 - Telestory: the black screen after the headphones page is the toy's own "No TV" (listen-only)
   mode, chosen with the green button; red (TV) shows the pictures. Hopper now says so when a book
