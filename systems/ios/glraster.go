@@ -396,6 +396,7 @@ func (d *drawState) raster(a, b, c glVert) {
 	// flat color (common for textured quads)
 	flatCol := col[0].v[0] == col[0].v[1] && col[0].v[1] == col[0].v[2] && col[1].v[0] == col[1].v[1] && col[1].v[1] == col[1].v[2] &&
 		col[2].v[0] == col[2].v[1] && col[2].v[1] == col[2].v[2] && col[3].v[0] == col[3].v[1] && col[3].v[1] == col[3].v[2] && !persp
+	flatZ := sz[0] == sz[1] && sz[1] == sz[2]
 	cw := d.col.w
 	pix := d.col.pix
 	if flatCol && nu <= 1 && d.prog == nil && d.fastOK() {
@@ -404,7 +405,7 @@ func (d *drawState) raster(a, b, c glVert) {
 			st = [2][3]float32{tcs[0][0].v, tcs[0][1].v}
 		}
 		d.rasterFast(minx, miny, maxx, maxy, ex, ey, ec, tl, inv,
-			[4]float32{col[0].v[0], col[1].v[0], col[2].v[0], col[3].v[0]}, st, nu == 1)
+			[4]float32{col[0].v[0], col[1].v[0], col[2].v[0], col[3].v[0]}, st, nu == 1, sz)
 		return
 	}
 	for y := miny; y < maxy; y++ {
@@ -421,7 +422,10 @@ func (d *drawState) raster(a, b, c glVert) {
 				continue
 			}
 			b0, b1, b2 := e0*inv, e1*inv, e2*inv
-			z := b0*sz[0] + b1*sz[1] + b2*sz[2]
+			z := sz[0]
+			if !flatZ {
+				z = b0*sz[0] + b1*sz[1] + b2*sz[2]
+			}
 			pi := y*cw + x
 			if d.depthTest && !depthPass(d.dFunc, z, d.dep[pi]) {
 				continue
@@ -446,7 +450,9 @@ func (d *drawState) raster(a, b, c glVert) {
 					t := (b0*tcs[0][1].v[0] + b1*tcs[0][1].v[1] + b2*tcs[0][1].v[2]) * w
 					tex = d.units[0].sample(s, t)
 				}
-				d.fragment(pix[pi*4:pi*4+4], d.prog.eval(tex, frag))
+				if !d.fragment(pix[pi*4:pi*4+4], d.prog.eval(tex, frag)) {
+					continue // alpha test failed: no depth write either
+				}
 				if d.dep != nil && d.dMask && d.depthTest {
 					d.dep[pi] = z
 				}
@@ -457,11 +463,11 @@ func (d *drawState) raster(a, b, c glVert) {
 				t := (b0*tcs[u][1].v[0] + b1*tcs[u][1].v[1] + b2*tcs[u][1].v[2]) * w
 				frag = d.units[u].apply(frag, prim, s, t)
 			}
-			d.fragment(pix[pi*4:pi*4+4], frag)
-			if d.dep != nil && d.dMask && (d.depthTest || true) {
-				if d.depthTest {
-					d.dep[pi] = z
-				}
+			if !d.fragment(pix[pi*4:pi*4+4], frag) {
+				continue // alpha test failed: no depth write either
+			}
+			if d.dep != nil && d.dMask && d.depthTest {
+				d.dep[pi] = z
 			}
 		}
 	}
@@ -502,8 +508,9 @@ func depthPass(f uint32, z, cur float32) bool {
 	return true
 }
 
-// fragment runs the alpha test and blending, then writes the pixel.
-func (d *drawState) fragment(dst []byte, f [4]float32) {
+// fragment runs the alpha test and blending, then writes the pixel. It
+// reports whether the fragment passed the alpha test.
+func (d *drawState) fragment(dst []byte, f [4]float32) bool {
 	for k := range f {
 		if f[k] < 0 {
 			f[k] = 0
@@ -513,7 +520,7 @@ func (d *drawState) fragment(dst []byte, f [4]float32) {
 	}
 	if d.alphaTest && !depthPass(d.aFunc, f[3], d.aRef) {
 		// alpha functions share depth's enum values (NEVER..ALWAYS)
-		return
+		return false
 	}
 	if d.blend {
 		dc := [4]float32{float32(dst[0]) / 255, float32(dst[1]) / 255, float32(dst[2]) / 255, float32(dst[3]) / 255}
@@ -532,6 +539,7 @@ func (d *drawState) fragment(dst []byte, f [4]float32) {
 			dst[k] = clamp8(f[k] * 255)
 		}
 	}
+	return true
 }
 
 func blendFactor(fn uint32, k int, s, d [4]float32) float32 {

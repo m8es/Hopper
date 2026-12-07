@@ -92,3 +92,14 @@ func (c *CPU) Enter(addr uint32) {
 	c.bxWrite(addr)
 	c.branch = false
 }
+
+// Release drops what this package keeps about c outside the CPU itself
+// (its SVC hook, page map, RAM mirror and stale section). Those tables are
+// keyed by the CPU, so a machine that set any of them stays in memory until
+// it calls Release, typically when its session stops.
+func (c *CPU) Release() {
+	svcHooks.Delete(c)
+	pageMaps.Delete(c)
+	ramMirrors.Delete(c)
+	staleWindows.Delete(c)
+}

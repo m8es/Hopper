@@ -341,6 +341,7 @@ func (s *Session) didjStop() {
 	close(s.stop)
 	<-s.done
 	s.dj.saveTo(true)
+	s.dj.m.CPU.Release()
 }
 
 func (s *Session) didjUptime() time.Duration { return time.Duration(s.dj.m.NowNS) }
@@ -364,6 +365,7 @@ func (s *Session) didjInsert(path string) error {
 	m.Console, m.AudioOut = d.m.Console, d.m.AudioOut
 	m.SetVolume(d.vol)
 	m.Boot()
+	d.m.CPU.Release()
 	d.m = m
 	d.cart = path
 	s.cartName = ""
