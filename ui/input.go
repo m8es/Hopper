@@ -1165,7 +1165,15 @@ func (a *App) vreaderKey(vk uint32, down bool) bool {
 		a.vrShift = down
 		return false
 	}
-	if vk == 0x6A || vk == '8' && a.vrShift { // *: the Exit key, out of an activity to the game's menu
+	if vk == 0x6A || vk == '8' && (a.vrShift || !down && a.keyHeldAs[vk] == "exit") { // *: the Exit key, out of an activity to the game's menu
+		if a.keyHeldAs == nil {
+			a.keyHeldAs = map[uint32]string{}
+		}
+		if down {
+			a.keyHeldAs[vk] = "exit"
+		} else {
+			delete(a.keyHeldAs, vk) // released as pressed, even if Shift went first
+		}
 		a.testKeySent("V.Reader key", "exit", down)
 		a.Sess.VReaderKey("exit", down)
 		return true
@@ -1233,6 +1241,19 @@ func (a *App) mobigoKey(vk uint32, down bool) bool {
 			0x20: "space", 0x0d: "enter", 0x08: "delete", 0x2e: "delete", 0x14: "caps",
 			0xdb: "keyleft", 0xdd: "keyright", 0xbf: "question", 0x90: "num",
 		}[vk]
+	}
+	// A key is released as what it was pressed as: Shift+8 is *, and Shift
+	// is often let go before the 8.
+	if a.keyHeldAs == nil {
+		a.keyHeldAs = map[uint32]string{}
+	}
+	if down {
+		if name != "" {
+			a.keyHeldAs[vk] = name
+		}
+	} else if held, ok := a.keyHeldAs[vk]; ok {
+		name = held
+		delete(a.keyHeldAs, vk)
 	}
 	if name == "" {
 		return false
