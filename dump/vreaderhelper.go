@@ -3,6 +3,7 @@ package dump
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,12 +18,14 @@ import (
 
 // ImportVReaderCopies looks at every removable drive for HOPPER\BOOK*.BIN,
 // turns each into a cartridge file in dir and renames the original to
-// BOOKn.OK (so the console can use the name again). It returns the files
-// made.
-func ImportVReaderCopies(dir string, say func(string)) ([]string, error) {
+// BOOKn.OK (so the console can use the name again). It also brings in
+// vrdump's dumps (vrdump\dumps\<book>.img, checked against <book>.txt) as
+// <book>.bin, leaving them on the card; one already in dir is skipped. It
+// returns the files made and notes for the owner (dumps with read errors).
+func ImportVReaderCopies(dir string, say func(string)) ([]string, []string, error) {
 	vols, err := removableVolumes()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var roots []string
 	for _, v := range vols {
@@ -31,10 +34,34 @@ func ImportVReaderCopies(dir string, say func(string)) ([]string, error) {
 	return importVReaderCopies(roots, dir, say)
 }
 
-func importVReaderCopies(roots []string, dir string, say func(string)) ([]string, error) {
-	var made []string
-	busy, seen := false, false
+func importVReaderCopies(roots []string, dir string, say func(string)) ([]string, []string, error) {
+	var made, notes []string
+	busy, seen, already := false, false, 0
 	for _, root := range roots {
+		for _, img := range vrdumpDumps(root) {
+			seen = true
+			book := strings.TrimSuffix(filepath.Base(img), filepath.Ext(img))
+			name := safeName(book)
+			if _, err := os.Stat(filepath.Join(dir, name+".bin")); err == nil {
+				already++
+				continue
+			}
+			if say != nil {
+				say("Checking " + filepath.Base(img) + "…")
+			}
+			note, err := checkVrdump(img)
+			if err != nil {
+				return made, notes, fmt.Errorf("%s: %v", img, err)
+			}
+			out, err := importOne(img, dir, name, say)
+			if err != nil {
+				return made, notes, fmt.Errorf("%s: %v", img, err)
+			}
+			made = append(made, out)
+			if note != "" {
+				notes = append(notes, note)
+			}
+		}
 		h := filepath.Join(root, "HOPPER")
 		ents, err := os.ReadDir(h)
 		if err != nil {
@@ -54,9 +81,9 @@ func importVReaderCopies(roots []string, dir string, say func(string)) ([]string
 		sort.Strings(books)
 		for _, b := range books {
 			src := filepath.Join(h, b)
-			out, err := importOne(src, dir, say)
+			out, err := importOne(src, dir, "", say)
 			if err != nil {
-				return made, fmt.Errorf("%s: %v", src, err)
+				return made, notes, fmt.Errorf("%s: %v", src, err)
 			}
 			made = append(made, out)
 			os.Rename(src, strings.TrimSuffix(src, filepath.Ext(src))+".OK")
@@ -64,16 +91,20 @@ func importVReaderCopies(roots []string, dir string, say func(string)) ([]string
 	}
 	switch {
 	case len(made) > 0:
-		return made, nil
+		return made, notes, nil
+	case already > 0 && !busy:
+		return nil, nil, fmt.Errorf("every vrdump dump on the card is already in your games (%d). Dump more cartridges first", already)
 	case busy:
-		return nil, errors.New("the V.Reader has not finished copying onto that SD card (COPYING.TXT is still there). Put the card back in the V.Reader with the book cartridge and wait a minute")
+		return nil, nil, errors.New("the V.Reader has not finished copying onto that SD card (COPYING.TXT is still there). Put the card back in the V.Reader with the book cartridge and wait a minute")
 	case seen:
-		return nil, errors.New("the SD card's HOPPER folder has no new copies. Put it in the V.Reader (switched on, with Hopper's helper installed and a book cartridge in) and wait a minute")
+		return nil, nil, errors.New("the SD card has no new copies (HOPPER or vrdump\\dumps folder). Put it in the V.Reader (switched on, with Hopper's helper installed and a book cartridge in) and wait a minute")
 	}
-	return nil, errors.New("no SD card with a HOPPER folder found. Put the SD card in the PC and try again")
+	return nil, nil, errors.New("no SD card with a HOPPER or vrdump folder found. Put the SD card in the PC and try again")
 }
 
-func importOne(src, dir string, say func(string)) (string, error) {
+// importOne turns a copy of the cartridge drive into a cartridge file in
+// dir named name.bin (a dated name when name is "").
+func importOne(src, dir, name string, say func(string)) (string, error) {
 	f, err := os.Open(src)
 	if err != nil {
 		return "", err
@@ -83,20 +114,32 @@ func importOne(src, dir string, say func(string)) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sectors := fi.Size() / vrPage
-	if fi.Size()%vrPage != 0 || sectors < 2048 || sectors > 512<<11 {
+	var r io.ReaderAt = f
+	size := fi.Size()
+	if off := mbrOffset(f); off > 0 && off < size {
+		r, size = offsetReader{f, off}, size-off
+	}
+	sectors := size / vrPage
+	if size%vrPage != 0 || sectors < 2048 || sectors > 512<<11 {
 		return "", errors.New("not the size of a cartridge copy")
 	}
-	if _, ok, what := lookAtVolume(f); !ok {
+	if _, ok, what := lookAtVolume(r); !ok {
 		return "", errors.New("not a book cartridge copy: " + what)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
 	path := filepath.Join(dir, "V.Reader book "+time.Now().Format("2006-01-02 150405"))
+	if name != "" {
+		path = filepath.Join(dir, name)
+	}
 	for i := 2; ; i++ {
 		if _, err := os.Stat(path + ".bin"); err != nil {
 			break
+		}
+		if name != "" {
+			path = filepath.Join(dir, fmt.Sprintf("%s (%d)", name, i))
+			continue
 		}
 		path = filepath.Join(dir, fmt.Sprintf("V.Reader book %s (%d)", time.Now().Format("2006-01-02 150405"), i))
 	}
@@ -106,7 +149,7 @@ func importOne(src, dir string, say func(string)) (string, error) {
 		return "", err
 	}
 	last := time.Now()
-	err = VReaderImage(f, sectors, out, func(done, total int64) {
+	err = VReaderImage(r, sectors, out, func(done, total int64) {
 		if say != nil && time.Since(last) > 300*time.Millisecond {
 			last = time.Now()
 			say(fmt.Sprintf("Bringing in %s: %d of %d MB", filepath.Base(src), done>>11, total>>11))
@@ -120,4 +163,19 @@ func importOne(src, dir string, say func(string)) (string, error) {
 		return "", err
 	}
 	return path, os.Rename(path+".tmp", path)
+}
+
+// safeName drops the characters Windows does not allow in file names.
+func safeName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`<>:"/\|?*`, r) || r < 32 {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.TrimRight(strings.TrimSpace(s), ". ")
+	if s == "" {
+		s = "V.Reader book"
+	}
+	return s
 }

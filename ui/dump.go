@@ -28,8 +28,10 @@ func (a *App) dumpActions(sys emu.System) []struct {
 		return []act{{"Copy the cartridge", a.dumpLeapPadCart}, {"Copy the system software", a.dumpLeapPadFirmware}}
 	case "vreader":
 		// Over USB the V.Reader offers only its own memory, never the
-		// cartridge; Hopper's helper on the console copies it to an SD card.
-		return []act{{"Make the helper card", a.makeVReaderHelperCard}, {"Bring in copies from the SD card", a.importVReaderCopies}}
+		// cartridge. vrdump (1Cadio's dumper, run from an SD card at
+		// power-on) copies it to the card and installs nothing; Hopper's
+		// helper card is the older way.
+		return []act{{"Put vrdump on an SD card", a.makeVrdumpCard}, {"Bring in copies from the SD card", a.importVReaderCopies}, {"Make the helper card", a.makeVReaderHelperCard}}
 	}
 	return nil
 }
@@ -115,19 +117,53 @@ func (a *App) makeVReaderHelperCard() {
 	})
 }
 
+// makeVrdumpCard copies the owner's vrdump download onto an SD card.
+// Hopper does not carry vrdump (its SDBoot.bin holds VTech's kernel).
+func (a *App) makeVrdumpCard() {
+	src := a.pickFile("Choose the vrdump download (vrdump-main.zip from github.com/1Cadio/vrdump)", []string{"vrdump download (*.zip, SDBoot.bin, override)", "*.zip;*.bin;override", "All files", "*.*"})
+	if src == "" {
+		return
+	}
+	files, err := dump.ReadVrdump(src)
+	if err != nil {
+		a.fail("reading vrdump", err.Error())
+		return
+	}
+	card := a.pickFolder("Choose the SD card (FAT or FAT32) to put vrdump on")
+	if card == "" {
+		return
+	}
+	a.run("Putting vrdump on the SD card…", func(say func(string)) (string, error) {
+		if err := dump.WriteVrdumpCard(files, card); err != nil {
+			return "", err
+		}
+		v := files.Version()
+		if v == "" {
+			v = "?"
+		}
+		return fmt.Sprintf("vrdump %s is on %s. Eject the card, then: V.Reader off, card in, switch on, wait for \"VRDUMP %s READY\" at the top, put a book in and wait for DONE. Then bring the copies in here. Read the note (i) for the details.", v, card, v), nil
+	})
+}
+
 func (a *App) importVReaderCopies() {
 	sys, _ := emu.SystemByID("vreader")
 	dir := a.cartDirOf(sys)
 	a.run("Looking for the SD card…", func(say func(string)) (string, error) {
-		made, err := dump.ImportVReaderCopies(dir, say)
+		made, notes, err := dump.ImportVReaderCopies(dir, say)
 		if err != nil {
 			return "", err
 		}
 		a.gamesAt = time.Time{}
+		var msg string
 		if len(made) == 1 {
-			return "Brought in " + filepath.Base(made[0]) + ": it is in your games. Rename the file to the book's title if you like.", nil
+			msg = "Brought in " + filepath.Base(made[0]) + ": it is in your games."
+		} else {
+			msg = fmt.Sprintf("Brought in %d books: they are in your games.", len(made))
 		}
-		return fmt.Sprintf("Brought in %d books: they are in your games.", len(made)), nil
+		if len(notes) > 0 {
+			msg += " Note: " + strings.Join(notes, "; ") + "."
+		}
+		return msg, nil
 	})
 }
 

@@ -29,7 +29,7 @@ func TestImportVReaderCopies(t *testing.T) {
 	os.WriteFile(filepath.Join(sd, "HOPPER", "BOOK1.BIN"), sectors.Bytes(), 0o644)
 	os.WriteFile(filepath.Join(sd, "HOPPER", "BOOK2.PRT"), []byte("half"), 0o644)
 	out := t.TempDir()
-	made, err := importVReaderCopies([]string{sd}, out, nil)
+	made, _, err := importVReaderCopies([]string{sd}, out, nil)
 	if err != nil || len(made) != 1 {
 		t.Fatalf("%v %v", made, err)
 	}
@@ -46,7 +46,7 @@ func TestImportVReaderCopies(t *testing.T) {
 		t.Fatal("the copy on the card was not marked as brought in")
 	}
 	// again: nothing new, and the unfinished one is reported
-	if _, err := importVReaderCopies([]string{sd}, out, nil); err == nil {
+	if _, _, err := importVReaderCopies([]string{sd}, out, nil); err == nil {
 		t.Fatal("an unfinished copy went unreported")
 	}
 }

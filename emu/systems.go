@@ -37,7 +37,7 @@ var Systems = []System{
 		Dump: "As the MobiGo 2: not worked out yet."},
 	{ID: "vreader", Name: "V.Reader", Folder: "VReader", Screen: "480 x 272", Chip: "Nuvoton W55VA91", Supported: true,
 		Note: "VTech's e-reader: its own menu from your update card, touch, buttons, sound, book cartridges and save states.",
-		Dump: "With Hopper's helper on the V.Reader, the console copies a book cartridge onto an SD card (over USB it offers only its own memory). Once: make the helper card and install it with VTech's update method. Then for each book: cartridge in, SD card in, wait a minute, bring the copy in. Read the note (i) first: installing erases the V.Reader's profile."},
+		Dump: "With vrdump (1Cadio's dumper, download it from github.com/1Cadio/vrdump) on an SD card, the V.Reader copies each book cartridge onto the card; nothing is installed on the console. Put vrdump on a FAT32 card, switch the V.Reader on with the card in, put books in, then bring the copies in. Read the note (i) for the steps. Hopper's own helper card is still here as the older way."},
 	{ID: "didj", Name: "Didj", Folder: "Didj", Screen: "320 x 240", Chip: "LeapFrog LF1000 (MagicEyes Pollux)", Supported: true,
 		Note: "LeapFrog's 2008 handheld: its own menu and profiles from your flash dump, buttons, sound, 3D and cartridges.",
 		Dump: "Not ready. Over USB a Didj shows only its storage area; its system and cartridges need a helper on the console, as with the V.Reader."},
