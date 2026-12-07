@@ -36,7 +36,7 @@ var Systems = []System{
 		Note: "VTech's baby console: its 8 MB system ROM and V.Smile Baby cartridges, with the keypad and its mode switch.",
 		Dump: "The V.Smile Baby only plugs into a television: cartridges and the system ROM need a cartridge or chip reader."},
 	{ID: "telestory", Name: "Telestory", Folder: "Telestory", Screen: "320 x 240", Chip: "SunPlus SPG2xx", Supported: true,
-		Note: "JAKKS Pacific's TV storybook: put each book's ROM in Cartridges\\Telestory. No firmware needed. Narration is silent for now.",
+		Note: "JAKKS Pacific's TV storybook: put each book's ROM in Cartridges\\Telestory. No firmware needed.",
 		Dump: "The Telestory only plugs into a television: its book cartridges can only be copied with a cartridge reader."},
 	{ID: "plugnplay", Name: "Plug & Play", Folder: "PlugNPlay", Screen: "320 x 240", Chip: "SunPlus SPG2xx", Supported: true,
 		Note: "JAKKS Pacific's Plug It In & Play TV Games: put each game's ROM file in Cartridges\\PlugNPlay. No firmware needed.",
