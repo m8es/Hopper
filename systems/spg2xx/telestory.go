@@ -46,6 +46,7 @@ func NewTelestory(cart []uint16) *Machine {
 var teleNoiseBooks = map[uint32]bool{
 	0xa05653ab: true, // Winnie the Pooh
 	0xc95f6cad: true, // Cinderella
+	0xf8ea0ee9: true, // The Lion King (from the CRC in a damaged upload's zip header; a partial copy starts this way)
 }
 
 func cartCRC(w []uint16) uint32 {
