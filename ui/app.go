@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.33.8"
+const Version = "0.33.9"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -1618,7 +1618,7 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 			sess := a.Sess
 			exit := func() { // the console's Exit key: out of an activity, back to the game's menu
 				sess.MobiGoKey("exit", true)
-				time.AfterFunc(150*time.Millisecond, func() { sess.MobiGoKey("exit", false) })
+				time.AfterFunc(300*time.Millisecond, func() { sess.MobiGoKey("exit", false) })
 			}
 			bar = append([]barButton{{"Exit", exit}, {"Main menu", a.mobigoMenu}}, bar...)
 		}
