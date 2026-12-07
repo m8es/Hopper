@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.33.8 (7 December 2026)
+- Restart the running game from the beginning with Ctrl+R. "Restart the game" is also on the
+  Controls page, where it can be given a key of its own. A restart does not keep the moment
+  for "Continue".
+
 ## 0.33.7 (7 December 2026)
 - Games: erase saves per game or per console. Point at a game and click the bin in the corner
   of its picture, then click it again to confirm: its own save file and its "Continue" moment

@@ -81,6 +81,7 @@ var actions = []action{
 	{"fullscreen", "Full screen", "Emulator", 0x7A, -1, false},
 	{"screenshot", "Screenshot", "Emulator", 0x7B, -1, false},
 	{"controls", "Show this page", "Emulator", 0x70, padBack, false},
+	{"restart", "Restart the game (also Ctrl+R)", "Emulator", 0, -1, false},
 }
 
 // keyName gives a readable name for a Windows virtual-key code.
@@ -182,6 +183,15 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 			a.setKey(a.capKey, vk)
 		}
 		a.capKey = ""
+		return true
+	}
+	if vk == 0x11 || vk == 0xA2 || vk == 0xA3 {
+		a.ctrlHeld = down
+	}
+	if vk == 'R' && a.ctrlHeld && a.Sess != nil && a.PlayOpen {
+		if down && !repeat {
+			a.restartGame()
+		}
 		return true
 	}
 	if vk == 0x1B && down && a.Fullscreen {
@@ -389,6 +399,28 @@ func (a *App) runEmuAction(id string) {
 		a.Screenshot()
 	case "controls":
 		a.showControls()
+	case "restart":
+		a.restartGame()
+	}
+}
+
+// restartGame starts the running game again from the beginning (the
+// console is switched off and on with the same cartridge). The moment it
+// was in is not kept for "Continue".
+func (a *App) restartGame() {
+	if a.Sess == nil {
+		a.toast("Nothing is running to restart")
+		return
+	}
+	if a.saving {
+		a.toast("Still busy with the last save or load")
+		return
+	}
+	sysID, cart, title := a.runSys, a.runCart, a.playTitle
+	a.endSessionFor(sysID) // same console next: no "Continue" moment is saved
+	a.Launch(sysID, cart, title)
+	if a.Sess != nil {
+		a.toast("Restarted")
 	}
 }
 
