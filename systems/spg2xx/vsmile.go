@@ -160,7 +160,14 @@ func (m *Machine) vsPortIn(p uint32) uint16 {
 		if m.Board == BoardVSmileBaby {
 			return 0x0080
 		}
-		return 0x00c8 // ON and OFF released, restart off
+		// OFF released, restart off. ON (bit 6, low when pressed) is held
+		// for the first half second, as the button that switched the
+		// console on: some cartridges (Toy Story 2) read it at start and
+		// put the console back to sleep when it is not down.
+		if m.Frames < 30 {
+			return 0x0088
+		}
+		return 0x00c8
 	}
 	if m.Board == BoardVSmileBaby {
 		return 0
