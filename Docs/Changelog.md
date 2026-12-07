@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.33.15 (7 December 2026)
+- Dump: "Copy the disc" copies a V.Flash or V.Smile Pro disc from the PC's own CD/DVD drive into
+  Cartridges\VFlash as a BIN/CUE image. Windows gives only each sector's data, so Hopper rebuilds
+  the rest of every raw sector (sync, header, EDC and ECC). Checked on a full disc image: all
+  152,511 rebuilt sectors match the raw-read original byte for byte. V.Flash games don't play in
+  Hopper yet; the copies are ready for when they do.
+
 ## 0.33.14 (7 December 2026)
 - Games: every game card and every console tile has a "Reset progress" button, just above
   Continue and Restart (shown when you point at the card). Click it, then "Click again to reset".

@@ -233,6 +233,67 @@ func (a *App) importVReaderCopies() {
 	})
 }
 
+// vflashDiscText describes copying V.Flash and V.Smile Pro discs.
+const vflashDiscText = "V.Flash and V.Smile Pro games are CDs, and any PC CD or DVD drive reads them: put the disc in the drive and click \"Copy the disc\". Hopper makes a BIN/CUE copy (the same file a raw-reading disc tool makes) in Cartridges\\VFlash. Hopper can't play V.Flash games yet; the copy is ready for when it can."
+
+// copyVFlashDisc copies the V.Flash disc in the first CD drive that holds
+// one.
+func (a *App) copyVFlashDisc() {
+	dir := filepath.Join(a.Dir, "Cartridges", "VFlash")
+	a.run("Looking for a disc…", func(say func(string)) (string, error) {
+		drives, err := dump.CDDrives()
+		if err != nil {
+			return "", err
+		}
+		if len(drives) == 0 {
+			return "", fmt.Errorf("this PC has no CD or DVD drive. A USB CD drive works too")
+		}
+		var why []string
+		for _, dr := range drives {
+			d, err := dump.OpenDisc(dr.Path)
+			if err != nil {
+				why = append(why, dr.Name+" "+err.Error())
+				continue
+			}
+			info, err := dump.ReadDiscInfo(d, d.Sectors)
+			if err != nil {
+				d.Close()
+				why = append(why, dr.Name+" "+err.Error())
+				continue
+			}
+			if !info.VFlash {
+				d.Close()
+				why = append(why, dr.Name+" holds a data disc that is not a V.Flash or V.Smile Pro disc")
+				continue
+			}
+			name := "V.Flash disc"
+			if v := safeFileName(info.Volume); v != "Cartridge" && v != "" {
+				name += " " + v
+			}
+			name = strings.TrimSuffix(filepath.Base(uniquePath(dir, name, ".bin")), ".bin")
+			start := time.Now()
+			bin, err := dump.WriteDiscImage(d, d.Sectors, dir, name, func(done, total int64) {
+				left := ""
+				if el := time.Since(start); done > 0 && el > 3*time.Second {
+					rest := time.Duration(float64(el) * float64(total-done) / float64(done))
+					left = fmt.Sprintf(", about %d min left", int(rest.Minutes())+1)
+				}
+				say(fmt.Sprintf("Copying the disc in %s: %d%%%s…", dr.Name, done*100/total, left))
+			})
+			d.Close()
+			if err != nil {
+				return "", err
+			}
+			msg := "Disc copied: " + filepath.Base(bin) + " (with its .cue) is in Cartridges\\VFlash. Rename both files to the game's title if you like (and the file name inside the .cue)."
+			if d.Tracks > 1 {
+				msg += fmt.Sprintf(" Note: the disc has %d tracks and only the first (the game's data) was copied.", d.Tracks)
+			}
+			return msg, nil
+		}
+		return "", fmt.Errorf("no V.Flash disc found: %s", strings.Join(why, "; "))
+	})
+}
+
 func (a *App) dumpVReaderCart() {
 	sys, _ := emu.SystemByID("vreader")
 	dir := a.cartDirOf(sys)
@@ -272,7 +333,7 @@ func uniquePath(dir, name, ext string) string {
 }
 
 func (a *App) drawDump(c *Canvas, x, y, w int) {
-	y = a.heading(c, x, y, w, "Dump", "Copy your own cartridges and consoles' software into Hopper over USB. Nothing is taken apart: the console itself reads the cartridge.")
+	y = a.heading(c, x, y, w, "Dump", "Copy your own cartridges, discs and consoles' software into Hopper. Nothing is taken apart: the console itself (or the PC's disc drive) does the reading.")
 	w = min(w, a.px(860))
 	running, what, result, failed := a.work.get()
 	msg, col := "", Color(cInk)
@@ -296,6 +357,23 @@ func (a *App) drawDump(c *Canvas, x, y, w int) {
 				order = append(order, sys)
 			}
 		}
+	}
+	// V.Flash discs: read by the PC's own drive, not through a console
+	{
+		pad := a.px(20)
+		title := "V.Flash and V.Smile Pro discs"
+		lines := a.measure(a.F.Small, w-2*pad, vflashDiscText)
+		h := a.px(46) + lines*(a.F.Small.Height()+a.px(3)) + a.px(14) + a.px(46)
+		c.Outline(x, y, w, h, a.px(12), 1, cLine, cCard)
+		c.Text(a.F.Strong, x+pad, y+a.px(16), title, cInk)
+		c.Text(a.F.Small, x+pad+a.F.Strong.Width(title)+a.px(14), y+a.px(19), "ready to try", cMuted)
+		ty := a.wrap(c, a.F.Small, x+pad, y+a.px(46), w-2*pad, vflashDiscText, cMuted)
+		fn := a.copyVFlashDisc
+		if running {
+			fn = func() {}
+		}
+		a.button(c, x+pad, ty+a.px(8), 0, "Copy the disc", true, fn)
+		y += h + a.px(14)
 	}
 	for _, sys := range order {
 		acts := a.dumpActions(sys)
