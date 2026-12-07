@@ -78,6 +78,9 @@ type Settings struct {
 	KeepNag    bool `json:"keepConnectReminder"`
 	// Beena games listed by their original (romanised Japanese) titles
 	BeenaJapanese bool `json:"beenaJapaneseTitles"`
+	// AllVersions lists every dump of a game (revisions, alternative
+	// dumps); otherwise the V.Smile family shows one card per title.
+	AllVersions bool `json:"showAllVersions"`
 	// Beena: English subtitles for spoken lines, kept on between games
 	BeenaSubs bool `json:"beenaSubtitles"`
 	// BeenaVoice reads the subtitles aloud in English in place of the
