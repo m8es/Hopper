@@ -55,7 +55,17 @@ func registerCxx3(m *Machine) {
 		m.w32(m.Arg(0), m.newStdRep(stream(m.Arg(1)).String()))
 		m.Ret(m.Arg(0))
 	})
-	reg("__ZNKSt15basic_stringbufIcSt11char_traitsIcESaIcEE3strEv", m.importFn("__ZNKSt19basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv"))
+	// the stream's string buffer sits one word into the stream
+	reg("__ZNKSt15basic_stringbufIcSt11char_traitsIcESaIcEE3strEv", func(m *Machine) {
+		p := m.Arg(1)
+		if _, ok := streams[p]; !ok {
+			if _, ok := streams[p-4]; ok {
+				p -= 4
+			}
+		}
+		m.w32(m.Arg(0), m.newStdRep(stream(p).String()))
+		m.Ret(m.Arg(0))
+	})
 	put := func(f func(m *Machine) string) HostFunc {
 		return func(m *Machine) { stream(m.Arg(0)).WriteString(f(m)); m.Ret(m.Arg(0)) }
 	}
