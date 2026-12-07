@@ -126,6 +126,11 @@ func importOne(src, dir, name string, say func(string)) (string, error) {
 	if _, ok, what := lookAtVolume(r); !ok {
 		return "", errors.New("not a book cartridge copy: " + what)
 	}
+	if name == "" && VReaderBookName != nil {
+		if b := bookFileName(r, size); b != "" {
+			name = safeName(VReaderBookName(b))
+		}
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}

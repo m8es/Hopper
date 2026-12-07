@@ -28,10 +28,10 @@ func (a *App) dumpActions(sys emu.System) []struct {
 		return []act{{"Copy the cartridge", a.dumpLeapPadCart}, {"Copy the system software", a.dumpLeapPadFirmware}}
 	case "vreader":
 		// Over USB the V.Reader offers only its own memory, never the
-		// cartridge. vrdump (1Cadio's dumper, run from an SD card at
-		// power-on) copies it to the card and installs nothing; Hopper's
-		// helper card is the older way.
-		return []act{{"Put vrdump on an SD card", a.makeVrdumpCard}, {"Bring in copies from the SD card", a.importVReaderCopies}, {"Make the helper card", a.makeVReaderHelperCard}}
+		// cartridge. Hopper's dumper card (built from the owner's own update
+		// card, run by the console from the SD card at power-on) copies
+		// books onto the card and installs nothing.
+		return []act{{"Make the dumper card", a.makeVReaderDumperCard}, {"Bring in books from the SD card", a.importVReaderCopies}}
 	}
 	return nil
 }
@@ -145,7 +145,50 @@ func (a *App) makeVrdumpCard() {
 	})
 }
 
+// makeVReaderDumperCard builds the dumper from the V.Reader update card
+// image (Set up page) and puts it on the SD card in the PC.
+func (a *App) makeVReaderDumperCard() {
+	sys, _ := emu.SystemByID("vreader")
+	src, err := emu.VReaderFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
+	if err != nil {
+		a.fail("making the V.Reader dumper card", "Set up the V.Reader first (Set up page): Hopper makes the dumper from VTech's update card image. "+err.Error())
+		return
+	}
+	cards, err := dump.SDCards()
+	if err != nil {
+		a.fail("making the V.Reader dumper card", err.Error())
+		return
+	}
+	var card string
+	switch len(cards) {
+	case 0:
+		a.fail("making the V.Reader dumper card", "Put an SD card in the PC first (FAT or FAT32, a few hundred MB free). Nothing on it is erased.")
+		return
+	case 1:
+		card = cards[0]
+	default:
+		if card = a.pickFolder("Choose the SD card for the V.Reader dumper"); card == "" {
+			return
+		}
+	}
+	a.run("Making the dumper card on "+card+"…", func(say func(string)) (string, error) {
+		img, err := os.ReadFile(src)
+		if err != nil {
+			return "", err
+		}
+		boot, err := emu.VReaderDumperBoot(img)
+		if err != nil {
+			return "", err
+		}
+		if err := dump.WriteVReaderDumperCard(boot, card); err != nil {
+			return "", err
+		}
+		return "The dumper card is ready (" + card + "). Eject it, then: V.Reader off, card in, switch on. \"HOPPER DUMPER READY\" shows at the top of the screen. Put a book in and wait for DONE; swap books for more. Then put the card back in the PC and press \"Bring in books from the SD card\".", nil
+	})
+}
+
 func (a *App) importVReaderCopies() {
+	dump.VReaderBookName = emu.VReaderCartTitle
 	sys, _ := emu.SystemByID("vreader")
 	dir := a.cartDirOf(sys)
 	a.run("Looking for the SD card…", func(say func(string)) (string, error) {
@@ -156,7 +199,7 @@ func (a *App) importVReaderCopies() {
 		a.gamesAt = time.Time{}
 		var msg string
 		if len(made) == 1 {
-			msg = "Brought in " + filepath.Base(made[0]) + ": it is in your games."
+			msg = "Brought in " + strings.TrimSuffix(filepath.Base(made[0]), ".bin") + ": it is in your games."
 		} else {
 			msg = fmt.Sprintf("Brought in %d books: they are in your games.", len(made))
 		}
