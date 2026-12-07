@@ -587,13 +587,15 @@ func (a *App) cardFrame(c *Canvas, x, y, w, h int, selected bool, top int) bool 
 func (a *App) drawSystemCard(c *Canvas, x, y, w, h, artH int, sys emu.System, top int, over *[]hit) {
 	sysHov := a.cardFrame(c, x, y, w, h, a.navKey == "sys:"+sys.ID, top)
 	defer func() {
-		// erase every save of this console's games (and its save slots)
+		// "Reset progress": every game of this console, its save slots and its
+		// memory, at the foot of the picture, above Continue and Restart
 		key := "sys:" + sys.ID
-		ax, ay := x+a.px(12), y+a.px(12)
-		if (sysHov || a.eraseArmedFor(key)) && sys.Supported && ay+a.px(34) > top && len(a.consoleSaveFiles(sys.ID)) > 0 {
+		ax, ay, aw := x+a.px(12), y+a.px(12), w-a.px(24)
+		ry := ay + artH - a.px(42)
+		if (sysHov || a.navKey == "sys:"+sys.ID || a.eraseArmedFor(key)) && sys.Supported && ry > top {
 			running := a.Sess != nil && a.runSys == sys.ID
-			a.drawEraseButton(c, ax+a.px(6), ay+a.px(6), a.px(24), a.eraseArmedFor(key), func() {
-				a.eraseClick(key, "every game on the "+sys.Name, sys.ID, func() []string { return a.consoleSaveFiles(sys.ID) }, running)
+			a.drawResetButton(c, ax+a.px(8), ry, aw-a.px(16), a.eraseArmedFor(key), func() {
+				a.eraseClick(key, "the "+sys.Name, sys.ID, func() []string { return a.consoleSaveFiles(sys.ID) }, running)
 			}, over)
 		}
 	}()
@@ -706,26 +708,17 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		if by >= top-a.px(10) {
 			n := len(a.hits)
 			bx := ax
-			// erase this game's saves: a bin at the end of the row, when it has any
-			binW, key := 0, "game:"+g.path
+			// "Reset progress": at the foot of the picture, above the buttons
+			key := "game:" + g.path
 			cont := !running && a.canContinue(g.sys.ID, g.file)
-			if len(a.gameSaveFiles(g.sys.ID, g.file)) > 0 {
-				erase := func() {
+			if ry := ay + artH - a.px(42); ry > top {
+				a.drawResetButton(c, ax+a.px(8), ry, aw-a.px(16), a.eraseArmedFor(key), func() {
 					a.eraseClick(key, g.title, g.sys.ID, func() []string { return a.gameSaveFiles(g.sys.ID, g.file) }, running)
-				}
-				if cont && ay+artH-a.px(42) > top {
-					// Continue and Restart fill the row: the bin sits in the
-					// picture's corner just above them
-					a.drawEraseButton(c, ax+aw-a.px(38), ay+artH-a.px(42), a.px(34), a.eraseArmedFor(key), erase, &a.hits)
-				} else if !cont {
-					binW = a.px(38)
-					a.drawEraseButton(c, ax+aw-binW, by, binW, a.eraseArmedFor(key), erase, &a.hits)
-					binW += a.px(8)
-				}
+				}, &a.hits)
 			}
 			if cont {
 				bx += a.button(c, bx, by, 0, "Continue", true, func() { a.Continue(g.sys.ID, g.file, g.title) }) + a.px(8)
-				a.button(c, bx, by, ax+aw-bx-binW, "Restart", false, func() { a.Launch(g.sys.ID, g.file, g.title) })
+				a.button(c, bx, by, ax+aw-bx, "Restart", false, func() { a.Launch(g.sys.ID, g.file, g.title) })
 			} else {
 				a.button(c, bx, by, 0, label, true, func() { a.Launch(g.sys.ID, g.file, g.title) })
 			}

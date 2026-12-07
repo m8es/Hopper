@@ -239,3 +239,14 @@ func init() {
 		Systems[i].Dump = b.String()
 	}
 }
+
+// IOSSaveDir is the folder that holds an app's own files (its saves) under
+// the iOS storage folder, or "" when the app can't be read.
+func IOSSaveDir(storageDir, appPath string) string {
+	a, err := ios.OpenIPA(appPath)
+	if err != nil {
+		return ""
+	}
+	defer a.Close()
+	return filepath.Join(storageDir, safeName(a.BundleID))
+}
