@@ -226,6 +226,9 @@ var gpPads2 = map[string]struct {
 	"a": {0, 1 << 12}, "b": {0, 1 << 13}, "c": {0, 1 << 14}, "menu": {0, 1 << 15},
 }
 
+// gpAimDirs steer the light gun games' camera spot (Toy Story Mania).
+var gpAimDirs = map[string][2]int{"up": {0, -1}, "down": {0, 1}, "left": {-1, 0}, "right": {1, 0}}
+
 func gpPlugNPlayButton(b *gpl16250.Bus, name string, down, swapAB bool) {
 	pads := gpPads
 	if b.Read(0x707f)&0x0200 != 0 {
@@ -248,6 +251,13 @@ func gpPlugNPlayButton(b *gpl16250.Bus, name string, down, swapAB bool) {
 		*in &^= p.bit
 	} else {
 		*in |= p.bit
+	}
+	if d, ok := gpAimDirs[name]; ok && b.NAND.Small != 0 {
+		if down {
+			b.SetAimMove(d[0], d[1])
+		} else {
+			b.SetAimMove(0, 0)
+		}
 	}
 	if bit := map[string]uint16{"a": 1, "b": 2, "c": 4}[name]; b.NAND.Small != 0 && bit != 0 {
 		// Toy Story Mania's blaster buttons are port A 0-2 (on pull-downs,

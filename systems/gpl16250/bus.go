@@ -132,6 +132,9 @@ type Bus struct {
 	// writes and mmioReads count data writes and register reads, so a
 	// TV board's wait loops can be recognised (not saved).
 	writes, mmioReads uint64
+	// aim is the light gun games' camera spot (Toy Story Mania): x, y in
+	// camera pixels and the held direction dx, dy (not saved).
+	aim [4]int32
 }
 
 // NewBus returns a bus in its power-on state with the MobiGo board's

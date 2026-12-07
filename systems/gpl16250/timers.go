@@ -497,6 +497,9 @@ func (b *Bus) updateVideoEdges() {
 	b.lastVideoScanline = uint32(pos / cpl)
 	switch {
 	case b.TV != 0 && latest:
+		if b.mm(0x7090)&1 != 0 {
+			b.cameraFrame()
+		}
 		b.orMM(0x7063, 0x0001)
 		b.clrMM(0x7063, 0x0800)
 		b.orMM(0x705a, 0x0002)
@@ -618,7 +621,15 @@ func (b *Bus) dmaIRQPending() bool {
 
 func (b *Bus) dmaIRQ3Asserted() bool { return b.dmaIRQPending() && b.mm(0x78a4)&0x0004 == 0 }
 
-func (b *Bus) videoIRQAsserted() bool { return b.mm(0x7062)&b.mm(0x7063) != 0 }
+func (b *Bus) videoIRQAsserted() bool {
+	return b.mm(0x7062)&b.mm(0x7063) != 0 || b.cameraIRQ()
+}
+
+// cameraIRQ is the camera interface's frame interrupt (0x7063 bit 6),
+// which follows the interface's own enable (0x7090 bit 0) rather than
+// 0x7062 (Toy Story Mania leaves 0x7062 bit 6 clear and swaps its two
+// picture buffers in that interrupt).
+func (b *Bus) cameraIRQ() bool { return b.mm(0x7063)&0x0040 != 0 && b.mm(0x7090)&1 != 0 }
 
 func (b *Bus) timerIRQ4Asserted() bool {
 	if b.intStatus3()&7&^b.mm(0x78a6) != 0 {
@@ -739,7 +750,7 @@ func (b *Bus) fastIRQLine() int {
 		(r[oTimerC]&0xc000 == 0xc000 && p2&0x4000 == 0) || (r[oTimerD]&0xc000 == 0xc000 && p2&0x8000 == 0) {
 		return 4
 	}
-	if r[oVidEn]&r[oVidSt] != 0 {
+	if r[oVidEn]&r[oVidSt] != 0 || r[oVidSt]&0x0040 != 0 && b.cameraIRQ() {
 		return 5
 	}
 	if r[oTBC]&0x8000 != 0 && r[oTBC]&0x6000 == 0x6000 {
@@ -749,4 +760,58 @@ func (b *Bus) fastIRQLine() int {
 		return 6
 	}
 	return -1
+}
+
+// SetAimMove holds (or releases) a direction for the blaster: the light
+// gun games (Toy Story Mania) watch their blaster's two infrared lights
+// with a small camera, and Hopper draws those lights where the pad steers
+// the aim (dx, dy in screen directions).
+func (b *Bus) SetAimMove(dx, dy int) {
+	b.aim[2], b.aim[3] = int32(dx), int32(dy)
+}
+
+// cameraFrame writes one picture from the camera interface (0x7090 bit 0
+// on; 0x709F:0x709E the buffer, 0x70A1 words a row, 0x70A2 rows, two 8-bit
+// pixels a word, the left one in the high byte) and raises its interrupt
+// (0x7063 bit 6). The picture is dark with the blaster's two lights side by
+// side; Toy Story Mania's tracker (0x5FA15) wants two, and the camera sees
+// the room mirrored, so steering left moves them right in the picture.
+func (b *Bus) cameraFrame() {
+	base := uint32(b.mm(0x709f))<<16 | uint32(b.mm(0x709e))
+	words, rows := int32(b.mm(0x70a1)), int32(b.mm(0x70a2))
+	if words <= 0 || words > 0x100 || rows <= 0 || rows > 0x200 {
+		return
+	}
+	w := words * 2
+	const sep, r2 = 10, 9 // half the lights' distance; their radius squared
+	if b.aim[0] == 0 && b.aim[1] == 0 {
+		b.aim[0], b.aim[1] = w/2, rows/2
+	}
+	b.aim[0] = clampAim(b.aim[0]+b.aim[2], sep+3, w-sep-3)
+	b.aim[1] = clampAim(b.aim[1]+b.aim[3], 3, rows-3)
+	pix := func(x, y int32) uint16 {
+		dy := y - b.aim[1]
+		for _, cx := range [2]int32{b.aim[0] - sep, b.aim[0] + sep} {
+			if dx := x - cx; dx*dx+dy*dy <= r2 {
+				return 0xff
+			}
+		}
+		return 0x10
+	}
+	for y := int32(0); y < rows; y++ {
+		for x := int32(0); x < words; x++ {
+			b.dmaWrite(base+uint32(y*words+x), pix(2*x, y)<<8|pix(2*x+1, y))
+		}
+	}
+	b.orMM(0x7063, 0x0040)
+}
+
+func clampAim(v, lo, hi int32) int32 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }
