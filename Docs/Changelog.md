@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.33.13 (7 December 2026)
+- MobiGo, MobiGo 2 and V.Reader: Shift+8 (the * key) works every time. When Shift was let go
+  before the 8, the console's Exit key was never released, so it worked once at most and then
+  seemed dead. A key is now always released as what it was pressed as.
+
 ## 0.33.12 (7 December 2026)
 - Games: the erase-saves bin is now with a game's Play / Continue / Restart buttons (at the end of
   the row, or just above it when Continue and Restart fill it), instead of hidden in the
