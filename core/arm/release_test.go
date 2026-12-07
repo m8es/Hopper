@@ -28,3 +28,13 @@ func TestReleaseFreesCPU(t *testing.T) {
 	}
 	t.Fatal("CPU still referenced after Release")
 }
+
+// A STREX after a context switch (Restore) must fail.
+func TestRestoreClearsExclusive(t *testing.T) {
+	c := New(make([]byte, 1<<16), 0, nullBus{})
+	c.exclValid, c.exclAddr = true, 0x100
+	c.Restore(c.Save())
+	if c.exclValid {
+		t.Fatal("exclusive monitor survived Restore")
+	}
+}

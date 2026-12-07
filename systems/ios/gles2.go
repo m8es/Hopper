@@ -143,7 +143,8 @@ func registerGLES2(m *Machine, c func() *glCtx) {
 	})
 	reg("_glCompileShader", func(m *Machine) {
 		if s := shaders[m.Arg(0)]; s != nil {
-			s.sh = parseGLSL(s.src)
+			// GL ES 2 has one colour output: gl_FragData[0] is gl_FragColor
+			s.sh = parseGLSL(strings.ReplaceAll(s.src, "gl_FragData[0]", "gl_FragColor"))
 			if s.sh.err != "" {
 				m.logOnce("gl: shader not understood: " + s.sh.err)
 			}
@@ -385,11 +386,21 @@ func registerGLES2(m *Machine, c func() *glCtx) {
 			v = 1
 		case 0x8B86: // active uniforms
 			if p := programs[m.Arg(0)]; p != nil {
-				v = uint32(len(p.uniforms))
+				v = uint32(len(p.activeUniforms()))
 			}
 		case 0x8B89: // active attributes
 			if p := programs[m.Arg(0)]; p != nil {
-				v = uint32(len(p.attribs))
+				v = uint32(len(p.activeAttribs()))
+			}
+		case 0x8B87, 0x8B8A: // longest uniform / attribute name, with its NUL
+			if p := programs[m.Arg(0)]; p != nil {
+				list := p.activeUniforms()
+				if m.Arg(1) == 0x8B8A {
+					list = p.activeAttribs()
+				}
+				for _, a := range list {
+					v = max(v, uint32(len(a.name)+1))
+				}
 			}
 		}
 		m.w32(m.Arg(2), v)
@@ -407,15 +418,42 @@ func registerGLES2(m *Machine, c func() *glCtx) {
 	reg("_glGetShaderInfoLog", log)
 	reg("_glGetProgramInfoLog", log)
 	reg("_glGetShaderSource", log)
-	reg("_glGetActiveUniform", func(m *Machine) {
-		if m.Arg(3) != 0 {
-			m.w32(m.Arg(3), 0)
+	// glGetActiveUniform / glGetActiveAttrib(program, index, bufSize,
+	// length, size, type, name)
+	active := func(m *Machine, list []activeVar) {
+		i := int(m.Arg(1))
+		if i < 0 || i >= len(list) {
+			if c().err == 0 {
+				c().err = 0x0501 // GL_INVALID_VALUE
+			}
+			return
 		}
-		if m.Arg(6) != 0 && m.Arg(2) > 0 {
-			m.w8(m.Arg(6), 0)
+		v := list[i]
+		n := min(len(v.name), max(int(m.Arg(2))-1, 0))
+		if out := m.Arg(6); out != 0 && m.Arg(2) > 0 {
+			copy(m.RAM[out:], v.name[:n])
+			m.w8(out+uint32(n), 0)
+		}
+		if m.Arg(3) != 0 {
+			m.w32(m.Arg(3), uint32(n))
+		}
+		if m.Arg(4) != 0 {
+			m.w32(m.Arg(4), uint32(v.size))
+		}
+		if m.Arg(5) != 0 {
+			m.w32(m.Arg(5), glslTypeEnum(v.typ))
+		}
+	}
+	reg("_glGetActiveUniform", func(m *Machine) {
+		if p := programs[m.Arg(0)]; p != nil {
+			active(m, p.activeUniforms())
 		}
 	})
-	reg("_glGetActiveAttrib", m.importFn("_glGetActiveUniform"))
+	reg("_glGetActiveAttrib", func(m *Machine) {
+		if p := programs[m.Arg(0)]; p != nil {
+			active(m, p.activeAttribs())
+		}
+	})
 	reg("_glGetVertexAttribiv", func(m *Machine) { m.w32(m.Arg(2), 0) })
 	reg("_glGetShaderPrecisionFormat", func(m *Machine) {
 		if m.Arg(2) != 0 {
@@ -426,6 +464,89 @@ func registerGLES2(m *Machine, c func() *glCtx) {
 			m.w32(m.Arg(3), 23)
 		}
 	})
+}
+
+// activeVar is a uniform or attribute as glGetActiveUniform/Attrib report it.
+type activeVar struct {
+	name string
+	typ  string
+	size int
+}
+
+// activeUniforms lists the program's uniforms, one per variable (an
+// array is reported once, as name[0] with its length).
+func (p *glProgram) activeUniforms() []activeVar {
+	var out []activeVar
+	idx := map[string]int{}
+	for _, u := range p.uloc {
+		if k, ok := idx[u.name]; ok {
+			out[k].size++
+			continue
+		}
+		idx[u.name] = len(out)
+		out = append(out, activeVar{name: u.name, typ: u.typ, size: 1})
+	}
+	for i := range out {
+		if _, arr := p.uniforms[out[i].name+"[0]"]; arr {
+			out[i].name += "[0]"
+		}
+	}
+	return out
+}
+
+// activeAttribs lists the vertex shader's attributes in declaration order.
+func (p *glProgram) activeAttribs() []activeVar {
+	var out []activeVar
+	if p.vsh == nil {
+		return nil
+	}
+	for _, g := range p.vsh.globals {
+		if g.qual == "attribute" {
+			out = append(out, activeVar{name: g.name, typ: g.typ, size: 1})
+		}
+	}
+	return out
+}
+
+// glslTypeEnum is the GL enum for a GLSL type name.
+func glslTypeEnum(t string) uint32 {
+	switch t {
+	case "float":
+		return 0x1406
+	case "int":
+		return 0x1404
+	case "bool":
+		return 0x8B56
+	case "vec2":
+		return 0x8B50
+	case "vec3":
+		return 0x8B51
+	case "vec4":
+		return 0x8B52
+	case "ivec2":
+		return 0x8B53
+	case "ivec3":
+		return 0x8B54
+	case "ivec4":
+		return 0x8B55
+	case "bvec2":
+		return 0x8B57
+	case "bvec3":
+		return 0x8B58
+	case "bvec4":
+		return 0x8B59
+	case "mat2":
+		return 0x8B5A
+	case "mat3":
+		return 0x8B5B
+	case "mat4":
+		return 0x8B5C
+	case "sampler2D":
+		return 0x8B5E
+	case "samplerCube":
+		return 0x8B60
+	}
+	return 0x1406
 }
 
 func uniformVal(u *glUniform) *glslVal {

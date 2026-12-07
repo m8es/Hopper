@@ -69,11 +69,15 @@ func (c *CPU) Save() Context {
 	return Context{R: c.R, CPSR: c.CPSR(), branch: c.branch, itAdv: c.itAdv, IT: c.IT}
 }
 
-// Restore puts back what Save captured.
+// Restore puts back what Save captured. It also clears the exclusive
+// monitor, as a kernel does on a context switch: a thread that resumes
+// between its LDREX and STREX must see its STREX fail and retry, or it
+// could overwrite what another thread stored in between.
 func (c *CPU) Restore(x Context) {
 	c.SetCPSR(x.CPSR, 0xffffffff)
 	c.R = x.R
 	c.branch, c.itAdv, c.IT = x.branch, x.itAdv, x.IT
+	c.exclValid = false
 }
 
 // RAMWord reads a little-endian word straight from RAM at a physical

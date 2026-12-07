@@ -140,6 +140,43 @@ type glCtx struct {
 	err        uint32
 	prog       uint32 // ES 2: the program in use
 	attr       [16]glAttrib
+	vao        uint32               // the vertex array object bound
+	vaos       map[uint32]*vaoState // the state of the others (0: the default)
+}
+
+// vaoState is what a vertex array object holds.
+type vaoState struct {
+	attr          [16]glAttrib
+	elemBuf       uint32
+	arrays        map[uint32]bool
+	texArr        [2]bool
+	vtx, col, nrm glPointer
+	tc            [2]glPointer
+}
+
+func (g *glCtx) saveVAO() *vaoState {
+	st := &vaoState{attr: g.attr, elemBuf: g.elemBuf, texArr: g.texArr, vtx: g.vtx, col: g.col, nrm: g.nrm, tc: g.tc,
+		arrays: map[uint32]bool{}}
+	for k, v := range g.arrays {
+		st.arrays[k] = v
+	}
+	return st
+}
+
+func (g *glCtx) loadVAO(st *vaoState) {
+	if st == nil {
+		st = &vaoState{}
+	}
+	for i := range g.attr {
+		cur := g.attr[i].cur
+		g.attr[i] = st.attr[i]
+		g.attr[i].cur = cur
+	}
+	g.elemBuf, g.texArr, g.vtx, g.col, g.nrm, g.tc = st.elemBuf, st.texArr, st.vtx, st.col, st.nrm, st.tc
+	g.arrays = map[uint32]bool{}
+	for k, v := range st.arrays {
+		g.arrays[k] = v
+	}
 }
 
 func newGLCtx(obj, api uint32, share *glShare) *glCtx {
@@ -756,12 +793,44 @@ func registerGL(m *Machine) {
 		g := c()
 		g.nrm = glPointer{size: 3, typ: m.Arg(0), stride: m.Arg(1), ptr: m.Arg(2), buffer: g.arrayBuf}
 	})
-	// vertex array objects: one shared state (enough for apps that only
-	// create and bind one)
+	// vertex array objects: each holds the attribute arrays and the
+	// element buffer binding. Binding one saves the state into the one bound
+	// before and loads its own (the generic attribute values stay with the
+	// context, as in GL).
 	var nextVAO uint32
 	reg("_glGenVertexArraysOES", gen(&nextVAO, func(uint32) {}))
-	reg("_glBindVertexArrayOES", func(m *Machine) {})
-	reg("_glDeleteVertexArraysOES", func(m *Machine) {})
+	reg("_glBindVertexArrayOES", func(m *Machine) {
+		g := c()
+		id := m.Arg(0)
+		if id == g.vao {
+			return
+		}
+		if g.vaos == nil {
+			g.vaos = map[uint32]*vaoState{}
+		}
+		g.vaos[g.vao] = g.saveVAO()
+		st := g.vaos[id]
+		if st == nil {
+			st = &vaoState{}
+		}
+		g.loadVAO(st)
+		g.vao = id
+	})
+	reg("_glIsVertexArrayOES", func(m *Machine) { _, ok := c().vaos[m.Arg(0)]; m.Ret(b2w(ok || m.Arg(0) != 0 && m.Arg(0) <= nextVAO)) })
+	reg("_glDeleteVertexArraysOES", func(m *Machine) {
+		g := c()
+		for i := uint32(0); i < m.Arg(0); i++ {
+			id := m.r32(m.Arg(1) + 4*i)
+			if id == 0 {
+				continue
+			}
+			if id == g.vao {
+				g.loadVAO(g.vaos[0])
+				g.vao = 0
+			}
+			delete(g.vaos, id)
+		}
+	})
 
 	// ---- textures ----
 	reg("_glGenTextures", func(m *Machine) {
