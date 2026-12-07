@@ -45,6 +45,10 @@ func (n *NAND) smallID() [5]uint16 {
 	return [5]uint16{0x98, 0x76, 0xff, 0xff, 0xff}
 }
 
+// LoaderRepeated reports whether page 32 repeats the loader (Toy Story
+// Mania's layout, as opposed to Star Wars').
+func (n *NAND) LoaderRepeated() bool { return n.loaderRepeated() }
+
 // loaderRepeated reports whether page 32 holds a copy of page 0's loader.
 func (n *NAND) loaderRepeated() bool {
 	const p = 528

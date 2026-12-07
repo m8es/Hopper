@@ -543,11 +543,11 @@ func (s *Session) mobigoLoad(path string) (string, error) {
 	return info.Cart, nil
 }
 
-// pnpAim points a Plug & Play light gun (Toy Story Mania) with the mouse:
-// the pointer places the blaster's lights in the game's camera picture
-// (measured: the camera's centre, 64, 48, puts the crosshair at 170, 127;
-// one camera pixel is about 4.2 screen pixels) and a
-// press fires.
+// pnpAim points a Plug & Play light gun with the mouse: the pointer places
+// the blaster's lights in the game's camera picture and a press fires. One
+// camera pixel is about 4.2 screen pixels; the camera's centre (64, 48)
+// puts the crosshair at 170, 127 in Toy Story Mania (trigger A) and at
+// 143, 95 in Star Wars (trigger B), told apart by their NAND layout.
 func (s *Session) pnpAim(x, y int, down bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -555,10 +555,14 @@ func (s *Session) pnpAim(x, y int, down bool) {
 	if !b.CameraOn() {
 		return
 	}
-	b.SetAim(64+(x-170)*10/42, 48+(y-127)*10/42)
+	cx, cy, fire := 170, 127, "a"
+	if !b.NAND.LoaderRepeated() {
+		cx, cy, fire = 143, 95, "b"
+	}
+	b.SetAim(64+(x-cx)*10/42, 48+(y-cy)*10/42)
 	if down != s.mg.aimFire {
 		s.mg.aimFire = down
-		gpPlugNPlayButton(b, "a", down, false)
+		gpPlugNPlayButton(b, fire, down, false)
 	}
 }
 

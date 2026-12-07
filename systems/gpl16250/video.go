@@ -220,6 +220,15 @@ func drawLinemap(b *Bus, line []uint16, y int, gfxbase uint32, scrollReg, attrRe
 		pal &= 0xff
 	}
 	src := gfxbase + tile + uint32(pal)<<16
+	if tile == 0 && pal == 0 {
+		// no line table (Star Wars leaves it empty for a whole-screen
+		// bitmap): the lines follow one another from gfxbase
+		bppA := (uint32(attr&3) + 1) << 1
+		if ctrl&0x0080 != 0 {
+			bppA = 16
+		}
+		src = gfxbase + realline*uint32(len(line))*bppA/16
+	}
 	if ctrl&0x0080 != 0 {
 		for x := uint32(0); x < uint32(len(line)); x++ {
 			if d := b.dmaRead(src + x); d&0x8000 == 0 {
