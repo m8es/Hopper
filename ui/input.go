@@ -843,7 +843,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"Esc always leaves full screen. Tablet keys act while the game window is open.",
 		"Slow motion steps through half speed, quarter speed and normal. Step one frame pauses the game, then moves it on one frame each time.",
 		"ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.",
-		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc or F3 is Exit (back to the game's menu; F3 also in full screen, where Esc leaves full screen), F2 is Help, [ and ] are its arrow keys, / is ?. The tilt keys above (W, A, S, D unless changed), Home, End, Page Up and Page Down tilt it; the tilt keys do not type. On a game controller the pad or left stick is its arrows, B is Exit (back), Start is OK, Y is Help and A touches at the pointer (moved with the right stick).",
+		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc, F3 or * is Exit (back to the game's menu; F3 also in full screen, where Esc leaves full screen), F2 is Help, [ and ] are its arrow keys, / is ?. The tilt keys above (W, A, S, D unless changed), Home, End, Page Up and Page Down tilt it; the tilt keys do not type. On a game controller the pad or left stick is its arrows, B is Exit (back), Start is OK, Y is Help and A touches at the pointer (moved with the right stick).",
 		"V.Reader: click or drag to touch; letters, digits, Space and Backspace type; Enter is OK, the arrows are its arrows, Esc or * is Exit (back to the game's menu), F2 Help, = and - volume, F3 brightness, F4 music, Insert Backpack, Home Game; hold End for power.",
 		"Didj and Leapster Explorer: the arrows are the direction pad, Z and X are A and B, Q and E the shoulder buttons, P Pause, H Hint, Home the Home button, Page Up and Page Down volume.",
 		"InnoTab 2: click or drag to touch; Esc or Home is its Home button, F1 Help, = and - volume, F3 and F4 brightness, F5 the camera's shutter, End power. Its menus are drawn for holding it upright: Rotate (F9) turns the picture.",
@@ -1216,8 +1216,14 @@ func (a *App) mobigoKey(vk uint32, down bool) bool {
 			return true
 		}
 	}
+	if vk == 0x10 || vk == 0xA0 || vk == 0xA1 { // Shift: for Shift+8, the * key
+		a.vrShift = down
+		return false
+	}
 	var name string
 	switch {
+	case vk == 0x6A || vk == '8' && a.vrShift: // *: the Exit key, back to the game's menu (as on the V.Reader)
+		name = "exit"
 	case vk >= 'A' && vk <= 'Z':
 		name = string(rune(vk - 'A' + 'a'))
 	default:
