@@ -770,9 +770,18 @@ func (b *Bus) SetAimMove(dx, dy int) {
 	b.aim[2], b.aim[3] = int32(dx), int32(dy)
 }
 
+// SetAim puts the blaster's lights at camera pixel x, y (the mouse).
+func (b *Bus) SetAim(x, y int) {
+	b.aim = [4]int32{int32(x), int32(y), 0, 0}
+}
+
+// CameraOn reports whether the camera interface is running (the light gun
+// games).
+func (b *Bus) CameraOn() bool { return b.TV != 0 && b.mm(0x7090)&1 != 0 }
+
 // cameraFrame writes one picture from the camera interface (0x7090 bit 0
 // on; 0x709F:0x709E the buffer, 0x70A1 words a row, 0x70A2 rows, two 8-bit
-// pixels a word, the left one in the high byte) and raises its interrupt
+// pixels a word, the left one in the low byte) and raises its interrupt
 // (0x7063 bit 6). The picture is dark with the blaster's two lights side by
 // side; Toy Story Mania's tracker (0x5FA15) wants two, and the camera sees
 // the room mirrored, so steering left moves them right in the picture.
@@ -800,7 +809,7 @@ func (b *Bus) cameraFrame() {
 	}
 	for y := int32(0); y < rows; y++ {
 		for x := int32(0); x < words; x++ {
-			b.dmaWrite(base+uint32(y*words+x), pix(2*x, y)<<8|pix(2*x+1, y))
+			b.dmaWrite(base+uint32(y*words+x), pix(2*x+1, y)<<8|pix(2*x, y))
 		}
 	}
 	b.orMM(0x7063, 0x0040)

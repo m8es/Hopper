@@ -812,7 +812,7 @@ func (a *App) PlayMouseMove(x, y int) {
 	}
 	if a.touching {
 		a.sendTouch(x, y, true)
-	} else if a.Sess != nil && a.Sess.IsClick() && x >= a.scr.x && y >= a.scr.y && x < a.scr.x+a.scr.w && y < a.scr.y+a.scr.h {
+	} else if a.Sess != nil && (a.Sess.IsClick() || a.Sess.WantsPointer()) && x >= a.scr.x && y >= a.scr.y && x < a.scr.x+a.scr.w && y < a.scr.y+a.scr.h {
 		a.sendTouch(x, y, false) // a mouse, not a finger: the pointer follows without a press
 	}
 }

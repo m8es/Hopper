@@ -33,6 +33,7 @@ type mobigoCore struct {
 	namer       mgNamer // the child's name chosen in Hopper (MobiGo 2)
 	pnp         bool    // a GeneralPlus Plug & Play TV game, not a MobiGo
 	swapAB      bool    // its A and B buttons are the other way round
+	aimFire     bool    // the mouse button holds a light gun's trigger
 	// 48 kHz to 32 kHz
 	rsPos  float64
 	rsPrev [2]int16
@@ -425,6 +426,10 @@ func (s *Session) MobiGoTilt(dir int, down bool) {
 func (s *Session) mobigoTouch(x, y int, down bool) {
 	x = min(max(x, 0), gpl16250.W-1)
 	y = min(max(y, 0), gpl16250.H-1)
+	if s.mg.pnp {
+		s.pnpAim(x, y, down)
+		return
+	}
 	// The panel's electrodes run opposite to the screen (the retail
 	// calibration recovered from the firmware).
 	const xMin, xMax, yMin, yMax = 0x0186, 0x0e80, 0x02b6, 0x0d5c
@@ -536,4 +541,34 @@ func (s *Session) mobigoLoad(path string) (string, error) {
 	s.abuf = s.abuf[:0]
 	s.amu.Unlock()
 	return info.Cart, nil
+}
+
+// pnpAim points a Plug & Play light gun (Toy Story Mania) with the mouse:
+// the pointer places the blaster's lights in the game's camera picture
+// (measured: the camera's centre, 64, 48, puts the crosshair at 170, 127;
+// one camera pixel is about 4.2 screen pixels) and a
+// press fires.
+func (s *Session) pnpAim(x, y int, down bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.mg.m.Bus
+	if !b.CameraOn() {
+		return
+	}
+	b.SetAim(64+(x-170)*10/42, 48+(y-127)*10/42)
+	if down != s.mg.aimFire {
+		s.mg.aimFire = down
+		gpPlugNPlayButton(b, "a", down, false)
+	}
+}
+
+// WantsPointer reports whether the game follows the mouse without a press
+// (a Plug & Play light gun).
+func (s *Session) WantsPointer() bool {
+	if s.mg == nil || !s.mg.pnp {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mg.m.Bus.CameraOn()
 }
