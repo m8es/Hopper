@@ -120,6 +120,21 @@ type Bus struct {
 	Efuse [3]uint16
 
 	irq irqCache // not saved: see irqCache
+
+	// TV is 1 on a television board (the JAKKS Pacific TV games): the
+	// picture is timed for NTSC, 262 lines a frame at 60 frames a second,
+	// and the vertical blank interrupt comes at line 240 whatever the LCD
+	// compare line says. Not saved: it is part of how the machine is built.
+	TV int
+	// spiRx counts bytes received on the SPI port and not yet read (TV
+	// boards' status register; not saved).
+	spiRx int
+	// writes and mmioReads count data writes and register reads, so a
+	// TV board's wait loops can be recognised (not saved).
+	writes, mmioReads uint64
+	// aim is the light gun games' camera spot (Toy Story Mania): x, y in
+	// camera pixels and the held direction dx, dy (not saved).
+	aim [4]int32
 }
 
 // NewBus returns a bus in its power-on state with the MobiGo board's
@@ -341,7 +356,7 @@ func (b *Bus) codeWindow(addr uint32) []uint16 {
 			return nil
 		}
 		if len(b.BoardROM) == 0 && len(b.CartMem) == 0 && addr < 0x200000 {
-			return page(b.SDRAM, (pageStart-csBase)&(sdramWords-1))
+			return page(b.SDRAM, (pageStart-csBase)&b.sdramMask())
 		}
 	}
 	phys := pageStart
@@ -372,7 +387,7 @@ func (b *Bus) codeWindow(addr uint32) []uint16 {
 			return page(b.CartMem, (phys-b.cartCS3Start)&b.cartIndexMask)
 		}
 	}
-	return page(b.SDRAM, (phys-csBase)&(sdramWords-1))
+	return page(b.SDRAM, (phys-csBase)&b.sdramMask())
 }
 
 // ReadCode is an instruction fetch.
@@ -401,7 +416,7 @@ func (b *Bus) ReadCode(addr uint32) uint16 {
 		}
 	}
 	if addr >= csBase && addr < 0x200000 && len(b.BoardROM) == 0 && len(b.CartMem) == 0 {
-		return b.SDRAM[(addr-csBase)&(sdramWords-1)] // MobiGo 2 code in SDRAM
+		return b.SDRAM[(addr-csBase)&b.sdramMask()] // MobiGo 2 code in SDRAM
 	}
 	if b.internalROMBaseContains(addr) {
 		return b.internalROMBaseRead(addr)
@@ -428,6 +443,7 @@ func (b *Bus) Read(addr uint32) uint16 {
 	case addr >= 0x7c00 && addr <= 0x7fff:
 		return b.SoundRAM[addr-0x7c00]
 	case addr >= mmioBase && addr <= mmioEnd:
+		b.mmioReads++
 		return b.readMMIO(addr)
 	case b.internalROMBaseContains(addr):
 		return b.internalROMBaseRead(addr)
@@ -445,6 +461,9 @@ func (b *Bus) Read(addr uint32) uint16 {
 // Write is a data write.
 func (b *Bus) Write(addr uint32, v uint16) {
 	addr &= addrMask
+	if addr != 0x780c { // clearing the watchdog does not stop a loop being a wait
+		b.writes++
+	}
 	switch {
 	case addr >= 0x7c00 && addr <= 0x7fff:
 		off := addr - 0x7c00
@@ -527,7 +546,7 @@ func (b *Bus) csRead(offset uint32) uint16 {
 			return b.BoardROM[wrapIndex(phys-0x20000, len(b.BoardROM))]
 		}
 		if phys < b.mcsStart(2) {
-			return b.SDRAM[(phys-b.mcsStart(1))&(sdramWords-1)]
+			return b.SDRAM[(phys-b.mcsStart(1))&b.sdramMask()]
 		}
 		// The MobiGo's cartridge slot is on chip select 2 (its system
 		// looks for the cartridge header at the start of that window).
@@ -541,7 +560,7 @@ func (b *Bus) csRead(offset uint32) uint16 {
 	if len(b.BoardROM) != 0 {
 		return 0xffff
 	}
-	return b.SDRAM[offset&(sdramWords-1)]
+	return b.SDRAM[offset&b.sdramMask()]
 }
 
 // wrapIndex is i modulo n, without a division when n is a power of two (as
@@ -560,7 +579,7 @@ func (b *Bus) csWrite(offset uint32, v uint16) {
 			return
 		}
 		if phys < b.mcsStart(2) {
-			b.SDRAM[(phys-b.mcsStart(1))&(sdramWords-1)] = v
+			b.SDRAM[(phys-b.mcsStart(1))&b.sdramMask()] = v
 			return
 		}
 		if len(b.CartMem) != 0 && phys < b.mcsStart(3) {
@@ -573,7 +592,7 @@ func (b *Bus) csWrite(offset uint32, v uint16) {
 	if len(b.BoardROM) != 0 {
 		return
 	}
-	b.SDRAM[offset&(sdramWords-1)] = v
+	b.SDRAM[offset&b.sdramMask()] = v
 }
 
 func (b *Bus) dmaRead(offset uint32) uint16 {
@@ -583,12 +602,16 @@ func (b *Bus) dmaRead(offset uint32) uint16 {
 	return b.csRead(offset - csBase)
 }
 
+// sdramMask turns an offset into an SDRAM index: SDRAM is 4M words (8 MB),
+// or 16M (32 MB) on the NAND TV boards.
+func (b *Bus) sdramMask() uint32 { return uint32(len(b.SDRAM) - 1) }
+
 // dmaSpan is the n words at offset as a slice of the memory behind them,
 // when they all lie, one after another, in plain SDRAM (as frame buffers
 // do); otherwise nil, and they must go word by word through dmaRead and
 // dmaWrite.
 func (b *Bus) dmaSpan(offset uint32, n uint32) []uint16 {
-	if offset < csBase || n == 0 || len(b.SDRAM) != sdramWords {
+	if offset < csBase || n == 0 || len(b.SDRAM)&(len(b.SDRAM)-1) != 0 {
 		return nil
 	}
 	phys := offset
@@ -598,7 +621,7 @@ func (b *Bus) dmaSpan(offset uint32, n uint32) []uint16 {
 		if phys < lo || phys+n > hi || phys+n < phys {
 			return nil
 		}
-		i = (phys - lo) & (sdramWords - 1)
+		i = (phys - lo) & b.sdramMask()
 	} else {
 		if len(b.CartMem) != 0 {
 			b.refreshCartAperture()
@@ -606,9 +629,9 @@ func (b *Bus) dmaSpan(offset uint32, n uint32) []uint16 {
 				return nil // overlaps the cartridge window
 			}
 		}
-		i = (offset - csBase) & (sdramWords - 1)
+		i = (offset - csBase) & b.sdramMask()
 	}
-	if i+n > sdramWords {
+	if i+n > uint32(len(b.SDRAM)) {
 		return nil // wraps around the end of SDRAM
 	}
 	return b.SDRAM[i : i+n : i+n]
@@ -705,6 +728,21 @@ func (b *Bus) gpioPadRead(dataAddr uint32, in uint16) uint16 {
 	dir := b.mm(dataAddr + 2)
 	attr := b.mm(dataAddr + 3)
 	out := data&attr | ^data&^attr
+	if b.TV != 0 && b.NAND.Small != 0 {
+		// The NAND games' controller pins: one on its pull-down (data 0,
+		// attribute 0) rests low and a button pulls it high (the guitar
+		// games' A13), while Hopper keeps them as pressed = low.
+		var pad uint16
+		switch dataAddr {
+		case 0x7860:
+			pad = 0x7c07 // A10-A14; A0-A2 (Toy Story Mania's buttons)
+		case 0x7868:
+			pad = 0x0180 // B7, B8
+		case 0x7870:
+			pad = 0x0800 // C11
+		}
+		in ^= pad & ^data & ^attr & ^dir
+	}
 	return in&^dir | out&dir
 }
 

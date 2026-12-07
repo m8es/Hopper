@@ -153,7 +153,7 @@ func (a *Audio) resetTimeline(b *Bus) {
 }
 
 func (a *Audio) hardwareActive(b *Bus) bool {
-	gate := b.mm(0x78ff)&1 != 0
+	gate := b.mm(0x78ff)&1 != 0 || b.TV != 0 // TV boards have no amplifier gate
 	dacA := b.mm(0x78f0)&0x2000 != 0
 	dacB := b.mm(0x78f8)&0x2000 != 0
 	spu := b.mm(0x7b80) != 0 || b.mm(0x7ba0) != 0
@@ -597,7 +597,7 @@ func (a *Audio) mixDirectDAC(b *Bus, rate uint32) (int32, int32) {
 
 func (a *Audio) render(b *Bus, frames uint64, rate uint32) {
 	c := a.prepareMix(b)
-	gate := b.mm(0x78ff)&1 != 0
+	gate := b.mm(0x78ff)&1 != 0 || b.TV != 0 // TV boards have no amplifier gate
 	for i := uint64(0); i < frames; i++ {
 		l, r := a.mixSPU(b, c)
 		dl, dr := a.mixDirectDAC(b, rate)

@@ -477,6 +477,9 @@ func (b *Bus) writeMMIO(addr uint32, v uint16) {
 		b.clrMM(addr, 0xffc0) // only the low six bits are kept
 	case 0x7942:
 		b.SPI.writeTX(v)
+		if b.spiRx < 8 {
+			b.spiRx++
+		}
 	case 0x7869:
 		b.SPI.setChipSelect(v&0x0010 == 0)
 	case 0x7a80, 0x7a88, 0x7a90, 0x7a98,
@@ -522,8 +525,11 @@ func (b *Bus) maybeRunDMA(written uint32) {
 	}
 	base := 0x7a80 + ch*8
 	ctrl := b.mm(base)
-	src := uint32(b.mm(base+1)) | uint32(b.mm(base+4))<<16
-	dst := uint32(b.mm(base+2)) | uint32(b.mm(base+5))<<16
+	// addresses are 24 bits (beyond the CPU's 22, into the TV boards'
+	// 32 MB of SDRAM); the upper bits of the high words are not address
+	// (the JAKKS NAND loaders set 0x3000 there)
+	src := uint32(b.mm(base+1)) | uint32(b.mm(base+4)&0xff)<<16
+	dst := uint32(b.mm(base+2)) | uint32(b.mm(base+5)&0xff)<<16
 	count := uint32(b.mm(base+3)) | uint32(b.mm(base+6))<<16
 	if ctrl&1 == 0 || count == 0 {
 		return

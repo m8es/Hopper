@@ -30,6 +30,22 @@ func (m *Machine) readUniqueKey(addr uint32, size int) (uint32, bool) {
 	return v, true
 }
 
+// writeUniqueKey stores into the block: it is on-chip memory, which a boot
+// stub run from an SD card fills itself (Hopper's dumper card does).
+func (m *Machine) writeUniqueKey(addr uint32, size int, v uint32) bool {
+	off := int(addr - uniqueKeyAt)
+	if addr < uniqueKeyAt || off >= 0x4000 {
+		return false
+	}
+	if len(m.uniqueKey) < 0x4000 {
+		m.uniqueKey = append(m.uniqueKey, make([]byte, 0x4000-len(m.uniqueKey))...)
+	}
+	for i := 0; i < size && off+i < 0x4000; i++ {
+		m.uniqueKey[off+i] = byte(v >> (8 * i))
+	}
+	return true
+}
+
 // CardFile reads a file from the update card's FAT16 partition, by a path of
 // 8.3 names such as "LOADER/UNIQUE~1.BIN" (a long name's start also matches,
 // so "LOADER/UNIQUE_KEY.BIN" works too). It reports nil if it is not there.

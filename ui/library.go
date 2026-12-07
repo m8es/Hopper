@@ -157,6 +157,11 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.readable = emu.MobiGoCartOK(p)
+			} else if sys.ID == "plugnplay" {
+				if !emu.PlugNPlayGameOK(p) {
+					continue
+				}
+				g.readable = true
 			} else if sys.ID == "clickstart" {
 				if ext != ".zip" && ext != ".bin" {
 					continue
@@ -182,9 +187,49 @@ func (a *App) scanGames(force bool) {
 			}
 			list = append(list, g)
 		}
+		if sys.ID == "explorer" {
+			list = append(list, a.explorerGamesInLeapPad2(sys, old)...)
+		}
 	}
 	sort.SliceStable(list, func(i, j int) bool { return strings.ToLower(list[i].title) < strings.ToLower(list[j].title) })
 	a.games, a.gamesAt = list, time.Now()
+}
+
+// explorerGamesInLeapPad2 lists the Leapster Explorer games among the
+// LeapPad2 cartridges (the LeapPad2 plays the Explorer's cartridges, so they
+// are usually kept there): those the Explorer runs, under the Explorer too.
+func (a *App) explorerGamesInLeapPad2(sys emu.System, old map[string]*game) []*game {
+	lp2, ok := emu.SystemByID("leappad2")
+	if !ok {
+		return nil
+	}
+	dir := a.cartDirOf(lp2)
+	ents, _ := os.ReadDir(dir)
+	var out []*game
+	for _, e := range ents {
+		if e.IsDir() || strings.ToLower(filepath.Ext(e.Name())) != ".bin" {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if g := old[sys.ID+"|"+p]; g != nil && g.mod.Equal(fi.ModTime()) {
+			out = append(out, g)
+			continue
+		}
+		title, ok := emu.ExplorerGameIn(p)
+		if !ok {
+			continue
+		}
+		g := &game{sys: sys, file: filepath.Join("..", lp2.CartFolder(), e.Name()), path: p, title: title, mod: fi.ModTime(), readable: true}
+		if info, err := emu.ReadCartInfo(p); err == nil && info.Icon != nil {
+			g.art, g.aw, g.ah = decodeRGBA(info.Icon)
+		}
+		out = append(out, g)
+	}
+	return out
 }
 
 func decodeRGBA(b []byte) ([]byte, int, int) {
@@ -361,7 +406,7 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	rw := a.F.Strong.Width("Refresh") + a.px(36)
 	bx -= rw
 	a.button(c, bx, y-a.px(2), rw, "Refresh", false, func() { a.scanGames(true); a.toast("Games list refreshed") })
-	if a.sysTab == "leappad1" { // the books known to work, and what of them is here
+	if a.sysTab == "leappad1" || a.sysTab == "ltleappad" { // the books known to work, and what of them is here
 		tw := a.F.Strong.Width("Working books") + a.px(36)
 		bx -= tw + a.px(10)
 		a.button(c, bx, y-a.px(2), tw, "Working books", false, a.showBooks)
@@ -760,7 +805,7 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = ok, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
-	case "ios", "leappad1":
+	case "ios", "leappad1", "plugnplay":
 		return true // no firmware: Hopper supplies iOS itself; LeapPad books carry their own
 	case "clickstart":
 	default:

@@ -25,7 +25,7 @@ import (
 const (
 	ltCols, ltRows = 12, 5
 	// the tray the book lies in: LittleTouch books are wide (about 2.4:1)
-	ltTrayL, ltTrayT, ltTrayR, ltTrayB = 104, 292, padW - 104, 974
+	ltTrayL, ltTrayT, ltTrayR, ltTrayB = 160, 480, padW - 160, 1079
 )
 
 // isLittleTouchCart: the cartridge names its kernel "LTLeapPad".
@@ -90,34 +90,36 @@ func LittleTouchCartOK(path string) bool {
 	return isLittleTouchCart(b[:n])
 }
 
-// The LittleTouch console, drawn: a wide, rounded body in bright toddler
-// colours with a carrying handle, the book lying in a recess across its
-// middle, and big round buttons along the front: power, volume and the
-// speaker.
+// The LittleTouch console, drawn as the books' own pictures show it: a
+// royal-blue body, waisted along its top and bottom edges, with a carrying
+// handle; a pearl-white frame round the book, whose top band holds the
+// fan of speaker slots, the two green volume buttons and the green ON/OFF.
 var (
 	ltOnce  sync.Once
 	ltImg   *image.RGBA
 	ltLit   *image.RGBA
 	ltLitR  image.Rectangle
-	ltSpk   = struct{ x, y, r float64 }{padW - 300, 1080, 74}
-	ltPower = struct{ x, y, r float64 }{300, 1080, 52}
-	ltVolDn = struct{ x, y, r float64 }{padW/2 - 90, 1086, 40}
-	ltVolUp = struct{ x, y, r float64 }{padW/2 + 90, 1086, 40}
+	ltSpk   = struct{ x, y, r float64 }{padW / 2, 446, 92}
+	ltVolDn = struct{ x, y, r float64 }{padW/2 + 250, 404, 30}
+	ltVolUp = struct{ x, y, r float64 }{padW/2 + 318, 404, 30}
+	ltPower = struct{ x, y, r float64 }{padW/2 + 470, 418, 26}
 )
 
 var (
-	ltBody   = [3]float64{64, 150, 222}
-	ltBodyLo = [3]float64{38, 112, 186}
-	ltRim    = [3]float64{24, 80, 140}
-	ltTrim   = [3]float64{250, 204, 40}
-	ltGreen  = [3]float64{122, 196, 64}
+	ltBody   = [3]float64{46, 86, 190}
+	ltBodyHi = [3]float64{92, 136, 226}
+	ltBodyLo = [3]float64{26, 52, 138}
+	ltPearl  = [3]float64{240, 242, 246}
+	ltPearlL = [3]float64{206, 212, 224}
+	ltGreen  = [3]float64{70, 172, 72}
+	ltSlot   = [3]float64{150, 156, 170}
 )
 
 func ltBodyImg() (*image.RGBA, *image.RGBA, image.Rectangle) {
 	ltOnce.Do(func() {
 		ltImg = drawLTBody()
 		s := ltSpk
-		ltLitR = image.Rect(int(s.x-s.r-12), int(s.y-s.r-12), int(s.x+s.r+12), int(s.y+s.r+12))
+		ltLitR = image.Rect(int(s.x-s.r-12), int(s.y-s.r-12), int(s.x+s.r+12), int(s.y+12))
 		ltLit = image.NewRGBA(ltLitR)
 		draw.Draw(ltLit, ltLitR, ltImg, ltLitR.Min, draw.Src)
 		drawLTSpeaker(ltLit, true)
@@ -125,101 +127,117 @@ func ltBodyImg() (*image.RGBA, *image.RGBA, image.Rectangle) {
 	return ltImg, ltLit, ltLitR
 }
 
+// waisted bends a rounded rectangle's top and bottom edges inwards towards
+// the middle (by dip), the LittleTouch's bow-tie outline.
+func waisted(x0, y0, x1, y1, r, dip float64) func(x, y float64) float64 {
+	base := rrect(x0, y0, x1, y1, r)
+	cx, hw := (x0+x1)/2, (x1-x0)/2
+	return func(x, y float64) float64 {
+		t := (x - cx) / hw
+		k := dip * math.Max(0, math.Cos(t*math.Pi/1.6))
+		top, bot := y0+k, y1-k
+		ym := y0 + (y-top)/(bot-top)*(y1-y0)
+		return base(x, ym)
+	}
+}
+
 func drawLTBody() *image.RGBA {
 	dst := image.NewRGBA(image.Rect(0, 0, padW, padH))
 	draw.Draw(dst, dst.Rect, image.NewUniform(color.RGBA{uint8(padTable[0]), uint8(padTable[1]), uint8(padTable[2]), 255}), image.Point{}, draw.Src)
 	all := dst.Rect
-	const bx0, by0, bx1, by1, br = 24.0, 200.0, padW - 24.0, padH - 24.0, 150.0
-	// carrying handle: a thick rounded arch above the body, with its hole
-	shape(dst, all, 40, rrect(560, 64, padW-560, 270, 90), func(x, y, d float64) ([3]float64, float64) {
+	const bx0, by0, bx1, by1, br, dip = 28.0, 206.0, padW - 28.0, padH - 34.0, 170.0, 46.0
+	blue := func(y0, y1 float64) func(x, y, d float64) ([3]float64, float64) {
+		return func(x, y, d float64) ([3]float64, float64) {
+			t := (y - y0) / (y1 - y0)
+			c := mix(ltBodyHi, ltBodyLo, math.Min(1, t*1.1))
+			if d > -16 { // a rounded lip catching the light
+				c = mix(c, scale3(c, 1.18), (d+16)/16*math.Max(0, 1-t*1.6))
+			}
+			return c, 1
+		}
+	}
+	// carrying handle: a thick blue arch with its hole
+	shape(dst, all, 40, rrect(470, 54, padW-470, 330, 120), func(x, y, d float64) ([3]float64, float64) {
 		return [3]float64{0, 0, 0}, 0.35
 	})
-	shape(dst, all, 1.5, rrect(560, 40, padW-560, 260, 90), func(x, y, d float64) ([3]float64, float64) {
-		c := mix(scale3(ltTrim, 1.05), scale3(ltTrim, 0.85), (y-40)/220)
-		if d > -10 {
-			c = scale3(c, 0.92)
+	shape(dst, all, 1.5, rrect(470, 30, padW-470, 320, 120), blue(30, 320))
+	shape(dst, all, 1.5, rrect(556, 98, padW-556, 290, 70), func(x, y, d float64) ([3]float64, float64) {
+		c := padTable
+		if d > -10 { // the hole's inner wall
+			c = mix(c, scale3(ltBodyLo, 0.8), (d+10)/10)
 		}
 		return c, 1
 	})
-	shape(dst, all, 1.5, rrect(640, 92, padW-640, 196, 52), flat(padTable))
-	// body: shadow, rim, moulding with a bevel lit from above
-	shape(dst, all, 50, rrect(bx0+6, by0+20, bx1-6, by1+10, br), func(x, y, d float64) ([3]float64, float64) {
+	// body: shadow, dark rim, moulding
+	shape(dst, all, 50, waisted(bx0+8, by0+24, bx1-8, by1+16, br, dip), func(x, y, d float64) ([3]float64, float64) {
 		return [3]float64{0, 0, 0}, 0.55
 	})
-	shape(dst, all, 1.5, rrect(bx0, by0, bx1, by1, br), flat(ltRim))
-	shape(dst, all, 1.5, rrect(bx0+6, by0+5, bx1-6, by1-9, br-6), func(x, y, d float64) ([3]float64, float64) {
-		c := mix(scale3(ltBody, 1.12), ltBodyLo, (y-by0)/(by1-by0))
-		if d > -18 {
-			t := (d + 18) / 18
-			c = mix(c, scale3(c, 1.15), t*math.Max(0, 1-(y-by0)/(by1-by0)*1.8))
+	shape(dst, all, 1.5, waisted(bx0, by0, bx1, by1, br, dip), flat(scale3(ltBodyLo, 0.75)))
+	shape(dst, all, 1.5, waisted(bx0+6, by0+5, bx1-6, by1-9, br-6, dip), blue(by0, by1))
+	// the pearl-white frame round the book, its top band wider
+	const tl, tt, tr, tb = ltTrayL, ltTrayT, ltTrayR, ltTrayB
+	const fl, ft, fr, fb = tl - 54, 330.0, tr + 54, tb + 50
+	shape(dst, all, 30, waisted(fl, ft+14, fr, fb+12, 90, dip*0.6), func(x, y, d float64) ([3]float64, float64) {
+		return [3]float64{0, 0, 0}, 0.35
+	})
+	shape(dst, all, 1.5, waisted(fl, ft, fr, fb, 90, dip*0.6), func(x, y, d float64) ([3]float64, float64) {
+		c := mix(ltPearl, ltPearlL, (y-ft)/(fb-ft))
+		if d > -12 {
+			c = scale3(c, 1-0.10*(d+12)/12)
 		}
 		return c, 1
 	})
-	shape(dst, all, 70, rrect(bx0+80, by0+12, bx1-80, by0+110, 50), func(x, y, d float64) ([3]float64, float64) {
-		return [3]float64{255, 255, 255}, 0.10
+	// the recess the book lies in
+	shape(dst, all, 1.5, rrect(tl, tt, tr, tb, 30), func(x, y, d float64) ([3]float64, float64) {
+		c := mix(scale3(ltPearlL, 0.92), scale3(ltPearlL, 0.80), (y-tt)/(tb-tt))
+		wall := math.Max(0, 1+d/22)
+		return scale3(c, 1-0.30*wall*wall), 1
 	})
-	// a yellow band around the book's recess, then the recess
-	const tl, tt, tr, tb = ltTrayL, ltTrayT, ltTrayR, ltTrayB
-	shape(dst, all, 1.5, rrect(tl-30, tt-30, tr+30, tb+30, 64), func(x, y, d float64) ([3]float64, float64) {
-		return mix(scale3(ltTrim, 1.04), scale3(ltTrim, 0.86), (y-tt+30)/(tb-tt+60)), 1
-	})
-	shape(dst, all, 1.5, rrect(tl, tt, tr, tb, 40), func(x, y, d float64) ([3]float64, float64) {
-		c := mix(scale3(ltBodyLo, 0.95), scale3(ltBodyLo, 0.82), (y-tt)/(tb-tt))
-		wall := math.Max(0, 1+d/24)
-		c = scale3(c, 1-0.30*wall*wall)
-		return c, 1
-	})
-	// the front: power, volume down and up, the speaker
-	for _, b := range []struct {
-		x, y, r float64
-		c       [3]float64
-	}{{ltPower.x, ltPower.y, ltPower.r, ltGreen}, {ltVolDn.x, ltVolDn.y, ltVolDn.r, ltTrim}, {ltVolUp.x, ltVolUp.y, ltVolUp.r, ltTrim}} {
+	// volume (two ovals side by side) and ON/OFF
+	for _, b := range []struct{ x, y, r float64 }{ltVolDn, ltVolUp} {
 		b := b
-		shape(dst, all, 1.5, circle(b.x, b.y+4, b.r+8), flat(scale3(ltRim, 1.05)))
-		shape(dst, all, 1.5, circle(b.x, b.y, b.r), func(x, y, d float64) ([3]float64, float64) {
-			return mix(scale3(b.c, 1.12), scale3(b.c, 0.8), (y-b.y+b.r)/(2*b.r)), 1
+		oval := func(x, y float64) float64 {
+			return (math.Hypot((x-b.x)/1.25, y-b.y) - b.r*0.8)
+		}
+		shape(dst, all, 6, func(x, y float64) float64 { return oval(x, y-4) - 3 }, func(x, y, d float64) ([3]float64, float64) {
+			return [3]float64{0, 0, 0}, 0.3
+		})
+		shape(dst, all, 1.5, oval, func(x, y, d float64) ([3]float64, float64) {
+			return mix(scale3(ltGreen, 1.25), scale3(ltGreen, 0.8), (y-b.y+b.r)/(2*b.r)), 1
 		})
 	}
-	dark := scale3(ltRim, 0.8)
-	// power symbol
-	shape(dst, all, 1.5, func(x, y float64) float64 {
-		p := ltPower
-		ring := math.Abs(math.Hypot(x-p.x, y-p.y)-20) - 4
-		if y < p.y-6 && math.Abs(x-p.x) < 9 {
-			ring = math.Max(ring, 9-math.Abs(x-p.x))
-		}
-		bar := math.Max(math.Abs(x-p.x)-4, math.Abs(y-(p.y-16))-13)
-		return math.Min(ring, bar)
-	}, flat(dark))
-	// minus and plus
-	shape(dst, all, 1.5, rrect(ltVolDn.x-18, ltVolDn.y-5, ltVolDn.x+18, ltVolDn.y+5, 4), flat(dark))
-	shape(dst, all, 1.5, rrect(ltVolUp.x-18, ltVolUp.y-5, ltVolUp.x+18, ltVolUp.y+5, 4), flat(dark))
-	shape(dst, all, 1.5, rrect(ltVolUp.x-5, ltVolUp.y-18, ltVolUp.x+5, ltVolUp.y+18, 4), flat(dark))
+	p := ltPower
+	shape(dst, all, 6, circle(p.x, p.y+4, p.r+3), func(x, y, d float64) ([3]float64, float64) {
+		return [3]float64{0, 0, 0}, 0.3
+	})
+	shape(dst, all, 1.5, circle(p.x, p.y, p.r), func(x, y, d float64) ([3]float64, float64) {
+		return mix(scale3(ltGreen, 1.25), scale3(ltGreen, 0.78), (y-p.y+p.r)/(2*p.r)), 1
+	})
 	drawLTSpeaker(dst, false)
 	return dst
 }
 
-// drawLTSpeaker paints the speaker grille: rows of holes in a round green
-// boss; lit, a little brighter (the book is speaking).
+// drawLTSpeaker paints the speaker: a fan of slots opening upwards from the
+// middle of the frame's top band; lit, they glow (the book is speaking).
 func drawLTSpeaker(dst *image.RGBA, lit bool) {
 	s := ltSpk
-	all := dst.Rect
-	shape(dst, all, 1.5, circle(s.x, s.y+5, s.r+9), flat(scale3(ltRim, 1.05)))
-	shape(dst, all, 1.5, circle(s.x, s.y, s.r), func(x, y, d float64) ([3]float64, float64) {
-		c := mix(scale3(ltGreen, 1.1), scale3(ltGreen, 0.78), (y-s.y+s.r)/(2*s.r))
-		if lit {
-			c = mix(c, [3]float64{220, 250, 170}, 0.4*(1-math.Hypot(x-s.x, y-s.y)/s.r))
+	c := ltSlot
+	if lit {
+		c = [3]float64{120, 200, 250}
+	}
+	for i := 0; i < 13; i++ {
+		a := math.Pi * (0.14 + 0.72*float64(i)/12)
+		ca, sa := math.Cos(a), -math.Sin(a)
+		x0, y0 := s.x+ca*s.r*0.42, s.y+sa*s.r*0.42
+		x1, y1 := s.x+ca*s.r*0.9, s.y+sa*s.r*0.9
+		seg := func(x, y float64) float64 { // a capsule from (x0,y0) to (x1,y1)
+			dx, dy := x1-x0, y1-y0
+			t := math.Max(0, math.Min(1, ((x-x0)*dx+(y-y0)*dy)/(dx*dx+dy*dy)))
+			return math.Hypot(x-x0-t*dx, y-y0-t*dy) - 4
 		}
-		return c, 1
-	})
-	for gy := -3; gy <= 3; gy++ {
-		for gx := -3; gx <= 3; gx++ {
-			hx, hy := s.x+float64(gx)*17, s.y+float64(gy)*17
-			if math.Hypot(hx-s.x, hy-s.y) > s.r-14 {
-				continue
-			}
-			shape(dst, boxOf(hx, hy, hx, hy, 8), 1.2, circle(hx, hy, 4.5), flat(scale3(ltGreen, 0.45)))
-		}
+		shape(dst, boxOf(math.Min(x0, x1), math.Min(y0, y1), math.Max(x0, x1), math.Max(y0, y1), 10), 1.2, seg, func(x, y, d float64) ([3]float64, float64) {
+			return c, 1
+		})
 	}
 }
 
@@ -277,4 +295,17 @@ func drawFinger(dst *image.RGBA, x, y float64, down bool) {
 	shape(dst, boxOf(x, y, x, y, 46), 1.5, func(px, py float64) float64 {
 		return math.Abs(math.Hypot(px-x, py-y)-34) - 2
 	}, func(px, py, d float64) ([3]float64, float64) { return [3]float64{200, 120, 90}, 0.8 })
+}
+
+// ltVolSteps is how many steps the volume buttons turn the sound down,
+// each about 4.5 dB.
+const ltVolSteps = 5
+
+// ltScale turns 16-bit sound (pcm) down by steps of the volume buttons.
+func ltScale(pcm []byte, steps int) {
+	g := int32(65536 * math.Pow(0.6, float64(steps)))
+	for i := 0; i+1 < len(pcm); i += 2 {
+		v := int32(int16(uint16(pcm[i])|uint16(pcm[i+1])<<8)) * g >> 16
+		pcm[i], pcm[i+1] = byte(v), byte(v>>8)
+	}
 }

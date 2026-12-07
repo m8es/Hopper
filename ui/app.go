@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.31.0"
+const Version = "0.32.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -80,6 +80,9 @@ type Settings struct {
 	BeenaJapanese bool `json:"beenaJapaneseTitles"`
 	// Beena: English subtitles for spoken lines, kept on between games
 	BeenaSubs bool `json:"beenaSubtitles"`
+	// BeenaVoice reads the subtitles aloud in English in place of the
+	// Japanese speech.
+	BeenaVoice bool `json:"beenaEnglishVoice"`
 	// BeenaSubsAll makes every Beena game's subtitles in the background
 	BeenaSubsAll bool `json:"beenaSubtitlesAll"`
 	SignInSlot   int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
@@ -459,6 +462,22 @@ func (a *App) Launch(sysID, cart, title string) {
 			a.fail("starting the ClickStart", "ClickStart: "+err.Error())
 			return
 		}
+	case "plugnplay":
+		if cart == "" {
+			a.toast("Choose a game: each Plug & Play game is its own console")
+			return
+		}
+		s, err := emu.StartPlugNPlay(filepath.Join(a.cartDirOf(sys), cart),
+			filepath.Join(a.Dir, "Storage", sys.Folder, strings.TrimSuffix(cart, filepath.Ext(cart))+".eeprom"),
+			filepath.Join(a.Dir, "Firmware", sys.Folder))
+		if err != nil {
+			a.fail("starting the game", "Plug & Play: "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		s.SetRewindEnabled(!a.Set.NoRewind)
+		a.Sess = s
+		a.toast("Plug & Play: the arrows are the joystick, Z is A, X is B, C is C, Enter is Menu (pause)")
 	case "mobigo2", "mobigo":
 		path := ""
 		if cart != "" {
@@ -584,6 +603,9 @@ func (a *App) Launch(sysID, cart, title string) {
 		if a.Set.BeenaSubs { // subtitles stay on (and carry on being made)
 			emu.WhisperDir = a.whisperDir()
 			s.BeenaSubtitles(true)
+		}
+		if a.Set.BeenaVoice {
+			s.BeenaVoice(true)
 		}
 		a.toast("Beena: the mouse is the pen (B: on the book's page instead of the TV), keys 1-6 open the book at that page (0 closes it), arrows and Space are the left pad")
 	case "vreader":
@@ -790,7 +812,7 @@ func (a *App) PlayMouseMove(x, y int) {
 	}
 	if a.touching {
 		a.sendTouch(x, y, true)
-	} else if a.Sess != nil && a.Sess.IsClick() && x >= a.scr.x && y >= a.scr.y && x < a.scr.x+a.scr.w && y < a.scr.y+a.scr.h {
+	} else if a.Sess != nil && (a.Sess.IsClick() || a.Sess.WantsPointer()) && x >= a.scr.x && y >= a.scr.y && x < a.scr.x+a.scr.w && y < a.scr.y+a.scr.h {
 		a.sendTouch(x, y, false) // a mouse, not a finger: the pointer follows without a press
 	}
 }
@@ -1609,6 +1631,16 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 			a.subsErrShown = serr
 			a.toast(serr)
 		}
+		voice := "Voice: Japanese"
+		if a.Sess.BeenaVoice(false) {
+			voice = "Voice: English"
+			if vd, vt, vr, verr := a.Sess.BeenaVoiceProgress(); vr && vt > 0 {
+				voice = fmt.Sprintf("English voice %d/%d", vd, vt)
+			} else if verr != "" && verr != a.subsErrShown {
+				a.subsErrShown = verr
+				a.toast(verr)
+			}
+		}
 		pen := "Pen: TV"
 		if a.Sess.BeenaBookPen(false) {
 			pen = "Pen: book"
@@ -1622,7 +1654,7 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 				if _, have := a.Sess.BeenaEnglish(true); !have {
 					a.toast("This cartridge has no English translation pack yet")
 				}
-			}}, {sub, a.toggleBeenaSubs}}
+			}}, {sub, a.toggleBeenaSubs}, {voice, a.toggleBeenaVoice}}
 		switches["English"], switches[sub] = engOn, subOn
 		bar = append(bar, barButton{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, barButton{"Save", func() { a.SaveSlot(0) }},
 			barButton{"Load", func() { a.LoadSlot(0) }}, barButton{"Full screen", a.toggleFS}, barButton{"Controls", a.showControls})

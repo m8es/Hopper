@@ -213,7 +213,11 @@ func (m *Machine) presentGL() {
 	if addr == 0 {
 		addr = 0x01300000
 	}
-	dst := m.ramAt(addr, w*h*2)
+	phys := addr
+	if m.MachID == ExplorerMachID {
+		phys &^= 0x80000000 // the Explorer's software gives the memory's mirror (0x82E00000)
+	}
+	dst := m.ramAt(phys, w*h*2)
 	if dst == nil {
 		return
 	}

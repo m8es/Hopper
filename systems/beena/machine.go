@@ -60,6 +60,8 @@ type Machine struct {
 	SpeechMute bool
 	Dub        []int16
 	dubPos     int
+	// OnVoice, if set, is called as spoken line i starts.
+	OnVoice func(i int)
 
 	PCM   PCM
 	Music Midi

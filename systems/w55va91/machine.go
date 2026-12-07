@@ -243,6 +243,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 	if GPUTrace != nil && addr>>12 == TracePage {
 		fmt.Fprintf(GPUTrace, "W %03x = %08x pc=%08x t=%.3f\n", addr&0xfff, v, m.CPU.R[15], float64(m.NowNS)/1e9)
 	}
+	if m.writeUniqueKey(addr, size, v) {
+		return
+	}
 	switch {
 	case addr>>12 == uartReg>>12:
 		m.uart.write(m, addr&0xfff, v)

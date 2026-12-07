@@ -64,8 +64,8 @@ var actions = []action{
 	{"tiltup", "Tilt away from you", "Tablet", 'W', -1, true},
 	{"tiltdown", "Tilt toward you", "Tablet", 'S', -1, true},
 	{"tiltmod", "Left stick tilts (hold)", "Tablet", 0, padLT, true},
-	{"btn_a", "A button", "Didj and Explorer", 'Z', padA, true},
-	{"btn_b", "B button", "Didj and Explorer", 'X', padB, true},
+	{"btn_a", "A button", "Didj, Explorer and Plug & Play", 'Z', padA, true},
+	{"btn_b", "B button", "Didj, Explorer and Plug & Play", 'X', padB, true},
 	{"btn_l", "Left shoulder", "Didj and Explorer", 'Q', padLB, true},
 	{"btn_r", "Right shoulder", "Didj and Explorer", 'E', padRB, true},
 	{"btn_hint", "Hint", "Didj and Explorer", 'H', -1, true},
@@ -200,6 +200,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.vreaderKey(vk, down) {
 		return true
 	}
+	if a.pnpKey(vk, down) {
+		return true
+	}
 	if a.mobigoKey(vk, down) {
 		return true
 	}
@@ -245,6 +248,10 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 	}
 	switch ac.id {
 	case "btn_a", "btn_b", "btn_l", "btn_r", "btn_hint", "btn_pause":
+		if s != nil && s.IsPlugNPlay() && (playing || !down) {
+			s.PlugNPlayButton(map[string]string{"btn_a": "a", "btn_b": "b", "btn_l": "c", "btn_r": "c", "btn_pause": "menu"}[ac.id], down)
+			return
+		}
 		if s != nil && s.IsDidj() && (playing || !down) {
 			s.DidjButton(map[string]string{"btn_a": "A", "btn_b": "B", "btn_l": "L", "btn_r": "R", "btn_hint": "Hint", "btn_pause": "Pause"}[ac.id], down)
 		}
@@ -1303,4 +1310,22 @@ func (a *App) beenaKey(vk uint32, down bool) bool {
 		return true
 	}
 	return false
+}
+
+// pnpKey passes the PC keyboard to a Plug & Play game's controller: the
+// arrows are its joystick, Space its A button, Backspace B, C the C button
+// and Enter, V or Esc its Menu (pause) button (Z and X reach A and B
+// through the Controls page).
+func (a *App) pnpKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsPlugNPlay() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		0x0d: "menu", 0x20: "a", 0x08: "b", 'C': "c", 'V': "menu", 0x1b: "menu"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Plug & Play", name, down)
+	a.Sess.PlugNPlayButton(name, down)
+	return true
 }

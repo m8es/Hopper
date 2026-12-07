@@ -19,6 +19,7 @@ var stateCodec = &snap.Codec{
 		"CPU.Hist": true, "CPU.HistN": true,
 	},
 	SkipTypes: map[string]bool{"spg2xx.Machine": true},
+	Transient: map[string]bool{"Machine.ExtRAM": true, "Machine.s110": true, "Machine.Board": true, "Machine.analogPad": true},
 }
 
 const stateMagic = "HOPCLK01"
@@ -38,7 +39,7 @@ type State struct {
 func (m *Machine) CaptureState() *State {
 	st := &State{sig: stateCodec.Signature(m), ThumbW: ScreenW, ThumbH: ScreenH}
 	st.Thumb = append([]byte(nil), m.frame[:]...)
-	st.blob = stateCodec.Encode(make([]byte, 0, 1<<20), m)
+	st.blob = m.CaptureCore(make([]byte, 0, 1<<20))
 	return st
 }
 
@@ -55,15 +56,40 @@ func (m *Machine) RestoreState(st *State) error {
 }
 
 // CaptureCore appends the machine to dst (for rewinding).
-func (m *Machine) CaptureCore(dst []byte) []byte { return stateCodec.Encode(dst, m) }
+func (m *Machine) CaptureCore(dst []byte) []byte {
+	dst = stateCodec.Encode(dst, m)
+	if m.ExtRAM != nil { // the board's RAM after the rest: "XRAM", then the words
+		dst = append(dst, "XRAM"...)
+		for _, w := range m.ExtRAM {
+			dst = append(dst, byte(w), byte(w>>8))
+		}
+	}
+	if m.s110 != nil {
+		dst = m.s110.save(dst)
+	}
+	return dst
+}
 
 // RestoreCore puts back what CaptureCore captured; the machine keeps its
 // ROMs and its wiring, and nothing is held afterwards.
 func (m *Machine) RestoreCore(blob []byte) error {
 	bios, cart, seen, dbg, trap := m.BIOS, m.Cart, m.seen, m.Debug, m.Trap
 	out, vlog, plog, bus, unk := m.AudioOut, m.VoiceLog, m.PortLog, m.CPU.Bus, m.CPU.Unknown
-	if _, err := stateCodec.Decode(blob, m); err != nil {
+	rest, err := stateCodec.Decode(blob, m)
+	if err != nil {
 		return err
+	}
+	m.ExtRAM = nil
+	const xramLen = 4 + 2*(0x400000-extRAMBase)
+	if len(rest) >= xramLen && string(rest[:4]) == "XRAM" {
+		m.ExtRAM = make([]uint16, 0x400000-extRAMBase)
+		for i := range m.ExtRAM {
+			m.ExtRAM[i] = uint16(rest[4+2*i]) | uint16(rest[5+2*i])<<8
+		}
+		rest = rest[xramLen:]
+	}
+	if m.s110 != nil && len(rest) >= s110StateLen && string(rest[:4]) == "S110" {
+		m.s110.load(rest)
 	}
 	m.BIOS, m.Cart, m.seen, m.Debug, m.Trap = bios, cart, seen, dbg, trap
 	m.AudioOut, m.VoiceLog, m.PortLog, m.CPU.Bus, m.CPU.Unknown = out, vlog, plog, bus, unk

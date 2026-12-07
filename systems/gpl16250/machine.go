@@ -23,6 +23,11 @@ type Machine struct {
 
 	clockGen uint64
 	segClock uint64
+	wait     struct { // a TV game's wait loop as last seen
+		pc            uint32
+		regs          [16]uint32
+		writes, reads uint64
+	}
 }
 
 // Firmware is the set of images a machine boots from.
@@ -56,6 +61,22 @@ func New(fw Firmware) (*Machine, error) {
 		if len(fw.InternalROM) != 0x20000 {
 			return nil, fmt.Errorf("the internal ROM must be 128 KiB (it is %d bytes)", len(fw.InternalROM))
 		}
+		if len(fw.SPI) == 0 && len(fw.NAND) != 138412032 && len(fw.NAND)%528 == 0 {
+			// a TV game on a small-page NAND (JAKKS' later games): the
+			// boot ROM loads the game from the flash
+			m.Model = MobiGo2
+			b.InternalROM = bytesToWords(fw.InternalROM)
+			b.NAND.Bytes = fw.NAND
+			b.NAND.Small = 1
+			b.TV = 1
+			// 32 MB of SDRAM (chip select 1 is set up 16M words long);
+			// Star Wars and the Disney Ultimotion game use it all
+			b.SDRAM = make([]uint16, 4*sdramWords)
+			for i := range b.SDRAM {
+				b.SDRAM[i] = 0xffff
+			}
+			goto built
+		}
 		if len(fw.SPI) != 0x200000 {
 			return nil, fmt.Errorf("the SPI image must be 2 MiB (it is %d bytes)", len(fw.SPI))
 		}
@@ -66,6 +87,7 @@ func New(fw Firmware) (*Machine, error) {
 		b.SPI.Bytes = fw.SPI
 		b.NAND.Bytes = fw.NAND
 	}
+built:
 	if len(fw.Cart) != 0 {
 		b.CartMem = bytesToWords(fw.Cart)
 	}
@@ -97,10 +119,43 @@ func (m *Machine) RunCycles(n uint64) {
 		if m.Bus.Cycles < before { // a system reset restarts the count
 			end = m.Bus.Cycles + n/4
 		}
-		if to := c.LPC(); to < pc && pc-to < 16 && !NoIdleSkip {
-			m.idleSkip(to, end)
+		if to := c.LPC(); to < pc && pc-to < 32 && !NoIdleSkip {
+			if pc-to < 16 {
+				m.idleSkip(to, end)
+			}
+			if m.Bus.TV != 0 {
+				m.waitLoop(to, end)
+			}
 		}
 	}
+}
+
+// waitLoop recognises a TV game waiting for an interrupt: a short loop
+// that comes round to pc again with every register the same, having
+// written nothing and read no device register, cannot change anything
+// until an interrupt or another event, so the clock goes to the next one.
+func (m *Machine) waitLoop(pc uint32, end uint64) {
+	c, b := m.CPU, m.Bus
+	w := &m.wait
+	if w.pc != pc || w.regs != c.R || w.writes != b.writes || w.reads != b.mmioReads {
+		w.pc, w.regs, w.writes, w.reads = pc, c.R, b.writes, b.mmioReads
+		return
+	}
+	b.updatePeriodicEvents(false)
+	to := end
+	if t := b.nextPeriodicEventCycles; t != 0 && t < to {
+		to = t
+	}
+	if t := m.Audio.NextMixCycle; t > b.Cycles && t < to {
+		to = t
+	}
+	if b.PPUGoPending && b.PPUGoDueCycles > b.Cycles && b.PPUGoDueCycles < to {
+		to = b.PPUGoDueCycles
+	}
+	if to > b.Cycles {
+		b.Cycles = to
+	}
+	w.pc = 0 // look again from the next round
 }
 
 // NoIdleSkip turns idle-loop skipping off (to compare against).

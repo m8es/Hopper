@@ -34,6 +34,11 @@ type Machine struct {
 	IO   [0x100]uint16 // 0x3d00-0x3dff
 	BIOS []uint16      // internal ROM (chip select 0)
 	Cart []uint16      // cartridge ROM, nil when the slot is empty
+	// ExtRAM is RAM some JAKKS boards have at the top of the address space
+	// (0x3f0000-0x3fffff, where an 8 MB ROM is empty): made when a game
+	// first writes there. Saved after the rest of a state.
+	ExtRAM []uint16
+	s110   *spg110 // an SPG110 board's picture unit (nil on the SPG2xx)
 
 	dmaBusy   bool
 	DMA       [4]uint16 // 0x3e00-0x3e03: source low, source high, length, destination
@@ -59,6 +64,29 @@ type Machine struct {
 	VoiceLog  func(cmd uint16) // debugging: commands sent to the speech chip
 	PortLog   func(reg uint32, v uint16)
 	Trap      func() bool // debugging: called after every instruction; true stops the frame
+	// Board is BoardJAKKS for a JAKKS Pacific plug-and-play TV game: the game's ROM
+	// is all the external memory, the controller is wired to port A
+	// (pressed = 1) and there is none of the ClickStart's speech chip,
+	// keyboard link or companion chip. The save EEPROM is the same.
+	Board     int
+	analogPad int // 1 once a JAKKS game has read an analog joystick (see jakksADC)
+}
+
+// Boards the chip is found on.
+const (
+	BoardClickStart = iota
+	BoardJAKKS
+)
+
+// IsJAKKS reports whether this is a JAKKS Pacific TV game.
+func (m *Machine) IsJAKKS() bool { return m.Board == BoardJAKKS }
+
+// NewJAKKS makes a JAKKS Pacific TV game around its ROM.
+func NewJAKKS(rom []uint16) *Machine {
+	m := New(rom)
+	m.Board = BoardJAKKS
+	m.PortIn = [3]uint16{}
+	return m
 }
 
 func New(bios []uint16) *Machine {
@@ -92,8 +120,13 @@ func (m *Machine) note(kind string, addr uint32, v uint16) {
 // built-in ROM's lower half otherwise. Port B pin 7, when a program drives
 // it low, swaps in the other of the two (programs do this from RAM to read
 // the other ROM's header).
+const extRAMBase = 0x3f0000
+
 func (m *Machine) rom(addr uint32) uint16 {
-	if addr < 0x200000 {
+	if m.ExtRAM != nil && addr >= extRAMBase {
+		return m.ExtRAM[addr-extRAMBase]
+	}
+	if addr < 0x200000 && m.Board != BoardJAKKS { // the ClickStart's cartridge swap; JAKKS boards have none
 		swap := m.IO[0x08]&0x80 != 0 && m.IO[0x07]&0x80 == 0
 		if (m.Cart != nil) != swap {
 			if m.Cart == nil {
@@ -110,6 +143,19 @@ func (m *Machine) rom(addr uint32) uint16 {
 
 func (m *Machine) Read(addr uint32) uint16 {
 	addr &= 0x3fffff
+	if m.s110 != nil && addr < 0x4000 {
+		if addr < 0x1000 {
+			return m.RAM[addr]
+		}
+		a, own := s110Map(addr)
+		if own {
+			return m.s110Read(a)
+		}
+		if a == 0x3fff00 {
+			return 0
+		}
+		addr = a
+	}
 	switch {
 	case addr < 0x2800:
 		return m.RAM[addr]
@@ -133,6 +179,26 @@ func (m *Machine) Read(addr uint32) uint16 {
 
 func (m *Machine) Write(addr uint32, v uint16) {
 	addr &= 0x3fffff
+	if m.s110 != nil && addr < 0x4000 {
+		if addr < 0x1000 {
+			m.RAM[addr] = v
+			return
+		}
+		a, own := s110Map(addr)
+		if own {
+			m.s110Write(a, v)
+			return
+		}
+		if a == 0x3fff00 {
+			return
+		}
+		if a >= 0x3000 && a < 0x3080 && a&0xf == 0xe {
+			// a channel's pitch: register 14 here, the phase register
+			// on the SPG2xx
+			m.spuWrite(0x3200+a&0x70|4, v)
+		}
+		addr = a
+	}
 	switch {
 	case addr < 0x2800:
 		m.RAM[addr] = v
@@ -158,6 +224,11 @@ func (m *Machine) Write(addr uint32, v uint16) {
 			m.DMA[3] = uint16((dst + uint32(v)) & 0x3fff)
 			m.dmaBusy = false
 		}
+	case addr >= extRAMBase && m.Board == BoardJAKKS:
+		if m.ExtRAM == nil {
+			m.ExtRAM = make([]uint16, 0x400000-extRAMBase)
+		}
+		m.ExtRAM[addr-extRAMBase] = v
 	default:
 		m.note("W?", addr, v)
 	}
@@ -186,7 +257,13 @@ func (m *Machine) ioRead(addr uint32) uint16 {
 		p := (r - 1) / 5
 		dir := m.IO[r+2]
 		in := m.PortIn[p]
-		if p == 2 {
+		if p == 2 && m.IsJAKKS() {
+			if m.ee.out {
+				in &^= 1
+			} else {
+				in |= 1 // the I2C data line idles high
+			}
+		} else if p == 2 {
 			// Port C bits 10-12 talk to a companion chip the BIOS sets up at
 			// start: bit 11 is its data line (idle low) and bit 10 a clock
 			// the BIOS times its oscillator against.
@@ -224,8 +301,11 @@ func (m *Machine) ioRead(addr uint32) uint16 {
 		return v
 	case 0x36: // UART receive data
 		return uint16(m.rxByte)
-	case 0x27: // ADC: battery level, full
-		return 0x0fff
+	case 0x27:
+		if m.IsJAKKS() {
+			return m.jakksADC()
+		}
+		return 0x0fff // ADC: battery level, full
 	case 0x51: // serial memory status: always ready
 		return 0x8000
 	case 0x50, 0x52, 0x53:
@@ -286,7 +366,9 @@ func (m *Machine) ioWrite(addr uint32, v uint16) {
 		m.IO[r] = v
 		if r == 0x0c || r == 0x0b || r == 0x0d {
 			out, dir := m.IO[0x0c], m.IO[0x0d]
-			m.voicePins(out, dir, oldOut, oldDir)
+			if !m.IsJAKKS() {
+				m.voicePins(out, dir, oldOut, oldDir)
+			}
 			m.ee.pins(dir&2 == 0 || out&2 != 0, dir&1 == 0 || out&1 != 0)
 		}
 		if m.PortLog != nil {
@@ -325,7 +407,11 @@ func (m *Machine) updateIRQ() {
 	// Fast interrupt: any sound channel's, and the picture unit's when the
 	// program has routed it there (register 0x3d2e = 0).
 	fiq := m.SPU[gFIQStat] != 0
-	if m.PPU[0x62]&m.PPU[0x63]&7 != 0 {
+	if m.s110 != nil {
+		if m.s110IRQ() {
+			lines |= 1 << 0
+		}
+	} else if m.PPU[0x62]&m.PPU[0x63]&7 != 0 {
 		if m.fiqSel == 0 {
 			fiq = true
 		} else {
@@ -337,6 +423,27 @@ func (m *Machine) updateIRQ() {
 		lines |= 1 << 4 // sound unit beat
 	}
 	io := m.IO[0x21] & m.IO[0x22]
+	if m.s110 != nil {
+		// the SPG110's lines (MAME's notes): timers IRQ 3, UART and keys
+		// IRQ 4, the frequency interrupts IRQ 5 and 6
+		if io&(irqTmrA|irqTmrB) != 0 {
+			lines |= 1 << 3
+		}
+		if io&(irqUART|irqKey|0x6000) != 0 {
+			lines |= 1 << 4
+		}
+		if io&(irq1024|irq2048|irq4096) != 0 {
+			lines |= 1 << 5
+		}
+		if io&(irqTMB1|irqTMB2|irq2Hz|irq4Hz) != 0 {
+			lines |= 1 << 6
+		}
+		if m.SPU[gBeat]&0xc000 == 0xc000 {
+			lines |= 1 << 7
+		}
+		m.CPU.IRQLines = lines
+		return
+	}
 	if io&(irqTmrA|irqTmrB) != 0 {
 		lines |= 1 << 2
 	}
@@ -357,7 +464,9 @@ func (m *Machine) updateIRQ() {
 
 // RunFrame runs the machine for one frame of the picture.
 func (m *Machine) RunFrame() {
-	m.sendPad()
+	if !m.IsJAKKS() {
+		m.sendPad()
+	}
 	m.voiceFrame()
 	for line := 0; line < linesPerFrame; line++ {
 		m.Line = line
@@ -369,16 +478,18 @@ func (m *Machine) RunFrame() {
 				return
 			}
 		}
-		if line >= 1 && line <= ScreenH {
+		if m.s110 != nil {
+			m.s110Line(line)
+		} else if line >= 1 && line <= ScreenH {
 			// Each line is drawn one line-time late: programs that recolour
 			// the picture line by line (sky gradients) write a line's colours
 			// from an interrupt that this timing would otherwise put too late.
 			m.renderLine(line - 1)
 		}
-		if line == ScreenH {
+		if m.s110 == nil && line == ScreenH {
 			m.PPU[0x63] |= 1 // vertical blanking
 		}
-		if uint16(line) == m.PPU[0x36] && m.PPU[0x62]&2 != 0 {
+		if m.s110 == nil && uint16(line) == m.PPU[0x36] && m.PPU[0x62]&2 != 0 {
 			m.PPU[0x63] |= 2 // line compare
 		}
 		// Timebase: 262 lines x 60 frames is close to 15.7 kHz; divide it down.
@@ -420,3 +531,34 @@ func (m *Machine) RunFrame() {
 	}
 	m.spu.buf = m.spu.buf[:0]
 }
+
+// jakksADC is the conversion a JAKKS game reads. Controllers with an
+// analog joystick have it on ADC channel 0 (left to right) and channel 1 or
+// 2 (up to down), which here follow the digital directions; other channels
+// read full (the battery). A game that reads the stick marks the machine
+// as having one (AnalogPad), which also tells how its buttons are wired.
+func (m *Machine) jakksADC() uint16 {
+	in := m.PortIn[0]
+	axis := func(lo, hi uint16) uint16 {
+		switch {
+		case in&lo != 0 && in&hi == 0:
+			return 0x000
+		case in&hi != 0 && in&lo == 0:
+			return 0xfff
+		}
+		return 0x800
+	}
+	switch ch := m.IO[0x25] >> 4 & 3; ch {
+	case 0:
+		return axis(1<<13, 1<<12) // left, right
+	case 1, 2:
+		if ch == 2 { // the Star Wars controllers' stick (channels 0 and 2)
+			m.analogPad = 1
+		}
+		return axis(1<<15, 1<<14) // up, down
+	}
+	return 0x0fff
+}
+
+// AnalogPad reports whether the game has read an analog joystick.
+func (m *Machine) AnalogPad() bool { return m.analogPad != 0 }

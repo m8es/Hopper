@@ -2,8 +2,10 @@ package emu
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/draw"
@@ -52,8 +54,10 @@ type padCore struct {
 
 	goSpots map[string]leappad.GoSpot // where GO is for each spread (found by trying the book's margin buttons)
 	goTries int
+	goFile  string // where the GO spots found are kept for next time
 	goBusy  bool
 	goNext  uint64 // frame from which to look for GO again
+	goSure  bool   // the spots were confirmed by a second look (or came from Storage)
 
 	penShown bool    // draw the pen on the picture
 	penDown  bool    // touching (else hovering just after a touch)
@@ -69,6 +73,7 @@ type padCore struct {
 	out       *image.RGBA
 	touchWas  bool // the pen was down at the last touch (for the power button)
 	little    bool // a LittleTouch LeapPad: touch switches, no pen
+	vol       int  // the LittleTouch's volume buttons: steps below full (0 is full)
 }
 
 // LeapPadPagesDir is where the page pictures of the cartridge at cartPath go.
@@ -147,6 +152,15 @@ func StartLeapPad(path, storageDir string, firmwareDir ...string) (*Session, err
 	c := &padCore{m: m, pagesAt: LeapPadPagesDir(path), dirty: true, little: little}
 	if err := os.MkdirAll(storageDir, 0o755); err == nil {
 		c.eeFile = filepath.Join(storageDir, safeName(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))+".eeprom")
+		if !little {
+			c.goFile = filepath.Join(storageDir, fmt.Sprintf("go-%08x-v%d.json", crc32.ChecksumIEEE(cart), goSearchVersion))
+			if b, err := os.ReadFile(c.goFile); err == nil {
+				var z map[string]leappad.GoSpot
+				if json.Unmarshal(b, &z) == nil && len(z) > 0 {
+					c.goSpots, c.goSure = z, true // found on an earlier run: GO works from the start
+				}
+			}
+		}
 		if b, err := os.ReadFile(c.eeFile); err == nil && len(b) == len(m.EE.Data) {
 			copy(m.EE.Data, b)
 		}
@@ -607,20 +621,47 @@ func (s *Session) padLoop() {
 						}()
 					}
 				}
-				if !c.little && c.goSpots == nil && !c.goBusy && c.frames > 300 && c.frames >= c.goNext && c.goTries < 4 {
+				// Books list their GO zones about two seconds after starting (the
+				// 2001 kernel a few at a time), so look from 3.3 s on, then once
+				// more 5 s later to confirm before keeping the spots in Storage.
+				look := c.goSpots == nil && c.goTries < 4 || c.goSpots != nil && !c.goSure && c.goTries < 6
+				if !c.little && look && !c.goBusy && c.frames > 200 && c.frames >= c.goNext {
 					c.goBusy = true
 					c.goTries++
 					st, cart, geom := c.m.CaptureState(), c.m.Cart, c.m.Geom
 					go func() {
 						z := leappad.GoTargets(cart, geom, st, leappad.TouchAreasOf(cart, geom, st))
+						if bk, ok := bookOf(cart); ok && bk.FirstView > 0 {
+							z = renameViews(z, bk.FirstView)
+						}
 						s.mu.Lock()
-						if len(z) == 0 {
+						defer s.mu.Unlock()
+						c.goBusy = false
+						switch {
+						case len(z) == 0 && c.goSpots == nil:
 							// nothing yet (the book still starting up): look again in a
 							// few seconds
-							z, c.goNext = nil, c.frames+300
+							c.goNext = c.frames + 120
+						case c.goSpots == nil:
+							c.goSpots, c.goNext = z, c.frames+300 // use them now; confirm later
+						case len(z) == 0:
+							// busy at the moment (speaking): confirm a little later
+							if c.goTries < 6 {
+								c.goNext = c.frames + 300
+							} else {
+								c.goSure = true
+							}
+						default:
+							if len(z) >= len(c.goSpots) {
+								c.goSpots = z
+							}
+							c.goSure = true
+							if len(c.goSpots) > 0 && c.goFile != "" {
+								if b, err := json.Marshal(c.goSpots); err == nil {
+									os.WriteFile(c.goFile, b, 0o644)
+								}
+							}
 						}
-						c.goSpots, c.goBusy = z, false
-						s.mu.Unlock()
 					}()
 				}
 				c.penWas = c.m.PenDown
@@ -641,6 +682,9 @@ func (s *Session) padLoop() {
 					s.fmu.Unlock()
 				}
 				if pcm := c.m.TakeAudio(); len(pcm) > 0 && !turbo {
+					if c.vol > 0 {
+						ltScale(pcm, c.vol)
+					}
 					s.audioIn(pcm)
 				}
 				s.fmu.Lock()
@@ -712,6 +756,11 @@ func (s *Session) padFrame() (pix []byte, w, h int, on bool, gen uint64) {
 	return s.frame, padW, padH, true, s.fgen
 }
 
+// goSearchVersion is in the name of the file the GO spots are kept in:
+// raised when the search changes, so spots found by an older one are not
+// used.
+const goSearchVersion = 1
+
 // padTouch puts the pen on the book at (x, y) of the picture.
 func (s *Session) padTouch(x, y int, down bool) {
 	s.mu.Lock()
@@ -721,6 +770,14 @@ func (s *Session) padTouch(x, y int, down bool) {
 	c.touchWas = down
 	if press && (!c.little && onPowerButton(x, y) || c.little && onCircle(x, y, ltPower)) {
 		c.m.Reset()
+		return
+	}
+	if c.little && press && onCircle(x, y, ltVolDn) && c.vol < ltVolSteps {
+		c.vol++
+		return
+	}
+	if c.little && press && onCircle(x, y, ltVolUp) && c.vol > 0 {
+		c.vol--
 		return
 	}
 	s.fmu.Lock()

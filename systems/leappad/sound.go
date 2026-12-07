@@ -1,6 +1,10 @@
 package leappad
 
-import "math"
+import (
+	"math"
+	"sort"
+	"sync"
+)
 
 // The sound unit.
 //
@@ -169,8 +173,15 @@ func (m *Machine) speechSamples(a uint32) int {
 // nextClip finds where the clip starting at a ends: the next start in the
 // cartridge's sound table, or 2 KB later.
 func (m *Machine) nextClip(a uint32) uint32 {
-	if m.clips == nil {
-		m.clips = soundTable(m.Cart)
+	if m.clips == nil && len(m.Cart) > 0 {
+		// the probing copies of the machine share the cartridge: work its
+		// table out once
+		if t, ok := clipTables.Load(&m.Cart[0]); ok {
+			m.clips = t.([]uint32)
+		} else {
+			m.clips = soundTable(m.Cart)
+			clipTables.Store(&m.Cart[0], m.clips)
+		}
 	}
 	lo, hi := 0, len(m.clips)
 	for lo < hi {
@@ -186,6 +197,9 @@ func (m *Machine) nextClip(a uint32) uint32 {
 	}
 	return a + 2048
 }
+
+// clipTables keeps each cartridge's sound table, by its first byte.
+var clipTables sync.Map
 
 // soundTable lists the physical start addresses of the cartridge's sounds
 // (the table the header's sixth entry points to: a 16-bit count, then 32-bit
@@ -211,12 +225,7 @@ func soundTable(cart []byte) []uint32 {
 			out = append(out, a)
 		}
 	}
-	// sort
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j] < out[j-1]; j-- {
-			out[j], out[j-1] = out[j-1], out[j]
-		}
-	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
 }
 

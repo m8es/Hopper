@@ -31,6 +31,9 @@ type mobigoCore struct {
 	nandChanged bool // the flash has changes not yet written to Storage
 	lastSave    time.Time
 	namer       mgNamer // the child's name chosen in Hopper (MobiGo 2)
+	pnp         bool    // a GeneralPlus Plug & Play TV game, not a MobiGo
+	swapAB      bool    // its A and B buttons are the other way round
+	aimFire     bool    // the mouse button holds a light gun's trigger
 	// 48 kHz to 32 kHz
 	rsPos  float64
 	rsPrev [2]int16
@@ -375,7 +378,7 @@ func (s *Session) mobigoFrame() (pix []byte, w, h int, on bool, gen uint64) {
 }
 
 // IsMobiGo reports whether this session is a MobiGo or MobiGo 2.
-func (s *Session) IsMobiGo() bool { return s.mg != nil }
+func (s *Session) IsMobiGo() bool { return s.mg != nil && !s.mg.pnp }
 
 // Upright reports a console whose picture is never turned and which has no
 // tablet controls (ClickStart, MobiGo, V.Reader).
@@ -423,6 +426,10 @@ func (s *Session) MobiGoTilt(dir int, down bool) {
 func (s *Session) mobigoTouch(x, y int, down bool) {
 	x = min(max(x, 0), gpl16250.W-1)
 	y = min(max(y, 0), gpl16250.H-1)
+	if s.mg.pnp {
+		s.pnpAim(x, y, down)
+		return
+	}
 	// The panel's electrodes run opposite to the screen (the retail
 	// calibration recovered from the firmware).
 	const xMin, xMax, yMin, yMax = 0x0186, 0x0e80, 0x02b6, 0x0d5c
@@ -534,4 +541,38 @@ func (s *Session) mobigoLoad(path string) (string, error) {
 	s.abuf = s.abuf[:0]
 	s.amu.Unlock()
 	return info.Cart, nil
+}
+
+// pnpAim points a Plug & Play light gun with the mouse: the pointer places
+// the blaster's lights in the game's camera picture and a press fires. One
+// camera pixel is about 4.2 screen pixels; the camera's centre (64, 48)
+// puts the crosshair at 170, 127 in Toy Story Mania (trigger A) and at
+// 143, 95 in Star Wars (trigger B), told apart by their NAND layout.
+func (s *Session) pnpAim(x, y int, down bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.mg.m.Bus
+	if !b.CameraOn() {
+		return
+	}
+	cx, cy, fire := 170, 127, "a"
+	if !b.NAND.LoaderRepeated() {
+		cx, cy, fire = 143, 95, "b"
+	}
+	b.SetAim(64+(x-cx)*10/42, 48+(y-cy)*10/42)
+	if down != s.mg.aimFire {
+		s.mg.aimFire = down
+		gpPlugNPlayButton(b, fire, down, false)
+	}
+}
+
+// WantsPointer reports whether the game follows the mouse without a press
+// (a Plug & Play light gun).
+func (s *Session) WantsPointer() bool {
+	if s.mg == nil || !s.mg.pnp {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mg.m.Bus.CameraOn()
 }

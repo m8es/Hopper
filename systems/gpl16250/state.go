@@ -16,7 +16,7 @@ import (
 // caller supplies (the owner's flash usually differs in a handful of pages).
 
 var stateCodec = &snap.Codec{
-	Transient: map[string]bool{"Bus.irq": true, "Audio.mix": true},
+	Transient: map[string]bool{"Bus.irq": true, "Bus.TV": true, "NAND.Small": true, "Bus.spiRx": true, "Bus.writes": true, "Bus.mmioReads": true, "Bus.aim": true, "Machine.wait": true, "Audio.mix": true},
 	Skip: map[string]bool{
 		"Bus.CartMem": true, "Bus.BoardROM": true, "Bus.InternalROM": true,
 		"NAND.Bytes": true, "NAND.Dirty": true, "SPINor.Bytes": true,

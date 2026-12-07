@@ -255,9 +255,20 @@ func (m *Machine) spriteLine(line *[ScreenW]uint16, y int, depth uint16) {
 		}
 		tw := 8 << (attr >> 4 & 3)
 		th := 8 << (attr >> 6 & 3)
-		x := (160 + int(int16(s[1]<<7)>>7)) - tw/2
-		top := (120 - int(int16(s[2]<<7)>>7)) - th/2 + 8
-		row := y - top
+		var x, row int
+		if m.PPU[0x42]&2 != 0 {
+			// top-left coordinates, 9 bits each, wrapping round the
+			// 512-pixel space (a sprite can come in from the left or top)
+			x = int(s[1] & 0x1ff)
+			if x > 512-tw {
+				x -= 512
+			}
+			row = (y - int(s[2]&0x1ff)) & 0x1ff
+		} else {
+			x = (160 + int(int16(s[1]<<7)>>7)) - tw/2
+			top := (120 - int(int16(s[2]<<7)>>7)) - th/2 + 8
+			row = y - top
+		}
 		if row < 0 || row >= th {
 			continue
 		}

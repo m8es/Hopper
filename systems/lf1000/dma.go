@@ -32,8 +32,18 @@ const AudioRate = 32000
 
 func (m *Machine) dmaRead(off uint32) uint32 {
 	ch := &m.dma[off>>7]
+	if m.Debug != nil && m.Trace(off) {
+		fmt.Fprintf(m.Debug, "[dma] %.4f R ch%d+%02x src=%x mode=%x q=%d\n", float64(m.NowNS)/1e9, off>>7, off&0x7f, ch.src, ch.mode, len(ch.queue))
+	}
 	switch off & 0x7f {
 	case 0x00:
+		if ch.doneAt != 0 && ch.mode&(1<<16) != 0 && m.MachID == ExplorerMachID {
+			// a sound transfer under way: the source address moves on as it
+			// plays (the Explorer's sound driver reads it as the play position)
+			n := uint64(ch.length) + 1
+			left := (ch.doneAt - min(ch.doneAt, m.NowNS)) * AudioRate * 4 / 1e9
+			return ch.src + uint32(n-min(n, left))&^3
+		}
 		return ch.src
 	case 0x04:
 		return ch.dst
