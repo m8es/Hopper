@@ -54,6 +54,7 @@ type VJoy struct {
 	uTx            byte
 	uTxWait        int
 	babyMode       uint16 // the V.Smile Baby's switch
+	teleTick       uint32 // the Telestory's port C noise
 
 	fifo                          []byte
 	sel, rts, txActive, active    bool
@@ -245,7 +246,7 @@ func (m *Machine) joyData(b byte) {
 		j.probe[0] = j.probe[1]
 	}
 	j.probe[1] = b
-	m.joyPush(0xb0 | ((j.probe[0]+j.probe[1]+0x0f)&0x0f)^0x05)
+	m.joyPush(0xb0 | ((j.probe[0] + j.probe[1] + 0x0f) & 0x0f) ^ 0x05)
 }
 
 func joyUD(v byte) byte {

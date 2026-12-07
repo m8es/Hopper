@@ -612,7 +612,7 @@ func copyFile(src, dst string) error {
 // drawSetup is the Set up page.
 func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	sub := "Hopper runs each console's own system software and your own cartridges. It comes with none of LeapFrog's or VTech's software: you add it once."
-	if !a.fwOK && !a.systemReady(emu.Systems[1]) {
+	if cs, _ := emu.SystemByID("clickstart"); !a.fwOK && !a.systemReady(cs) {
 		sub = "Welcome! " + sub
 	}
 	top := y
@@ -723,9 +723,8 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 		}
 		return "not set up yet"
 	}
-	csOK := a.systemReady(emu.Systems[1])
-	m2OK := a.systemReady(emu.Systems[2])
-	m1OK := a.systemReady(emu.Systems[3])
+	sysOK := func(id string) bool { sys, _ := emu.SystemByID(id); return a.systemReady(sys) }
+	csOK, m2OK, m1OK := sysOK("clickstart"), sysOK("mobigo2"), sysOK("mobigo")
 	csBody := "Its built-in software (BIOS) comes from the console itself; LeapFrog offers no download. Choose your dump: an 8 MB .bin or a .zip holding it."
 	m2Body := "Needs your MobiGo 2's 128 KB internal ROM, 2 MB SPI flash and 132 MB NAND flash. Choose a folder or zip holding them; Hopper finds each by its size."
 	m1Body := "Needs your MobiGo's 8 MB system ROM: a .bin, or a .zip holding it. Cartridges are shared with the MobiGo 2."

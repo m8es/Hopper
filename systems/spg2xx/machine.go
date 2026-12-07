@@ -70,7 +70,7 @@ type Machine struct {
 	// keyboard link or companion chip. The save EEPROM is the same.
 	Board     int
 	Joy       VJoy // the V.Smile's joystick
-	analogPad int // 1 once a JAKKS game has read an analog joystick (see jakksADC)
+	analogPad int  // 1 once a JAKKS game has read an analog joystick (see jakksADC)
 }
 
 // Boards the chip is found on.
@@ -128,6 +128,9 @@ func (m *Machine) note(kind string, addr uint32, v uint16) {
 const extRAMBase = 0x3f0000
 
 func (m *Machine) rom(addr uint32) uint16 {
+	if m.Board == BoardTelestory {
+		return m.teleRead(addr)
+	}
 	if m.IsVSmile() {
 		return m.vsROM(addr)
 	}
@@ -232,6 +235,8 @@ func (m *Machine) Write(addr uint32, v uint16) {
 			m.DMA[3] = uint16((dst + uint32(v)) & 0x3fff)
 			m.dmaBusy = false
 		}
+	case addr >= teleRAMBase && m.Board == BoardTelestory:
+		m.ExtRAM[addr-teleRAMBase] = v
 	case addr >= extRAMBase && m.Board == BoardJAKKS:
 		if m.ExtRAM == nil {
 			m.ExtRAM = make([]uint16, 0x400000-extRAMBase)
@@ -268,7 +273,9 @@ func (m *Machine) ioRead(addr uint32) uint16 {
 		if m.IsVSmile() {
 			return m.IO[r+1]&dir | m.vsPortIn(p)&^dir
 		}
-		if p == 2 && m.IsJAKKS() {
+		if p == 2 && m.IsTelestory() {
+			in = m.telePortC()
+		} else if p == 2 && m.IsJAKKS() {
 			if m.ee.out {
 				in &^= 1
 			} else {
@@ -405,7 +412,7 @@ func (m *Machine) ioWrite(addr uint32, v uint16) {
 			m.vsPortCWritten()
 		} else if r == 0x0c || r == 0x0b || r == 0x0d {
 			out, dir := m.IO[0x0c], m.IO[0x0d]
-			if !m.IsJAKKS() {
+			if !m.IsJAKKS() && !m.IsTelestory() {
 				m.voicePins(out, dir, oldOut, oldDir)
 			}
 			m.ee.pins(dir&2 == 0 || out&2 != 0, dir&1 == 0 || out&1 != 0)
@@ -507,10 +514,10 @@ func (m *Machine) updateIRQ() {
 
 // RunFrame runs the machine for one frame of the picture.
 func (m *Machine) RunFrame() {
-	if !m.IsJAKKS() && !m.IsVSmile() {
+	if !m.IsJAKKS() && !m.IsVSmile() && !m.IsTelestory() {
 		m.sendPad()
 	}
-	if !m.IsVSmile() {
+	if !m.IsVSmile() && !m.IsTelestory() {
 		m.voiceFrame()
 	}
 	for line := 0; line < linesPerFrame; line++ {
@@ -620,8 +627,8 @@ func (m *Machine) AnalogPad() bool { return m.analogPad != 0 }
 // and line-rate remainders live in register slots the chip does not use, so
 // save states keep them without a new layout.
 const (
-	ioTimerPreload = 0xfc // A, then B
-	ioTimerAcc     = 0xfe // A, then B
+	ioTimerPreload = 0xfc               // A, then B
+	ioTimerAcc     = 0xfe               // A, then B
 	lineRate       = linesPerFrame * 60 // lines a second
 )
 
