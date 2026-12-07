@@ -270,6 +270,13 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 			return
 		}
 	}
+	if fromPad && s != nil && s.IsTelestory() && (ac.id == "shake" || ac.id == "rotate") {
+		// X and Y are the Telestory's yellow and green buttons (A red, B blue)
+		if playing || !down {
+			s.TelestoryButton(map[string]string{"shake": "yellow", "rotate": "green"}[ac.id], down)
+		}
+		return
+	}
 	if fromPad && s != nil && s.IsMobiGo() {
 		// A MobiGo on a controller: the pad and stick are its arrows, B its
 		// Exit key (back), Start its OK key and Y Help. A stays a touch at
@@ -851,7 +858,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"LeapPad: click the page pictures to touch them with the pen; Left and Right (or Page Up and Page Down) turn the pictures, G touches GO for the page shown, End is the power button.",
 		"V.Smile and V.Smile Motion: the arrows are the joystick, Enter or Space OK, Z X C V the red, yellow, green and blue buttons, H Help, Esc or Backspace Quit, A ABC. On a controller: A OK, B Quit, X Y and the bumpers red, yellow, green, blue, left trigger Help, Start ABC.",
 		"V.Smile Baby: Z X C V B are the yellow, blue, orange, green and red keys, N the cloud, Space or Enter the ball, Esc Exit, 1 2 3 the mode switch.",
-		"Telestory: Left and Right turn the page, Z X C V are the red, blue, yellow and green buttons, R Read To Me, Enter or Esc Menu.",
+		"Telestory: Left and Right turn the page, Z X C V are the red, blue, yellow and green buttons, R Read To Me, Enter or Esc Menu. On a controller: A B X Y red, blue, yellow, green; the bumpers turn the page. On the headphones screen, red (TV) shows the pictures; green (No TV) is the toy's listen-only mode, with a blank screen: Ctrl+R (or Restart rather than Continue) brings the choice back.",
 		"Plug & Play: the arrows are the joystick, Space A, Backspace B, C the C button, Enter or Esc Menu; the blaster games aim with the mouse.",
 		"Beena: 1 to 6 open the book at that page and 0 closes it, Page Up and Page Down turn it; the arrows and Space are the left pad and its button, I J K L and Enter the right pad; B moves the pen between the TV and the book; T English, S subtitles; End resets.",
 	} {

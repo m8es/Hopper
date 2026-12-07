@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.33.16 (7 December 2026)
+- Telestory: the black screen after the headphones page is the toy's own "No TV" (listen-only)
+  mode, chosen with the green button; red (TV) shows the pictures. Hopper now says so when a book
+  starts and on the Controls page, and that Ctrl+R (or Restart rather than Continue) brings the
+  choice back. On a controller, X and Y are now the yellow and green buttons (A red, B blue).
+- Dropping a .7z archive unpacks it (LZMA and LZMA2, as 7-Zip makes them) and adds what is in it.
+  An archive cut short by an unfinished download is reported as such.
+- V.Flash / V.Smile Pro disc images (.bin with .cue) dropped on Hopper go to Cartridges\VFlash,
+  with their .cue; they were filed as iXL discs.
+
 ## 0.33.15 (7 December 2026)
 - Dump: "Copy the disc" copies a V.Flash or V.Smile Pro disc from the PC's own CD/DVD drive into
   Cartridges\VFlash as a BIN/CUE image. Windows gives only each sector's data, so Hopper rebuilds
