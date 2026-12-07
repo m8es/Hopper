@@ -40,20 +40,25 @@ func (m *Machine) Screen(dst []byte) ([]byte, int, int) {
 		dst = make([]byte, n)
 	}
 	dst = dst[:n]
-	// the picture is w x h (portrait); upright it is h x w. Walk the
-	// upright rows in order.
+	// the picture is w x h (portrait); upright it is h x w. Copy in
+	// 32 x 32 blocks so both pictures stay in the cache.
 	src := b.pix
-	for dy := 0; dy < w; dy++ {
-		row := dst[dy*h*4 : (dy+1)*h*4]
-		if turn < 0 { // clockwise: upright (dx, dy) = portrait (dy, h-1-dx)
-			for dx := 0; dx < h; dx++ {
-				o := ((h-1-dx)*w + dy) * 4
-				binary.LittleEndian.PutUint32(row[dx*4:], binary.LittleEndian.Uint32(src[o:]))
-			}
-		} else { // counter-clockwise: portrait (w-1-dy, dx)
-			for dx := 0; dx < h; dx++ {
-				o := (dx*w + w - 1 - dy) * 4
-				binary.LittleEndian.PutUint32(row[dx*4:], binary.LittleEndian.Uint32(src[o:]))
+	const blk = 32
+	for by := 0; by < w; by += blk {
+		for bx := 0; bx < h; bx += blk {
+			for dy := by; dy < min(by+blk, w); dy++ {
+				row := dst[dy*h*4 : (dy+1)*h*4]
+				if turn < 0 { // clockwise: upright (dx, dy) = portrait (dy, h-1-dx)
+					for dx := bx; dx < min(bx+blk, h); dx++ {
+						o := ((h-1-dx)*w + dy) * 4
+						binary.LittleEndian.PutUint32(row[dx*4:], binary.LittleEndian.Uint32(src[o:]))
+					}
+				} else { // counter-clockwise: portrait (w-1-dy, dx)
+					for dx := bx; dx < min(bx+blk, h); dx++ {
+						o := (dx*w + w - 1 - dy) * 4
+						binary.LittleEndian.PutUint32(row[dx*4:], binary.LittleEndian.Uint32(src[o:]))
+					}
+				}
 			}
 		}
 	}

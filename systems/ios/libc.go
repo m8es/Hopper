@@ -682,6 +682,7 @@ func registerLibc(m *Machine) {
 		m.Ret(0)
 	})
 	errnoP := m.malloc(4)
+	m.errnoP = errnoP
 	reg("___error", func(m *Machine) { m.Ret(errnoP) })
 	reg("_mach_host_self", func(m *Machine) { m.Ret(0x103) })
 	reg("_mach_task_self", func(m *Machine) { m.Ret(0x103) })

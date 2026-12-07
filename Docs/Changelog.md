@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.33.18 (7 December 2026)
+- Memory: stopping an iOS app, an Advanced Pico Beena, a Didj or a Leapster Explorer now frees
+  its memory. Before, each one stayed in memory until Hopper closed (256 MB or more for an iOS
+  app), so switching between apps a few times could use gigabytes.
+- iOS apps run faster:
+  - Planes: Fire & Rescue about 4 times faster (it draws with the depth test on, which missed
+    the fast drawing path).
+  - Landscape apps (Frozen, Cinderella and others) composite their screens about 25% faster,
+    with the same picture.
+- iOS: first steps for Unity apps (Spider-Man: An Origin Story, Wreck-It Ralph). Spider-Man now
+  starts and shows its animated intro, then stops; it is not playable yet. Along the way:
+  - Audio Queue sound.
+  - OpenGL ES vertex array objects and uniform queries.
+  - Correct thread state for the app's memory manager.
+  - A fix for text built with C++ string streams.
+- The ARM processor core now clears its exclusive monitor when it switches threads, as a real
+  kernel does.
+
 ## 0.33.17 (7 December 2026)
 - New console: **SmarTV Adventures** (Kid Connection's TV learning system, SunPlus SPG288). Put
   cartridge ROMs (.bin) in Cartridges\SmarTV; no firmware is needed. Amusement Park plays: its

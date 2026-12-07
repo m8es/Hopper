@@ -69,11 +69,15 @@ func (c *CPU) Save() Context {
 	return Context{R: c.R, CPSR: c.CPSR(), branch: c.branch, itAdv: c.itAdv, IT: c.IT}
 }
 
-// Restore puts back what Save captured.
+// Restore puts back what Save captured. It also clears the exclusive
+// monitor, as a kernel does on a context switch: a thread that resumes
+// between its LDREX and STREX must see its STREX fail and retry, or it
+// could overwrite what another thread stored in between.
 func (c *CPU) Restore(x Context) {
 	c.SetCPSR(x.CPSR, 0xffffffff)
 	c.R = x.R
 	c.branch, c.itAdv, c.IT = x.branch, x.itAdv, x.IT
+	c.exclValid = false
 }
 
 // RAMWord reads a little-endian word straight from RAM at a physical
@@ -91,4 +95,15 @@ func (c *CPU) RAMWord(addr uint32) (uint32, bool) {
 func (c *CPU) Enter(addr uint32) {
 	c.bxWrite(addr)
 	c.branch = false
+}
+
+// Release drops what this package keeps about c outside the CPU itself
+// (its SVC hook, page map, RAM mirror and stale section). Those tables are
+// keyed by the CPU, so a machine that set any of them stays in memory until
+// it calls Release, typically when its session stops.
+func (c *CPU) Release() {
+	svcHooks.Delete(c)
+	pageMaps.Delete(c)
+	ramMirrors.Delete(c)
+	staleWindows.Delete(c)
 }

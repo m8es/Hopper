@@ -90,6 +90,8 @@ type Machine struct {
 	loadingView      map[uint32]bool // view controllers inside -loadView
 	threads          []*gThread      // threads other than the main one
 	curThread        *gThread        // the one running (nil: main)
+	mainSaved        *arm.Context    // the main thread's registers while a worker runs
+	errnoP           uint32          // where errno lives
 	threadDepth      int             // call depth when its slice began
 	yielded          bool            // the running worker gave up the processor
 	inThreadRun      bool

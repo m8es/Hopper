@@ -8,12 +8,12 @@ import (
 
 // The fast path for the common case of 2D drawing: affine (no perspective)
 // triangles with one flat colour, at most one texture modulated or
-// replacing, ordinary alpha blending or none, simple alpha tests, no depth
+// replacing, ordinary alpha blending or none, simple alpha tests, any depth
 // test and all colour channels written. Integer arithmetic, no calls per
 // pixel.
 
 func (d *drawState) fastOK() bool {
-	if d.depthTest || d.cMask != [4]bool{true, true, true, true} {
+	if d.cMask != [4]bool{true, true, true, true} || d.depthTest && d.dep == nil {
 		return false
 	}
 	if d.alphaTest {
@@ -49,7 +49,10 @@ func (d *drawState) fastOK() bool {
 }
 
 func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32, tl [3]bool, inv float32,
-	col [4]float32, st [2][3]float32, textured bool) {
+	col [4]float32, st [2][3]float32, textured bool, sz [3]float32) {
+	depth := d.depthTest
+	flatZ := sz[0] == sz[1] && sz[1] == sz[2]
+	dFunc, dWrite, dep := d.dFunc, d.dMask, d.dep
 	cw := d.col.w
 	pix := d.col.pix
 	ci := [4]int32{}
@@ -182,6 +185,18 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 				if !((e0 > 0 || e0 == 0 && tl[0]) && (e1 > 0 || e1 == 0 && tl[1]) && (e2 > 0 || e2 == 0 && tl[2])) {
 					continue
 				}
+				var z float32
+				if depth {
+					// the same sum as the general path, so equal depths compare equal
+					if flatZ {
+						z = sz[0]
+					} else {
+						z = e0*inv*sz[0] + e1*inv*sz[1] + e2*inv*sz[2]
+					}
+					if !depthPass(dFunc, z, dep[row+x]) {
+						continue
+					}
+				}
 				var px uint32 // the fragment, RGBA little-endian
 				if textured {
 					if near {
@@ -243,6 +258,9 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 							continue
 						}
 					}
+				}
+				if depth && dWrite {
+					dep[row+x] = z
 				}
 				o := (row + x) * 4
 				switch blendMode {

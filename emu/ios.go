@@ -215,6 +215,7 @@ func (s *Session) iosStop() {
 	close(s.stop)
 	<-s.done
 	s.io.app.Close()
+	s.io.m.CPU.Release()
 }
 
 func (s *Session) iosUptime() time.Duration { return time.Duration(s.io.frames) * time.Second / 60 }

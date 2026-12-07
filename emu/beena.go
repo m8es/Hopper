@@ -290,6 +290,7 @@ func (s *Session) beenaStop() {
 	}
 	s.mu.Lock()
 	s.bn.saveSD()
+	s.bn.m.CPU.Release()
 	s.mu.Unlock()
 }
 
