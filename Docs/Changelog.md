@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.33.0 (7 December 2026)
+- V.Smile, V.Smile Motion and V.Smile Baby: three new systems. Each needs its own system ROM
+  (Set up page: 2 MB for the V.Smile and Motion, 8 MB for the Baby); V.Smile and Motion share
+  Cartridges\VSmile, the Baby uses Cartridges\VSmileBaby. The joystick is the arrows, Enter (OK),
+  Z X C V (red, yellow, green, blue), H (Help), Esc (Quit) and A (ABC); the Baby's keypad is
+  Z X C V B, N (cloud), Space (ball), Esc (exit) and 1 2 3 for its mode switch. Nearly all V.Smile
+  cartridges tried reach their menus.
+- MobiGo 2: copy cartridges with Hopper's own copier program (Dump page): it stands in for the
+  console's first built-in game for a moment. Start Hamster Highway and choose Easy to run it.
+  Tried in Hopper's own MobiGo 2; not yet on a real one.
+- Plug & Play / ClickStart: the chip's timers A and B are emulated.
+
 ## 0.32.0 (7 December 2026)
 - V.Reader: copying book cartridges in one click. "Make the dumper card" (Dump page) builds a card
   from your V.Reader update image and puts it on the SD card in the PC. Switch the V.Reader on with
