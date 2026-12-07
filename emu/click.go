@@ -40,7 +40,7 @@ type clickCore struct {
 	memFile string // where the profile memory is kept
 	store   *storeStatus
 	pnp     bool // a Plug & Play TV game: no pointer, keyboard or speech chip
-	vs bool // a V.Smile (pnp is set too: no pointer)
+	vs      bool // a V.Smile (pnp is set too: no pointer)
 }
 
 // saveMem writes the profile memory if the console changed it. Called with

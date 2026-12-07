@@ -120,7 +120,7 @@ func StartVSmile(bios, cart string, model int) (*Session, error) {
 }
 
 // IsVSmile reports whether this session is a V.Smile.
-func (s *Session) IsVSmile() bool { return s.cs != nil && s.cs.vs }
+func (s *Session) IsVSmile() bool { return s.cs != nil && s.cs.vs && !s.cs.m.IsTelestory() }
 
 // IsVSmileBaby reports whether this session is a V.Smile Baby.
 func (s *Session) IsVSmileBaby() bool { return s.IsVSmile() && s.cs.m.Board == spg2xx.BoardVSmileBaby }
