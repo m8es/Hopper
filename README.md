@@ -1,8 +1,10 @@
 # Hopper
 
-A multi-console LeapFrog and VTech emulator for Windows. It runs the **LeapPad2**, the **ClickStart**, the
-**MobiGo** and **MobiGo 2**, the **V.Reader**, the **Didj** and the Fisher-Price **iXL**, with more systems
-planned.
+A multi-console LeapFrog, VTech, Fisher-Price and Sega Toys emulator for Windows. It runs the **LeapPad2**,
+the **ClickStart**, the **MobiGo** and **MobiGo 2**, the **V.Reader**, the **Didj**, the **Leapster Explorer**,
+the Fisher-Price **iXL**, the **InnoTab 2**, the original **LeapPad** and **LittleTouch LeapPad**, the Sega
+**Advanced Pico Beena**, the **V.Smile**, **V.Smile Motion** and **V.Smile Baby**, JAKKS Pacific's **Plug & Play
+TV games** and **Telestory**, and LeapFrog's **iOS** story apps, with more systems planned.
 
 Hopper comes with **none of LeapFrog's software**: no firmware, BIOS or games. You supply your own, once, on
 Hopper's Set up page:
@@ -19,6 +21,8 @@ Hopper's Set up page:
   (its speech codebook). The printed pages aren't in the cartridge: put your own scans of each open
   spread (png or jpg, margins included, named with the first page number, like "Pages 10-11.png") in a
   folder named after the cartridge next to it.
+- **V.Smile / V.Smile Motion / V.Smile Baby:** a dump of the console's system ROM (2 MB; 8 MB for the Baby).
+- **Plug & Play and Telestory:** nothing: each game's or book's ROM holds all its software.
 - **Games:** your own cartridge dumps.
 
 ## Install
