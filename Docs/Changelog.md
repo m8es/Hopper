@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.33.3 (7 December 2026)
+- Telestory: save states and rewind keep the book's memory (a restored state lost it).
+
 ## 0.33.2 (7 December 2026)
 - Telestory: all five books tried start (Winnie the Pooh, Cinderella, SpongeBob, Power Rangers
   Mystic Force, Thomas & Friends), and the later books play their narration: the Telestory has
