@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.32.0 (7 December 2026)
+- V.Reader: copying book cartridges in one click. "Make the dumper card" (Dump page) builds a card
+  from your V.Reader update image and puts it on the SD card in the PC. Switch the V.Reader on with
+  the card in: "HOPPER DUMPER READY" shows across the top, and each book you put in is copied onto
+  the card. Nothing is installed on the console. "Bring in books from the SD card" adds them to your
+  games under their titles. Dumps made with vrdump (by 1Cadio) are brought in too, checked against
+  their CRC32. Tried in Hopper's own V.Reader; not yet on a real one.
+- Plug & Play: JAKKS Pacific TV games. The SPG2xx games (joystick, both button layouts, I2C save
+  memory), the SPG110 games (Thomas & Friends, Bob the Builder, Disney) and the GeneralPlus GPL16250
+  games, including those that boot from NAND (Cars 2, Hannah Montana Pop Tour, Camp Rock, Toy Story
+  Mania, Star Wars). Many games now run their sound, and wait loops are skipped (5-25x faster).
+- Plug & Play: Toy Story Mania and the Star Wars blaster aim with the mouse (or the pad); the
+  left button fires.
+- Leapster Explorer: cartridge games start and show, with sound; its tab also lists the Explorer
+  games kept with the LeapPad2's cartridges.
+- LeapPad: GO works about 4 s after a book first starts (was 7-9 s), and is remembered for next
+  time; Monsters, Inc. no longer stalls on its first sound; about 25% faster.
+- LittleTouch LeapPad: a Working books list (Pooh Loves You!, What If ...?).
+
 ## 0.31.0 (6 December 2026)
 - V.Reader: the * key (Shift+8, or * on the number pad) is Exit: it leaves an activity for the
   game's main menu, like Esc.
