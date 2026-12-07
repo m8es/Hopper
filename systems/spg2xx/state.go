@@ -79,10 +79,17 @@ func (m *Machine) RestoreCore(blob []byte) error {
 	if err != nil {
 		return err
 	}
+	words := 0x400000 - extRAMBase // JAKKS boards
+	if m.Board == BoardTelestory {
+		words = 0x400000 - teleRAMBase
+	}
 	m.ExtRAM = nil
-	const xramLen = 4 + 2*(0x400000-extRAMBase)
+	if m.Board == BoardTelestory {
+		m.ExtRAM = make([]uint16, words) // always there
+	}
+	xramLen := 4 + 2*words
 	if len(rest) >= xramLen && string(rest[:4]) == "XRAM" {
-		m.ExtRAM = make([]uint16, 0x400000-extRAMBase)
+		m.ExtRAM = make([]uint16, words)
 		for i := range m.ExtRAM {
 			m.ExtRAM[i] = uint16(rest[4+2*i]) | uint16(rest[5+2*i])<<8
 		}
