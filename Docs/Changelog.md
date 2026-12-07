@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.33.2 (7 December 2026)
+- Telestory: all five books tried start (Winnie the Pooh, Cinderella, SpongeBob, Power Rangers
+  Mystic Force, Thomas & Friends), and the later books play their narration: the Telestory has
+  the ClickStart's speech chip.
+
 ## 0.33.1 (7 December 2026)
 - Telestory: JAKKS Pacific's TV storybook, a new system. Put each book's ROM (a .bin, or a .zip
   holding it) in Cartridges\Telestory; no firmware is needed. Left/Right turn the page, Z X C V
