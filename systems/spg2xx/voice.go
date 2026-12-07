@@ -62,6 +62,9 @@ type voice struct {
 func (m *Machine) voiceCommand(cmd uint16) {
 	v := &m.voice
 	v.isData = cmd == 0
+	if cmd&0xf800 == 0x7800 {
+		m.Joy.trim = cmd & 0x3ff
+	}
 	switch {
 	case cmd&0xf800 == 0x7000:
 		mute, sh, ck := v.Mute, v.shiftOut, v.clock

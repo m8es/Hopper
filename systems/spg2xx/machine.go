@@ -273,7 +273,7 @@ func (m *Machine) ioRead(addr uint32) uint16 {
 		if m.IsVSmile() {
 			return m.IO[r+1]&dir | m.vsPortIn(p)&^dir
 		}
-		if p == 2 && m.IsTelestory() {
+		if p == 2 && m.IsTelestory() && m.Joy.teleNoise {
 			in = m.telePortC()
 		} else if p == 2 && m.IsJAKKS() {
 			if m.ee.out {
@@ -286,7 +286,15 @@ func (m *Machine) ioRead(addr uint32) uint16 {
 			// start: bit 11 is its data line (idle low) and bit 10 a clock
 			// the BIOS times its oscillator against.
 			in &^= 0x0c00
-			if m.CPU.Cycles/1000&1 != 0 {
+			half := uint64(1000)
+			if m.IsTelestory() && m.Joy.trim != 0 {
+				// The books trim the chip's clock (0x78nn) until a half
+				// period takes at most 65 turns of a timing loop, and
+				// want that within trims 0x15e-0x1c2: the period follows
+				// the trim, with 0x190 landing at the limit.
+				half = uint64(m.Joy.trim) * 5
+			}
+			if m.CPU.Cycles/half&1 != 0 {
 				in |= 0x0400
 			}
 			if m.voice.shiftOut&0x80000000 != 0 {
@@ -412,7 +420,7 @@ func (m *Machine) ioWrite(addr uint32, v uint16) {
 			m.vsPortCWritten()
 		} else if r == 0x0c || r == 0x0b || r == 0x0d {
 			out, dir := m.IO[0x0c], m.IO[0x0d]
-			if !m.IsJAKKS() && !m.IsTelestory() {
+			if !m.IsJAKKS() {
 				m.voicePins(out, dir, oldOut, oldDir)
 			}
 			m.ee.pins(dir&2 == 0 || out&2 != 0, dir&1 == 0 || out&1 != 0)
@@ -517,7 +525,7 @@ func (m *Machine) RunFrame() {
 	if !m.IsJAKKS() && !m.IsVSmile() && !m.IsTelestory() {
 		m.sendPad()
 	}
-	if !m.IsVSmile() && !m.IsTelestory() {
+	if !m.IsVSmile() {
 		m.voiceFrame()
 	}
 	for line := 0; line < linesPerFrame; line++ {

@@ -55,6 +55,8 @@ type VJoy struct {
 	uTxWait        int
 	babyMode       uint16 // the V.Smile Baby's switch
 	teleTick       uint32 // the Telestory's port C noise
+	trim           uint16 // the speech chip's last clock trim (0x78nn)
+	teleNoise      bool   // a Telestory book that wants port C noise
 
 	fifo                          []byte
 	sel, rts, txActive, active    bool

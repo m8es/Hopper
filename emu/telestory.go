@@ -11,8 +11,8 @@ import (
 
 // The Telestory: JAKKS Pacific's TV book reader. Each book cartridge holds
 // all the software, so there is no firmware; it runs on the ClickStart's
-// SPG2xx core behind the same session. Its narration is coded speech the
-// core does not decode yet, so books are silent.
+// SPG2xx core behind the same session, with the ClickStart's speech chip
+// for its narration.
 
 // TelestoryBookOK reports whether path looks like a Telestory book: a .bin
 // of 1 to 8 MB, or a .zip holding one.
