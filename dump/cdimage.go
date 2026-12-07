@@ -127,7 +127,9 @@ func ReadDiscInfo(r io.ReaderAt, sectors int64) (DiscInfo, error) {
 	return info, nil
 }
 
-func le32(b []byte) uint32 { return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24 }
+func le32(b []byte) uint32 {
+	return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24
+}
 
 // WriteDiscImage copies sectors 2048-byte sectors from r into name.bin and
 // name.cue in dir, building each raw sector. progress is told the sectors

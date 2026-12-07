@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.33.15"
+const Version = "0.33.16"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -509,7 +509,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		s.SetRewindEnabled(!a.Set.NoRewind)
 		a.Sess = s
-		a.toast("Telestory: Left/Right turn the page, Z X C V are red, blue, yellow, green, R is Read To Me, Enter is Menu")
+		a.toast("Telestory: on the headphones screen press red (Z, or A on a controller) for TV pictures; green (No TV) only reads aloud, with a blank screen (Ctrl+R or Restart to choose again). Left/Right turn the page, Z X C V are red, blue, yellow, green, R Read To Me, Enter Menu")
 	case "plugnplay":
 		if cart == "" {
 			a.toast("Choose a game: each Plug & Play game is its own console")

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 
+	"leapemu/core/sevenz"
+	"leapemu/dump"
 	"leapemu/emu"
 	"leapemu/firmware"
 )
@@ -27,6 +29,7 @@ const (
 	dropGame       = "game" // a cartridge or an iXL disc
 	dropInnoTab    = "InnoTab 2 memory dump"
 	dropInnoTabReg = "InnoTab 2 chip registers"
+	dropArchive    = "7z archive"
 )
 
 const (
@@ -57,6 +60,8 @@ func identifyDrop(p string) (kind, sys string, err error) {
 		return "", "", errors.New("that LeapFrog package is not the system software (Firmware-Base). Drop the whole folder of packages instead")
 	case ext == ".zip":
 		return identifyZip(p)
+	case ext == ".7z" || sevenz.IsArchive(p):
+		return dropArchive, "", nil
 	case size == didjDumpSize:
 		return dropDidj, "", nil
 	case size == clickBIOSSize:
@@ -73,6 +78,9 @@ func identifyDrop(p string) (kind, sys string, err error) {
 	}
 	if sys := cartSystem(p); sys != "" {
 		return dropGame, sys, nil
+	}
+	if ext == ".bin" && vflashDisc(p) {
+		return dropGame, "VFlash", nil
 	}
 	if (ext == ".iso" || ext == ".bin") && emu.IXLDiscOK(p) {
 		return dropGame, "iXL", nil
@@ -316,6 +324,8 @@ func (a *App) addDropped(p string, say func(string)) (string, error) {
 		return a.addInnoTabRegs(p)
 	case "folder":
 		return a.addFolder(p, say)
+	case dropArchive:
+		return a.addArchive(p, say)
 	}
 	return "", fmt.Errorf("Hopper does not recognise %s", filepath.Base(p))
 }
@@ -359,12 +369,19 @@ func (a *App) addGame(p, sys string, say func(string)) (string, error) {
 	if _, err := os.Stat(dst); err == nil {
 		return "", nil
 	}
+	unpacked := strings.Contains(p, string(filepath.Separator)+".unpacking-") // our own scratch copy: move it
 	say("Copying " + filepath.Base(p) + "…")
-	if err := copyFile(p, dst); err != nil {
-		return "", err
+	if !unpacked || os.MkdirAll(filepath.Dir(dst), 0o755) != nil || os.Rename(p, dst) != nil {
+		if err := copyFile(p, dst); err != nil {
+			return "", err
+		}
 	}
 	base := strings.TrimSuffix(p, filepath.Ext(p))
-	for _, ext := range []string{".png", ".jpg", ".jpeg"} {
+	exts := []string{".png", ".jpg", ".jpeg"}
+	if sys == "VFlash" {
+		exts = append(exts, ".cue") // a disc image's track list goes with it
+	}
+	for _, ext := range exts {
 		if _, err := os.Stat(base + ext); err == nil {
 			copyFile(base+ext, strings.TrimSuffix(dst, filepath.Ext(dst))+ext)
 		}
@@ -374,4 +391,106 @@ func (a *App) addGame(p, sys string, say func(string)) (string, error) {
 		name = s.Name
 	}
 	return fmt.Sprintf("%s added to the %s games.", strings.TrimSuffix(filepath.Base(p), filepath.Ext(p)), name), nil
+}
+
+// vflashDisc reports whether a .bin is a raw (2352-byte sector) image of a
+// V.Flash / V.Smile Pro disc.
+func vflashDisc(p string) bool {
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Size()%2352 != 0 || fi.Size() < 32*2352 {
+		return false
+	}
+	info, err := dump.ReadDiscInfo(rawSectors{f}, fi.Size()/2352)
+	return err == nil && info.VFlash
+}
+
+// rawSectors serves the 2048 data bytes of each sector of a raw Mode 1
+// image.
+type rawSectors struct{ f *os.File }
+
+func (r rawSectors) ReadAt(p []byte, off int64) (int, error) {
+	n := 0
+	for n < len(p) {
+		lba, in := (off+int64(n))/2048, (off+int64(n))%2048
+		k := min(len(p)-n, int(2048-in))
+		m, err := r.f.ReadAt(p[n:n+k], lba*2352+16+in)
+		n += m
+		if err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+// addArchive unpacks a 7z archive into a scratch folder next to the
+// games and adds what is in it, as if its files had been dropped.
+func (a *App) addArchive(p string, say func(string)) (string, error) {
+	r, err := sevenz.Open(p)
+	if err != nil {
+		if err == sevenz.ErrIncomplete {
+			return "", fmt.Errorf("%s is incomplete: it was cut short, as by an unfinished download. Download it again", filepath.Base(p))
+		}
+		return "", fmt.Errorf("%s: %v", filepath.Base(p), err)
+	}
+	defer r.Close()
+	var total int64
+	for _, f := range r.Files {
+		total += f.Size
+	}
+	tmp, err := os.MkdirTemp(a.Dir, ".unpacking-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	var done int64
+	err = r.Extract(func(f *sevenz.File) (io.Writer, error) {
+		if f.Dir {
+			return nil, nil
+		}
+		name := filepath.Clean(filepath.FromSlash(strings.ReplaceAll(f.Name, "\\", "/")))
+		if filepath.IsAbs(name) || strings.HasPrefix(name, "..") {
+			return nil, nil // not a path inside the archive: skip it
+		}
+		dst := filepath.Join(tmp, name)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return nil, err
+		}
+		out, err := os.Create(dst)
+		if err != nil {
+			return nil, err
+		}
+		return &progressFile{File: out, say: say, name: filepath.Base(p), done: &done, total: total}, nil
+	})
+	if err != nil {
+		if err == sevenz.ErrIncomplete {
+			return "", fmt.Errorf("%s is incomplete: it was cut short, as by an unfinished download. Download it again", filepath.Base(p))
+		}
+		return "", fmt.Errorf("%s: %v", filepath.Base(p), err)
+	}
+	return a.addFolder(tmp, say)
+}
+
+// progressFile is a file being unpacked, reporting how far the archive is.
+type progressFile struct {
+	*os.File
+	say   func(string)
+	name  string
+	done  *int64
+	total int64
+	last  int64
+}
+
+func (f *progressFile) Write(p []byte) (int, error) {
+	n, err := f.File.Write(p)
+	*f.done += int64(n)
+	if f.total > 0 && *f.done-f.last > 8<<20 {
+		f.last = *f.done
+		f.say(fmt.Sprintf("Unpacking %s: %d%%…", f.name, *f.done*100/f.total))
+	}
+	return n, err
 }

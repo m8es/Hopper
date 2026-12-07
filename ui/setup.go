@@ -838,7 +838,7 @@ func isPicture(p string) bool {
 func (a *App) drawDropArea(c *Canvas, x, y, w int, running bool) int {
 	body := "Drop a file or folder here, or anywhere in Hopper, and it works out which console it is for: " +
 		"LeapFrog Connect's packages, a ClickStart BIOS, MobiGo and MobiGo 2 dumps, a V.Reader card image, a Didj flash dump, the iXL's DeviceFiles or an InnoTab 2 memory dump. " +
-		"Cartridge files and iXL discs go to the console's games."
+		"Cartridge files, iXL discs and V.Flash disc images go to the console's games; a .7z archive is unpacked first."
 	textW := w - a.px(40)
 	lines := a.measure(a.F.Small, textW, body)
 	h := a.px(48) + lines*(a.F.Small.Height()+a.px(3)) + a.px(12) + a.px(38) + a.px(18)

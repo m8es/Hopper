@@ -16,7 +16,9 @@ type Disc struct {
 }
 
 // OpenDisc opens the disc in a drive (Windows only for now).
-func OpenDisc(string) (*Disc, error) { return nil, errors.New("reading discs is only built for Windows") }
+func OpenDisc(string) (*Disc, error) {
+	return nil, errors.New("reading discs is only built for Windows")
+}
 
 // ReadAt reads sectors.
 func (d *Disc) ReadAt([]byte, int64) (int, error) { return 0, errors.New("not built") }
