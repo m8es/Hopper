@@ -157,9 +157,8 @@ func (a *App) eraseArmedFor(key string) bool {
 
 // drawEraseButton draws the small round erase button (a bin) and registers
 // its click.
-func (a *App) drawEraseButton(c *Canvas, x, y int, armed bool, fn func(), over *[]hit) {
-	d := a.px(24)
-	bg, fg := Color(cCard), Color(cMuted)
+func (a *App) drawEraseButton(c *Canvas, x, y, d int, armed bool, fn func(), over *[]hit) {
+	bg, fg := Color(cHover), Color(cInk)
 	if armed {
 		bg, fg = cWarnFg, cCard
 	}
