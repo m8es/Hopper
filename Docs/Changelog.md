@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.33.7 (7 December 2026)
+- Games: erase saves per game or per console. Point at a game and click the bin in the corner
+  of its picture, then click it again to confirm: its own save file and its "Continue" moment
+  go. The bin on a console's tile does the same for all of that console's games and its save
+  slots. The files are moved to Storage\<console>\Erased, not deleted, so they can be put back.
+
 ## 0.33.6 (7 December 2026)
 - Controls page: the keys of the V.Smile, V.Smile Baby, Telestory, Plug & Play and Beena are
   listed with the other consoles' (they were only shown as a message when the console started).

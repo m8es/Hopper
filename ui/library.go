@@ -585,7 +585,18 @@ func (a *App) cardFrame(c *Canvas, x, y, w, h int, selected bool, top int) bool 
 }
 
 func (a *App) drawSystemCard(c *Canvas, x, y, w, h, artH int, sys emu.System, top int, over *[]hit) {
-	a.cardFrame(c, x, y, w, h, a.navKey == "sys:"+sys.ID, top)
+	sysHov := a.cardFrame(c, x, y, w, h, a.navKey == "sys:"+sys.ID, top)
+	defer func() {
+		// erase every save of this console's games (and its save slots)
+		key := "sys:" + sys.ID
+		ax, ay := x+a.px(12), y+a.px(12)
+		if (sysHov || a.eraseArmedFor(key)) && sys.Supported && ay+a.px(34) > top && len(a.consoleSaveFiles(sys.ID)) > 0 {
+			running := a.Sess != nil && a.runSys == sys.ID
+			a.drawEraseButton(c, ax+a.px(6), ay+a.px(6), a.eraseArmedFor(key), func() {
+				a.eraseClick(key, "every game on the "+sys.Name, sys.ID, func() []string { return a.consoleSaveFiles(sys.ID) }, running)
+			}, over)
+		}
+	}()
 	ax, ay, aw := x+a.px(12), y+a.px(12), w-a.px(24)
 	c.RoundRect(ax, ay, aw, artH, a.px(10), cDeep)
 	// a little picture of the console
@@ -685,6 +696,13 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		}
 		drawStar(c, sx+a.px(12), sy+a.px(12), a.px(8), col)
 		*over = append(*over, hit{sx - a.px(3), sy - a.px(3), a.px(30), a.px(30), func() { a.toggleFav(g) }})
+	}
+	// erase this game's saves: a bin in the other corner, when it has any
+	if key := "game:" + g.path; (hov || a.eraseArmedFor(key)) && g.sys.Supported && ay+a.px(34) > top && len(a.gameSaveFiles(g.sys.ID, g.file)) > 0 {
+		running := a.Sess != nil && a.runSys == g.sys.ID && a.runCart == g.file
+		a.drawEraseButton(c, ax+a.px(6), ay+a.px(6), a.eraseArmedFor(key), func() {
+			a.eraseClick(key, g.title, g.sys.ID, func() []string { return a.gameSaveFiles(g.sys.ID, g.file) }, running)
+		}, over)
 	}
 	if (hov || selected || running) && playable {
 		label := "Play"
