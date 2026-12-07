@@ -801,6 +801,11 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"InnoTab 2: click or drag to touch; Esc or Home is its Home button, F1 Help, = and - volume, F3 and F4 brightness, F5 the camera's shutter, End power. Its menus are drawn for holding it upright: Rotate (F9) turns the picture.",
 		"iXL: click or drag to touch; Home is its Home button, Page Up and Page Down its volume. Stories are read with the iXL on its side: Rotate (F9) turns the picture.",
 		"LeapPad: click the page pictures to touch them with the pen; Left and Right (or Page Up and Page Down) turn the pictures, G touches GO for the page shown, End is the power button.",
+		"V.Smile and V.Smile Motion: the arrows are the joystick, Enter or Space OK, Z X C V the red, yellow, green and blue buttons, H Help, Esc or Backspace Quit, A ABC. On a controller: A OK, B Quit, X Y and the bumpers red, yellow, green, blue, left trigger Help, Start ABC.",
+		"V.Smile Baby: Z X C V B are the yellow, blue, orange, green and red keys, N the cloud, Space or Enter the ball, Esc Exit, 1 2 3 the mode switch.",
+		"Telestory: Left and Right turn the page, Z X C V are the red, blue, yellow and green buttons, R Read To Me, Enter or Esc Menu.",
+		"Plug & Play: the arrows are the joystick, Space A, Backspace B, C the C button, Enter or Esc Menu; the blaster games aim with the mouse.",
+		"Beena: 1 to 6 open the book at that page and 0 closes it, Page Up and Page Down turn it; the arrows and Space are the left pad and its button, I J K L and Enter the right pad; B moves the pen between the TV and the book; T English, S subtitles; End resets.",
 	} {
 		ny = a.wrap(c, a.F.Small, x, ny, colW, note, cMuted) + a.px(6)
 	}
