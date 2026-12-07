@@ -488,7 +488,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		if model == emu.VSmileBaby {
 			a.toast("V.Smile Baby: Z X C V B are yellow, blue, orange, green, red; N is the cloud, Space the ball, Esc Exit; 1 2 3 the mode switch")
 		} else {
-			a.toast(sys.Name + ": arrows are the joystick, Enter is OK, Z X C V are red, yellow, green, blue, H is Help, Esc is Quit, A is ABC")
+			a.toast(sys.Name + ": arrows are the joystick, Enter is OK, Z X C V are red, yellow, green, blue, H is Help, Esc is Quit, A is ABC. On a controller: A OK, B Quit, X Y and the bumpers red, yellow, green, blue, left trigger Help, Start ABC")
 		}
 	case "telestory":
 		if cart == "" {

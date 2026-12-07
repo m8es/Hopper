@@ -227,6 +227,11 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	return false
 }
 
+// vsPad gives the V.Smile button a controller action presses; "" ignores
+// the action (the tablets' volume buttons share the bumpers).
+var vsPad = map[string]string{"shake": "red", "rotate": "yellow", "btn_l": "green", "btn_r": "blue",
+	"tiltmod": "help", "volup": "", "voldown": ""}
+
 // doAction carries out an action. fromPad calls arrive on the controller
 // thread: tablet inputs are applied at once, everything else is queued for
 // the window thread.
@@ -239,6 +244,17 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 			verb = "pressed"
 		}
 		a.testSent("%s %s", ac.label, verb)
+	}
+	if fromPad && s != nil && s.IsVSmile() && !s.IsVSmileBaby() {
+		// A V.Smile game is mostly played with the four coloured buttons,
+		// so on a controller they take X, Y and the bumpers (whatever
+		// those are set to for the tablets), and the left trigger is Help.
+		if name, ok := vsPad[ac.id]; ok {
+			if name != "" && (playing || !down) {
+				s.VSmileButton(name, down)
+			}
+			return
+		}
 	}
 	dirs := map[string]int{"up": 0, "right": 1, "down": 2, "left": 3}
 	if i, ok := dirs[ac.id]; ok {
@@ -263,7 +279,7 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 			return
 		}
 		if s != nil && s.IsVSmile() && (playing || !down) {
-			s.VSmileButton(map[string]string{"btn_a": "ok", "btn_b": "quit", "btn_l": "help", "btn_r": "abc", "btn_hint": "help", "btn_pause": "quit"}[ac.id], down)
+			s.VSmileButton(map[string]string{"btn_a": "ok", "btn_b": "quit", "btn_l": "help", "btn_r": "abc", "btn_hint": "help", "btn_pause": "abc"}[ac.id], down)
 			return
 		}
 		if s != nil && s.IsPlugNPlay() && (playing || !down) {
