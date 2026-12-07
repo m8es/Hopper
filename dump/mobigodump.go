@@ -98,7 +98,7 @@ func mobiGoInstall(l *MobiGoLink, stateDir string, say func(string)) (string, er
 		l.WriteFile(g1, orig, nil)
 		return "", err
 	}
-	return "The copier is on the MobiGo, in place of its first built-in game (Hamster Highway on most consoles). Unplug the USB cable, put the cartridge in, and start that game from the menu. The screen stays as it is for a minute or two while it copies, then the menu comes back. Then plug the MobiGo in again and press \"Bring in the cartridge\".", nil
+	return "The copier is on the MobiGo, in place of the game behind Hamster Highway. Unplug the USB cable, put the cartridge in, start Hamster Highway from the menu and choose Easy (its title screen is the usual one; the game itself is the copier). The screen stays as it is for a minute or two while it copies, then the menu comes back. Then plug the MobiGo in again and press \"Bring in the cartridge\".", nil
 }
 
 // mobiGoFetch brings the copy in and puts the game back.
@@ -115,7 +115,7 @@ func mobiGoFetch(l *MobiGoLink, stateDir, cartDir string, say func(string)) (str
 		return "", errors.New("there is no copy on the MobiGo (A:\\CARTDUMP.BIN): put the copier on it first")
 	}
 	if size != mgCartBytes {
-		return "", fmt.Errorf("the copy on the MobiGo is not finished (%d of %d bytes). Start the MobiGo's first game with the cartridge in and wait until the menu comes back; the MobiGo may also be out of room", size, mgCartBytes)
+		return "", fmt.Errorf("the copy on the MobiGo is not finished (%d of %d bytes). Start Hamster Highway with the cartridge in, choose Easy and wait until the menu comes back; the MobiGo may also be out of room", size, mgCartBytes)
 	}
 	data, err := l.ReadFile(mgDumpFile, func(d, t int) { say(fmt.Sprintf("Bringing in the cartridge: %d of %d MB", d>>20, t>>20)) })
 	if err != nil {
