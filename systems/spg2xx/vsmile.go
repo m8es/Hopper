@@ -57,6 +57,8 @@ type VJoy struct {
 	teleTick       uint32 // unused (kept so save states keep their layout)
 	trim           uint16 // the speech chip's last clock trim (0x78nn)
 	teleNoise      bool   // unused (kept so save states keep their layout)
+	voiceLast      int32  // the speech chip's last output sample
+	voiceTail      int32  // a step in its output (a sound cut or started) still fading out
 
 	fifo                          []byte
 	sel, rts, txActive, active    bool

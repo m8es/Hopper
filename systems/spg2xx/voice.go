@@ -75,6 +75,9 @@ func (m *Machine) voiceCommand(cmd uint16) {
 	if cmd&0xf800 == 0x7800 {
 		m.Joy.trim = cmd & 0x3ff
 	}
+	if cmd&0xf800 == 0x7000 || cmd == 0x6020 || cmd == 0x6040 {
+		m.Joy.voiceTail = m.Joy.voiceLast // fade from where the output was
+	}
 	switch {
 	case cmd&0xf800 == 0x7000:
 		mute, sh, ck := v.Mute, v.shiftOut, v.clock
@@ -185,6 +188,7 @@ func (m *Machine) voiceSample() int32 {
 			if !v.decode() {
 				if v.total != 0 && v.got >= v.total { // played out
 					v.playing, v.finished = false, true
+					m.Joy.voiceTail = m.Joy.voiceLast
 					return 0
 				}
 				v.phase = 0 // waiting for data
