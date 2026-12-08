@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"leapemu/discfs"
 	"leapemu/fatfs"
@@ -370,12 +372,39 @@ func IXLDiscTitle(path string) string {
 			b, err := d.Read(f)
 			if err == nil {
 				if m := xmlField.FindSubmatch(b); m != nil {
-					return strings.TrimSpace(string(m[1]))
+					return spacedLike(strings.TrimSpace(string(m[1])), path)
 				}
 			}
 		}
 	}
 	return ""
+}
+
+// spacedLike gives title the spaces it has in the disc file's name: the
+// discs' TITLE.XML has "HandyManny" where the file is "Disney Handy Manny
+// (USA)". Titles not found in the name come back unchanged.
+func spacedLike(title, path string) string {
+	if strings.Contains(title, " ") {
+		return title
+	}
+	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	var squeezed []rune
+	var at []int // where each letter of squeezed is in name
+	for i, r := range name {
+		if r != ' ' {
+			squeezed = append(squeezed, unicode.ToLower(r))
+			at = append(at, i)
+		}
+	}
+	want := []rune(strings.ToLower(title))
+	i := strings.Index(string(squeezed), string(want))
+	if i < 0 || len(want) == 0 {
+		return title
+	}
+	k := len([]rune(string(squeezed)[:i])) // rune index of the match
+	end := at[k+len(want)-1]
+	_, size := utf8.DecodeRuneInString(name[end:])
+	return name[at[k] : end+size]
 }
 
 // IXLDiscOK reports whether a file looks like a CD image (or a zip with an

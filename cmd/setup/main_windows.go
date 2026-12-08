@@ -6,7 +6,8 @@
 // its Set up page.
 //
 // "HopperSetup.exe /uninstall" (what Windows' app list runs) removes the
-// program, shortcuts and app-list entry and leaves Documents\Hopper alone.
+// program, shortcuts and app-list entry, and deletes Documents\Hopper too only
+// when a second question (No by default) is answered Yes.
 package main
 
 import (
@@ -31,7 +32,27 @@ var (
 	shell32       = syscall.NewLazyDLL("shell32.dll")
 	pMessageBoxW  = user32.NewProc("MessageBoxW")
 	pShellExecute = shell32.NewProc("ShellExecuteW")
+	pFolderPath   = shell32.NewProc("SHGetFolderPathW")
 )
+
+// askNo is ask with No as the button Enter presses.
+func askNo(text string) bool {
+	r, _, _ := pMessageBoxW.Call(0, u16(text), u16(title), 0x134) // YESNO | ICONWARNING | DEFBUTTON2
+	return r == 6
+}
+
+// dataDir is Documents\Hopper, where an installed Hopper keeps its data.
+func dataDir() string {
+	buf := make([]uint16, 260)
+	docs := ""
+	if r, _, _ := pFolderPath.Call(0, 5, 0, 0, uintptr(unsafe.Pointer(&buf[0]))); r == 0 { // CSIDL_PERSONAL
+		docs = syscall.UTF16ToString(buf)
+	}
+	if docs == "" {
+		docs = filepath.Join(os.Getenv("USERPROFILE"), "Documents")
+	}
+	return filepath.Join(docs, ui.AppName)
+}
 
 const title = "Hopper Setup"
 
@@ -136,8 +157,18 @@ func install(quiet bool) {
 
 func uninstall() {
 	dir := installDir()
-	if !ask(fmt.Sprintf("Remove %s from this PC?\n\nYour firmware, games and saves in Documents\\%s are kept; delete that folder yourself if you no longer want them.", ui.AppName, ui.AppName)) {
+	if !ask(fmt.Sprintf("Remove %s from this PC?", ui.AppName)) {
 		return
+	}
+	data := dataDir()
+	var dropData []string
+	if _, err := os.Stat(data); err == nil {
+		home := os.Getenv("USERPROFILE")
+		homes := []string{home, filepath.Join(home, "Documents"), filepath.Join(home, "Desktop"), filepath.Dir(data)}
+		if whole, _, err := ui.UninstallPlan(dir, data, true, homes); err == nil &&
+			askNo(fmt.Sprintf("Also delete %s?\n\nIt holds your firmware, games, saves and settings. This cannot be undone. Choose No to keep them.", data)) {
+			dropData = whole
+		}
 	}
 	for _, lnk := range shortcuts() {
 		os.Remove(lnk)
@@ -149,6 +180,11 @@ func uninstall() {
 	// The uninstaller cannot delete itself while it runs: a short-lived
 	// command does it a moment later, with the folder if it is then empty.
 	self, _ := os.Executable()
+	for _, d := range dropData {
+		if d != dir {
+			os.RemoveAll(d)
+		}
+	}
 	c := exec.Command("cmd.exe", "/c", fmt.Sprintf(`ping -n 3 127.0.0.1 >nul & del /f /q "%s" & rmdir "%s"`, self, dir))
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	c.Start()

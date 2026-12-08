@@ -30,15 +30,19 @@ func init() {
 // softECC computes the Linux "nand_ecc" Hamming code over 256 bytes.
 func softECC(d []byte) [3]byte {
 	var rp [16]byte // rp[2k] covers bytes with index bit k clear, rp[2k+1] those with it set
-	var par byte
-	for i := 0; i < 256; i++ {
-		b := d[i]
+	// Bit k of the XOR of the odd-parity bytes' indices is rp[2k+1]; with
+	// the parity of how many there are, it gives rp[2k].
+	var par, idx, odd byte
+	for i, b := range d[:256] {
 		par ^= b
 		if eccParity[b] != 0 {
-			for k := uint(0); k < 8; k++ {
-				rp[2*k+(uint(i)>>k&1)] ^= 1
-			}
+			idx ^= byte(i)
+			odd ^= 1
 		}
+	}
+	for k := uint(0); k < 8; k++ {
+		rp[2*k+1] = idx >> k & 1
+		rp[2*k] = odd ^ rp[2*k+1]
 	}
 	var lo, hi byte
 	for k := uint(0); k < 8; k++ {

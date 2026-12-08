@@ -59,6 +59,7 @@ func registerWidgets(m *Machine) {
 	for _, v := range views {
 		o.defineHost(v[0], v[1], 4)
 	}
+	registerBarItems(m)
 	ctl := o.hosts["UIControl"]
 	cs := func(self uint32) *control {
 		if c, ok := o.state[self].(*control); ok {
@@ -463,9 +464,12 @@ func registerWidgets(m *Machine) {
 	sv.inst["isDecelerating"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	sv.inst["isTracking"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 
-	// the accelerometer: flat on a table
+	// the accelerometer: flat on a table, as CMMotionManager reports too.
+	// Its delegate hears it at the interval asked.
 	acc := o.hosts["UIAccelerometer"]
-	var sharedAcc uint32
+	accel := o.defineHost("UIAcceleration", "NSObject", 4)
+	var sharedAcc, accDelegate uint32
+	accEvery, accNext := 0.1, 0.0
 	acc.class["sharedAccelerometer"] = func(m *Machine, self, sel uint32) {
 		if sharedAcc == 0 {
 			sharedAcc = o.alloc(acc.cls)
@@ -473,8 +477,37 @@ func registerWidgets(m *Machine) {
 		}
 		m.Ret(sharedAcc)
 	}
-	acc.inst["setDelegate:"] = func(m *Machine, self, sel uint32) {}
-	acc.inst["setUpdateInterval:"] = func(m *Machine, self, sel uint32) {}
+	acc.inst["delegate"] = func(m *Machine, self, sel uint32) { m.Ret(accDelegate) }
+	acc.inst["setDelegate:"] = func(m *Machine, self, sel uint32) { accDelegate = m.Arg(2) }
+	acc.inst["updateInterval"] = func(m *Machine, self, sel uint32) { m.RetD(accEvery) }
+	acc.inst["setUpdateInterval:"] = func(m *Machine, self, sel uint32) {
+		accEvery = min(max(m.ArgD(2), 1.0/100), 1)
+	}
+	type accState struct{ x, y, z, t float64 }
+	accVal := func(f func(a *accState) float64) func(m *Machine, self, sel uint32) {
+		return func(m *Machine, self, sel uint32) {
+			a, _ := o.state[self].(*accState)
+			if a == nil {
+				a = &accState{}
+			}
+			m.RetD(f(a))
+		}
+	}
+	accel.inst["x"] = accVal(func(a *accState) float64 { return a.x })
+	accel.inst["y"] = accVal(func(a *accState) float64 { return a.y })
+	accel.inst["z"] = accVal(func(a *accState) float64 { return a.z })
+	accel.inst["timestamp"] = accVal(func(a *accState) float64 { return a.t })
+	m.frameHooks = append(m.frameHooks, func(m *Machine) {
+		d := accDelegate
+		if d == 0 || sharedAcc == 0 || m.clock() < accNext || !o.respondsTo(o.isa(d), "accelerometer:didAccelerate:") {
+			return
+		}
+		accNext = m.clock() + accEvery
+		p := o.alloc(accel.cls)
+		o.state[p] = &accState{z: -1, t: m.clock()}
+		o.msgSend(d, "accelerometer:didAccelerate:", sharedAcc, p)
+		o.release(p)
+	})
 
 	// UIFont: a face (the app's own font by name, or a stand-in for
 	// Apple's) and a size
@@ -662,5 +695,78 @@ func (m *Machine) sendActions(view, mask, event uint32) {
 			}
 		}
 		o.msgSend(target, o.selName(t.action), view, event)
+	}
+}
+
+// barItem is a UIBarButtonItem's state. Hopper draws no bars, so items only
+// keep what they were given, for the app to read back.
+type barItem struct{ target, action, view, title uint32 }
+
+// barItems is a UIToolbar's items, kept the same way.
+type barItems struct{ items uint32 }
+
+func registerBarItems(m *Machine) {
+	o := m.objc
+	bbi := o.hosts["UIBarButtonItem"]
+	st := func(self uint32) *barItem {
+		if b, ok := o.state[self].(*barItem); ok {
+			return b
+		}
+		b := &barItem{}
+		o.state[self] = b
+		return b
+	}
+	keep := func(p *uint32, v uint32) { o.retain(v); o.release(*p); *p = v }
+	// initWithBarButtonSystemItem:target:action: and the style forms give
+	// target and action as their last two arguments
+	withTarget := func(ti, ai int) Method {
+		return func(m *Machine, self, sel uint32) {
+			b := st(self)
+			b.target, b.action = m.Arg(ti), m.Arg(ai)
+			m.Ret(self)
+		}
+	}
+	bbi.inst["initWithBarButtonSystemItem:target:action:"] = withTarget(3, 4)
+	bbi.inst["initWithImage:style:target:action:"] = withTarget(4, 5)
+	bbi.inst["initWithTitle:style:target:action:"] = func(m *Machine, self, sel uint32) {
+		b := st(self)
+		keep(&b.title, m.Arg(2))
+		b.target, b.action = m.Arg(4), m.Arg(5)
+		m.Ret(self)
+	}
+	bbi.inst["initWithCustomView:"] = func(m *Machine, self, sel uint32) { keep(&st(self).view, m.Arg(2)); m.Ret(self) }
+	bbi.inst["customView"] = func(m *Machine, self, sel uint32) { m.Ret(st(self).view) }
+	bbi.inst["setCustomView:"] = func(m *Machine, self, sel uint32) { keep(&st(self).view, m.Arg(2)) }
+	bbi.inst["target"] = func(m *Machine, self, sel uint32) { m.Ret(st(self).target) }
+	bbi.inst["action"] = func(m *Machine, self, sel uint32) { m.Ret(st(self).action) }
+	bbi.inst["setTarget:"] = func(m *Machine, self, sel uint32) { st(self).target = m.Arg(2) }
+	bbi.inst["setAction:"] = func(m *Machine, self, sel uint32) { st(self).action = m.Arg(2) }
+	bbi.inst["title"] = func(m *Machine, self, sel uint32) { m.Ret(st(self).title) }
+	bbi.inst["setTitle:"] = func(m *Machine, self, sel uint32) { keep(&st(self).title, m.Arg(2)) }
+	for _, s := range []string{"setEnabled:", "setStyle:", "setWidth:", "setTintColor:", "setImage:"} {
+		bbi.inst[s] = func(m *Machine, self, sel uint32) {}
+	}
+	// text views are not drawn yet; their font is accepted
+	o.hosts["UITextView"].inst["setFont:"] = func(m *Machine, self, sel uint32) {}
+	tb := o.hosts["UIToolbar"]
+	setItems := func(m *Machine, self, sel uint32) {
+		b, _ := o.state[self+2].(*barItems) // beside the view's and the control's slots
+		if b == nil {
+			b = &barItems{}
+			o.state[self+2] = b
+		}
+		keep(&b.items, m.Arg(2))
+	}
+	tb.inst["setItems:"] = setItems
+	tb.inst["setItems:animated:"] = setItems
+	tb.inst["items"] = func(m *Machine, self, sel uint32) {
+		if b, ok := o.state[self+2].(*barItems); ok {
+			m.Ret(b.items)
+			return
+		}
+		m.Ret(0)
+	}
+	for _, s := range []string{"setBarStyle:", "setTintColor:", "setTranslucent:"} {
+		tb.inst[s] = func(m *Machine, self, sel uint32) {}
 	}
 }

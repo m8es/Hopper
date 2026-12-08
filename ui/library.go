@@ -8,6 +8,7 @@ import (
 	"image/draw"
 	_ "image/jpeg"
 	_ "image/png"
+	"leapemu/core/sevenz"
 	"math"
 	"os"
 	"path/filepath"
@@ -36,6 +37,56 @@ type game struct {
 	status   string // iOS apps: how far the app has been tried
 	size     int64
 	extra    bool // another dump of a title already shown (hidden unless every version is asked for)
+	// lightning: a Leapster Explorer cartridge that needs LeapFrog's
+	// Lightning libraries
+	lightning bool
+}
+
+// dumpCheck is what emu.FileDumpProblem found in a cartridge file as it was
+// at mod.
+type dumpCheck struct {
+	mod time.Time
+	why string
+}
+
+// dumpNote is the reason a MobiGo cartridge file looks badly dumped, or ""
+// when it looks fine or has not been checked yet. Files are checked one at a
+// time in the background (each is read whole), so a card shows the mark a
+// moment after it first appears.
+func (a *App) dumpNote(g *game) string {
+	if g.sys.ID != "mobigo" && g.sys.ID != "mobigo2" || !g.readable {
+		return ""
+	}
+	a.dumpMu.Lock()
+	defer a.dumpMu.Unlock()
+	if c, ok := a.dumps[g.path]; ok && c.mod.Equal(g.mod) {
+		return c.why
+	}
+	if !a.dumpBusy {
+		a.dumpBusy = true
+		path, mod := g.path, g.mod
+		go func() {
+			why := emu.FileDumpProblem(path)
+			a.dumpMu.Lock()
+			if a.dumps == nil {
+				a.dumps = map[string]dumpCheck{}
+			}
+			a.dumps[path] = dumpCheck{mod, why}
+			a.dumpBusy = false
+			a.dumpMu.Unlock()
+		}()
+	}
+	return ""
+}
+
+// explorerLightning reports whether the Lightning libraries are there for
+// the Leapster Explorer, looked up at most every few seconds.
+func (a *App) explorerLightning() bool {
+	if time.Since(a.exLightAt) > 3*time.Second {
+		sys, _ := emu.SystemByID("explorer")
+		a.exLight, a.exLightAt = emu.ExplorerHasLightning(filepath.Join(a.Dir, "Firmware", sys.Folder)), time.Now()
+	}
+	return a.exLight
 }
 
 func (a *App) cartDirOf(sys emu.System) string {
@@ -129,6 +180,24 @@ func (a *App) scanGames(force bool) {
 				}
 				g.readable = emu.BeenaCartOK(p)
 				g.title = a.beenaTitle(p, base)
+			} else if sys.ID == "vflash" {
+				switch ext {
+				case ".bin":
+					g.readable = emu.VFlashDiscOK(p)
+					if !g.readable {
+						continue // the boot ROM or another file kept here
+					}
+				case ".7z": // a packed disc: unpacked when started, unless it already is
+					if fileExists(strings.TrimSuffix(p, filepath.Ext(p)) + ".bin") {
+						continue
+					}
+					if g.readable = sevenz.Complete(p); !g.readable {
+						g.status = "incomplete download"
+					}
+				default:
+					continue
+				}
+				g.title = strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
 			} else if sys.ID == "pixtermulti" {
 				if ext != ".pci" {
 					continue
@@ -162,6 +231,16 @@ func (a *App) scanGames(force bool) {
 				}
 				g.readable = emu.ExplorerCartOK(p)
 				g.title = emu.VReaderCartTitle(e.Name())
+				if g.readable {
+					// the cartridge's own name and icon, as for those kept with the LeapPad2's
+					if t, ok := emu.ExplorerGameIn(p, true); ok && t != "" {
+						g.title = t
+					}
+					if info, err := emu.ReadCartInfo(p); err == nil && info.Icon != nil {
+						icon = info.Icon
+					}
+					g.lightning = emu.ExplorerNeedsLightning(p)
+				}
 			} else if sys.ID == "innotab2" {
 				if ext != ".bin" {
 					continue
@@ -239,6 +318,45 @@ func (a *App) scanGames(force bool) {
 	sort.SliceStable(list, func(i, j int) bool { return strings.ToLower(list[i].title) < strings.ToLower(list[j].title) })
 	markExtraVersions(list)
 	a.games, a.gamesAt = list, time.Now()
+	a.unknownFiles = unknownFiles(a, list)
+}
+
+// unknownFiles lists, per console, the files in its cartridge folder that
+// no console sharing the folder took as a game, so the Games page can say
+// why a file put there does not show up.
+func unknownFiles(a *App, list []*game) map[string][]string {
+	known := map[string]bool{}
+	for _, g := range list {
+		known[g.path] = true
+	}
+	out := map[string][]string{}
+	for _, sys := range emu.Systems {
+		if !sys.Supported {
+			continue
+		}
+		dir := a.cartDirOf(sys)
+		ents, _ := os.ReadDir(dir)
+		for _, e := range ents {
+			name := e.Name()
+			switch strings.ToLower(filepath.Ext(name)) {
+			case ".txt", ".png", ".jpg", ".jpeg", ".tmp", ".cue", ".sav", ".json", ".ini", ".db", ".part", ".crdownload":
+				continue
+			}
+			if e.IsDir() || strings.HasPrefix(name, ".") || strings.EqualFold(name, "desktop.ini") || strings.EqualFold(name, "thumbs.db") {
+				continue
+			}
+			p := filepath.Join(dir, name)
+			if known[p] {
+				continue
+			}
+			// a .7z disc already unpacked beside its .bin is not lost either
+			if strings.EqualFold(filepath.Ext(name), ".7z") && known[strings.TrimSuffix(p, filepath.Ext(p))+".bin"] {
+				continue
+			}
+			out[sys.ID] = append(out[sys.ID], name)
+		}
+	}
+	return out
 }
 
 // explorerGamesInLeapPad2 lists the Leapster Explorer games among the
@@ -252,6 +370,7 @@ func (a *App) explorerGamesInLeapPad2(sys emu.System, old map[string]*game) []*g
 	dir := a.cartDirOf(lp2)
 	ents, _ := os.ReadDir(dir)
 	var out []*game
+	lightning := emu.ExplorerHasLightning(filepath.Join(a.Dir, "Firmware", sys.Folder))
 	for _, e := range ents {
 		if e.IsDir() || strings.ToLower(filepath.Ext(e.Name())) != ".bin" {
 			continue
@@ -265,7 +384,7 @@ func (a *App) explorerGamesInLeapPad2(sys emu.System, old map[string]*game) []*g
 			out = append(out, g)
 			continue
 		}
-		title, ok := emu.ExplorerGameIn(p)
+		title, ok := emu.ExplorerGameIn(p, lightning)
 		if !ok {
 			continue
 		}
@@ -364,10 +483,28 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	if len(secs) == 0 {
 		all = ""
 	}
+	if a.sysTab != "" && a.libQuery == "" {
+		// files put in this console's folder that are not its games
+		if u := a.unknownFiles[a.sysTab]; len(u) > 0 {
+			sys, _ := emu.SystemByID(a.sysTab)
+			what := "file here is"
+			if len(u) > 1 {
+				what = fmt.Sprintf("%d files here are", len(u))
+			}
+			secs = append(secs, section{fmt.Sprintf("Not shown: %s not recognised as %s games: %s", what, sys.Name, strings.Join(u, ", ")), nil})
+			all = ""
+		}
+	}
 	secs = append(secs, section{all, cards})
 	top := y + headH
 	labelH := a.px(34)
 	total := 0
+	// a first start: no games yet, so say where to begin
+	welcomeH := 0
+	if len(a.games) == 0 && a.sysTab == "" && a.libQuery == "" {
+		welcomeH = a.px(200)
+		total += welcomeH
+	}
 	for _, sc := range secs {
 		if sc.label != "" {
 			total += labelH
@@ -386,10 +523,23 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	a.navCards, a.navView = a.navCards[:0], h-top
 	a.cardRects = a.cardRects[:0]
 	navRow := 0
+	if welcomeH > 0 {
+		if sy+welcomeH > top && sy < h {
+			bh := welcomeH - gap
+			c.Outline(x, sy, w, bh, a.px(14), 1, cLine, cCard)
+			c.Text(a.F.Strong, x+a.px(20), sy+a.px(18), "Welcome to Hopper", cInk)
+			ty := a.wrap(c, a.F.Body, x+a.px(20), sy+a.px(46), min(w-a.px(40), a.px(760)), "Hopper plays your own cartridges with each console's own system software, which you add once. Start on the Set up page: drop the files you have there, and Hopper works out which console each one is for.", cMuted)
+			n := len(a.hits)
+			a.button(c, x+a.px(20), max(ty+a.px(10), sy+bh-a.px(56)), 0, "Set up a console", true, func() { a.SetPage(pgFirmware) })
+			over = append(over, a.hits[n:]...)
+			a.hits = a.hits[:n]
+		}
+		sy += welcomeH
+	}
 	for _, sc := range secs {
 		if sc.label != "" {
 			if sy+labelH > top && sy < h {
-				c.Text(a.F.Small, x, sy+a.px(6), sc.label, cMuted)
+				c.Text(a.F.Small, x, sy+a.px(6), fitText(a.F.Small, sc.label, w), cMuted)
 			}
 			sy += labelH
 		}
@@ -633,28 +783,16 @@ func (a *App) drawSystemCard(c *Canvas, x, y, w, h, artH int, sys emu.System, to
 	}()
 	ax, ay, aw := x+a.px(12), y+a.px(12), w-a.px(24)
 	c.RoundRect(ax, ay, aw, artH, a.px(10), cDeep)
-	// a little picture of the console
-	bw, bh := aw*72/100, aw*40/100
-	if sys.ID != "leapstergs" {
-		bx, by := ax+(aw-bw)/2, ay+(artH-bh)/2
-		c.RoundRect(bx, by, bw, bh, bh*22/100, cShell)
-		c.RoundRect(bx+bh*10/100, by+bh*10/100, bw-bh*20/100, bh*80/100, bh*16/100, cShell2)
-		c.RoundRect(bx+bw*22/100, by+bh*18/100, bw*56/100, bh*64/100, a.px(4), cDeep)
-		d := bh * 26 / 100
-		c.RoundRect(bx+bw*6/100, by+(bh-d)/2, d, d, d/2, cShell)
-		c.RoundRect(bx+bw-bw*6/100-d*7/10, by+(bh-d*7/10)/2, d*7/10, d*7/10, d*35/100, cShell)
-	} else {
-		bw = aw * 78 / 100
-		bx, by := ax+(aw-bw)/2, ay+(artH-bh)/2
-		c.RoundRect(bx, by, bw, bh, bh/2, cShell)
-		c.RoundRect(bx+bw*30/100, by+bh*16/100, bw*40/100, bh*68/100, a.px(4), cDeep)
-		d := bh * 30 / 100
-		c.RoundRect(bx+bw*8/100, by+(bh-d)/2, d, d, d/2, cShell2)
-		c.RoundRect(bx+bw-bw*8/100-d, by+(bh-d)/2, d, d, d/2, cShell2)
-	}
+	// a little picture of the console, in its family's shape
+	a.drawConsoleGlyph(c, ax, ay, aw, artH, sys.ID)
 	ty := ay + artH + a.px(12)
 	c.Text(a.F.Strong, ax, ty, fitText(a.F.Strong, sys.Name, aw), cInk)
-	c.Text(a.F.Small, ax, ty+a.px(24), fitText(a.F.Small, sys.Screen+", "+sys.Chip, aw+a.px(8)), cMuted)
+	if sys.Supported && !a.systemReady(sys) {
+		// what the player needs to know first, in place of the specifications
+		c.Text(a.F.Small, ax, ty+a.px(24), fitText(a.F.Small, "Needs firmware: see Set up", aw+a.px(8)), cWarnFg)
+	} else {
+		c.Text(a.F.Small, ax, ty+a.px(24), fitText(a.F.Small, sys.Screen+", "+sys.Chip, aw+a.px(8)), cMuted)
+	}
 	by := y + h - a.px(50)
 	if !sys.Supported {
 		pw := a.F.Small.Width("Planned") + a.px(20)
@@ -667,21 +805,23 @@ func (a *App) drawSystemCard(c *Canvas, x, y, w, h, artH int, sys emu.System, to
 	if running {
 		label = "Show"
 	}
+	btnW := a.px(88)
 	if y+h-a.px(50) >= top-a.px(10) {
 		n := len(a.hits)
 		if !running && a.systemReady(sys) && a.canContinue(sys.ID, "") {
 			bw := a.button(c, ax, by, 0, "Continue", true, func() { a.Continue(sys.ID, "", sys.Name) })
 			a.button(c, ax+bw+a.px(8), by, aw-bw-a.px(8), "Restart", false, func() { a.Launch(sys.ID, "", sys.Name) })
 		} else {
-			a.button(c, ax, by, 0, label, true, func() { a.Launch(sys.ID, "", sys.Name) })
+			btnW = a.button(c, ax, by, 0, label, true, func() { a.Launch(sys.ID, "", sys.Name) })
 		}
 		*over = append(*over, a.hits[n:]...)
 		a.hits = a.hits[:n]
 	}
 	if !a.systemReady(sys) {
-		c.Text(a.F.Small, ax+a.px(96), by+a.px(11), "needs firmware", cWarnFg)
+		// the card says so above; the (i) after the button explains
+		x := ax + btnW + a.px(8)
 		n := len(a.hits)
-		a.info(c, ax+a.px(96)+a.F.Small.Width("needs firmware")+a.px(6), by+a.px(9), "lib:firmware")
+		a.info(c, x, by+a.px(9), "lib:firmware")
 		*over = append(*over, a.hits[n:]...)
 		a.hits = a.hits[:n]
 	}
@@ -720,6 +860,7 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 	playable := g.sys.Supported
 	running := a.Sess != nil && a.runSys == g.sys.ID && a.runCart == g.file
 	rec := a.rec(g.sys.ID, g.file)
+	dump := a.dumpNote(g)
 	// favourite: a star in the picture's corner, shown when set or pointed at
 	if fav := rec != nil && rec.Fav; (fav || hov) && ay+a.px(34) > top {
 		sx, sy := ax+aw-a.px(30), ay+a.px(6)
@@ -760,16 +901,19 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		if running {
 			c.Text(a.F.Small, ax+a.px(84), by+a.px(11), "running", cOkFg)
 		}
-	} else if t := playedText(rec, time.Now()); t != "" && playable {
+	} else if t := playedText(rec, time.Now()); t != "" && playable && dump == "" {
 		c.Text(a.F.Small, ax, by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, t, cMuted)
 	} else {
 		badge := "Cartridge"
 		if g.sys.ID == "ios" {
 			badge = "App"
 		}
-		if !playable {
+		if !playable || a.sysTab == "" {
+			// in All games, which console the card starts (consoles that
+			// share a cartridge folder list the same file each)
 			badge = g.sys.Name
 		}
+		badge = fitText(a.F.Small, badge, aw-a.px(20))
 		pw := a.F.Small.Width(badge) + a.px(20)
 		c.RoundRect(ax, by+a.px(8), pw, a.px(24), a.px(12), cHover)
 		c.Text(a.F.Small, ax+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, badge, cInk)
@@ -781,10 +925,20 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 			meta = "not playable yet"
 		case g.version != "":
 			meta = "version " + g.version
+		case !g.readable && g.status != "":
+			meta = g.status
 		case !g.readable:
 			meta = "unrecognised file"
+		case g.lightning && !a.explorerLightning():
+			meta = "needs Lightning"
 		}
-		c.Text(a.F.Small, ax+pw+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, meta, cMuted)
+		col := Color(cMuted)
+		if dump != "" {
+			meta, col = "damaged dump", cClay
+		}
+		if room := aw - pw - a.px(10); room > a.px(20) {
+			c.Text(a.F.Small, ax+pw+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, fitText(a.F.Small, meta, room), col)
+		}
 	}
 	// The whole card selects; a second click soon after plays (double-click).
 	if y+h > top {
@@ -871,6 +1025,15 @@ func (a *App) systemReady(sys emu.System) bool {
 	case "vreader":
 		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
 			_, err := emu.VReaderFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
+			if a.mgFwAt == nil {
+				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
+			}
+			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
+		}
+		return a.mgFwOK[sys.ID]
+	case "vflash":
+		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
+			_, err := emu.VFlashFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
 			if a.mgFwAt == nil {
 				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
 			}
@@ -1147,4 +1310,73 @@ func (a *App) hasExtraVersions(sysID string) bool {
 		}
 	}
 	return false
+}
+
+// consoleShape is the family a console's picture is drawn from.
+func consoleShape(id string) string {
+	switch id {
+	case "leapstergs", "explorer", "didj", "mobigo", "mobigo2", "pixter", "pixterclassic", "pixtermulti", "vreader":
+		return "handheld"
+	case "clickstart", "vsmile", "vsmilemotion", "vsmilebaby", "plugnplay", "smartv", "beena", "vflash", "telestory":
+		return "tv"
+	case "leappad1", "ltleappad":
+		return "book"
+	}
+	return "tablet"
+}
+
+// drawConsoleGlyph draws a simple picture of a console of id's family,
+// centred in the well at (ax, ay), aw wide and artH high.
+func (a *App) drawConsoleGlyph(c *Canvas, ax, ay, aw, artH int, id string) {
+	bw, bh := aw*72/100, aw*40/100
+	switch consoleShape(id) {
+	case "handheld":
+		bw = aw * 78 / 100
+		bx, by := ax+(aw-bw)/2, ay+(artH-bh)/2
+		c.RoundRect(bx, by, bw, bh, bh/2, cShell)
+		c.RoundRect(bx+bw*30/100, by+bh*16/100, bw*40/100, bh*68/100, a.px(4), cDeep)
+		d := bh * 30 / 100
+		// a cross of a direction pad on the left, a button on the right
+		cx, cy, t := bx+bw*15/100, by+bh/2, d*36/100
+		c.RoundRect(cx-d/2, cy-t/2, d, t, t/3, cShell2)
+		c.RoundRect(cx-t/2, cy-d/2, t, d, t/3, cShell2)
+		c.RoundRect(bx+bw-bw*8/100-d, by+(bh-d)/2, d, d, d/2, cShell2)
+	case "tv":
+		// a television on its stand, with a joystick beside it
+		tw, th := aw*58/100, aw*40/100
+		tx, ty := ax+aw*12/100, ay+(artH-th)/2-a.px(6)
+		c.RoundRect(tx+tw/2-tw/8, ty+th-a.px(2), tw/4, a.px(10), a.px(3), cShell2)
+		c.RoundRect(tx+tw/2-tw/4, ty+th+a.px(6), tw/2, a.px(5), a.px(2), cShell2)
+		c.RoundRect(tx, ty, tw, th, th*12/100, cShell)
+		c.RoundRect(tx+th*9/100, ty+th*9/100, tw-th*18/100, th*82/100, a.px(4), cDeep)
+		jw, jh := aw*16/100, aw*12/100
+		jx, jy := tx+tw+aw*5/100, ty+th+a.px(11)-jh
+		c.RoundRect(jx+jw/2-jw/12, jy-jh*70/100, jw/6, jh*80/100, jw/12, cShell2)
+		c.RoundRect(jx+jw/2-jw/6, jy-jh*85/100, jw/3, jw/3, jw/6, cShell)
+		c.RoundRect(jx, jy, jw, jh, jh*30/100, cShell)
+	case "book":
+		// an open book on its base, with the pen beside it
+		bw, bh = aw*64/100, aw*42/100
+		bx, by := ax+(aw-bw)/2-a.px(6), ay+(artH-bh)/2
+		c.RoundRect(bx-a.px(4), by-a.px(4), bw+a.px(8), bh+a.px(8), bh*14/100, cShell)
+		pw := bw/2 - a.px(3)
+		c.RoundRect(bx, by, pw, bh, a.px(4), cShell2)
+		c.RoundRect(bx+bw-pw, by, pw, bh, a.px(4), cShell2)
+		for i := 1; i <= 3; i++ { // lines of print
+			ly := by + bh*i/5
+			c.RoundRect(bx+pw*15/100, ly, pw*70/100, a.px(3), a.px(1), cShell)
+			c.RoundRect(bx+bw-pw+pw*15/100, ly, pw*70/100, a.px(3), a.px(1), cShell)
+		}
+		px := bx + bw + a.px(14)
+		c.RoundRect(px, by-a.px(2), a.px(7), bh*85/100, a.px(3), cShell2)
+		c.RoundRect(px+a.px(1), by+bh*85/100-a.px(4), a.px(5), a.px(8), a.px(2), cShell)
+	default: // a tablet
+		bx, by := ax+(aw-bw)/2, ay+(artH-bh)/2
+		c.RoundRect(bx, by, bw, bh, bh*22/100, cShell)
+		c.RoundRect(bx+bh*10/100, by+bh*10/100, bw-bh*20/100, bh*80/100, bh*16/100, cShell2)
+		c.RoundRect(bx+bw*22/100, by+bh*18/100, bw*56/100, bh*64/100, a.px(4), cDeep)
+		d := bh * 26 / 100
+		c.RoundRect(bx+bw*6/100, by+(bh-d)/2, d, d, d/2, cShell)
+		c.RoundRect(bx+bw-bw*6/100-d*7/10, by+(bh-d*7/10)/2, d*7/10, d*7/10, d*35/100, cShell)
+	}
 }

@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.33.23"
+const Version = "0.33.24"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -144,7 +144,8 @@ type App struct {
 	ctrlHeld       bool              // a Ctrl key is down (Ctrl+R restarts the game)
 	keyHeldAs      map[uint32]string // console key each held PC key was pressed as (Shift+8 is *)
 	gamesAt        time.Time
-	sel            string // selected card
+	unknownFiles   map[string][]string // per console: files in its folder that are not its games
+	sel            string              // selected card
 	selAt          time.Time
 	libScroll      int
 	libMax         int
@@ -228,25 +229,33 @@ type App struct {
 	// there); InstallUpdate swaps a downloaded program in and restarts.
 	ProgramDir    string
 	InstallUpdate func(newProgram string) error
-	runSys        string                // system the running session belongs to
-	tiltPad       struct{ x, y, r int } // the tilt pad's place in the play window
-	tiltPadV      [2]float64            // where its dot is pulled: right, down the screen
-	tiltDrag      bool
-	mgTilt        [4]bool // MobiGo tilt keys held: left right up down
-	mgTiltSent    [4]bool
-	libQuery      string // what is typed on the Games page: only matching games show
-	probMu        sync.Mutex
-	probAt        time.Time
-	probList      []string
-	tip           tip                  // the note that is open
-	tipSeen       bool                 // its mark was drawn this frame
-	tipSet        bool                 // a mark was clicked in this click
-	mgFwOK        map[string]bool      // MobiGo firmware present, by system
-	mgFwAt        map[string]time.Time // when that was last looked up
-	runCart       string               // cartridge file it was started with
-	clickArrows   byte
-	clickHeld     []byte // ClickStart keyboard keys held, oldest first
-	touching      bool
+	// Uninstall removes Hopper from this PC (and its data folder with
+	// deleteData) and closes it; nil where Hopper cannot do that itself.
+	Uninstall   func(deleteData bool) error
+	runSys      string                // system the running session belongs to
+	tiltPad     struct{ x, y, r int } // the tilt pad's place in the play window
+	tiltPadV    [2]float64            // where its dot is pulled: right, down the screen
+	tiltDrag    bool
+	mgTilt      [4]bool // MobiGo tilt keys held: left right up down
+	mgTiltSent  [4]bool
+	libQuery    string // what is typed on the Games page: only matching games show
+	probMu      sync.Mutex
+	dumpMu      sync.Mutex
+	dumps       map[string]dumpCheck // what each MobiGo cartridge file's check found, by path
+	dumpBusy    bool                 // a check is running
+	probAt      time.Time
+	probList    []string
+	tip         tip                  // the note that is open
+	tipSeen     bool                 // its mark was drawn this frame
+	tipSet      bool                 // a mark was clicked in this click
+	mgFwOK      map[string]bool      // MobiGo firmware present, by system
+	mgFwAt      map[string]time.Time // when that was last looked up
+	exLight     bool                 // the Didj's Lightning libraries are there for the Explorer
+	exLightAt   time.Time            // when that was last looked up
+	runCart     string               // cartridge file it was started with
+	clickArrows byte
+	clickHeld   []byte // ClickStart keyboard keys held, oldest first
+	touching    bool
 }
 
 var pages = []string{"Games", "Save states", "Controls", "Settings", "Set up", "Dump", "Console", "Status", "Test", "Problems"}
@@ -670,6 +679,25 @@ func (a *App) Launch(sysID, cart, title string) {
 			s.BeenaVoice(true)
 		}
 		a.toast("Beena: the mouse is the pen (B: on the book's page instead of the TV), keys 1-6 open the book at that page (0 closes it), arrows and Space are the left pad")
+	case "vflash":
+		if cart == "" {
+			a.toast("Choose a disc: each V.Flash game is on its own disc")
+			return
+		}
+		path := filepath.Join(a.cartDirOf(sys), cart)
+		if strings.EqualFold(filepath.Ext(cart), ".7z") {
+			a.unpackVFlash(path)
+			return
+		}
+		s, err := emu.StartVFlash(filepath.Join(a.Dir, "Firmware", sys.Folder), path)
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("V.Flash: the disc takes about half a minute to load. Arrows are the joystick, Enter is Enter, Z X C V the coloured buttons, Esc Exit. No sound yet.")
 	case "pixtermulti":
 		path := ""
 		if cart != "" {
@@ -1337,6 +1365,7 @@ func (a *App) Draw(c *Canvas) {
 			if sys, ok := emu.SystemByID(a.runSys); ok && sys.ID != "leappad2" {
 				why = "The " + sys.Name + " switched itself off"
 			}
+			why += ", as it does when left alone for a while. Turn it on again from Games."
 		}
 		if a.Sess.OffReason() != "" {
 			a.logProblem("while running", why)
@@ -1350,6 +1379,7 @@ func (a *App) Draw(c *Canvas) {
 	drawFrog(c, a.px(20), a.px(18), a.px(46))
 	c.Text(a.F.Title, a.px(76), a.px(22), AppName, 0xFFFFFF)
 	c.Text(a.F.Small, a.px(78), a.px(56), "version "+Version, 0x7FA0A6)
+	c.Text(a.F.Small, a.px(78), a.px(73), "Hello Aaluu", 0x4F7078)
 	y := a.px(92)
 	// the page list shrinks its rows when the window is short, so it never
 	// runs into the footer below it
@@ -1896,8 +1926,8 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	y += a.choice(c, x, y, w, "Upscaling", "How the picture is enlarged to fit the window.", []string{"Sharp", "Smooth", "Enhanced 4K", "Pixel perfect"}, a.Set.Filter, func(i int) { a.Set.Filter = i; a.save() })
 	half := (w - a.px(24)) / 2
 	x2 := x + half + a.px(24)
-	a.choice(c, x, y, half, "Menus", "Sign-in and home screens.", []string{"0", "90", "180", "270"}, a.Set.Rotate, func(i int) { a.Set.Rotate = i; a.save() })
-	y += a.choice(c, x2, y, half, "Games", "Hopper switches by itself.", []string{"0", "90", "180", "270"}, a.Set.GameRotate, func(i int) { a.Set.GameRotate = i; a.save() })
+	a.choice(c, x, y, half, "Turn menus", "Sign-in and home screens.", []string{"0°", "90°", "180°", "270°"}, a.Set.Rotate, func(i int) { a.Set.Rotate = i; a.save() })
+	y += a.choice(c, x2, y, half, "Turn games", "Hopper switches by itself.", []string{"0°", "90°", "180°", "270°"}, a.Set.GameRotate, func(i int) { a.Set.GameRotate = i; a.save() })
 	y0 := y
 	y += a.toggle(c, x, y, half, "Fill the window", "Make the picture as large as the window allows.", a.Set.Fill, func() { a.Set.Fill = !a.Set.Fill; a.save() })
 	y += a.toggle(c, x, y, half, "Show the tablet's shell", "Draw the tablet's body around the picture.", a.Set.Shell, func() { a.Set.Shell = !a.Set.Shell; a.save() })
@@ -1921,6 +1951,7 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	a.toggle(c, x, y, half, "Keep my place", "Closing a game saves the moment for \"Continue\".", !a.Set.NoResume, func() { a.Set.NoResume = !a.Set.NoResume; a.save() })
 	y += a.toggle(c, x2, y, half, "Use the PC's microphone", "Only while the LeapPad2 records your voice.", !a.Set.NoMic, func() { a.Set.NoMic = !a.Set.NoMic; a.save() })
 	y += a.toggle(c, x, y, w, "Make Beena subtitles for all games", a.subsAllNote(), a.Set.BeenaSubsAll, a.toggleSubsAll)
+	a.drawUninstall(c, x, y, w)
 }
 
 func (a *App) drawConsole(c *Canvas, x, y, w, h int) {
@@ -1930,7 +1961,7 @@ func (a *App) drawConsole(c *Canvas, x, y, w, h int) {
 	lh := a.F.Mono.Height() + a.px(2)
 	rows := (bh - a.px(24)) / lh
 	if a.Sess == nil {
-		c.Text(a.F.Mono, x+a.px(16), y1+a.px(12), "Powered off.", 0x7F9A8C)
+		c.Text(a.F.Mono, x+a.px(16), y1+a.px(12), "Nothing is running. Turn on a console to see what it prints here.", 0x7F9A8C)
 		return
 	}
 	lines := a.Sess.Console(rows)
@@ -1962,11 +1993,12 @@ var hardware = []hwRow{
 	{"Buttons", 2, "Keyboard or controller; see Controls."},
 	{"Save states", 2, "Twelve slots; memory, storage and picture come back exactly. Rewind on the ClickStart and MobiGos."},
 	{"Speed", 2, "Processor speed follows what this PC can do while keeping real time."},
-	{"Cartridges", 1, "Started from the Games page. One title tested so far."},
+	{"Cartridges", 2, "Started from the Games page or the home screen; all 80 tried show their game."},
 	{"3D graphics and HD", 1, "Drawn in software, optionally at 2x to 4x. Covers what the tested game uses."},
 	{"Shake and tilt", 1, "Works at the sensor; not yet tried in a game that uses it, so tilt directions may need reversing in Settings."},
 	{"Controller", 1, "Xbox-style controllers; not yet tried with a real one."},
-	{"Camera, microphone, USB", 0, ""},
+	{"Cameras and microphone", 2, "The cameras see your newest picture in the Camera folder; recording uses the PC's microphone."},
+	{"USB link", 0, "Hopper copies cartridges from a real tablet over USB (Dump page); the emulated tablet has no USB port."},
 	{"Other consoles", 0, "LeapsterGS and LeapPad Ultra are listed on the Games page and planned."},
 }
 

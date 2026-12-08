@@ -36,6 +36,7 @@ type mobigoCore struct {
 	pnp         bool     // a GeneralPlus Plug & Play TV game, not a MobiGo
 	swapAB      bool     // its A and B buttons are the other way round
 	aimFire     bool     // the mouse button holds a light gun's trigger
+	lost        int      // evidence the program runs through blank memory
 	// 48 kHz to 32 kHz
 	rsPos  float64
 	rsPrev [2]int16
@@ -308,9 +309,23 @@ func (s *Session) mobigoLoop() {
 			if d := time.Since(t0); d > 0 {
 				s.hostMIPS = s.hostMIPS*0.95 + float64(m.CPU.Insns-i0)/d.Seconds()/1e6*0.05
 			}
-			if m.CPU.Fault != nil && !s.off {
+			if blankAt(m.Bus, m.CPU.LPC()) {
+				c.lost++
+			} else {
+				c.lost = max(c.lost-3, 0)
+			}
+			if (m.CPU.Fault != nil || c.lost >= 120) && !s.off {
 				s.setOff(true)
-				s.offWhy = "The MobiGo stopped: its program reached an instruction it does not have. If this happens with one cartridge only, that cartridge's dump may be damaged."
+				what := "The MobiGo"
+				if c.pnp {
+					what = "The game"
+				}
+				if m.CPU.Fault != nil {
+					s.offWhy = what + " stopped: its program reached an instruction it does not have."
+				} else {
+					s.offWhy = what + " stopped: its program ran off into blank memory and cannot recover."
+				}
+				s.offWhy += " If this happens with one cartridge only, that cartridge's file may be a damaged dump: try another copy of it."
 			}
 			c.namer.apply(m.Bus)
 			if c.eraser.apply(m.Bus) {
@@ -588,4 +603,25 @@ func (s *Session) WantsPointer() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.mg.m.Bus.CameraOn()
+}
+
+// blankAt reports a program counter in blank memory: a run of words that are
+// all 0x0000 or all 0xFFFF (erased flash), which no program executes.
+func blankAt(b *gpl16250.Bus, pc uint32) bool {
+	if pc >= 0x6ff0 && pc < 0x8010 { // near the registers: reading may act
+		return false
+	}
+	w := b.ReadCode(pc)
+	if w != 0 && w != 0xffff {
+		return false
+	}
+	run := func(step int32) bool {
+		for i := int32(1); i <= 4; i++ {
+			if b.ReadCode(uint32(int32(pc)+i*step)&0x3fffff) != w {
+				return false
+			}
+		}
+		return true
+	}
+	return run(1) || run(-1)
 }

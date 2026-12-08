@@ -1,5 +1,115 @@
 # Changelog
 
+## 0.33.24 (8 December 2026)
+- Uninstall from inside Hopper: Settings ends with "Uninstall, keep my files" and "Uninstall and
+  delete everything" (each asks for a second click). The first removes the program, its
+  shortcuts and its entry in Windows' list of apps; the second also deletes Hopper's folder with
+  the firmware, games, saves and settings. A folder that holds more than Hopper (Documents, the
+  Desktop, your home folder) is never deleted whole. Uninstalling from Windows' list of apps now
+  also asks whether to delete Documents\Hopper (No unless you choose Yes).
+- A small greeting under the version number.
+- MobiGo: a cartridge file that Hopper finds badly dumped (a data line that read as always 0 or
+  always 1, or misread blocks) now says "damaged dump" on its card in the Games page, not only
+  in a short message when it starts. Such a dump can hang on a dark screen (Bubble Guppies with
+  data bit 7 missing does): dump the cartridge again after cleaning its contacts.
+- New console: the V.Flash (VTech, 2006; the V.Smile Pro in Europe), first steps. Put its boot ROM
+  (a 2 MB file such as 70004.bin) in Firmware\VFlash and the discs (BIN/CUE images, or the .7z
+  they come in: Hopper unpacks one the first time it is started) in Cartridges\VFlash. The disc
+  loads as on the console (about half a minute), then the games show their titles and menus: the
+  arrows are the joystick, Enter is Enter, Z X C V the coloured buttons (green selects, red goes
+  back). Save states work. Spider-Man's Knowledge World opens, but its Game Zone does not start
+  yet. Sound effects and the sounds the games keep in memory play; the music and speech the
+  console decodes from the disc, and the 3D pictures, are not emulated yet.
+- V.Flash: waits in which a game only re-reads a word of memory until an interrupt changes it are
+  skipped to the next event. The Incredibles now runs faster than real time where it ran at about
+  two thirds speed, and Spider-Man loads more than twice as fast.
+- V.Flash: a screen drawn without sprites (only fills and 3D) is shown after half a second, where
+  the last menu used to stay up: Spider-Man's Game Zone now shows its own (green) screen, as the
+  game is still running; its 3D is not drawn yet and it goes no further. Sound voices fed by the
+  console's DSP now run to their end (silently) instead of playing for ever.
+- iOS: Spider-Man: An Origin Story gets past its title screen into the story. Five things stopped it:
+  its loading thread never got the lock the main thread kept taking back; Hopper reused a freed
+  block of memory at once (Unity still walks a list holding it); the garbage collector was never
+  shown the other threads, so it threw away textures still in use; a system call overwrote the
+  collector's memory; and a common kind of shader drew nothing.
+- iOS (all OpenGL ES 2 apps): shaders that copy a vertex colour into a variable, change part of it
+  or use only some of its channels now draw with that colour, where they used to draw transparent
+  black; texture coordinates kept in a variable are followed too.
+- iOS (all apps): sleep, usleep and nanosleep slept for no time at all, because each wrote its
+  result over its argument before reading it. Threads that wait by sleeping now wait, instead of
+  spinning and taking the processor from the others.
+- iOS: Wreck-It Ralph gets past its title to its menu. Its menu is a movie in three planes (YUV),
+  which needs three texture units: apps now get eight, and shaders that read several textures at
+  the same place are drawn exactly.
+- iOS: opendir, readdir, readdir_r, rewinddir and closedir, and two more std::string functions
+  (rfind of a string, replace between iterators). Spider-Man lists a folder that way.
+- iOS: the device's volume reads as full (the audio session, AVAudioSession and the music
+  player), so apps such as Wreck-It Ralph no longer warn that the volume is off. Pages drawn with
+  shaders use all the PC's processor cores.
+- Leapster Explorer: games that need LeapFrog's Lightning libraries (about 25 of the cartridges
+  tried, Brave among them) now run, with the Didj's own Lightning package (DIDJ-0x000E000B, from
+  the Didj's LeapFrog Connect downloads): put it in Firmware\LeapsterExplorer or Firmware\Didj,
+  or drop it on Hopper. The Explorer installs the libraries the next time it starts (also one set
+  up before), and those games are listed under it. Brave was played from the home screen into its
+  Adventure mode. The Set up page says whether Lightning is there.
+- Leapster Explorer: cartridges in its own folder show their picture and name from the cartridge,
+  and those that need Lightning say so while the libraries are missing.
+- Dropping a folder of Didj or Leapster Explorer packages adds each file to the right console
+  (it used to be taken for LeapPad2 firmware), and the Explorer's packages can be dropped one by
+  one.
+- Leapster Explorer: save states. They are kept as the difference from the flash Hopper builds
+  from the packages in Firmware\LeapsterExplorer (a state made with other packages says so), and
+  they keep the power and sound chip's settings.
+- Didj and Leapster Explorer: the Save states page shows each state's picture and time (they
+  were not read back).
+- Console descriptions brought up to date: the ClickStart has music and speech, the InnoTab 2
+  cartridges, the camera and save states, and the Beena's music uses its wave ROM (the stand-in
+  synthesizer only plays without it).
+- Games page, All games: each game card names the console it starts. Consoles that share a
+  cartridge folder (MobiGo and MobiGo 2, V.Smile and V.Smile Motion) list the same file once each,
+  which looked like duplicates.
+- Games page: a console that needs firmware says so under its name ("Needs firmware: see Set up");
+  the words used to run off the right edge of narrow cards.
+- Status page: the LeapPad2's cartridges, cameras and microphone show as working, as they have for
+  a while.
+- Set up page: a LeapPad2 with the system but not LeapFrog Connect's other downloads (language pack,
+  built-in apps) no longer shows as "ready". A tablet set up from that stops at its "Download and
+  install LeapFrog Connect" screen; the card now says "system only" and points to Find.
+- MobiGo: about 10% faster.
+- MobiGo and MobiGo 2: a game's Reset progress clears it on both consoles (they share their
+  cartridges, and each game has a card under both), and it also clears the MobiGo 2's "Continue"
+  moments, which hold the console's memory with the old saves and brought them back.
+- MobiGo: a game whose program runs off into blank memory (as a damaged dump does) now stops with
+  a message saying the cartridge file may be damaged, where it used to sit on the MobiGo logo.
+- Games page: each console's card shows its kind of console (a tablet, a TV with its joystick, a
+  handheld, or an open book with its pen) instead of the same tablet for all. On a first start,
+  with no games yet, a welcome card says where to begin and leads to the Set up page.
+- Save states page: with nothing running it asks you to turn a console on instead of showing the
+  LeapPad2's slots; while a console runs, it says whose slots these are.
+- Controls page: long headings wrap instead of being cut short, and Ctrl+R (restart) moves to the
+  notes. Settings: the picture rotation choices are called "Turn menus" and "Turn games".
+- iXL: disc titles keep their spaces ("Handy Manny", not "HandyManny").
+- iOS: Spider-Man and Wreck-It Ralph (Unity) now show in landscape, upright and filling the screen;
+  they started in portrait, with the sides of their pages cut off. Both leave their start-up
+  orientation blank, and Unity turns its picture only when told the device has turned.
+- iOS: Spider-Man draws about a third faster: its flat pages, seen through a perspective camera,
+  now take the fast drawing path.
+- Console page: with nothing running it says to turn a console on. A console that switches itself
+  off now says it does so when left alone, and how to turn it on again.
+- V.Flash: a disc .7z whose download was cut short shows "incomplete download" on its card,
+  instead of failing only when started.
+- A zipped cartridge (ClickStart, V.Smile, Telestory, Plug & Play, SmarTV) or an .ipa that will not
+  open now says the file is damaged or only partly downloaded, in place of the zip reader's error.
+- iOS: toolbar buttons and items, a text view's font and thread scheduling settings, which
+  Spider-Man and Wreck-It Ralph ask for.
+- iOS: Wreck-It Ralph's Read opens the story; it used to stop the app. A thread waiting for a lock
+  held by a sleeping thread now lets time pass, so the sleeper wakes and lets go (before, the lock
+  was taken from it, and Unity's loader lost the file it was reading).
+- Games page: a console's tab lists the files in its folder that it does not recognise as its games,
+  where they used to be left out without a word.
+- iOS: apps get a network that only knows the device itself (sockets, the loopback interface), and
+  memory mapped at a fixed address, which Unity and its garbage collector ask for. Spider-Man and
+  Wreck-It can be started from the Games page; Wreck-It's races still stop.
 ## 0.33.23 (8 December 2026)
 - New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
   Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;

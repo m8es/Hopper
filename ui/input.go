@@ -81,7 +81,7 @@ var actions = []action{
 	{"fullscreen", "Full screen", "Emulator", 0x7A, -1, false},
 	{"screenshot", "Screenshot", "Emulator", 0x7B, -1, false},
 	{"controls", "Show this page", "Emulator", 0x70, padBack, false},
-	{"restart", "Restart the game (also Ctrl+R)", "Emulator", 0, -1, false},
+	{"restart", "Restart the game", "Emulator", 0, -1, false},
 }
 
 // keyName gives a readable name for a Windows virtual-key code.
@@ -222,6 +222,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.pxKey(vk, down) {
 		return true
 	}
+	if a.vfKey(vk, down) {
+		return true
+	}
 	if a.pnpKey(vk, down) {
 		return true
 	}
@@ -276,6 +279,15 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 			return
 		}
 	}
+	if fromPad && s != nil && s.IsVFlash() {
+		// the V.Flash's coloured buttons, as the V.Smile's
+		if name, ok := vsPad[ac.id]; ok {
+			if name != "" && (playing || !down) {
+				s.VFlashButton(name, down)
+			}
+			return
+		}
+	}
 	if fromPad && s != nil && s.IsTelestory() && (ac.id == "shake" || ac.id == "rotate") {
 		// X and Y are the Telestory's yellow and green buttons (A red, B blue)
 		if playing || !down {
@@ -319,6 +331,10 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 		}
 		if s != nil && s.IsVSmile() && (playing || !down) {
 			s.VSmileButton(map[string]string{"btn_a": "ok", "btn_b": "quit", "btn_l": "help", "btn_r": "abc", "btn_hint": "help", "btn_pause": "abc"}[ac.id], down)
+			return
+		}
+		if s != nil && s.IsVFlash() && (playing || !down) {
+			s.VFlashButton(map[string]string{"btn_a": "enter", "btn_b": "exit", "btn_l": "lr", "btn_r": "lr", "btn_hint": "help", "btn_pause": "exit"}[ac.id], down)
 			return
 		}
 		if s != nil && s.IsPlugNPlay() && (playing || !down) {
@@ -796,14 +812,18 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 				y += a.px(14)
 			}
 			group = ac.group
-			c.Text(a.F.Strong, x, y, fitText(a.F.Strong, group, colK-x-a.px(8)), cInk)
+			// a long heading takes a second line rather than being cut short
+			lines := wrapTitle(a.F.Strong, group, colK-x-a.px(8), 3)
+			for i, l := range lines {
+				c.Text(a.F.Strong, x, y+i*a.px(22), l, cInk)
+			}
 			c.Text(a.F.Small, colK+a.px(10), y+a.px(3), "Keyboard", cMuted)
 			lbl := "Controller"
 			if group == "Tablet" {
 				lbl = padState
 			}
 			c.Text(a.F.Small, colP+a.px(10), y+a.px(3), fitText(a.F.Small, lbl, cw-a.px(10)), cMuted)
-			y += a.px(26)
+			y += a.px(26) + (len(lines)-1)*a.px(22)
 		}
 		// the action's name: smaller type, then cut short, when it is too long
 		room := colK - x - a.px(12)
@@ -857,7 +877,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 	// the right column ends sooner: the notes on each console's keys go there
 	ny := y + a.px(14)
 	for _, note := range []string{
-		"Esc always leaves full screen. Tablet keys act while the game window is open.",
+		"Esc always leaves full screen. Ctrl+R also restarts the game. Tablet keys act while the game window is open.",
 		"Slow motion steps through half speed, quarter speed and normal. Step one frame pauses the game, then moves it on one frame each time.",
 		"ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.",
 		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc, F3 or * is Exit (back to the game's menu; F3 also in full screen, where Esc leaves full screen), F2 is Help, [ and ] are its arrow keys, / is ?. The tilt keys above (W, A, S, D unless changed), Home, End, Page Up and Page Down tilt it; the tilt keys do not type. On a game controller the pad or left stick is its arrows, B is Exit (back), Start is OK, Y is Help and A touches at the pointer (moved with the right stick).",
@@ -867,6 +887,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"iXL: click or drag to touch; Home is its Home button, Page Up and Page Down its volume. Stories are read with the iXL on its side: Rotate (F9) turns the picture.",
 		"LeapPad: click the page pictures to touch them with the pen; Left and Right (or Page Up and Page Down) turn the pictures, G touches GO for the page shown, End is the power button.",
 		"V.Smile and V.Smile Motion: the arrows are the joystick, Enter or Space OK, Z X C V the red, yellow, green and blue buttons, H Help, Esc or Backspace Quit, A ABC. On a controller: A OK, B Quit, X Y and the bumpers red, yellow, green, blue, left trigger Help, Start ABC.",
+		"V.Flash: the arrows are the joystick, Enter or Space Enter, Z X C V the red, yellow, green and blue buttons, H Help, Esc or Backspace Exit, A the L/R button. On a controller: A Enter, B Exit, X Y and the bumpers red, yellow, green, blue. There is no sound yet.",
 		"V.Smile Baby: Z X C V B are the yellow, blue, orange, green and red keys, N the cloud, Space or Enter the ball, Esc Exit, 1 2 3 the mode switch.",
 		"Telestory: Left and Right turn the page, Z X C V are the red, blue, yellow and green buttons, R Read To Me, Enter or Esc Menu. On a controller: A B X Y red, blue, yellow, green; the bumpers turn the page. On the headphones screen, red (TV) shows the pictures; green (No TV) is the toy's listen-only mode, with a blank screen: Ctrl+R (or Restart rather than Continue) brings the choice back.",
 		"Plug & Play: the arrows are the joystick, Space A, Backspace B, C the C button, Enter or Esc Menu; the blaster games aim with the mouse.",
@@ -919,7 +940,7 @@ func slotName(slot int) string {
 // SaveSlot saves the tablet's state into a slot.
 func (a *App) SaveSlot(slot int) {
 	if a.Sess == nil {
-		a.toast("Power on first")
+		a.toast("Turn on a console or game first")
 		return
 	}
 	if a.saving {
@@ -946,7 +967,7 @@ func (a *App) SaveSlot(slot int) {
 // LoadSlot restores the tablet from a slot.
 func (a *App) LoadSlot(slot int) {
 	if a.Sess == nil {
-		a.toast("Power on first")
+		a.toast("Turn on a console or game first")
 		return
 	}
 	if _, err := os.Stat(a.statePath(slot)); err != nil {
@@ -1002,7 +1023,15 @@ func (a *App) slot(i int) *slotInfo {
 
 func (a *App) drawStates(c *Canvas, x, y, w int) {
 	ytitle := y
-	y = a.heading(c, x, y, w, "Save states", "Freeze the console exactly as it is and come back to that moment later. Each console has its own slots.")
+	sub := "Freeze the console exactly as it is and come back to that moment later. Each console has its own slots: turn one on to use them."
+	if a.Sess != nil {
+		name := "LeapPad2"
+		if sys, ok := emu.SystemByID(a.runSys); ok {
+			name = sys.Name
+		}
+		sub = "Freeze the console exactly as it is and come back to that moment later. These are the " + name + "'s slots; each console has its own."
+	}
+	y = a.heading(c, x, y, w, "Save states", sub)
 	w = min(w, a.px(820))
 	gap := a.px(16)
 	cwid := (w - 2*gap) / 3
@@ -1032,8 +1061,11 @@ func (a *App) drawStates(c *Canvas, x, y, w int) {
 		c.Outline(cx, cy, cwid, chgt, a.px(12), 1, cLine, cCard)
 		tx, ty := cx+a.px(12), cy+a.px(12)
 		c.Fill(tx, ty, tw, th, cDeep)
-		s := a.slot(i)
-		line := "Empty"
+		var s *slotInfo
+		line := "Turn on a console to use"
+		if a.Sess != nil {
+			s, line = a.slot(i), "Empty"
+		}
 		if s != nil && s.info != nil {
 			if len(s.thumb) == s.info.ThumbW*s.info.ThumbH*4 && s.info.ThumbW > 0 {
 				// Shown the way the picture is currently turned, fitted into the frame.
@@ -1068,6 +1100,9 @@ func (a *App) drawStates(c *Canvas, x, y, w int) {
 		c.Text(a.F.Small, tx, ty+th+a.px(34), line, cMuted)
 		slot := i
 		bx := tx
+		if a.Sess == nil {
+			continue
+		}
 		bx += a.button(c, bx, ty+th+a.px(54), 0, "Save", false, func() { a.SaveSlot(slot) }) + a.px(8)
 		if s != nil && s.info != nil && s.info.Version == Version {
 			a.button(c, bx, ty+th+a.px(54), 0, "Load", true, func() { a.LoadSlot(slot) })
@@ -1504,6 +1539,24 @@ func (a *App) vsKey(vk uint32, down bool) bool {
 	}
 	a.testKeySent("V.Smile", name, down)
 	a.Sess.VSmileButton(name, down)
+	return true
+}
+
+// vfKey passes the PC keyboard to a V.Flash's controller: the arrows are
+// its joystick, Enter or Space Enter, Z X C V the red, yellow, green and
+// blue buttons, H Help, Esc or Backspace Exit, A the L/R button.
+func (a *App) vfKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsVFlash() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		0x0d: "enter", 0x20: "enter", 'Z': "red", 'X': "yellow", 'C': "green", 'V': "blue",
+		'H': "help", 0x1b: "exit", 0x08: "exit", 'A': "lr"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("V.Flash", name, down)
+	a.Sess.VFlashButton(name, down)
 	return true
 }
 

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"leapemu/core/sevenz"
 	"leapemu/dump"
@@ -30,6 +31,7 @@ const (
 	dropInnoTab    = "InnoTab 2 memory dump"
 	dropInnoTabReg = "InnoTab 2 chip registers"
 	dropArchive    = "7z archive"
+	dropExplorer   = "Leapster Explorer package"
 )
 
 const (
@@ -53,11 +55,14 @@ func identifyDrop(p string) (kind, sys string, err error) {
 	size := fi.Size()
 	ext := strings.ToLower(filepath.Ext(p))
 	switch {
-	case ext == ".lfp":
-		if firmware.IsFirmwareBase(p) {
+	case ext == ".lfp" || ext == ".lf2":
+		if ext == ".lfp" && firmware.IsFirmwareBase(p) {
 			return dropLeapPad, "", nil
 		}
-		return "", "", errors.New("that LeapFrog package is not the system software (Firmware-Base). Drop the whole folder of packages instead")
+		if emu.ExplorerPackageKind(p) != "" {
+			return dropExplorer, "", nil
+		}
+		return "", "", errors.New("that LeapFrog package is not system software Hopper uses (the LeapPad2's Firmware-Base, the Leapster Explorer's packages or the Didj's Lightning libraries). Drop the whole folder of packages instead")
 	case ext == ".zip":
 		return identifyZip(p)
 	case ext == ".7z" || sevenz.IsArchive(p):
@@ -100,7 +105,7 @@ func identifyFolder(p string) (kind, sys string, err error) {
 	if _, err := emu.IXLFirmware(p); err == nil {
 		return dropIXL, "", nil
 	}
-	if firmware.IsHopperFirmware(p) || len(firmware.FindConnectCaches([]string{p}, 2)) > 0 || hasExt(p, ".lfp", 2) {
+	if firmware.IsHopperFirmware(p) || len(firmware.FindConnectCaches([]string{p}, 2)) > 0 || hasLeapPadBase(p) {
 		return dropLeapPad, "", nil
 	}
 	var mg2, found, it bool
@@ -184,12 +189,43 @@ func hasClickHeader(p string) bool {
 	return err == nil && h[0] == 0x57 && h[1] == 0x50
 }
 
-func hasExt(dir, ext string, depth int) bool {
+// hasLeapPadBase reports whether a folder (or one in it) holds the
+// LeapPad2's packages: its Firmware-Base, or any whose meta.inf names a
+// LeapPad. A folder of another console's packages (the Explorer's, the
+// Didj's) is looked at file by file instead.
+func hasLeapPadBase(dir string) bool {
 	found := false
-	walkFiles(dir, depth, func(f string, _ int64) {
-		found = found || strings.EqualFold(filepath.Ext(f), ext)
+	walkFiles(dir, 2, func(f string, _ int64) {
+		found = found || strings.EqualFold(filepath.Ext(f), ".lfp") && (firmware.IsFirmwareBase(f) || lfpForLeapPad(f))
 	})
 	return found
+}
+
+// lfpForLeapPad reports whether a package's meta.inf names a LeapPad as
+// its device.
+func lfpForLeapPad(p string) bool {
+	z, err := zip.OpenReader(p)
+	if err != nil {
+		return false
+	}
+	defer z.Close()
+	for _, f := range z.File {
+		if path.Base(f.Name) != "meta.inf" || f.UncompressedSize64 > 64<<10 {
+			continue
+		}
+		r, err := f.Open()
+		if err != nil {
+			continue
+		}
+		b, _ := io.ReadAll(r)
+		r.Close()
+		for _, l := range strings.Split(string(b), "\n") {
+			if k, v, ok := strings.Cut(strings.TrimSpace(l), "="); ok && strings.EqualFold(k, "Device") && strings.Contains(v, "LeapPad") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // walkFiles calls fn for each file under dir, depth folders down at most.
@@ -314,6 +350,8 @@ func (a *App) addDropped(p string, say func(string)) (string, error) {
 		return a.addVReaderCard(p, say)
 	case dropDidj:
 		return a.addDidjDump(p, say)
+	case dropExplorer:
+		return a.addExplorerPackage(p, say)
 	case dropIXL:
 		return a.addIXL(p, say)
 	case dropGame:
@@ -328,6 +366,28 @@ func (a *App) addDropped(p string, say func(string)) (string, error) {
 		return a.addArchive(p, say)
 	}
 	return "", fmt.Errorf("Hopper does not recognise %s", filepath.Base(p))
+}
+
+// addExplorerPackage copies one of the Leapster Explorer's packages (or the
+// Didj's Lightning libraries, which its games use) to its Firmware folder.
+func (a *App) addExplorerPackage(p string, say func(string)) (string, error) {
+	kind := emu.ExplorerPackageKind(p)
+	sys, _ := emu.SystemByID("explorer")
+	dst := filepath.Join(a.Dir, "Firmware", sys.Folder, filepath.Base(p))
+	if _, err := os.Stat(dst); err != nil {
+		say("Copying " + filepath.Base(p) + "…")
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return "", err
+		}
+		if err := copyFile(p, dst); err != nil {
+			return "", err
+		}
+	}
+	a.gamesAt = time.Time{} // the list of Explorer games may change
+	if kind == "lightning" {
+		return "Lightning libraries added for the Leapster Explorer (from the Didj's package): its games that need them are listed now, and the Explorer installs them the next time it starts.", nil
+	}
+	return "Leapster Explorer package " + filepath.Base(p) + " added.", nil
 }
 
 // addFolder adds every file in a folder Hopper recognises, and reports
@@ -493,4 +553,21 @@ func (f *progressFile) Write(p []byte) (int, error) {
 		f.say(fmt.Sprintf("Unpacking %s: %d%%…", f.name, *f.done*100/f.total))
 	}
 	return n, err
+}
+
+// unpackVFlash unpacks a V.Flash disc kept as a .7z next to it, once; the
+// game is then started from its .bin.
+func (a *App) unpackVFlash(p string) {
+	if r, _, _, _ := a.work.get(); r {
+		a.toast("Wait for the job that is running to finish, then start the game again")
+		return
+	}
+	a.run("Unpacking "+filepath.Base(p)+"…", func(say func(string)) (string, error) {
+		msg, err := a.addArchive(p, say)
+		a.gamesAt = time.Time{} // look at the games again
+		if err != nil {
+			return "", err
+		}
+		return msg + " Start it again to play.", nil
+	})
 }

@@ -151,3 +151,71 @@ func (c *i2cBus) write(off, v uint32) {
 	}
 	c.upd()
 }
+
+// I2CSnap is the Explorer's I2C buses and power chip, for save states (the
+// buses hold pointers, so the state codec leaves them out).
+type I2CSnap struct {
+	Bus    [2]I2CBusSnap
+	LFP100 [256]byte
+	Ptr    byte
+	GotPtr bool
+}
+
+// I2CBusSnap is one bus's controller.
+type I2CBusSnap struct {
+	ICCR, ICSR                           uint32
+	IDSR                                 byte
+	Regs                                 map[uint32]uint32
+	Busy, Nack, Pend, Restart, Dummy, RX bool
+	Cur                                  int // the addressed device, or -1
+}
+
+// I2CSnapshot captures the I2C state, or nil on a machine without it.
+func (m *Machine) I2CSnapshot() *I2CSnap {
+	if m.i2c == nil {
+		return nil
+	}
+	s := &I2CSnap{LFP100: m.i2c.lfp100.Regs, Ptr: m.i2c.lfp100.ptr, GotPtr: m.i2c.lfp100.gotPtr}
+	for i := range m.i2c.bus {
+		b := &m.i2c.bus[i]
+		bs := I2CBusSnap{ICCR: b.iccr, ICSR: b.icsr, IDSR: b.idsr, Regs: map[uint32]uint32{},
+			Busy: b.busy, Nack: b.nack, Pend: b.pend, Restart: b.restart, Dummy: b.dummy, RX: b.rx, Cur: -1}
+		for k, v := range b.regs {
+			bs.Regs[k] = v
+		}
+		for a, d := range b.devs {
+			if d == b.cur {
+				bs.Cur = int(a)
+			}
+		}
+		s.Bus[i] = bs
+	}
+	return s
+}
+
+// RestoreI2C puts back what I2CSnapshot captured. With nil (a state from
+// before the buses were saved) the buses are left idle.
+func (m *Machine) RestoreI2C(s *I2CSnap) {
+	if m.i2c == nil {
+		return
+	}
+	fresh := newI2C(m)
+	if s == nil {
+		fresh.lfp100.Regs = m.i2c.lfp100.Regs
+		m.i2c = fresh
+		return
+	}
+	fresh.lfp100.Regs, fresh.lfp100.ptr, fresh.lfp100.gotPtr = s.LFP100, s.Ptr, s.GotPtr
+	for i := range fresh.bus {
+		b, bs := &fresh.bus[i], &s.Bus[i]
+		b.iccr, b.icsr, b.idsr = bs.ICCR, bs.ICSR, bs.IDSR
+		b.busy, b.nack, b.pend, b.restart, b.dummy, b.rx = bs.Busy, bs.Nack, bs.Pend, bs.Restart, bs.Dummy, bs.RX
+		for k, v := range bs.Regs {
+			b.regs[k] = v
+		}
+		if bs.Cur >= 0 {
+			b.cur = b.devs[byte(bs.Cur)]
+		}
+	}
+	m.i2c = fresh
+}

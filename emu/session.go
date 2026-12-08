@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"leapemu/systems/lf1000"
 	"math"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"leapemu/systems/gpl16250"
 	"leapemu/systems/lf2000"
 	"leapemu/systems/spg2xx"
+	"leapemu/systems/vflash"
 	"leapemu/systems/w55va91"
 )
 
@@ -108,6 +110,7 @@ type Session struct {
 	dj       *didjCore    // set when the session is a Didj
 	bn       *beenaCore   // set when the session is an Advanced Pico Beena
 	px       *pixterCore  // set when the session is a Pixter
+	vf       *vflashCore  // set when the session is a V.Flash
 	offWhy   string       // why the console stopped by itself, when it says more than "switched itself off"
 	m        *lf2000.Machine
 	fw       *firmware.Set
@@ -688,6 +691,10 @@ func (s *Session) Stop() {
 		s.beenaStop()
 		return
 	}
+	if s.vf != nil {
+		s.vflashStop()
+		return
+	}
 	if s.px != nil {
 		s.pixterStop()
 		return
@@ -750,6 +757,11 @@ func (s *Session) Uptime() time.Duration {
 		defer s.mu.Unlock()
 		return s.beenaUptime()
 	}
+	if s.vf != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.vflashUptime()
+	}
 	if s.px != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -797,6 +809,9 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	}
 	if s.bn != nil {
 		return s.beenaFrame()
+	}
+	if s.vf != nil {
+		return s.vflashFrame()
 	}
 	if s.px != nil {
 		return s.pixterFrame()
@@ -957,6 +972,12 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 		}
 		return
 	}
+	if s.vf != nil {
+		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "exit"}[b]; n != "" {
+			s.VFlashButton(n, down)
+		}
+		return
+	}
 	if s.px != nil {
 		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right"}[b]; n != "" {
 			s.PixterButton(n, down)
@@ -1026,6 +1047,9 @@ func (s *Session) Touch(x, y int, down bool) {
 	}
 	if s.bn != nil {
 		s.beenaTouch(x, y, down)
+		return
+	}
+	if s.vf != nil {
 		return
 	}
 	if s.px != nil {
@@ -1149,6 +1173,9 @@ func (s *Session) InsertCart(path string) error {
 	if s.bn != nil {
 		return errors.New("a Beena cartridge is started from the library, not swapped in while one runs")
 	}
+	if s.vf != nil {
+		return errors.New("a V.Flash disc is started from the library, not swapped in while one runs")
+	}
 	if s.px != nil {
 		return errors.New("a Pixter cartridge is started from the library, not swapped in while one runs")
 	}
@@ -1188,7 +1215,7 @@ func (s *Session) EjectCart() {
 		s.vreaderInsert("")
 		return
 	}
-	if s.io != nil || s.lp != nil || s.bn != nil || s.px != nil {
+	if s.io != nil || s.lp != nil || s.bn != nil || s.px != nil || s.vf != nil {
 		return
 	}
 	if s.it != nil {
@@ -1289,6 +1316,11 @@ func (s *Session) Stats() Stats {
 		defer s.mu.Unlock()
 		return Stats{s.beenaUptime(), 0, 0, s.hostMIPS}
 	}
+	if s.vf != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return Stats{s.vflashUptime(), 0, 0, s.hostMIPS}
+	}
 	if s.px != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1316,15 +1348,16 @@ func (s *Session) Stats() Stats {
 
 // StateInfo describes a save state file.
 type StateInfo struct {
-	Version string    `json:"version"`
-	Cart    string    `json:"cartridge"` // file name of the cartridge that was in the slot, or ""
-	Saved   time.Time `json:"saved"`
-	Uptime  float64   `json:"tabletSeconds"`
-	App     string    `json:"app,omitempty"`  // program the tablet was running
-	Base    string    `json:"base,omitempty"` // LeapPad2: name of the storage base file the state is a difference from
-	ThumbW  int       `json:"-"`
-	ThumbH  int       `json:"-"`
-	Thumb   []byte    `json:"-"` // RGBA
+	Version string          `json:"version"`
+	Cart    string          `json:"cartridge"` // file name of the cartridge that was in the slot, or ""
+	Saved   time.Time       `json:"saved"`
+	Uptime  float64         `json:"tabletSeconds"`
+	App     string          `json:"app,omitempty"`  // program the tablet was running
+	Base    string          `json:"base,omitempty"` // LeapPad2: name of the storage base file the state is a difference from; Explorer: the packages' fingerprint
+	I2C     *lf1000.I2CSnap `json:"i2c,omitempty"`  // the Leapster Explorer's I2C buses
+	ThumbW  int             `json:"-"`
+	ThumbH  int             `json:"-"`
+	Thumb   []byte          `json:"-"` // RGBA
 }
 
 // SaveState captures the tablet as it is this instant and writes it to path
@@ -1346,6 +1379,9 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 	}
 	if s.bn != nil {
 		return s.beenaSave(path, version, done)
+	}
+	if s.vf != nil {
+		return s.vflashSave(path, version, done)
 	}
 	if s.px != nil {
 		return s.pixterSave(path, version, done)
@@ -1523,6 +1559,17 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 		return info, nil // a Pixter state
 	}
 	f.Seek(0, 0)
+	if info, ok := readVFlashStateInfo(f); ok {
+		return info, nil // a V.Flash state
+	}
+	f.Seek(0, 0)
+	if dst, err := lf1000.ReadState(f, true); err == nil {
+		info := &StateInfo{} // a Didj or Leapster Explorer state
+		json.Unmarshal(dst.Meta, info)
+		info.ThumbW, info.ThumbH, info.Thumb = dst.ThumbW, dst.ThumbH, dst.Thumb
+		return info, nil
+	}
+	f.Seek(0, 0)
 	st, err := lf2000.ReadState(f, true)
 	if err != nil {
 		// Not a LeapPad2 state: a ClickStart one?
@@ -1585,6 +1632,9 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	}
 	if s.bn != nil {
 		return s.beenaLoad(path)
+	}
+	if s.vf != nil {
+		return s.vflashLoad(path)
 	}
 	if s.px != nil {
 		return s.pixterLoad(path)
@@ -1719,6 +1769,9 @@ func (s *Session) NativeSize() (w, h int) {
 	if s.bn != nil {
 		return 704, 480
 	}
+	if s.vf != nil {
+		return vflash.ScreenW, vflash.ScreenH
+	}
 	if s.px != nil {
 		return s.px.size()
 	}
@@ -1759,7 +1812,7 @@ func (s *Session) Recovered() bool {
 
 // small reports a console that does not run the LeapPad2 core.
 func (s *Session) small() bool {
-	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil || s.px != nil
+	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil || s.px != nil || s.vf != nil
 }
 
 // frameDone is called by the console loops, with the session locked, each

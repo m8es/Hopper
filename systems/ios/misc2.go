@@ -46,7 +46,6 @@ func registerMisc2(m *Machine) {
 	reg("_OSMemoryBarrier", func(m *Machine) {})
 	reg("_pthread_condattr_init", func(m *Machine) { m.Ret(0) })
 	reg("_pthread_condattr_destroy", func(m *Machine) { m.Ret(0) })
-	reg("_pthread_attr_getdetachstate", func(m *Machine) { m.w32(m.Arg(1), 1); m.Ret(0) }) // PTHREAD_CREATE_JOINABLE
 	reg("_pthread_getschedparam", func(m *Machine) {
 		if m.Arg(1) != 0 {
 			m.w32(m.Arg(1), 1) // SCHED_OTHER

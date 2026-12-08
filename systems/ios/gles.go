@@ -92,15 +92,19 @@ type texEnv struct {
 	scaleRGB, scaleA float32
 }
 
+// glUnits is how many texture units a context has (GL ES 2 shaders use
+// more than the two of GL ES 1).
+const glUnits = 8
+
 type glCtx struct {
 	obj   uint32
 	api   uint32
 	share *glShare
 	// state
 	enabled    map[uint32]bool
-	texOn      [2]bool
-	texBound   [2]uint32
-	env        [2]texEnv
+	texOn      [glUnits]bool // GL ES 1 uses the first two
+	texBound   [glUnits]uint32
+	env        [glUnits]texEnv
 	active     int
 	clientAct  int
 	arrays     map[uint32]bool
@@ -133,7 +137,8 @@ type glCtx struct {
 	frontFace  uint32
 	matMode    uint32
 	mv, proj   [][16]float32
-	texMat     [2][][16]float32
+	texMat     [glUnits][][16]float32
+	combined   *glTex // scratch for shaders that sample several units
 	unpack     int
 	pack       int
 	pointSize  float32
@@ -418,7 +423,13 @@ func registerGL(m *Machine) {
 		}
 		return 0
 	}
-	reg("_glActiveTexture", func(m *Machine) { c().active = unit(m.Arg(0)) })
+	reg("_glActiveTexture", func(m *Machine) {
+		if v := m.Arg(0); v >= 0x84C0 && v < 0x84C0+glUnits {
+			c().active = int(v - 0x84C0)
+		} else {
+			c().active = 0
+		}
+	})
 	reg("_glClientActiveTexture", func(m *Machine) { c().clientAct = unit(m.Arg(0)) })
 	reg("_glClearColor", func(m *Machine) {
 		c().clearCol = [4]float32{m.ArgF(0), m.ArgF(1), m.ArgF(2), m.ArgF(3)}

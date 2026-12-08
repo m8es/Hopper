@@ -191,6 +191,18 @@ func registerCxx(m *Machine) {
 		}
 		m.Ret(npos)
 	})
+	reg("__ZNKSs5rfindEPKcm", func(m *Machine) {
+		s, sub := m.stdString(m.Arg(0)), m.cstring(m.Arg(1))
+		// the last match starting at or before pos
+		if to := int(m.Arg(2)); to >= 0 && to+len(sub) < len(s) {
+			s = s[:to+len(sub)]
+		}
+		if i := strings.LastIndex(s, sub); i >= 0 {
+			m.Ret(uint32(i))
+			return
+		}
+		m.Ret(npos)
+	})
 	reg("__ZNKSs7compareEPKc", func(m *Machine) {
 		m.Ret(uint32(int32(strings.Compare(m.stdString(m.Arg(0)), m.cstring(m.Arg(1))))))
 	})
@@ -236,6 +248,19 @@ func registerCxx(m *Machine) {
 		m.Ret(m.Arg(0))
 	}
 	reg("__ZNSs15_M_replace_safeEmmPKcm", replace)
+	// replace(iterator i1, iterator i2, const char* k1, const char* k2)
+	reg("__ZNSs7replaceEN9__gnu_cxx17__normal_iteratorIPcSsEES2_NS0_IPKcSsEES5_", func(m *Machine) {
+		obj := m.Arg(0)
+		s, d := m.stdString(obj), m.r32(obj)
+		i1, i2, k1, k2 := m.Arg(1), m.Arg(2), m.Arg(3), m.Arg(4)
+		pos, end := int(i1-d), int(i2-d)
+		if pos < 0 || end < pos || end > len(s) || k2 < k1 {
+			m.stop("std::string::replace out of range")
+			return
+		}
+		m.setStdString(obj, s[:pos]+string(m.bytes(k1, k2-k1))+s[end:])
+		m.Ret(obj)
+	})
 	reg("__ZNSs7replaceEmmPKcm", replace)
 	reg("__ZNSs5eraseEmm", func(m *Machine) {
 		s, pos, n := m.stdString(m.Arg(0)), int(m.Arg(1)), int(m.Arg(2))

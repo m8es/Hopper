@@ -700,14 +700,16 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 
 	y += a.drawDropArea(c, x, y, w, running) + a.px(14)
 
-	lpStatus := "not set up yet"
+	lpStatus, lpOK := "not set up yet", a.fwOK
 	if a.fwOK {
 		lpStatus = "ready"
 		if _, err := os.Stat(filepath.Join(a.fwDir(), "bulk-content.tar.gz")); err != nil {
-			lpStatus = "ready, without the built-in apps"
+			// without the language pack and built-in apps a new tablet
+			// stops at its "Download LeapFrog Connect" screen
+			lpStatus, lpOK = "system only: add Connect's downloads", false
 		}
 	}
-	y += card(x, w, 0, "LeapPad2", a.fwOK, lpStatus,
+	y += card(x, w, 0, "LeapPad2", lpOK, lpStatus,
 		"LeapFrog Connect, LeapFrog's own program for the tablet, downloads the LeapPad2's system software when a tablet is plugged in. "+
 			"Hopper builds its firmware from those downloads: install LeapFrog Connect, update a LeapPad2 with it, then press Find. "+
 			"A firmware folder or zip from an earlier Hopper works too.",
@@ -732,7 +734,7 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	m2Body := "Needs your MobiGo 2's 128 KB internal ROM, 2 MB SPI flash and 132 MB NAND flash. Choose a folder or zip holding them; Hopper finds each by its size."
 	m1Body := "Needs your MobiGo's 8 MB system ROM: a .bin, or a .zip holding it. Cartridges are shared with the MobiGo 2."
 	csBtns := []btn{{"Choose BIOS file…", a.chooseClickBIOS}}
-	m2Btns := []btn{{"Folder…", a.chooseMobiGo2Folder}, {"Zip…", a.chooseMobiGo2Zip}, {"Name…", a.editMobiGoName}}
+	m2Btns := []btn{{"Folder…", a.chooseMobiGo2Folder}, {"Zip…", a.chooseMobiGo2Zip}, {"Child's name…", a.editMobiGoName}}
 	hh := max(measureCard(third, csBody, csBtns), measureCard(third, m2Body, m2Btns), measureCard(third, m1Body, nil))
 	card(x, third, hh, "ClickStart", csOK, st(csOK), csBody, csBtns)
 	card(x+third+gap, third, hh, "MobiGo 2", m2OK, st(m2OK), m2Body, m2Btns)
@@ -750,8 +752,17 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 		[]btn{{"Choose flash dump…", a.chooseDidjDump}}) + gap
 	exSys, _ := emu.SystemByID("explorer")
 	exOK := a.systemReady(exSys)
-	y += card(x, w, 0, "Leapster Explorer", exOK, st(exOK),
-		"Needs the packages LeapFrog Connect downloads for the Leapster Explorer: Firmware Base.lfp, Firmware Bulk Empty.lfp and the language packs (Language Pack.lf2 and Language Pack EN.lf2). Choose the folder that holds them. Hopper builds the console's memory from them on first start and keeps it in Storage\\LeapsterExplorer.",
+	exSt := st(exOK)
+	if exOK {
+		if a.explorerLightning() {
+			exSt = "ready, with Lightning"
+		} else {
+			exSt = "ready, without Lightning"
+		}
+	}
+	y += card(x, w, 0, "Leapster Explorer", exOK, exSt,
+		"Needs the packages LeapFrog Connect downloads for the Leapster Explorer: Firmware Base.lfp, Firmware Bulk Empty.lfp and the language packs (Language Pack.lf2 and Language Pack EN.lf2). Choose the folder that holds them. Hopper builds the console's memory from them on first start and keeps it in Storage\\LeapsterExplorer. "+
+			"Many games also need LeapFrog's Lightning libraries: the Didj's package of them (DIDJ-0x000E000B, from the Didj's LeapFrog Connect downloads) works. Put it with the others or in Firmware\\Didj, or drop it on Hopper.",
 		[]btn{{"Choose folder…", a.chooseExplorerFolder}}) + gap
 	ixSys, _ := emu.SystemByID("ixl")
 	ixOK := a.systemReady(ixSys)

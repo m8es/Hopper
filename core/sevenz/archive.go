@@ -60,6 +60,28 @@ func IsArchive(path string) bool {
 	return err == nil && bytes.Equal(b, sig)
 }
 
+// Complete reports whether a 7z archive's file is as long as its start
+// header says (the directory comes last, so a download cut short loses it).
+// Only the first 32 bytes are read.
+func Complete(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	h := make([]byte, 32)
+	if _, err := io.ReadFull(f, h); err != nil || !bytes.Equal(h[:6], sig) {
+		return false
+	}
+	off := int64(binary.LittleEndian.Uint64(h[12:]))
+	n := int64(binary.LittleEndian.Uint64(h[20:]))
+	return off >= 0 && n > 0 && 32+off+n <= fi.Size()
+}
+
 // Open opens an archive file.
 func Open(path string) (*Reader, error) {
 	f, err := os.Open(path)

@@ -29,7 +29,7 @@ func TestPixterClassicSession(t *testing.T) {
 	}
 	s.SetTurbo(true)
 	deadline := time.Now().Add(20 * time.Second)
-	for s.px.frames < 600 && time.Now().Before(deadline) {
+	for pxFrames(s) < 600 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	pix, w, h, on, _ := s.Frame()

@@ -61,10 +61,14 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 	ci := [4]int32{}
 	for k := 0; k < 4; k++ {
 		v := col[k]
+		top := float32(1)
+		if d.overOne {
+			top = 4 // a shader may brighten (colour × 1.18); products are clamped below
+		}
 		if v < 0 {
 			v = 0
-		} else if v > 1 {
-			v = 1
+		} else if v > top {
+			v = top
 		}
 		ci[k] = int32(v*256 + 0.5)
 	}
@@ -129,7 +133,7 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 	clampS, clampT := wrapS == 0x812F, wrapT == 0x812F
 	aRef := int32(d.aRef*255 + 0.5)
 	white := ci == [4]int32{256, 256, 256, 256}
-	flat := uint32(ci[0]*255>>8) | uint32(ci[1]*255>>8)<<8 | uint32(ci[2]*255>>8)<<16 | uint32(ci[3]*255>>8)<<24
+	flat := uint32(min(ci[0]*255>>8, 255)) | uint32(min(ci[1]*255>>8, 255))<<8 | uint32(min(ci[2]*255>>8, 255))<<16 | uint32(min(ci[3]*255>>8, 255))<<24
 	blendMode := 0 // 0 none, 1 src-alpha, 2 premultiplied (ONE, 1-SA), 3 (ONE, ONE), 4 (SRC_ALPHA, ONE)
 	if d.blend && d.bd == 1 {
 		blendMode = 3
@@ -285,13 +289,13 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 					}
 					if replace {
 						if u.t.format == 0x1907 || u.t.format == 0x1909 {
-							px = px&0x00ffffff | uint32(ci[3]*255>>8)<<24
+							px = px&0x00ffffff | uint32(min(ci[3]*255>>8, 255))<<24
 						}
 					} else if !white {
-						r := (int32(px&255) * ci[0]) >> 8
-						g := (int32(px>>8&255) * ci[1]) >> 8
-						b := (int32(px>>16&255) * ci[2]) >> 8
-						a := (int32(px>>24) * ci[3]) >> 8
+						r := min((int32(px&255)*ci[0])>>8, 255)
+						g := min((int32(px>>8&255)*ci[1])>>8, 255)
+						b := min((int32(px>>16&255)*ci[2])>>8, 255)
+						a := min((int32(px>>24)*ci[3])>>8, 255)
 						px = uint32(r) | uint32(g)<<8 | uint32(b)<<16 | uint32(a)<<24
 					}
 				} else {
@@ -437,10 +441,10 @@ func spanBilinear(dst []byte, dep []float32, tpix []byte, tw, th, s, t, ds, dt i
 			px = sample(s, t)
 		}
 		if !white { // modulated by the vertex colour
-			r := (int32(px&255) * ci[0]) >> 8
-			g := (int32(px>>8&255) * ci[1]) >> 8
-			b := (int32(px>>16&255) * ci[2]) >> 8
-			a := (int32(px>>24) * ci[3]) >> 8
+			r := min((int32(px&255)*ci[0])>>8, 255)
+			g := min((int32(px>>8&255)*ci[1])>>8, 255)
+			b := min((int32(px>>16&255)*ci[2])>>8, 255)
+			a := min((int32(px>>24)*ci[3])>>8, 255)
 			px = uint32(r) | uint32(g)<<8 | uint32(b)<<16 | uint32(a)<<24
 		}
 		if depth && dWrite {

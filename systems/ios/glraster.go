@@ -20,6 +20,7 @@ type drawUnit struct {
 }
 
 type drawState struct {
+	overOne   bool // colours may go over 1 (a shader's): GL ES 1 clamps them
 	col       *glSurface
 	dep       []float32
 	units     []drawUnit
@@ -373,10 +374,14 @@ func (d *drawState) raster(a, b, c glVert) {
 	inv := 1 / area
 	// attribute planes: value/w at each vertex
 	nu := len(d.units)
-	type attr struct{ v [3]float32 }
-	var col [4]attr
-	var tcs [2][2]attr
-	persp := iw[0] != iw[1] || iw[1] != iw[2]
+	var col [4]rastAttr
+	var tcs [2][2]rastAttr
+	// A triangle facing the camera has the same w at its corners; rounding
+	// leaves differences of about 1e-7 (Unity's perspective camera on
+	// Spider-Man's flat pages), which would cost the affine fast path for
+	// nothing. Under 1e-5 of w the texture error stays far below a texel.
+	lo, hi := min(iw[0], iw[1], iw[2]), max(iw[0], iw[1], iw[2])
+	persp := hi-lo > 1e-5*max(abs32(hi), abs32(lo))
 	for i, v := range vs {
 		f := float32(1)
 		if persp {
@@ -400,8 +405,6 @@ func (d *drawState) raster(a, b, c glVert) {
 	flatCol := col[0].v[0] == col[0].v[1] && col[0].v[1] == col[0].v[2] && col[1].v[0] == col[1].v[1] && col[1].v[1] == col[1].v[2] &&
 		col[2].v[0] == col[2].v[1] && col[2].v[1] == col[2].v[2] && col[3].v[0] == col[3].v[1] && col[3].v[1] == col[3].v[2] && !persp
 	flatZ := sz[0] == sz[1] && sz[1] == sz[2]
-	cw := d.col.w
-	pix := d.col.pix
 	if flatCol && nu <= 1 && d.prog == nil && d.fastOK() {
 		var st [2][3]float32
 		if nu == 1 {
@@ -411,7 +414,20 @@ func (d *drawState) raster(a, b, c glVert) {
 			[4]float32{col[0].v[0], col[1].v[0], col[2].v[0], col[3].v[0]}, st, nu == 1, sz)
 		return
 	}
-	for y := miny; y < maxy; y++ {
+	// rows write disjoint pixels, so they can be shared out between CPUs
+	parallelRows(miny, maxy, (maxx-minx)*(maxy-miny), func(ya, yb int) {
+		d.rasterRows(ya, yb, minx, maxx, ex, ey, ec, tl, inv, sz, iw, persp, flatZ, flatCol, &col, &tcs)
+	})
+}
+
+type rastAttr struct{ v [3]float32 }
+
+// rasterRows is the general rasteriser's work for rows [ya, yb).
+func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl [3]bool, inv float32, sz, iw [3]float32, persp, flatZ, flatCol bool, col *[4]rastAttr, tcs *[2][2]rastAttr) {
+	nu := len(d.units)
+	cw := d.col.w
+	pix := d.col.pix
+	for y := ya; y < yb; y++ {
 		py := float32(y) + 0.5
 		px0 := float32(minx) + 0.5
 		e0 := ex[0]*px0 + ey[0]*py + ec[0]

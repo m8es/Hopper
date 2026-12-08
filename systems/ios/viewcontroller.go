@@ -86,6 +86,9 @@ func registerViewControllers(m *Machine) {
 	}
 	vc.inst["shouldAutorotateToInterfaceOrientation:"] = func(m *Machine, self, sel uint32) { m.Ret(1) }
 	vc.inst["shouldAutorotate"] = func(m *Machine, self, sel uint32) { m.Ret(1) }
+	// asks UIKit to turn to the device's orientation now: Hopper's device
+	// does not turn, and the turn of an app started in portrait comes by itself
+	vc.class["attemptRotationToDeviceOrientation"] = func(m *Machine, self, sel uint32) {}
 	vc.inst["supportedInterfaceOrientations"] = func(m *Machine, self, sel uint32) { m.Ret(30) }
 	vc.inst["interfaceOrientation"] = func(m *Machine, self, sel uint32) { m.Ret(m.ui.orientation) }
 	vc.inst["title"] = func(m *Machine, self, sel uint32) { m.Ret(st(self).title) }
@@ -361,6 +364,32 @@ func (m *Machine) syncAppearance() {
 		if !m.appeared[vc] {
 			m.vcAppear(vc, false)
 			m.vcAppear(vc, true)
+		}
+	}
+	if m.ui.turnPending && len(order) > 0 && m.frames >= 30 {
+		// As UIKit turns an app started in portrait to the landscape the
+		// device is held in. Unity (custom autorotation) answers NO to
+		// shouldAutorotate, but records the orientation asked about and
+		// sets the status bar to it; the rotation calls, a few frames on,
+		// then turn its picture. Sent before its player runs, the picture
+		// comes out squeezed. Found by trying (Spider-Man): the picture is
+		// upright when the question names the other landscape.
+		vc := order[0]
+		if m.ui.turnAsked == 0 {
+			ask := m.ui.orientation
+			switch ask {
+			case 3:
+				ask = 4
+			case 4:
+				ask = 3
+			}
+			o.msgSend(vc, "shouldAutorotateToInterfaceOrientation:", ask)
+			m.ui.turnAsked = m.frames
+		} else if m.frames >= m.ui.turnAsked+5 {
+			m.ui.turnPending = false
+			o.msgSend(vc, "willRotateToInterfaceOrientation:duration:", m.ui.orientation, 0, 0)
+			o.msgSend(vc, "willAnimateRotationToInterfaceOrientation:duration:", m.ui.orientation, 0, 0)
+			o.msgSend(vc, "didRotateFromInterfaceOrientation:", 1)
 		}
 	}
 	for vc := range m.appeared {

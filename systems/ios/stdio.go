@@ -42,6 +42,14 @@ func registerStdio(m *Machine) {
 	dataSymbols["___stderrp"] = ptrVar(stderr)
 	dataSymbols["___stdinp"] = ptrVar(stdin)
 	var line [3]strings.Builder
+	m.flushStd = func() {
+		for k := 1; k <= 2; k++ {
+			if line[k].Len() > 0 {
+				m.Log("ios: %s: %s", map[int]string{1: "stdout", 2: "stderr"}[k], line[k].String())
+				line[k].Reset()
+			}
+		}
+	}
 	out := func(f *cFile, s string) {
 		if f.std != 0 {
 			line[f.std].WriteString(s)
@@ -270,12 +278,127 @@ func registerStdio(m *Machine) {
 		}
 		out(m.files[2], msg+"\n")
 	})
-	// no network: sockets can't be made (EAFNOSUPPORT)
-	reg("_socket", func(m *Machine) {
+	// No network: sockets can be made (Unity's GetLocalIP aborts the app
+	// when it cannot make one), but the device has only its loopback
+	// interface, nothing can be reached and nothing arrives.
+	setErrno := func(m *Machine, e uint32) {
 		if m.errnoP != 0 {
-			m.w32(m.errnoP, 47)
+			m.w32(m.errnoP, e)
 		}
+	}
+	fail := func(e uint32) HostFunc {
+		return func(m *Machine) { setErrno(m, e); m.Ret(0xffffffff) }
+	}
+	reg("_socket", func(m *Machine) {
+		newFile(&cFile{udp: m.Arg(1) == 2}) // SOCK_DGRAM
+		m.Ret(m.nextFile + 2)
+	})
+	// connecting a datagram socket sends nothing (Unity's GetLocalIP does it
+	// to learn the local address); a stream socket reaches nobody
+	reg("_connect", func(m *Machine) {
+		if fd := m.Arg(0); fd > 2 && m.files[fd-2] != nil && m.files[fd-2].udp {
+			m.Ret(0)
+			return
+		}
+		setErrno(m, 51) // ENETUNREACH
 		m.Ret(0xffffffff)
+	})
+	reg("_send", fail(57))     // ENOTCONN
+	reg("_sendto", fail(51))   // ENETUNREACH
+	reg("_recv", fail(35))     // EAGAIN: nothing has arrived
+	reg("_recvfrom", fail(35)) // EAGAIN
+	reg("_accept", fail(35))   // EAGAIN
+	for _, n := range []string{"_bind", "_listen", "_setsockopt", "_shutdown"} {
+		reg(n, func(m *Machine) { m.Ret(0) })
+	}
+	reg("_getsockopt", func(m *Machine) {
+		if v, l := m.Arg(3), m.Arg(4); v != 0 && l != 0 {
+			clear(m.bytes(v, min(m.r32(l), 64)))
+		}
+		m.Ret(0)
+	})
+	reg("_getsockname", func(m *Machine) {
+		if a, l := m.Arg(1), m.Arg(2); a != 0 && l != 0 {
+			clear(m.bytes(a, min(m.r32(l), 16)))
+			m.w8(a, 16)
+			m.w8(a+1, 2)           // AF_INET
+			m.w32(a+4, 0x0100007f) // 127.0.0.1
+		}
+		m.Ret(0)
+	})
+	// getifaddrs: one interface, lo0 at 127.0.0.1. struct ifaddrs is next,
+	// name, flags, addr, netmask, dstaddr, data; one block holds it all.
+	reg("_getifaddrs", func(m *Machine) {
+		p := m.malloc(28 + 4 + 16 + 16)
+		clear(m.bytes(p, 64))
+		name, addr, mask := p+28, p+32, p+48
+		copy(m.bytes(name, 3), "lo0")
+		for _, sa := range []uint32{addr, mask} {
+			m.w8(sa, 16)
+			m.w8(sa+1, 2)
+		}
+		m.w32(addr+4, 0x0100007f)
+		m.w32(mask+4, 0x000000ff)
+		m.w32(p+4, name)
+		m.w32(p+8, 0x49) // UP, LOOPBACK, RUNNING
+		m.w32(p+12, addr)
+		m.w32(p+16, mask)
+		m.w32(m.Arg(0), p)
+		m.Ret(0)
+	})
+	reg("_freeifaddrs", func(m *Machine) { m.free(m.Arg(0)) })
+	reg("_inet_aton", func(m *Machine) {
+		var a [4]int
+		if n, _ := fmt.Sscanf(m.cstring(m.Arg(0)), "%d.%d.%d.%d", &a[0], &a[1], &a[2], &a[3]); n != 4 {
+			m.Ret(0)
+			return
+		}
+		if m.Arg(1) != 0 {
+			m.w32(m.Arg(1), uint32(a[0]&255|(a[1]&255)<<8|(a[2]&255)<<16|(a[3]&255)<<24))
+		}
+		m.Ret(1)
+	})
+	var ntoaBuf uint32
+	reg("_inet_ntoa", func(m *Machine) {
+		a := m.Arg(0) // struct in_addr, passed by value: network order
+		if ntoaBuf == 0 {
+			ntoaBuf = m.malloc(16)
+		}
+		putStr := fmt.Sprintf("%d.%d.%d.%d", a&255, a>>8&255, a>>16&255, a>>24)
+		clear(m.bytes(ntoaBuf, 16))
+		copy(m.bytes(ntoaBuf, uint32(len(putStr))), putStr)
+		m.Ret(ntoaBuf)
+	})
+	// interface requests: the loopback interface lo0, 127.0.0.1, up
+	reg("_ioctl", func(m *Machine) {
+		req, p := m.Arg(1), m.Arg(2)
+		loop := func(sa uint32) {
+			clear(m.bytes(sa, 16))
+			m.w8(sa, 16)
+			m.w8(sa+1, 2)
+			m.w32(sa+4, 0x0100007f) // 127.0.0.1, network order
+		}
+		switch req {
+		case 0xc0086924: // SIOCGIFCONF: struct ifconf { int len; char *buf }
+			if p == 0 || m.r32(p) < 32 {
+				m.w32(p, 0)
+				m.Ret(0)
+				return
+			}
+			buf := m.r32(p + 4)
+			clear(m.bytes(buf, 32))
+			copy(m.bytes(buf, 3), "lo0")
+			loop(buf + 16)
+			m.w32(p, 32)
+		case 0xc0206921, 0xc0206923, 0xc0206925: // SIOCGIFADDR, SIOCGIFBRDADDR, SIOCGIFNETMASK
+			loop(p + 16)
+			if req == 0xc0206925 {
+				m.w32(p+20, 0x000000ff) // 255.0.0.0
+			}
+		case 0xc0206911: // SIOCGIFFLAGS
+			m.w16(p+16, 0x49) // UP, LOOPBACK, RUNNING
+		}
+		m.Ret(0)
 	})
 	reg("_putchar", func(m *Machine) { out(m.files[1], string([]byte{byte(m.Arg(0))})); m.Ret(m.Arg(0)) })
 	reg("_printf", func(m *Machine) {
@@ -516,6 +639,102 @@ func registerStdio(m *Machine) {
 		m.Ret(0)
 	})
 	reg("_chdir", func(m *Machine) { m.Ret(0) })
+	// Directories. iOS uses the 64-bit-inode struct dirent: d_ino (8),
+	// d_seekoff (8), d_reclen (2), d_namlen (2), d_type (1), d_name (1024).
+	type dirStream struct {
+		path  string
+		names []string
+		next  int
+		ent   uint32 // the dirent readdir returns
+	}
+	dirs := map[uint32]*dirStream{}
+	const direntSize = 1048
+	reg("_opendir", func(m *Machine) {
+		p := m.cstring(m.Arg(0))
+		ok, isDir, _, _ := m.stat(p)
+		if !ok || !isDir {
+			if m.errnoP != 0 {
+				m.w32(m.errnoP, map[bool]uint32{false: 2, true: 20}[ok]) // ENOENT, ENOTDIR
+			}
+			m.Ret(0)
+			return
+		}
+		h := m.malloc(32)
+		dirs[h] = &dirStream{path: p, names: append([]string{".", ".."}, m.listDir(p)...)}
+		m.Ret(h)
+	})
+	// fill writes the next entry into ent and reports whether there was one.
+	fill := func(m *Machine, d *dirStream, ent uint32) bool {
+		if d.next >= len(d.names) {
+			return false
+		}
+		name := d.names[d.next]
+		d.next++
+		if len(name) > 1023 {
+			name = name[:1023]
+		}
+		clear(m.bytes(ent, direntSize))
+		m.w32(ent, uint32(d.next)) // any non-zero inode number
+		m.w32(ent+8, uint32(d.next))
+		reclen := (21 + len(name) + 1 + 3) &^ 3
+		m.RAM[ent+16], m.RAM[ent+17] = byte(reclen), byte(reclen>>8)
+		m.RAM[ent+18], m.RAM[ent+19] = byte(len(name)), byte(len(name)>>8)
+		typ := byte(8) // DT_REG
+		if name == "." || name == ".." {
+			typ = 4
+		} else if _, dir, _, _ := m.stat(strings.TrimSuffix(d.path, "/") + "/" + name); dir {
+			typ = 4 // DT_DIR
+		}
+		m.RAM[ent+20] = typ
+		copy(m.RAM[ent+21:], name)
+		return true
+	}
+	reg("_readdir", func(m *Machine) {
+		d := dirs[m.Arg(0)]
+		if d == nil {
+			m.Ret(0)
+			return
+		}
+		if d.ent == 0 {
+			d.ent = m.malloc(direntSize)
+		}
+		if !fill(m, d, d.ent) {
+			m.Ret(0) // the end: errno unchanged
+			return
+		}
+		m.Ret(d.ent)
+	})
+	reg("_readdir_r", func(m *Machine) {
+		d, ent, res := dirs[m.Arg(0)], m.Arg(1), m.Arg(2)
+		if d == nil {
+			m.Ret(9) // EBADF
+			return
+		}
+		if fill(m, d, ent) {
+			m.w32(res, ent)
+		} else {
+			m.w32(res, 0)
+		}
+		m.Ret(0)
+	})
+	reg("_rewinddir", func(m *Machine) {
+		if d := dirs[m.Arg(0)]; d != nil {
+			d.next = 0
+		}
+	})
+	reg("_closedir", func(m *Machine) {
+		h := m.Arg(0)
+		if d := dirs[h]; d != nil {
+			if d.ent != 0 {
+				m.free(d.ent)
+			}
+			delete(dirs, h)
+			m.free(h)
+			m.Ret(0)
+			return
+		}
+		m.Ret(0xffffffff)
+	})
 	reg("_access", func(m *Machine) {
 		ok, _, _, _ := m.stat(m.cstring(m.Arg(0)))
 		if m.Trace {
