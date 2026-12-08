@@ -30,10 +30,12 @@ type mobigoCore struct {
 	saveMu      sync.Mutex
 	nandChanged bool // the flash has changes not yet written to Storage
 	lastSave    time.Time
-	namer       mgNamer // the child's name chosen in Hopper (MobiGo 2)
-	pnp         bool    // a GeneralPlus Plug & Play TV game, not a MobiGo
-	swapAB      bool    // its A and B buttons are the other way round
-	aimFire     bool    // the mouse button holds a light gun's trigger
+	namer       mgNamer  // the child's name chosen in Hopper (MobiGo 2)
+	eraser      mgEraser // games whose saves are being reset (MobiGo 2)
+	erased      bool     // the flash holds those games' saves no more
+	pnp         bool     // a GeneralPlus Plug & Play TV game, not a MobiGo
+	swapAB      bool     // its A and B buttons are the other way round
+	aimFire     bool     // the mouse button holds a light gun's trigger
 	// 48 kHz to 32 kHz
 	rsPos  float64
 	rsPrev [2]int16
@@ -143,6 +145,10 @@ func StartMobiGo(model2 bool, fwDir, cart, storageDir string) (*Session, error) 
 		}
 		if storageDir != "" {
 			c.namer = newMGNamer(MobiGoName(storageDir), fw.NAND)
+			c.eraser = newMGEraser(storageDir, fw.NAND)
+			if c.eraser.on && c.eraser.done { // none of those saves is left
+				mgWriteErased(storageDir, nil)
+			}
 		}
 	} else {
 		rom, err := MobiGo1Firmware(fwDir)
@@ -185,6 +191,7 @@ func (c *mobigoCore) saveNAND(wait bool) {
 		return
 	}
 	data := append([]byte(nil), c.m.Bus.NAND.Bytes...)
+	erased := c.erased // the games being reset have no saves in data
 	c.m.Bus.NAND.Dirty, c.nandChanged = false, false
 	c.lastSave = time.Now()
 	write := func() {
@@ -198,6 +205,9 @@ func (c *mobigoCore) saveNAND(wait bool) {
 		err := writeSynced(c.liveNAND+".tmp", data)
 		if err == nil {
 			err = os.Rename(c.liveNAND+".tmp", c.liveNAND)
+		}
+		if err == nil && erased {
+			err = mgWriteErased(filepath.Dir(c.liveNAND), nil)
 		}
 		if c.store != nil {
 			c.store.note(err)
@@ -303,6 +313,9 @@ func (s *Session) mobigoLoop() {
 				s.offWhy = "The MobiGo stopped: its program reached an instruction it does not have. If this happens with one cartridge only, that cartridge's dump may be damaged."
 			}
 			c.namer.apply(m.Bus)
+			if c.eraser.apply(m.Bus) {
+				c.erased, c.nandChanged = true, true
+			}
 			if len(m.Audio.Out) != 0 {
 				s.audioIn(c.resample(m.Audio.Out))
 				m.Audio.Out = m.Audio.Out[:0]

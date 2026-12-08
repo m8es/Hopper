@@ -38,6 +38,11 @@ func (c *CPU) physRead32(pa uint32) uint32 {
 	if o < uint32(len(c.Ram))-3 {
 		return binary.LittleEndian.Uint32(c.Ram[o:])
 	}
+	if f, ok := pageMaps.Load(c); ok { // page tables in memory the page map places
+		if m, ok := f.(PageMap)(pa&^0xfff, false); ok && m+pa&0xfff < uint32(len(c.Ram))-3 {
+			return binary.LittleEndian.Uint32(c.Ram[m+pa&0xfff:])
+		}
+	}
 	return c.Bus.Read(pa, 4)
 }
 

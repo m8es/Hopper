@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.33.23 (8 December 2026)
+- New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
+  Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;
+  the dark strip under the screen is the row of printed buttons. Sound effects, the melody
+  chips' music (from the recordings in the dumps), the save chip and save states work. All 28
+  cartridges tried start and reach their menus.
+- New console: the original Pixter (Fisher-Price, 2000), on a new 6502 processor core. Put its
+  console ROM (PixterClassic_ConsoleROM_Classic.pci) in Firmware\PixterClassic and cartridges in
+  Cartridges\PixterClassic. Touch (calibrate it the first time with the two crosshairs), sound
+  effects, both melody chips, the EEPROM and save states work. All 25 cartridges tried reach
+  their menus.
+- The Pixter Plus and Pixter 2.0 console ROMs run too (with only that ROM in
+  Firmware\PixterClassic; the Classic's is used when it is there). The Plus keeps drawings in its
+  flash. The 2.0's infrared link is not emulated.
+- New console: the Pixter Multimedia (Fisher-Price, 2005; Sharp LH79524). Put its console ROM
+  (PixterMulti_ConsoleROM.pci) in Firmware\PixterMulti and cartridges in Cartridges\PixterMulti.
+  The stylus, the pad (arrow keys) and A/B (Space, Backspace) work, with sound and the
+  cartridges' videos, the save memory and save states; all 7 cartridges reach their menus.
+- MobiGo 2: "Reset progress" on a game now clears that game's save. The MobiGo 2 keeps its
+  games' saves in slots of its settings record, inside its own memory, and only the game's
+  "Continue" moment used to be moved aside, so the game came back with its progress. Hopper now
+  clears the game's slot the next time the console is turned on (the console writes the cleared
+  record itself), and leaves the other games' saves alone. Resetting the whole console also
+  clears the saves its firmware's memory starts with (a real console's dump carries them).
+
 ## 0.33.22 (7 December 2026)
 - Telestory: Cinderella, Winnie the Pooh and The Lion King (the 2006 books) now narrate cleanly.
   Hopper used to answer their speech chip with random noise, so they sent sound data at the
