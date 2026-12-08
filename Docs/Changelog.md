@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.33.25 (not released yet)
+- Volume for every console: the play window's bar has - and + with the running console's own
+  volume (10% to 400%, remembered for each console), and Settings has a Volume for all consoles
+  together. Louder than 100% raises quiet consoles such as the V.Reader; very loud sound clips.
+
 ## 0.33.24 (8 December 2026)
 - Uninstall from inside Hopper: Settings ends with "Uninstall, keep my files" and "Uninstall and
   delete everything" (each asks for a second click). The first removes the program, its

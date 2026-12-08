@@ -57,21 +57,25 @@ type Settings struct {
 	IXLRotate  int `json:"rotateIXL"` // the iXL's picture: stories are drawn sideways
 	// the InnoTab 2's picture, as quarter turns from upright: it draws its
 	// portrait menus sideways, so 0 here is a quarter turn clockwise
-	InnoTabRotate int    `json:"rotateInnoTab"`
-	OneRotate     bool   `json:"sameRotationForGames"`
-	Shell         bool   `json:"deviceShell"`
-	Turbo         bool   `json:"fastForward"`
-	NoRewind      bool   `json:"rewindOff"`
-	NoMic         bool   `json:"micOff"`
-	Theme         int    `json:"theme"`       // 0 Pond, 1 Midnight, 2 Plum
-	TextSize      int    `json:"textSize"`    // 0 normal, 1 large, 2 largest
-	NoResume      bool   `json:"continueOff"` // do not save where a game was left when it is closed
-	AutoStart     bool   `json:"powerOnAtLaunch"`
-	Mute          bool   `json:"mute"`
-	HD            int    `json:"hdScale"` // internal 3D resolution multiplier, 1-4
-	TiltFlipX     bool   `json:"tiltFlipLeftRight"`
-	TiltFlipY     bool   `json:"tiltFlipUpDown"`
-	Cart          string `json:"cartridge"` // file name of the cartridge left in the slot
+	InnoTabRotate int  `json:"rotateInnoTab"`
+	OneRotate     bool `json:"sameRotationForGames"`
+	Shell         bool `json:"deviceShell"`
+	Turbo         bool `json:"fastForward"`
+	NoRewind      bool `json:"rewindOff"`
+	NoMic         bool `json:"micOff"`
+	Theme         int  `json:"theme"`       // 0 Pond, 1 Midnight, 2 Plum
+	TextSize      int  `json:"textSize"`    // 0 normal, 1 large, 2 largest
+	NoResume      bool `json:"continueOff"` // do not save where a game was left when it is closed
+	AutoStart     bool `json:"powerOnAtLaunch"`
+	Mute          bool `json:"mute"`
+	Volume        int  `json:"volume"` // every console's sound, in percent (0: 100)
+	// each console's own volume on top, in percent, set from the play
+	// window's bar (missing: 100)
+	Volumes   map[string]int `json:"consoleVolumes"`
+	HD        int            `json:"hdScale"` // internal 3D resolution multiplier, 1-4
+	TiltFlipX bool           `json:"tiltFlipLeftRight"`
+	TiltFlipY bool           `json:"tiltFlipUpDown"`
+	Cart      string         `json:"cartridge"` // file name of the cartridge left in the slot
 	// Starting a game from its card: sign in, close the "Connect now"
 	// reminder and tap the cartridge icon automatically.
 	NoAutoGame bool `json:"dontStartCartridgeGames"`
@@ -233,6 +237,7 @@ type App struct {
 	// deleteData) and closes it; nil where Hopper cannot do that itself.
 	Uninstall   func(deleteData bool) error
 	runSys      string                // system the running session belongs to
+	volShownAt  time.Time             // when the play window's volume last changed
 	tiltPad     struct{ x, y, r int } // the tilt pad's place in the play window
 	tiltPadV    [2]float64            // where its dot is pulled: right, down the screen
 	tiltDrag    bool
@@ -341,6 +346,7 @@ func (a *App) PullAudio(dst []byte) int {
 	if a.Set.Mute || a.Set.Turbo || s.Paused() {
 		return 0 // discard, so stale sound does not play later
 	}
+	applyGain(dst[:n], a.gain())
 	return n
 }
 
@@ -1834,6 +1840,9 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		c.Text(a.F.Small, x+w-a.px(16)-2*r-a.px(8)-a.F.Small.Width("Tilt"), ty+a.px(19)-a.F.Small.Height()/2, "Tilt", cMuted)
 		barEnd = x + w - a.px(16) - 2*r - a.px(16) - a.F.Small.Width("Tilt")
 	}
+	if w > a.px(520) && a.runSys != "" { // the volume, at the right end before the tilt pad
+		barEnd -= a.drawVolume(c, barEnd, ty) + a.px(8)
+	}
 	for _, b := range bar {
 		bw := a.F.Strong.Width(b.label) + a.px(28)
 		if bxn+bw > barEnd {
@@ -1950,6 +1959,10 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	y += a.choice(c, x2, y, half, "Size", "Text and buttons.", []string{"Normal", "Large", "Largest"}, a.Set.TextSize, func(i int) { a.Set.TextSize = i; a.save(); a.applyLook() })
 	a.toggle(c, x, y, half, "Keep my place", "Closing a game saves the moment for \"Continue\".", !a.Set.NoResume, func() { a.Set.NoResume = !a.Set.NoResume; a.save() })
 	y += a.toggle(c, x2, y, half, "Use the PC's microphone", "Only while the LeapPad2 records your voice.", !a.Set.NoMic, func() { a.Set.NoMic = !a.Set.NoMic; a.save() })
+	y += a.choice(c, x, y, w, "Volume", "Every console's sound. Each console's own volume is on the play window's bar.", volumeNames(), volumeIndex(a.masterVolume()), func(i int) {
+		a.Set.Volume = volumeSteps[i]
+		a.save()
+	})
 	y += a.toggle(c, x, y, w, "Make Beena subtitles for all games", a.subsAllNote(), a.Set.BeenaSubsAll, a.toggleSubsAll)
 	a.drawUninstall(c, x, y, w)
 }
