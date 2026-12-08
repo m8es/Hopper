@@ -144,7 +144,8 @@ type App struct {
 	ctrlHeld       bool              // a Ctrl key is down (Ctrl+R restarts the game)
 	keyHeldAs      map[uint32]string // console key each held PC key was pressed as (Shift+8 is *)
 	gamesAt        time.Time
-	sel            string // selected card
+	unknownFiles   map[string][]string // per console: files in its folder that are not its games
+	sel            string              // selected card
 	selAt          time.Time
 	libScroll      int
 	libMax         int

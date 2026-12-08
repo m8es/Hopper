@@ -281,6 +281,45 @@ func (a *App) scanGames(force bool) {
 	sort.SliceStable(list, func(i, j int) bool { return strings.ToLower(list[i].title) < strings.ToLower(list[j].title) })
 	markExtraVersions(list)
 	a.games, a.gamesAt = list, time.Now()
+	a.unknownFiles = unknownFiles(a, list)
+}
+
+// unknownFiles lists, per console, the files in its cartridge folder that
+// no console sharing the folder took as a game, so the Games page can say
+// why a file put there does not show up.
+func unknownFiles(a *App, list []*game) map[string][]string {
+	known := map[string]bool{}
+	for _, g := range list {
+		known[g.path] = true
+	}
+	out := map[string][]string{}
+	for _, sys := range emu.Systems {
+		if !sys.Supported {
+			continue
+		}
+		dir := a.cartDirOf(sys)
+		ents, _ := os.ReadDir(dir)
+		for _, e := range ents {
+			name := e.Name()
+			switch strings.ToLower(filepath.Ext(name)) {
+			case ".txt", ".png", ".jpg", ".jpeg", ".tmp", ".cue", ".sav", ".json", ".ini", ".db", ".part", ".crdownload":
+				continue
+			}
+			if e.IsDir() || strings.HasPrefix(name, ".") || strings.EqualFold(name, "desktop.ini") || strings.EqualFold(name, "thumbs.db") {
+				continue
+			}
+			p := filepath.Join(dir, name)
+			if known[p] {
+				continue
+			}
+			// a .7z disc already unpacked beside its .bin is not lost either
+			if strings.EqualFold(filepath.Ext(name), ".7z") && known[strings.TrimSuffix(p, filepath.Ext(p))+".bin"] {
+				continue
+			}
+			out[sys.ID] = append(out[sys.ID], name)
+		}
+	}
+	return out
 }
 
 // explorerGamesInLeapPad2 lists the Leapster Explorer games among the
@@ -407,6 +446,18 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	if len(secs) == 0 {
 		all = ""
 	}
+	if a.sysTab != "" && a.libQuery == "" {
+		// files put in this console's folder that are not its games
+		if u := a.unknownFiles[a.sysTab]; len(u) > 0 {
+			sys, _ := emu.SystemByID(a.sysTab)
+			what := "file here is"
+			if len(u) > 1 {
+				what = fmt.Sprintf("%d files here are", len(u))
+			}
+			secs = append(secs, section{fmt.Sprintf("Not shown: %s not recognised as %s games: %s", what, sys.Name, strings.Join(u, ", ")), nil})
+			all = ""
+		}
+	}
 	secs = append(secs, section{all, cards})
 	top := y + headH
 	labelH := a.px(34)
@@ -451,7 +502,7 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	for _, sc := range secs {
 		if sc.label != "" {
 			if sy+labelH > top && sy < h {
-				c.Text(a.F.Small, x, sy+a.px(6), sc.label, cMuted)
+				c.Text(a.F.Small, x, sy+a.px(6), fitText(a.F.Small, sc.label, w), cMuted)
 			}
 			sy += labelH
 		}
