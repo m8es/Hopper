@@ -223,6 +223,31 @@ func (s *Session) iosUptime() time.Duration { return time.Duration(s.io.frames) 
 // IsIOS reports whether this session is running an iOS app.
 func (s *Session) IsIOS() bool { return s.io != nil }
 
+// IOSEditing reports whether the iOS app has a text field taking typed
+// characters (then the keyboard types instead of pressing buttons).
+func (s *Session) IOSEditing() bool {
+	if s.io == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.io.m.Editing()
+}
+
+// IOSType types a character into the iOS app's text field: 8 is
+// Backspace and '\r' is Return.
+func (s *Session) IOSType(r rune) {
+	if s.io == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.io.m.Halt != "" {
+		return
+	}
+	s.guard(func() { s.io.m.TypeText(r) })
+}
+
 func init() {
 	// the compatibility list goes under the iOS entry's notes
 	for i := range Systems {

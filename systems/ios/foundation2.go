@@ -596,7 +596,27 @@ func registerFoundation2(m *Machine) {
 		m.Ret(std)
 	}
 	store := func(self uint32) uint32 { d, _ := o.state[self].(uint32); return d }
-	ud.inst["objectForKey:"] = func(m *Machine, self, sel uint32) { m.Ret(o.dictGet(store(self), m.Arg(2))) }
+	// the global domain, which every app also sees: the language and region
+	var globals map[string]uint32
+	global := func(key string) uint32 {
+		if globals == nil {
+			en := o.newString("en")
+			o.refs[en] = 1 << 30
+			langs := o.newArray([]uint32{en}, false)
+			o.refs[langs] = 1 << 30
+			loc := o.newString("en_US")
+			o.refs[loc] = 1 << 30
+			globals = map[string]uint32{"AppleLanguages": langs, "AppleLocale": loc}
+		}
+		return globals[key]
+	}
+	ud.inst["objectForKey:"] = func(m *Machine, self, sel uint32) {
+		v := o.dictGet(store(self), m.Arg(2))
+		if v == 0 && m.Arg(2) != 0 {
+			v = global(o.str(m.Arg(2)))
+		}
+		m.Ret(v)
+	}
 	ud.inst["stringForKey:"] = ud.inst["objectForKey:"]
 	ud.inst["arrayForKey:"] = ud.inst["objectForKey:"]
 	ud.inst["dictionaryForKey:"] = ud.inst["objectForKey:"]

@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.33.19"
+const Version = "0.33.20"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -899,6 +899,10 @@ func (a *App) Click(x, y int) {
 // Char receives typed characters (Console page forwards them to the system).
 func (a *App) Char(r rune) {
 	if a.ixlNameKey(r) {
+		return
+	}
+	if a.Sess != nil && a.PlayOpen && a.Sess.IOSEditing() {
+		a.Sess.IOSType(r) // the app's text field has the keyboard
 		return
 	}
 	if a.page == pgLibrary {

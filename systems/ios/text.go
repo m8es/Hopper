@@ -511,12 +511,14 @@ func registerText(m *Machine) {
 		}
 		m.Ret(uint32(n))
 	})
+	// CGFloat CTLineGetOffsetForStringIndex(line, index, CGFloat *secondary):
+	// CGFloat is a float on armv7, returned in r0
 	reg("_CTLineGetOffsetForStringIndex", func(m *Machine) {
 		l, idx := lineOf(m.Arg(0)), int(m.Arg(1))
 		var x float32
 		for _, r := range l.runs {
-			if idx >= r.start && idx < r.start+r.n && r.n > 0 {
-				x = r.x + r.w*float32(idx-r.start)/float32(r.n)
+			if idx >= r.start && idx < r.start+r.n {
+				x = r.offset(idx)
 				break
 			}
 			if idx >= r.start+r.n {
@@ -526,14 +528,21 @@ func registerText(m *Machine) {
 		if p := m.Arg(2); p != 0 {
 			m.setF32(p, x)
 		}
-		m.RetD(float64(x))
+		m.RetF(x)
 	})
 	reg("_CTLineGetStringIndexForPosition", func(m *Machine) {
+		// the point is a CGPoint passed by value: x in r1, y in r2
 		l, x := lineOf(m.Arg(0)), m.ArgF(1)
 		idx := l.start
 		for _, r := range l.runs {
-			if x >= r.x && x < r.x+r.w && r.w > 0 {
-				idx = r.start + int(float32(r.n)*(x-r.x)/r.w)
+			if x >= r.x && x < r.x+r.w {
+				idx = r.start
+				for k, a := range r.adv {
+					if x < r.offset(r.start+k)+a/2 {
+						break
+					}
+					idx = r.start + k + 1
+				}
 				break
 			}
 			if x >= r.x+r.w {
@@ -573,6 +582,7 @@ func registerText(m *Machine) {
 		retRange(m, r.start, r.n)
 	})
 	reg("_CTRunGetGlyphCount", func(m *Machine) { m.Ret(uint32(len(runOf(m.Arg(0)).text))) })
+	// double CTRunGetTypographicBounds(run, CFRange (r1, r2), *ascent, *descent, *leading)
 	reg("_CTRunGetTypographicBounds", func(m *Machine) {
 		r := runOf(m.Arg(0))
 		vals := []float32{r.st.fc.ascender(r.st.size), -r.st.fc.descender(r.st.size), 0}
@@ -581,15 +591,67 @@ func registerText(m *Machine) {
 				m.setF32(p, v)
 			}
 		}
-		m.RetD(float64(r.w))
+		m.RetD(float64(r.glyphSpan(int(m.Arg(1)), int(m.Arg(2)))))
 	})
+	// CGRect CTRunGetImageBounds(run, context, CFRange): the rect is returned
+	// through r0, so the run is r1 and the range r3 and the stack
 	reg("_CTRunGetImageBounds", func(m *Machine) {
 		buf, r := m.Arg(0), runOf(m.Arg(1))
+		loc, n := int(m.Arg(3)), int(m.Arg(4))
 		a, d := r.st.fc.ascender(r.st.size), -r.st.fc.descender(r.st.size)
-		for i, v := range []float32{r.x, -d, r.w, a + d} {
+		x := r.x
+		for k := 0; k < loc && k < len(r.gadv); k++ {
+			x += r.gadv[k]
+		}
+		for i, v := range []float32{x, -d, r.glyphSpan(loc, n), a + d} {
 			m.setF32(buf+uint32(4*i), v)
 		}
 	})
+	// glyph positions and advances, as guest arrays of CGPoint/CGSize that
+	// live as long as the run
+	glyphArrays := func(m *Machine, r *ctRun) {
+		if r.glyphX != 0 || len(r.gadv) == 0 {
+			return
+		}
+		n := uint32(len(r.gadv))
+		r.glyphX, r.glyphAdv = m.malloc(8*n), m.malloc(8*n)
+		x := r.x
+		for i, a := range r.gadv {
+			m.setF32(r.glyphX+uint32(8*i), x)
+			m.setF32(r.glyphX+uint32(8*i)+4, 0)
+			m.setF32(r.glyphAdv+uint32(8*i), a)
+			m.setF32(r.glyphAdv+uint32(8*i)+4, 0)
+			x += a
+		}
+	}
+	reg("_CTRunGetPositionsPtr", func(m *Machine) {
+		r := runOf(m.Arg(0))
+		glyphArrays(m, r)
+		m.Ret(r.glyphX)
+	})
+	reg("_CTRunGetAdvancesPtr", func(m *Machine) {
+		r := runOf(m.Arg(0))
+		glyphArrays(m, r)
+		m.Ret(r.glyphAdv)
+	})
+	// CTRunGetPositions(run, CFRange (r1, r2), CGPoint *buffer); same for advances
+	copyGlyphs := func(src func(r *ctRun) uint32) HostFunc {
+		return func(m *Machine) {
+			r := runOf(m.Arg(0))
+			glyphArrays(m, r)
+			loc, n := int(m.Arg(1)), int(m.Arg(2))
+			if n <= 0 {
+				n = len(r.gadv) - loc
+			}
+			if loc < 0 || n <= 0 || loc+n > len(r.gadv) || m.Arg(3) == 0 {
+				return
+			}
+			copy(m.bytes(m.Arg(3), uint32(8*n)), m.bytes(src(r)+uint32(8*loc), uint32(8*n)))
+		}
+	}
+	reg("_CTRunGetPositions", copyGlyphs(func(r *ctRun) uint32 { return r.glyphX }))
+	reg("_CTRunGetAdvances", copyGlyphs(func(r *ctRun) uint32 { return r.glyphAdv }))
+	reg("_CTRunGetStringIndicesPtr", func(m *Machine) { m.Ret(0) })
 	reg("_CTRunDraw", func(m *Machine) {
 		r, c := runOf(m.Arg(0)), o.ctx(m.Arg(1))
 		if c != nil && len(r.text) > 0 {

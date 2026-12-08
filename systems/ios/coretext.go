@@ -23,6 +23,41 @@ type ctRun struct {
 	x, w     float32
 	st       ctStyle
 	text     []rune
+	adv      []float32 // the advance of each UTF-16 unit of the range
+	gadv     []float32 // the advance of each glyph (text's runes)
+	glyphX   uint32    // guest copies of glyph positions and advances, made on demand
+	glyphAdv uint32
+}
+
+// offset is the x position, from the line's start, of string index i.
+func (r *ctRun) offset(i int) float32 {
+	x := r.x
+	for k := 0; k < i-r.start && k < len(r.adv); k++ {
+		x += r.adv[k]
+	}
+	return x
+}
+
+// glyphSpan is the width of glyphs loc, n (n 0: to the end).
+func (r *ctRun) glyphSpan(loc, n int) float32 {
+	if n <= 0 {
+		n = len(r.gadv) - loc
+	}
+	var w float32
+	for k := loc; k < loc+n && k < len(r.gadv); k++ {
+		if k >= 0 {
+			w += r.gadv[k]
+		}
+	}
+	return w
+}
+
+// span is the width of the run's string range loc, n (n 0: to the end).
+func (r *ctRun) span(loc, n int) float32 {
+	if n <= 0 {
+		n = r.start + r.n - loc
+	}
+	return r.offset(loc+n) - r.offset(loc)
 }
 
 type ctLine struct {
@@ -198,8 +233,10 @@ func (m *Machine) ctLayout(as *attrString, start, n int, rect Rect) *ctFrame {
 			for k < end && chars[k].st == sIdx {
 				if r := chars[k].r; r != '\n' && r != '\r' && r != 0x2028 && r != 0x2029 {
 					run.text = append(run.text, r)
+					run.gadv = append(run.gadv, chars[k].adv)
 				}
 				run.w += chars[k].adv
+				run.adv = append(run.adv, chars[k].adv)
 				k++
 			}
 			run.n = start + k - run.start

@@ -582,6 +582,23 @@ func registerNIB(m *Machine) {
 		}
 		m.Ret(self)
 	}
+	tfc := o.defineHost("UITextField", "UIControl", 4)
+	tfc.inst["initWithCoder:"] = func(m *Machine, self, sel uint32) {
+		ctl.inst["initWithCoder:"](m, self, sel)
+		coder := m.Arg(2)
+		if cs(coder) != nil {
+			for _, k := range [][2]string{{"UIText", "setText:"}, {"UIPlaceholder", "setPlaceholder:"},
+				{"UIFont", "setFont:"}, {"UITextColor", "setTextColor:"}} {
+				if v := objOf(coder, k[0]); v != 0 {
+					o.msgSend(self, k[1], v)
+				}
+			}
+			if x, ok := has(coder, "UITextAlignment"); ok {
+				o.msgSend(self, "setTextAlignment:", uint32(ival(x)))
+			}
+		}
+		m.Ret(self)
+	}
 	btn := o.defineHost("UIButton", "UIControl", 4)
 	btn.inst["initWithCoder:"] = func(m *Machine, self, sel uint32) {
 		ctl.inst["initWithCoder:"](m, self, sel)

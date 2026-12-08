@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.33.20 (7 December 2026)
+- iOS text fields work: tap one and type with the PC keyboard (Backspace and Enter too).
+  Cinderella's name entry takes a name.
+- Frozen: Story Play moves on after you choose a character (key-value observing, which the app
+  uses to notice the choice, now works).
+- Princess and the Frog: the highlight follows each spoken word across the line.
+- Lightning Was Here: no more stray white lines from the puzzle pieces.
+- Wreck-It Ralph no longer crashes after the intro (two threads could change the same data at
+  once).
+- Disney Classics' train scene draws about twice as fast, and sound no longer crackles when an
+  app runs a little slower than full speed (it pauses briefly instead).
+- Fixes for apps that read large files in pieces (64-bit file offsets).
+
 ## 0.33.19 (7 December 2026)
 - iOS movies play, with picture and sound: book intros, animated menus and the Disney Classics
   clips. Windows decodes them (Media Foundation, part of Windows); before, they were a black

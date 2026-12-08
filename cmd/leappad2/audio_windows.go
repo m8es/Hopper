@@ -99,6 +99,12 @@ func startAudio() {
 				if hd.flags&whdrInQueue != 0 {
 					continue
 				}
+				// whole blocks only: scraps of a frame's sound with gaps
+				// between them are heard as crackle when the console runs
+				// a little slow; running dry instead rebuffers cleanly
+				if app.AudioBuffered() < audioChunk {
+					break
+				}
 				n := app.PullAudio(audioBufs[i])
 				if n == 0 {
 					break
