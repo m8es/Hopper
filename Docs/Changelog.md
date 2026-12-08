@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.33.23 (7 December 2026)
+## 0.33.23 (8 December 2026)
 - New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
   Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;
   the dark strip under the screen is the row of printed buttons. Sound effects, the melody
