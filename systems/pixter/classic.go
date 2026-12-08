@@ -17,7 +17,7 @@ import "leapemu/core/m6502"
 //	0xc000-0xffff  internal ROM (the upper half of its bank 0)
 //
 // Bank select: bits 4:0 the bank, bits 7:5 the device (0 internal ROM,
-// 6 the cartridge).
+// 4 the console's 128 KB flash on the Plus, 6 the cartridge).
 
 // ClassicScreen is the LCD size.
 const ClassicScreen = 80
@@ -40,6 +40,7 @@ type Classic struct {
 	cartIn bool
 	snd    clSound
 	ee     i2cEEPROM
+	fl     clFlash
 
 	Unknown func(write bool, a uint16, v byte)
 	Insns   uint64
@@ -85,6 +86,8 @@ func (m *Classic) bankRead(a uint16) byte {
 	switch sel >> 5 {
 	case 0:
 		src = m.rom
+	case 4:
+		return m.fl.read(off)
 	case 6:
 		src = m.cart
 	default:
@@ -127,6 +130,14 @@ func (m *Classic) Write(a uint16, v byte) {
 		m.ioWrite(a, v)
 	case a < 0x2000:
 		m.ram[int(a)%m.ramSz] = v
+	case a >= 0x4000 && a < 0xc000 && m.io[0]>>5 == 4:
+		off := int(m.io[0]&0x1f) * 0x8000
+		if a < 0x8000 {
+			off += 0x4000 + int(a-0x4000)
+		} else {
+			off += int(a - 0x8000)
+		}
+		m.fl.write(a, off, v)
 	default:
 		if m.Unknown != nil {
 			m.Unknown(true, a, v)
@@ -231,8 +242,11 @@ func (m *Classic) timeBase() {
 
 // FrameClassic renders the LCD as RGBA (80 x 80).
 func (m *Classic) Frame(dst []byte) {
-	base := int(m.io[5]&0x7f) * 16
-	on := m.io[5]&0x80 != 0
+	// The register times 16 is the framebuffer's address, wrapping in RAM:
+	// with 2 KB its top bit drops out (0xce is 0x4e0), with 4 KB it counts
+	// (0xce is 0xce0).
+	base := int(m.io[5]) * 16
+	on := m.io[5] != 0
 	for y := 0; y < ClassicScreen; y++ {
 		for x := 0; x < ClassicScreen; x++ {
 			o := (y*ClassicScreen + x) * 4
@@ -327,5 +341,92 @@ func (m *Classic) EEPROM() []byte { return m.ee.Mem[:] }
 func (m *Classic) EEPROMDirty() bool {
 	d := m.ee.Dirty
 	m.ee.Dirty = false
+	return d
+}
+
+// clFlash is the Pixter Plus's 128 KB flash (JEDEC commands at window
+// addresses 0x5555 and 0xaaaa; 4 KB sectors).
+type clFlash struct {
+	Mem   []byte
+	Dirty bool
+	cmd   int
+	erase bool
+	prog  bool
+}
+
+const clFlashLen = 128 << 10
+
+func (f *clFlash) read(off int) byte {
+	if f.Mem == nil || off >= len(f.Mem) {
+		return 0xff
+	}
+	return f.Mem[off]
+}
+
+func (f *clFlash) write(a uint16, off int, v byte) {
+	if f.Mem == nil {
+		f.Mem = make([]byte, clFlashLen)
+		for i := range f.Mem {
+			f.Mem[i] = 0xff
+		}
+	}
+	off %= clFlashLen
+	switch {
+	case f.prog:
+		f.prog = false
+		f.Mem[off] &= v
+		f.Dirty = true
+	case f.cmd == 0 && a == 0x5555 && v == 0xaa:
+		f.cmd = 1
+	case f.cmd == 1 && a == 0xaaaa && v == 0x55:
+		f.cmd = 2
+	case f.cmd == 2 && a == 0x5555:
+		f.cmd = 0
+		switch v {
+		case 0xa0:
+			f.prog = true
+		case 0x80:
+			f.erase = true
+		case 0x10: // whole chip
+			if f.erase {
+				for i := range f.Mem {
+					f.Mem[i] = 0xff
+				}
+				f.Dirty = true
+			}
+			f.erase = false
+		}
+	case f.cmd == 2 && f.erase && v == 0x30:
+		f.cmd, f.erase = 0, false
+		s := off &^ 0xfff
+		for i := s; i < s+0x1000; i++ {
+			f.Mem[i] = 0xff
+		}
+		f.Dirty = true
+	default:
+		f.cmd = 0
+		if v == 0xf0 {
+			f.erase = false
+		}
+	}
+}
+
+// Flash is the Plus's flash (nil when it has none or it is untouched).
+func (m *Classic) Flash() []byte { return m.fl.Mem }
+
+// SetFlash loads the flash.
+func (m *Classic) SetFlash(b []byte) {
+	m.fl.Mem = make([]byte, clFlashLen)
+	for i := range m.fl.Mem {
+		m.fl.Mem[i] = 0xff
+	}
+	copy(m.fl.Mem, b)
+	m.fl.Dirty = false
+}
+
+// FlashDirty reports writes to the Plus's flash since the last call.
+func (m *Classic) FlashDirty() bool {
+	d := m.fl.Dirty
+	m.fl.Dirty = false
 	return d
 }

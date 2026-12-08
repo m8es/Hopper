@@ -16,29 +16,48 @@ import (
 // The original Pixter (Classic): its sessions share pixterCore with the
 // Pixter Color, with cl set instead of m.
 
-// PixterClassicFirmware finds the Pixter Classic's console ROM (a
-// "PIXTER CLASSIC!" .pci dump of 256 KB, not a cartridge) in dir. The
-// Classic's own ROM is preferred; the Plus and 2.0 ROMs do not run yet.
-func PixterClassicFirmware(dir string) (*pixter.Dump, error) {
+// PixterClassicFirmware finds the original Pixter's console ROM in dir: a
+// "PIXTER CLASSIC!" .pci dump that is not a cartridge. The Classic's ROM is
+// preferred, then the Plus's, then the 2.0's; ram is the model's RAM size.
+func PixterClassicFirmware(dir string) (d *pixter.Dump, ram int, err error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, errors.New("the folder " + dir + " does not exist yet: put the Pixter's console ROM (PixterClassic_ConsoleROM_Classic.pci) in it")
+		return nil, 0, errors.New("the folder " + dir + " does not exist yet: put the Pixter's console ROM (such as PixterClassic_ConsoleROM_Classic.pci) in it")
+	}
+	rank := func(n string) int {
+		n = strings.ToLower(n)
+		switch {
+		case strings.Contains(n, "plus"):
+			return 1
+		case strings.Contains(n, "2.0"):
+			return 2
+		}
+		return 0
 	}
 	var names []string
 	for _, e := range ents {
-		n := strings.ToLower(e.Name())
-		if !e.IsDir() && strings.HasSuffix(n, ".pci") && !strings.Contains(n, "plus") && !strings.Contains(n, "2.0") {
+		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".pci") {
 			names = append(names, e.Name())
 		}
 	}
-	sort.Strings(names)
+	sort.Slice(names, func(i, j int) bool {
+		if ri, rj := rank(names[i]), rank(names[j]); ri != rj {
+			return ri < rj
+		}
+		return names[i] < names[j]
+	})
 	for _, n := range names {
 		d, err := PixterDump(filepath.Join(dir, n))
-		if err == nil && d.Kind == pixter.KindClassic && len(d.Code) == 0x40000 {
-			return d, nil
+		if err != nil || d.Kind != pixter.KindClassic || len(d.Code) < 0x40000 {
+			continue
 		}
+		ram := 2048
+		if rank(n) > 0 || len(d.Code) > 0x40000 {
+			ram = 4096 // the Plus and 2.0
+		}
+		return d, ram, nil
 	}
-	return nil, errors.New("no Pixter Classic console ROM (PixterClassic_ConsoleROM_Classic.pci) was found in " + dir)
+	return nil, 0, errors.New("no Pixter console ROM (PixterClassic_ConsoleROM_Classic.pci, _Plus or _2.0) was found in " + dir)
 }
 
 // PixterClassicCartOK checks that a file is a Pixter Classic cartridge
@@ -85,7 +104,7 @@ func spaceCamel(s string) string {
 // StartPixterClassic turns on a Pixter with the console ROM in fwDir, its
 // EEPROM kept in storeDir, and the cartridge at cart (or none).
 func StartPixterClassic(fwDir, storeDir, cart string) (*Session, error) {
-	fw, err := PixterClassicFirmware(fwDir)
+	fw, ram, err := PixterClassicFirmware(fwDir)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +114,7 @@ func StartPixterClassic(fwDir, storeDir, cart string) (*Session, error) {
 			return nil, errors.New(filepath.Base(cart) + " is not a Pixter cartridge dump")
 		}
 	}
-	pc := &pixterCore{cl: pixter.NewClassic(fw.Code, cd, 2048)}
+	pc := &pixterCore{cl: pixter.NewClassic(fw.Code, cd, ram)}
 	var ct [][]byte
 	if cd != nil {
 		ct = cd.Melodies
@@ -106,6 +125,10 @@ func StartPixterClassic(fwDir, storeDir, cart string) (*Session, error) {
 		pc.flash = filepath.Join(storeDir, "EEPROM.bin")
 		if b, err := os.ReadFile(pc.flash); err == nil {
 			pc.cl.SetEEPROM(b)
+		}
+		pc.flash2 = filepath.Join(storeDir, "Flash.bin") // the Plus's drawings
+		if b, err := os.ReadFile(pc.flash2); err == nil {
+			pc.cl.SetFlash(b)
 		}
 	}
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,

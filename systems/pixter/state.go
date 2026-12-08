@@ -173,7 +173,7 @@ func (m *Color) RunFrame() { m.Run(InsnHz / 60) }
 var classicCodec = &snap.Codec{
 	Skip: map[string]bool{
 		"Classic.rom": true, "Classic.cart": true, "Classic.cart1": true,
-		"melodyChip.tunes": true, "clSound.pcm": true, "i2cEEPROM.Mem": true, "i2cEEPROM.Dirty": true,
+		"melodyChip.tunes": true, "clSound.pcm": true, "i2cEEPROM.Mem": true, "i2cEEPROM.Dirty": true, "clFlash.Mem": true, "clFlash.Dirty": true,
 	},
 }
 

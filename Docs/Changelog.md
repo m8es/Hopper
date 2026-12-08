@@ -11,7 +11,9 @@
   Cartridges\PixterClassic. Touch (calibrate it the first time with the two crosshairs), sound
   effects, both melody chips, the EEPROM and save states work. All 25 cartridges tried reach
   their menus.
-- The Pixter Plus and 2.0 console ROMs and the Pixter Multimedia are not supported yet.
+- The Pixter Plus and Pixter 2.0 console ROMs run too (with only that ROM in
+  Firmware\PixterClassic; the Classic's is used when it is there). The Plus keeps drawings in its
+  flash. The 2.0's infrared link and the Pixter Multimedia are not supported yet.
 
 ## 0.33.22 (7 December 2026)
 - Telestory: Cinderella, Winnie the Pooh and The Lion King (the 2006 books) now narrate cleanly.

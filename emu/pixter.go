@@ -24,6 +24,7 @@ type pixterCore struct {
 	picGen  uint64
 	resamp  float64
 	flash   string // where the save chip is kept
+	flash2  string // the Pixter Plus's flash
 	savedAt uint64 // frame of the last flash write-out
 }
 
@@ -218,6 +219,9 @@ func (c *pixterCore) saveFlash() {
 	}
 	var b []byte
 	if c.cl != nil {
+		if c.flash2 != "" && c.cl.FlashDirty() {
+			writeFileAtomic(c.flash2, c.cl.Flash())
+		}
 		if !c.cl.EEPROMDirty() {
 			return
 		}
@@ -228,9 +232,13 @@ func (c *pixterCore) saveFlash() {
 		}
 		b = c.m.Flash()
 	}
-	tmp := c.flash + ".tmp"
+	writeFileAtomic(c.flash, b)
+}
+
+func writeFileAtomic(path string, b []byte) {
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o644); err == nil {
-		os.Rename(tmp, c.flash)
+		os.Rename(tmp, path)
 	}
 }
 

@@ -870,7 +870,7 @@ func (a *App) systemReady(sys emu.System) bool {
 		return a.mgFwOK[sys.ID]
 	case "pixterclassic":
 		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
-			_, err := emu.PixterClassicFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
+			_, _, err := emu.PixterClassicFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
 			if a.mgFwAt == nil {
 				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
 			}
