@@ -136,7 +136,7 @@ func loadWords(path string) ([]uint16, error) {
 		}
 	}
 	if len(b) < 1<<20 {
-		return nil, fmt.Errorf("%s is too small to be a ClickStart ROM", filepath.Base(path))
+		return nil, fmt.Errorf("%s is too small to be a ROM dump (it is only %d bytes)", filepath.Base(path), len(b))
 	}
 	w := make([]uint16, len(b)/2)
 	for i := range w {
