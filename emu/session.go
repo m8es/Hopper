@@ -21,6 +21,7 @@ import (
 	"leapemu/guest"
 	"leapemu/systems/gpl16250"
 	"leapemu/systems/lf2000"
+	"leapemu/systems/pixter"
 	"leapemu/systems/spg2xx"
 	"leapemu/systems/w55va91"
 )
@@ -107,6 +108,7 @@ type Session struct {
 	lp       *padCore     // set when the session is an original LeapPad
 	dj       *didjCore    // set when the session is a Didj
 	bn       *beenaCore   // set when the session is an Advanced Pico Beena
+	px       *pixterCore  // set when the session is a Pixter
 	offWhy   string       // why the console stopped by itself, when it says more than "switched itself off"
 	m        *lf2000.Machine
 	fw       *firmware.Set
@@ -687,6 +689,10 @@ func (s *Session) Stop() {
 		s.beenaStop()
 		return
 	}
+	if s.px != nil {
+		s.pixterStop()
+		return
+	}
 	if s.lp != nil {
 		s.padStop()
 		return
@@ -745,6 +751,11 @@ func (s *Session) Uptime() time.Duration {
 		defer s.mu.Unlock()
 		return s.beenaUptime()
 	}
+	if s.px != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.pixterUptime()
+	}
 	if s.lp != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -787,6 +798,9 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	}
 	if s.bn != nil {
 		return s.beenaFrame()
+	}
+	if s.px != nil {
+		return s.pixterFrame()
 	}
 	if s.lp != nil {
 		return s.padFrame()
@@ -944,7 +958,7 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 		}
 		return
 	}
-	if s.io != nil || s.lp != nil {
+	if s.io != nil || s.lp != nil || s.px != nil {
 		return
 	}
 	if s.it != nil {
@@ -1007,6 +1021,10 @@ func (s *Session) Touch(x, y int, down bool) {
 	}
 	if s.bn != nil {
 		s.beenaTouch(x, y, down)
+		return
+	}
+	if s.px != nil {
+		s.pixterTouch(x, y, down)
 		return
 	}
 	if s.lp != nil {
@@ -1126,6 +1144,9 @@ func (s *Session) InsertCart(path string) error {
 	if s.bn != nil {
 		return errors.New("a Beena cartridge is started from the library, not swapped in while one runs")
 	}
+	if s.px != nil {
+		return errors.New("a Pixter cartridge is started from the library, not swapped in while one runs")
+	}
 	if s.lp != nil {
 		return errors.New("a LeapPad book is started from the library, not swapped in while one runs")
 	}
@@ -1162,7 +1183,7 @@ func (s *Session) EjectCart() {
 		s.vreaderInsert("")
 		return
 	}
-	if s.io != nil || s.lp != nil || s.bn != nil {
+	if s.io != nil || s.lp != nil || s.bn != nil || s.px != nil {
 		return
 	}
 	if s.it != nil {
@@ -1263,6 +1284,11 @@ func (s *Session) Stats() Stats {
 		defer s.mu.Unlock()
 		return Stats{s.beenaUptime(), 0, 0, s.hostMIPS}
 	}
+	if s.px != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return Stats{s.pixterUptime(), 0, 0, s.hostMIPS}
+	}
 	if s.lp != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1315,6 +1341,9 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 	}
 	if s.bn != nil {
 		return s.beenaSave(path, version, done)
+	}
+	if s.px != nil {
+		return s.pixterSave(path, version, done)
 	}
 	if s.lp != nil {
 		return s.padSave(path, version, done)
@@ -1485,6 +1514,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 		return info, nil // a Beena state
 	}
 	f.Seek(0, 0)
+	if info, ok := readPixterStateInfo(f); ok {
+		return info, nil // a Pixter state
+	}
+	f.Seek(0, 0)
 	st, err := lf2000.ReadState(f, true)
 	if err != nil {
 		// Not a LeapPad2 state: a ClickStart one?
@@ -1547,6 +1580,9 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	}
 	if s.bn != nil {
 		return s.beenaLoad(path)
+	}
+	if s.px != nil {
+		return s.pixterLoad(path)
 	}
 	if s.lp != nil {
 		return s.padLoad(path)
@@ -1678,6 +1714,9 @@ func (s *Session) NativeSize() (w, h int) {
 	if s.bn != nil {
 		return 704, 480
 	}
+	if s.px != nil {
+		return pixter.ScreenW, pixter.TouchH
+	}
 	if s.lp != nil {
 		return padW, padH
 	}
@@ -1715,7 +1754,7 @@ func (s *Session) Recovered() bool {
 
 // small reports a console that does not run the LeapPad2 core.
 func (s *Session) small() bool {
-	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil
+	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil || s.px != nil
 }
 
 // frameDone is called by the console loops, with the session locked, each

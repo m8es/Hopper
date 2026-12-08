@@ -100,6 +100,7 @@ var consoleMemory = map[string][]string{
 	"explorer":   {"flash.nand", "flash.nand.bak", "setup.ok"},
 	"innotab2":   {"changes.bin"},
 	"beena":      {"SD card.img"},
+	"pixter":     {"Save chip.bin"},
 }
 
 // consoleSaveFiles lists every save of a console that belongs to a game or a
