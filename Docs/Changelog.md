@@ -1,6 +1,10 @@
 # Changelog
 
 ## 0.33.24 (8 December 2026)
+- MobiGo: a cartridge file that Hopper finds badly dumped (a data line that read as always 0 or
+  always 1, or misread blocks) now says "damaged dump" on its card in the Games page, not only
+  in a short message when it starts. Such a dump can hang on a dark screen (Bubble Guppies with
+  data bit 7 missing does): dump the cartridge again after cleaning its contacts.
 - New console: the V.Flash (VTech, 2006; the V.Smile Pro in Europe), first steps. Put its boot ROM
   (a 2 MB file such as 70004.bin) in Firmware\VFlash and the discs (BIN/CUE images, or the .7z
   they come in: Hopper unpacks one the first time it is started) in Cartridges\VFlash. The disc

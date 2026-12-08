@@ -42,6 +42,43 @@ type game struct {
 	lightning bool
 }
 
+// dumpCheck is what emu.FileDumpProblem found in a cartridge file as it was
+// at mod.
+type dumpCheck struct {
+	mod time.Time
+	why string
+}
+
+// dumpNote is the reason a MobiGo cartridge file looks badly dumped, or ""
+// when it looks fine or has not been checked yet. Files are checked one at a
+// time in the background (each is read whole), so a card shows the mark a
+// moment after it first appears.
+func (a *App) dumpNote(g *game) string {
+	if g.sys.ID != "mobigo" && g.sys.ID != "mobigo2" || !g.readable {
+		return ""
+	}
+	a.dumpMu.Lock()
+	defer a.dumpMu.Unlock()
+	if c, ok := a.dumps[g.path]; ok && c.mod.Equal(g.mod) {
+		return c.why
+	}
+	if !a.dumpBusy {
+		a.dumpBusy = true
+		path, mod := g.path, g.mod
+		go func() {
+			why := emu.FileDumpProblem(path)
+			a.dumpMu.Lock()
+			if a.dumps == nil {
+				a.dumps = map[string]dumpCheck{}
+			}
+			a.dumps[path] = dumpCheck{mod, why}
+			a.dumpBusy = false
+			a.dumpMu.Unlock()
+		}()
+	}
+	return ""
+}
+
 // explorerLightning reports whether the Lightning libraries are there for
 // the Leapster Explorer, looked up at most every few seconds.
 func (a *App) explorerLightning() bool {
@@ -823,6 +860,7 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 	playable := g.sys.Supported
 	running := a.Sess != nil && a.runSys == g.sys.ID && a.runCart == g.file
 	rec := a.rec(g.sys.ID, g.file)
+	dump := a.dumpNote(g)
 	// favourite: a star in the picture's corner, shown when set or pointed at
 	if fav := rec != nil && rec.Fav; (fav || hov) && ay+a.px(34) > top {
 		sx, sy := ax+aw-a.px(30), ay+a.px(6)
@@ -863,7 +901,7 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		if running {
 			c.Text(a.F.Small, ax+a.px(84), by+a.px(11), "running", cOkFg)
 		}
-	} else if t := playedText(rec, time.Now()); t != "" && playable {
+	} else if t := playedText(rec, time.Now()); t != "" && playable && dump == "" {
 		c.Text(a.F.Small, ax, by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, t, cMuted)
 	} else {
 		badge := "Cartridge"
@@ -894,8 +932,12 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		case g.lightning && !a.explorerLightning():
 			meta = "needs Lightning"
 		}
+		col := Color(cMuted)
+		if dump != "" {
+			meta, col = "damaged dump", cClay
+		}
 		if room := aw - pw - a.px(10); room > a.px(20) {
-			c.Text(a.F.Small, ax+pw+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, fitText(a.F.Small, meta, room), cMuted)
+			c.Text(a.F.Small, ax+pw+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, fitText(a.F.Small, meta, room), col)
 		}
 	}
 	// The whole card selects; a second click soon after plays (double-click).

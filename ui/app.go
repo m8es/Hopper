@@ -237,6 +237,9 @@ type App struct {
 	mgTiltSent    [4]bool
 	libQuery      string // what is typed on the Games page: only matching games show
 	probMu        sync.Mutex
+	dumpMu        sync.Mutex
+	dumps         map[string]dumpCheck // what each MobiGo cartridge file's check found, by path
+	dumpBusy      bool                 // a check is running
 	probAt        time.Time
 	probList      []string
 	tip           tip                  // the note that is open
