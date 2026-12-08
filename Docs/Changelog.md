@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.33.23 (7 December 2026)
+- New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
+  Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;
+  the dark strip under the screen is the row of printed buttons. Sound effects, the melody
+  chips' music (from the recordings in the dumps), the save chip and save states work. All 28
+  cartridges tried start and reach their menus.
+- The original Pixter, Pixter Plus/2.0 and Pixter Multimedia are not supported yet.
+
 ## 0.33.22 (7 December 2026)
 - Telestory: Cinderella, Winnie the Pooh and The Lion King (the 2006 books) now narrate cleanly.
   Hopper used to answer their speech chip with random noise, so they sent sound data at the

@@ -157,7 +157,7 @@ func (t *ctimer) count(n uint64, tc bool) {
 	for n > 0 {
 		// Ticks to the next interesting value.
 		next := uint64(0x10000 - t.cnt) // overflow
-		if d := uint64((t.cmp0 - t.cnt - 1) & 0xffff) + 1; d < next {
+		if d := uint64((t.cmp0-t.cnt-1)&0xffff) + 1; d < next {
 			next = d
 		}
 		d1 := uint64((t.cmp1-t.cnt-1)&0xffff) + 1

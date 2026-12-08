@@ -40,17 +40,17 @@ type Color struct {
 	gpio    [10]gpioPort
 	// In is what the board drives onto each GPIO port's input pins
 	// (index block*2 + 0 for port A, 1 for B).
-	In [10]uint8
-	xbus    xbus
-	tm      timers
-	vic     vic
-	lcd     lcd
-	pen     touch
-	snd     sound
-	Unknown func(write bool, a uint32, v uint32, pc uint32)
-	GPIORead func(a, v, pc uint32) // debugging
+	In        [10]uint8
+	xbus      xbus
+	tm        timers
+	vic       vic
+	lcd       lcd
+	pen       touch
+	snd       sound
+	Unknown   func(write bool, a uint32, v uint32, pc uint32)
+	GPIORead  func(a, v, pc uint32) // debugging
 	GPIOWrite func(a, v, pc uint32)
-	Insns   uint64
+	Insns     uint64
 }
 
 // NewColor builds a Pixter Color from the console ROM and a cartridge
