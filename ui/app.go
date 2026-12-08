@@ -1358,6 +1358,7 @@ func (a *App) Draw(c *Canvas) {
 			if sys, ok := emu.SystemByID(a.runSys); ok && sys.ID != "leappad2" {
 				why = "The " + sys.Name + " switched itself off"
 			}
+			why += ", as it does when left alone for a while. Turn it on again from Games."
 		}
 		if a.Sess.OffReason() != "" {
 			a.logProblem("while running", why)
