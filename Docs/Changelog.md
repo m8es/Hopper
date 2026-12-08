@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.33.22 (7 December 2026)
+- Telestory: Cinderella, Winnie the Pooh and The Lion King (the 2006 books) now narrate cleanly.
+  Hopper used to answer their speech chip with random noise, so they sent sound data at the
+  wrong times: narration popped, broke up, dropped and skipped words. The chip now answers as
+  these books expect (both forms of each command, data only when it asks, and a "ready for the
+  next sound" signal), and every sentence plays to the end.
+- ClickStart and Telestory: no click when a sound is cut short (turning a page mid-sentence).
+- Telestory runs about 8% faster.
+
 ## 0.33.21 (7 December 2026)
 - iOS apps keep real time on a PC that can't draw 60 frames a second: each frame stands for the
   time it really took, so animations and sound run at the right speed with fewer frames, as on a
