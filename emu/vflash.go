@@ -1,7 +1,9 @@
 package emu
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -247,4 +249,63 @@ func VFlashDiscOK(path string) bool {
 	}
 	_, _, err = d.Lookup("0SYSTEM/BOOT.BIN")
 	return err == nil
+}
+
+func (s *Session) vflashSave(path, version string, done func(error)) bool {
+	s.mu.Lock()
+	if s.off {
+		s.mu.Unlock()
+		return false
+	}
+	c := s.vf
+	st := c.m.CaptureState()
+	info := StateInfo{Version: version, Cart: s.cartName, Saved: time.Now(), Uptime: float64(c.frames) / 60}
+	s.mu.Unlock()
+	st.Meta, _ = json.Marshal(info)
+	go func() {
+		err := writeStateFile(path, func(f *os.File) error { _, err := st.WriteTo(f); return err })
+		if done != nil {
+			done(err)
+		}
+	}()
+	return true
+}
+
+func (s *Session) vflashLoad(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	st, err := vflash.ReadState(f, false)
+	if err != nil {
+		return "", err
+	}
+	var info StateInfo
+	json.Unmarshal(st.Meta, &info)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if info.Cart != s.cartName {
+		return "", fmt.Errorf("this state belongs to %s; start that disc first", info.Cart)
+	}
+	if err := s.vf.m.RestoreState(st); err != nil {
+		return "", err
+	}
+	s.fmu.Lock()
+	s.vf.draw()
+	s.fmu.Unlock()
+	s.setOff(false)
+	return info.Cart, nil
+}
+
+// readVFlashStateInfo reads a V.Flash save state's description and picture.
+func readVFlashStateInfo(f *os.File) (*StateInfo, bool) {
+	st, err := vflash.ReadState(f, true)
+	if err != nil {
+		return nil, false
+	}
+	info := &StateInfo{}
+	json.Unmarshal(st.Meta, info)
+	info.ThumbW, info.ThumbH, info.Thumb = st.ThumbW, st.ThumbH, st.Thumb
+	return info, true
 }

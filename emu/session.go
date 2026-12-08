@@ -1379,7 +1379,7 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 		return s.beenaSave(path, version, done)
 	}
 	if s.vf != nil {
-		return false // not yet for the V.Flash
+		return s.vflashSave(path, version, done)
 	}
 	if s.px != nil {
 		return s.pixterSave(path, version, done)
@@ -1557,6 +1557,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 		return info, nil // a Pixter state
 	}
 	f.Seek(0, 0)
+	if info, ok := readVFlashStateInfo(f); ok {
+		return info, nil // a V.Flash state
+	}
+	f.Seek(0, 0)
 	st, err := lf2000.ReadState(f, true)
 	if err != nil {
 		// Not a LeapPad2 state: a ClickStart one?
@@ -1621,7 +1625,7 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 		return s.beenaLoad(path)
 	}
 	if s.vf != nil {
-		return "", errors.New("save states are not available for the V.Flash yet")
+		return s.vflashLoad(path)
 	}
 	if s.px != nil {
 		return s.pixterLoad(path)

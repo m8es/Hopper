@@ -89,6 +89,9 @@ func blend(dst, src uint16, a int) uint16 {
 	return out
 }
 
+// gpuTrace, when set (by tests), sees each command word.
+var gpuTrace func(g *gpu, a, w uint32)
+
 func (g *gpu) run(a uint32, depth int) {
 	if depth > 4 {
 		return
@@ -97,6 +100,9 @@ func (g *gpu) run(a uint32, depth int) {
 	for n := 0; n < 4000; n++ {
 		w := g.rd(a)
 		op := w >> 24
+		if gpuTrace != nil {
+			gpuTrace(g, a, w)
+		}
 		a += 4
 		switch {
 		case w == 0x1400fd01, op == 0x04:

@@ -6,7 +6,7 @@
   in: Hopper unpacks one the first time it is started) in Cartridges\VFlash. The disc loads as on
   the console (it takes about half a minute), then the games show their titles and menus and can
   be played through their 2D screens: the arrows are the joystick, Enter is Enter, Z X C V the
-  coloured buttons (green selects, red goes back). The 3D pictures and the sound are not
+  coloured buttons (green selects, red goes back). Save states work. The 3D pictures and the sound are not
   emulated yet. Loading runs at about three quarters of full speed, the games themselves at full
   speed.
 - iOS: Spider-Man: An Origin Story gets past its title screen into the story. Five things stopped it:
