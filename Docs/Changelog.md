@@ -88,6 +88,12 @@
   open now says the file is damaged or only partly downloaded, in place of the zip reader's error.
 - iOS: toolbar buttons and items, a text view's font and thread scheduling settings, which
   Spider-Man and Wreck-It Ralph ask for.
+- iOS: Wreck-It Ralph's Read opens the story; it used to stop the app. A thread waiting for a lock
+  held by a sleeping thread now lets time pass, so the sleeper wakes and lets go (before, the lock
+  was taken from it, and Unity's loader lost the file it was reading).
+- iOS: apps get a network that only knows the device itself (sockets, the loopback interface), and
+  memory mapped at a fixed address, which Unity and its garbage collector ask for. Spider-Man and
+  Wreck-It can be started from the Games page; Wreck-It's races still stop.
 ## 0.33.23 (8 December 2026)
 - New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
   Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;
