@@ -1,0 +1,319 @@
+package ios
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"sort"
+	"strings"
+	"time"
+
+	"leapemu/core/arm"
+)
+
+// The Android app runner: an Android app's ARM libraries (a Unity game's
+// libmain, libmono and libunity) on the same machine as iOS apps. Android's
+// own libraries are host functions: the C library ones are shared with iOS
+// (registered with Darwin's leading "_"), the Android-only ones are in
+// android_*.go. Java is a small Go stand-in (jni.go).
+
+// AndroidApp is an app from an .apk, or an .xapk (an .apk with its OBB
+// expansion files, as APK sites ship them).
+type AndroidApp struct {
+	Path    string
+	Package string
+	Name    string
+	Version string
+	apk     *zip.Reader
+	apkData []byte            // the .apk's bytes
+	obbs    map[string][]byte // guest path -> OBB bytes
+	f       *os.File
+}
+
+// OpenAndroidApp opens an .apk or .xapk.
+func OpenAndroidApp(p string) (*AndroidApp, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	outer, err := zip.NewReader(f, fi.Size())
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("%s is not an Android app (%v)", path.Base(p), err)
+	}
+	a := &AndroidApp{Path: p, f: f, obbs: map[string][]byte{}}
+	read := func(zf *zip.File) ([]byte, error) {
+		r, err := zf.Open()
+		if err != nil {
+			return nil, err
+		}
+		defer r.Close()
+		return io.ReadAll(r)
+	}
+	var apkFile *zip.File
+	for _, zf := range outer.File {
+		switch {
+		case zf.Name == "AndroidManifest.xml":
+			apkFile = nil // a plain .apk
+			a.apkData, err = os.ReadFile(p)
+			if err != nil {
+				return nil, err
+			}
+		case strings.HasSuffix(zf.Name, ".apk") && apkFile == nil && a.apkData == nil:
+			apkFile = zf
+		case zf.Name == "manifest.json":
+			var man struct {
+				Package string `json:"package_name"`
+				Name    string `json:"name"`
+				Version string `json:"version_name"`
+			}
+			if b, err := read(zf); err == nil && json.Unmarshal(b, &man) == nil {
+				a.Package, a.Name, a.Version = man.Package, man.Name, man.Version
+			}
+		case strings.HasSuffix(zf.Name, ".obb"):
+			b, err := read(zf)
+			if err != nil {
+				return nil, err
+			}
+			a.obbs["/sdcard/"+strings.TrimPrefix(zf.Name, "/")] = b
+		}
+	}
+	if a.apkData == nil {
+		if apkFile == nil {
+			return nil, errors.New(path.Base(p) + " holds no Android app")
+		}
+		if a.apkData, err = read(apkFile); err != nil {
+			return nil, err
+		}
+		if a.Package == "" {
+			a.Package = strings.TrimSuffix(path.Base(apkFile.Name), ".apk")
+		}
+	}
+	a.apk, err = zip.NewReader(bytes.NewReader(a.apkData), int64(len(a.apkData)))
+	if err != nil {
+		return nil, fmt.Errorf("the app inside %s is damaged (%v)", path.Base(p), err)
+	}
+	if a.Package == "" {
+		a.Package = strings.TrimSuffix(path.Base(p), path.Ext(p))
+	}
+	if a.Name == "" {
+		a.Name = a.Package
+	}
+	return a, nil
+}
+
+func (a *AndroidApp) Close() error { return a.f.Close() }
+
+// ReadFile reads a file from the .apk.
+func (a *AndroidApp) ReadFile(name string) ([]byte, error) {
+	f, err := a.apk.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+// Libraries lists the app's ARM libraries, in the order they load:
+// what others need comes first.
+func (a *AndroidApp) Libraries() []string {
+	var libs []string
+	for _, f := range a.apk.File {
+		if strings.HasPrefix(f.Name, "lib/armeabi-v7a/") && strings.HasSuffix(f.Name, ".so") {
+			libs = append(libs, path.Base(f.Name))
+		}
+	}
+	rank := func(n string) int {
+		switch n {
+		case "libmain.so":
+			return 0
+		case "libmono.so":
+			return 1
+		case "libunity.so":
+			return 3
+		}
+		return 2
+	}
+	sort.SliceStable(libs, func(i, j int) bool { return rank(libs[i]) < rank(libs[j]) })
+	return libs
+}
+
+// The Android file system as the app sees it.
+func (a *AndroidApp) apkPath() string  { return "/data/app/" + a.Package + "-1/base.apk" }
+func (a *AndroidApp) dataDir() string  { return "/data/data/" + a.Package }
+func (a *AndroidApp) libDir() string   { return "/data/app/" + a.Package + "-1/lib/arm" }
+func (a *AndroidApp) obbDir() string   { return "/sdcard/Android/obb/" + a.Package }
+func (a *AndroidApp) extDir() string   { return "/sdcard/Android/data/" + a.Package }
+func (a *AndroidApp) cacheDir() string { return a.dataDir() + "/cache" }
+
+// androidFile gives the bytes behind a read-only guest path: the .apk and
+// the OBBs.
+func (m *Machine) androidFile(p string) ([]byte, bool) {
+	a := m.Android
+	if a == nil {
+		return nil, false
+	}
+	p = path.Clean(p)
+	if p == a.apkPath() {
+		return a.apkData, true
+	}
+	if b := androidProc[p]; b != "" {
+		return []byte(b), true
+	}
+	for k, b := range a.obbs {
+		if p == k || p == strings.Replace(k, "/sdcard/", "/storage/emulated/0/", 1) {
+			return b, true
+		}
+	}
+	return nil, false
+}
+
+// androidHostPath maps the app's own writable folders to storage.
+func (m *Machine) androidHostPath(p string) (string, bool) {
+	a := m.Android
+	if a == nil || m.StorageDir == "" {
+		return "", false
+	}
+	p = path.Clean(strings.Replace(p, "/storage/emulated/0/", "/sdcard/", 1))
+	for _, root := range []string{a.dataDir(), a.extDir()} {
+		if p == root || strings.HasPrefix(p, root+"/") {
+			rel := strings.TrimPrefix(strings.TrimPrefix(p, root), "/")
+			sub := "data"
+			if root == a.extDir() {
+				sub = "external"
+			}
+			return path.Join(m.StorageDir, sub, rel), true
+		}
+	}
+	return "", false
+}
+
+// android memory layout: the libraries above the iOS layout's stack
+const (
+	androidLibBase = 0x10000000
+	androidRAM     = 0x13000000
+)
+
+// NewAndroidMachine loads an Android app's libraries, binds their imports
+// and runs their initialisers. storage is where the app's own files go.
+func NewAndroidMachine(app *AndroidApp, storage string) (*Machine, error) {
+	m := &Machine{Android: app, RAM: make([]byte, androidRAM), importIdx: map[string]int{}, StorageDir: storage,
+		calls: map[string]int{}, missing: map[string]int{}, Log: func(string, ...any) {}, App: &App{byName: map[string]*zip.File{}}}
+	m.start = time.Now()
+	m.heap.init(heapBase, heapLimit)
+	m.initCPU()
+	m.objc = newObjC(m)
+	registerAll(m)
+	registerAndroid(m)
+	m.newJNI()
+	base := uint32(androidLibBase)
+	for _, n := range app.Libraries() {
+		b, err := app.ReadFile("lib/armeabi-v7a/" + n)
+		if err != nil {
+			return nil, err
+		}
+		l, err := ParseELF(n, b, base)
+		if err != nil {
+			return nil, err
+		}
+		if err := l.Load(m.RAM); err != nil {
+			return nil, err
+		}
+		m.libs = append(m.libs, l)
+		base += l.Size + 0x10000
+	}
+	for _, l := range m.libs {
+		l.Relocate(m.RAM, m.androidResolve)
+	}
+	return m, nil
+}
+
+// androidResolve finds a symbol: in the app's libraries (in load order),
+// then Android's data symbols, then a host function.
+func (m *Machine) androidResolve(name string) uint32 {
+	for _, l := range m.libs {
+		if v, ok := l.Exports[name]; ok {
+			return v
+		}
+	}
+	if f := androidData[name]; f != nil {
+		return f(m)
+	}
+	return m.stubFor("_" + name)
+}
+
+// RunInitialisers runs the libraries' constructors, as the dynamic linker
+// does when they are loaded.
+func (m *Machine) RunInitialisers() {
+	for _, l := range m.libs {
+		for _, f := range l.Init {
+			if m.Halt != "" {
+				return
+			}
+			m.Call(f)
+		}
+	}
+}
+
+// LibSymbol is a symbol of one of the app's libraries (0 if none).
+func (m *Machine) LibSymbol(name string) uint32 {
+	for _, l := range m.libs {
+		if v, ok := l.Exports[name]; ok {
+			return v
+		}
+	}
+	return 0
+}
+
+// initCPU sets up the processor as both kinds of app expect it.
+func (m *Machine) initCPU() {
+	c := arm.New(m.RAM, 0, nullBus{})
+	c.Reset()
+	c.SetCPSR(arm.ModeUSR, 0x1f)
+	c.CPACR = 0xf << 20 // VFP on
+	c.FPEXC = 1 << 30
+	c.SetSVCHook(m.svc)
+	c.OnUndef = func(c *arm.CPU, pc, insn uint32) bool {
+		m.stop(fmt.Sprintf("unknown instruction %08x at %#x", insn, pc))
+		return true
+	}
+	m.CPU = c
+	m.w32(stubLimit-8, 0xef000000|svcReturn) // the return trap: svc #svcReturn
+	m.w32(stubLimit-4, 0xe12fff1e)           // bx lr
+	m.CPU.R[13] = stackTop - 64
+}
+
+// androidProc are the system files apps read to learn about the device.
+var androidProc = map[string]string{
+	"/proc/cpuinfo": "Processor\t: ARMv7 Processor rev 0 (v7l)\nprocessor\t: 0\nBogoMIPS\t: 13.53\n\n" +
+		"processor\t: 1\nBogoMIPS\t: 13.53\n\nFeatures\t: swp half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt\n" +
+		"CPU implementer\t: 0x51\nCPU architecture: 7\nCPU variant\t: 0x1\nCPU part\t: 0x06f\nCPU revision\t: 0\n\n" +
+		"Hardware\t: QCT APQ8064 FLO\nRevision\t: 0000\nSerial\t\t: 0000000000000000\n",
+	"/sys/devices/system/cpu/present":  "0-1\n",
+	"/sys/devices/system/cpu/possible": "0-1\n",
+}
+
+// androidData are Android's variables that libraries import.
+var androidData = map[string]func(m *Machine) uint32{}
+
+// androidDirExists: the folders above the app's files, which always exist.
+func (m *Machine) androidDirExists(p string) bool {
+	a := m.Android
+	p = path.Clean(strings.Replace(p, "/storage/emulated/0/", "/sdcard/", 1))
+	for _, d := range []string{a.apkPath(), a.libDir(), a.obbDir(), a.dataDir() + "/files", a.cacheDir(), a.extDir() + "/files"} {
+		if d == p || strings.HasPrefix(d, p+"/") {
+			return true
+		}
+	}
+	return false
+}

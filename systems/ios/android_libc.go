@@ -1,0 +1,847 @@
+package ios
+
+import (
+	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
+	"crypto/sha1"
+	"encoding/binary"
+	"hash"
+	"hash/crc32"
+	"io"
+	"strings"
+	"unicode"
+)
+
+// registerAndroid adds Android's own functions (bionic, liblog, zlib...)
+// that iOS does not have, and Android's spellings of shared ones.
+func registerAndroid(m *Machine) {
+	reg := m.Register
+	ret0 := func(m *Machine) { m.Ret(0) }
+	retM1 := func(m *Machine) { m.w32(m.errnoP, 38); m.Ret(^uint32(0)) } // ENOSYS
+	alias := func(android, ios string) { reg("_"+android, m.importFn("_"+ios)) }
+
+	// ---- bionic's variables ----
+	// stdin, stdout and stderr: three 84-byte FILEs in a row (__sF)
+	sF := m.malloc(3 * 84)
+	for i, std := range []int{0, 1, 2} {
+		m.nextFile++
+		m.files[m.nextFile] = &cFile{std: std}
+		m.w32(sF+uint32(i)*84, m.nextFile)
+	}
+	androidData["__sF"] = func(m *Machine) uint32 { return sF }
+	guard := m.malloc(4)
+	m.w32(guard, 0x5a3c9e17)
+	androidData["__stack_chk_guard"] = func(m *Machine) uint32 { return guard }
+	page := m.malloc(4)
+	m.w32(page, 4096)
+	androidData["__page_size"] = func(m *Machine) uint32 { return page }
+	env := m.malloc(4) // an empty environment
+	envp := m.malloc(4)
+	m.w32(envp, env)
+	androidData["environ"] = func(m *Machine) uint32 { return envp }
+	// bionic's ctype tables: _ctype_ is 1+256 class bytes (OpenBSD's
+	// layout, indexed from -1); the case tables are 1+256 shorts
+	ctype := m.malloc(257)
+	for c := 0; c < 256; c++ {
+		var v byte
+		r := rune(c)
+		if c < 128 {
+			if unicode.IsUpper(r) {
+				v |= 0x01
+			}
+			if unicode.IsLower(r) {
+				v |= 0x02
+			}
+			if unicode.IsDigit(r) {
+				v |= 0x04
+			}
+			if unicode.IsSpace(r) {
+				v |= 0x08
+			}
+			if unicode.IsPunct(r) || unicode.IsSymbol(r) {
+				v |= 0x10
+			}
+			if c < 32 || c == 127 {
+				v |= 0x20
+			}
+			if strings.ContainsRune("0123456789abcdefABCDEF", r) {
+				v |= 0x40
+			}
+			if c == ' ' {
+				v |= 0x80
+			}
+		}
+		m.w8(ctype+1+uint32(c), v)
+	}
+	androidData["_ctype_"] = func(m *Machine) uint32 { return ctype }
+	caseTab := func(f func(rune) rune) uint32 {
+		t := m.malloc(257 * 2)
+		m.w16(t, 0xffff)
+		for c := 0; c < 256; c++ {
+			v := rune(c)
+			if c < 128 {
+				v = f(v)
+			}
+			m.w16(t+2+uint32(c)*2, uint16(v))
+		}
+		return t + 2
+	}
+	lower, upper := caseTab(unicode.ToLower), caseTab(unicode.ToUpper)
+	androidData["_tolower_tab_"] = func(m *Machine) uint32 { return lower - 2 }
+	androidData["_toupper_tab_"] = func(m *Machine) uint32 { return upper - 2 }
+
+	// ---- bionic's spellings ----
+	// pthread_once_t is one int, 0 until done (Darwin's is a larger struct)
+	reg("_pthread_once", func(m *Machine) {
+		if ctl := m.Arg(0); m.r32(ctl) == 0 {
+			m.w32(ctl, 1)
+			m.Call(m.Arg(1))
+		}
+		m.Ret(0)
+	})
+	reg("___errno", func(m *Machine) { m.Ret(m.errnoP) })
+	reg("___stack_chk_fail", func(m *Machine) { m.stop("the app's stack was overwritten") })
+	reg("___aeabi_memcpy", m.importFn("_memcpy"))
+	reg("___aeabi_memcpy4", m.importFn("_memcpy"))
+	reg("___aeabi_memcpy8", m.importFn("_memcpy"))
+	reg("___aeabi_memmove", m.importFn("_memmove"))
+	reg("___aeabi_memmove4", m.importFn("_memmove"))
+	reg("___aeabi_memmove8", m.importFn("_memmove"))
+	// __aeabi_memset(dest, n, c): the count before the value
+	memset := func(m *Machine) {
+		d, n, c := m.Arg(0), m.Arg(1), byte(m.Arg(2))
+		if m.ok(d, n) {
+			b := m.RAM[d : d+n]
+			for i := range b {
+				b[i] = c
+			}
+		}
+	}
+	reg("___aeabi_memset", memset)
+	reg("___aeabi_memset4", memset)
+	reg("___aeabi_memset8", memset)
+	reg("___aeabi_memclr", func(m *Machine) {
+		if d, n := m.Arg(0), m.Arg(1); m.ok(d, n) {
+			clear(m.RAM[d : d+n])
+		}
+	})
+	reg("___aeabi_memclr4", m.importFn("___aeabi_memclr"))
+	reg("___aeabi_memclr8", m.importFn("___aeabi_memclr"))
+	reg("___aeabi_atexit", ret0)
+	reg("___cxa_finalize", ret0)
+	reg("___google_potentially_blocking_region_begin", ret0)
+	reg("___google_potentially_blocking_region_end", ret0)
+	reg("___pthread_cleanup_push", ret0)
+	reg("___pthread_cleanup_pop", ret0)
+	reg("___isfinitef", func(m *Machine) {
+		f := m.ArgF(0)
+		m.Ret(b2u(f == f && f-f == 0))
+	})
+	reg("___assert2", func(m *Machine) {
+		m.stop("assertion failed: " + m.cstring(m.Arg(3)) + " (" + m.cstring(m.Arg(0)) + ")")
+	})
+	reg("_bsd_signal", ret0)
+	reg("_memalign", func(m *Machine) {
+		al, n := max(m.Arg(0), 16), m.Arg(1)
+		p := m.malloc(n + al)
+		m.Ret((p + al - 1) &^ (al - 1))
+	})
+	alias("dlmalloc", "malloc")
+	reg("_gettid", func(m *Machine) { m.Ret(1000 + m.curThreadID()) })
+	reg("_getpriority", ret0)
+	reg("_setpriority", ret0)
+	reg("_prctl", ret0)
+	reg("_sched_get_priority_max", func(m *Machine) { m.Ret(99) })
+	reg("_sched_get_priority_min", func(m *Machine) { m.Ret(1) })
+	reg("_pthread_setschedparam", ret0)
+	reg("_pthread_kill", ret0)
+	reg("_tkill", ret0)
+	reg("_kill", ret0)
+	reg("_raise", func(m *Machine) { m.stop("the app raised signal " + itoa32(m.Arg(0))) })
+	reg("_ptrace", retM1)
+	reg("_fork", retM1)
+	reg("_execl", retM1)
+	reg("_execv", retM1)
+	reg("_execve", retM1)
+	reg("_waitpid", retM1)
+	reg("_syscall", func(m *Machine) {
+		switch m.Arg(0) {
+		case 224: // gettid
+			m.Ret(1000 + m.curThreadID())
+		case 0xf0002: // cacheflush
+			m.Ret(0) // the processor has no code cache to flush
+		default:
+			retM1(m)
+		}
+	})
+	reg("_cacheflush", ret0)
+	reg("_madvise", ret0)
+	reg("_mremap", func(m *Machine) {
+		old, oldN, newN := m.Arg(0), m.Arg(1), m.Arg(2)
+		p := m.malloc(newN)
+		if p != 0 && m.ok(old, min(oldN, newN)) {
+			copy(m.RAM[p:p+min(oldN, newN)], m.RAM[old:old+min(oldN, newN)])
+		}
+		m.Ret(p)
+	})
+	reg("_pthread_getattr_np", func(m *Machine) {
+		a := m.Arg(1)
+		base, size := uint32(stackTop), uint32(stackSize)
+		for _, t := range m.threads {
+			if t.id == m.Arg(0) {
+				base, size = t.stack+t.stackN, t.stackN
+			}
+		}
+		clear(m.bytes(a, 24))
+		m.w32(a+8, base-size) // stack_base
+		m.w32(a+12, size)
+		m.Ret(0)
+	})
+	reg("_pthread_attr_getstack", func(m *Machine) {
+		a := m.Arg(0)
+		m.w32(m.Arg(1), m.r32(a+8))
+		m.w32(m.Arg(2), m.r32(a+12))
+		m.Ret(0)
+	})
+	reg("_getrusage", func(m *Machine) { clear(m.bytes(m.Arg(1), 72)); m.Ret(0) })
+	reg("_getresuid", func(m *Machine) {
+		for i := 0; i < 3; i++ {
+			m.w32(m.Arg(i), 10123)
+		}
+		m.Ret(0)
+	})
+	reg("_setresuid", ret0)
+	reg("_getpwuid", ret0)
+	reg("_getpwnam", ret0)
+	reg("_getgrgid", ret0)
+	reg("_getgrnam", ret0)
+	reg("_umask", func(m *Machine) { m.Ret(0o22) })
+	reg("_chmod", ret0)
+	reg("_flock", ret0)
+	reg("_fsync", ret0)
+	reg("_isatty", ret0)
+	reg("_setitimer", ret0)
+	reg("_sigsuspend", retM1)
+	reg("_lrand48", m.importFn("_rand"))
+	reg("_srand48", ret0)
+	reg("_div", func(m *Machine) { // returns a struct in r0, r1
+		a, b := int32(m.Arg(0)), int32(m.Arg(1))
+		if b == 0 {
+			m.Ret64(0)
+			return
+		}
+		m.Ret64(uint64(uint32(a/b)) | uint64(uint32(a%b))<<32)
+	})
+	reg("_memmem", func(m *Machine) {
+		h, hn, n, nn := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
+		if nn == 0 {
+			m.Ret(h)
+			return
+		}
+		if !m.ok(h, hn) || !m.ok(n, nn) {
+			m.Ret(0)
+			return
+		}
+		if i := bytes.Index(m.RAM[h:h+hn], m.RAM[n:n+nn]); i >= 0 {
+			m.Ret(h + uint32(i))
+			return
+		}
+		m.Ret(0)
+	})
+	reg("_strsep", func(m *Machine) {
+		pp := m.Arg(0)
+		s := m.r32(pp)
+		if s == 0 {
+			m.Ret(0)
+			return
+		}
+		delim := m.cstring(m.Arg(1))
+		for p := s; ; p++ {
+			c := m.r8(p)
+			if c == 0 {
+				m.w32(pp, 0)
+				break
+			}
+			if strings.IndexByte(delim, c) >= 0 {
+				m.w8(p, 0)
+				m.w32(pp, p+1)
+				break
+			}
+		}
+		m.Ret(s)
+	})
+	reg("_strtok_r", func(m *Machine) {
+		s, delim, save := m.Arg(0), m.cstring(m.Arg(1)), m.Arg(2)
+		if s == 0 {
+			s = m.r32(save)
+		}
+		for s != 0 && m.r8(s) != 0 && strings.IndexByte(delim, m.r8(s)) >= 0 {
+			s++
+		}
+		if s == 0 || m.r8(s) == 0 {
+			m.w32(save, s)
+			m.Ret(0)
+			return
+		}
+		e := s
+		for m.r8(e) != 0 && strings.IndexByte(delim, m.r8(e)) < 0 {
+			e++
+		}
+		if m.r8(e) != 0 {
+			m.w8(e, 0)
+			e++
+		}
+		m.w32(save, e)
+		m.Ret(s)
+	})
+	reg("_strxfrm", func(m *Machine) {
+		s := m.cstring(m.Arg(1))
+		if n := m.Arg(2); uint32(len(s)) < n {
+			copy(m.bytes(m.Arg(0), uint32(len(s))+1), s+"\x00")
+		}
+		m.Ret(uint32(len(s)))
+	})
+	for _, f := range []struct {
+		n string
+		f func(rune) bool
+	}{{"isalnum", func(r rune) bool { return r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r)) }},
+		{"isalpha", func(r rune) bool { return r < 128 && unicode.IsLetter(r) }},
+		{"isspace", func(r rune) bool { return r < 128 && unicode.IsSpace(r) }},
+		{"isxdigit", func(r rune) bool { return strings.ContainsRune("0123456789abcdefABCDEF", r) }}} {
+		f := f
+		reg("_"+f.n, func(m *Machine) { m.Ret(b2u(f.f(rune(m.Arg(0))))) })
+	}
+
+	// ---- wide characters (wchar_t is 32 bits on Android) ----
+	reg("_btowc", func(m *Machine) {
+		if c := int32(m.Arg(0)); c < 0 || c > 127 {
+			m.Ret(^uint32(0))
+		} else {
+			m.Ret(uint32(c))
+		}
+	})
+	reg("_wctob", func(m *Machine) {
+		if c := m.Arg(0); c > 127 {
+			m.Ret(^uint32(0))
+		} else {
+			m.Ret(c)
+		}
+	})
+	reg("_mbrtowc", func(m *Machine) {
+		pwc, s, n := m.Arg(0), m.Arg(1), m.Arg(2)
+		if s == 0 {
+			m.Ret(0)
+			return
+		}
+		b := m.bytes(s, min(n, 4))
+		r, size := decodeRune(b)
+		if size == 0 {
+			m.Ret(^uint32(1)) // incomplete
+			return
+		}
+		if pwc != 0 {
+			m.w32(pwc, uint32(r))
+		}
+		if r == 0 {
+			m.Ret(0)
+			return
+		}
+		m.Ret(uint32(size))
+	})
+	reg("_wcrtomb", func(m *Machine) {
+		s := string(rune(m.Arg(1)))
+		if d := m.Arg(0); d != 0 {
+			copy(m.bytes(d, uint32(len(s))), s)
+		}
+		m.Ret(uint32(len(s)))
+	})
+	reg("_wcslen", func(m *Machine) {
+		n := uint32(0)
+		for p := m.Arg(0); m.r32(p) != 0; p += 4 {
+			n++
+		}
+		m.Ret(n)
+	})
+	reg("_wcscoll", func(m *Machine) {
+		a, b := m.Arg(0), m.Arg(1)
+		for {
+			x, y := m.r32(a), m.r32(b)
+			if x != y || x == 0 {
+				m.Ret(uint32(int32(x) - int32(y)))
+				return
+			}
+			a, b = a+4, b+4
+		}
+	})
+	reg("_wcsxfrm", func(m *Machine) {
+		d, s, n := m.Arg(0), m.Arg(1), m.Arg(2)
+		l := uint32(0)
+		for m.r32(s+l*4) != 0 {
+			l++
+		}
+		if l < n {
+			copy(m.bytes(d, (l+1)*4), m.bytes(s, (l+1)*4))
+		}
+		m.Ret(l)
+	})
+	reg("_wcstombs", func(m *Machine) {
+		d, s, n := m.Arg(0), m.Arg(1), m.Arg(2)
+		var b strings.Builder
+		for p := s; m.r32(p) != 0; p += 4 {
+			b.WriteRune(rune(m.r32(p)))
+		}
+		out := b.String()
+		if d != 0 {
+			k := min(uint32(len(out)), n)
+			copy(m.bytes(d, k), out)
+			if k < n {
+				m.w8(d+k, 0)
+			}
+			m.Ret(k)
+			return
+		}
+		m.Ret(uint32(len(out)))
+	})
+	reg("_wcsftime", ret0)
+	reg("_wmemchr", func(m *Machine) {
+		s, c, n := m.Arg(0), m.Arg(1), m.Arg(2)
+		for i := uint32(0); i < n; i++ {
+			if m.r32(s+i*4) == c {
+				m.Ret(s + i*4)
+				return
+			}
+		}
+		m.Ret(0)
+	})
+	reg("_wmemcpy", func(m *Machine) {
+		d, s, n := m.Arg(0), m.Arg(1), m.Arg(2)*4
+		if m.ok(d, n) && m.ok(s, n) {
+			copy(m.RAM[d:d+n], m.RAM[s:s+n])
+		}
+		m.Ret(d)
+	})
+	reg("_wmemmove", m.importFn("_wmemcpy"))
+	reg("_wmemset", func(m *Machine) {
+		d, c, n := m.Arg(0), m.Arg(1), m.Arg(2)
+		for i := uint32(0); i < n; i++ {
+			m.w32(d+i*4, c)
+		}
+		m.Ret(d)
+	})
+	reg("_towlower", func(m *Machine) { m.Ret(uint32(unicode.ToLower(rune(m.Arg(0))))) })
+	reg("_towupper", func(m *Machine) { m.Ret(uint32(unicode.ToUpper(rune(m.Arg(0))))) })
+	wctypes := []string{"", "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit"}
+	reg("_wctype", func(m *Machine) {
+		n := m.cstring(m.Arg(0))
+		for i, w := range wctypes {
+			if w == n && i > 0 {
+				m.Ret(uint32(i))
+				return
+			}
+		}
+		m.Ret(0)
+	})
+	reg("_iswctype", func(m *Machine) {
+		r, t := rune(m.Arg(0)), m.Arg(1)
+		var ok bool
+		switch int(t) {
+		case 1:
+			ok = unicode.IsLetter(r) || unicode.IsDigit(r)
+		case 2:
+			ok = unicode.IsLetter(r)
+		case 3:
+			ok = r == ' ' || r == '\t'
+		case 4:
+			ok = unicode.IsControl(r)
+		case 5:
+			ok = r >= '0' && r <= '9'
+		case 6:
+			ok = unicode.IsGraphic(r) && !unicode.IsSpace(r)
+		case 7:
+			ok = unicode.IsLower(r)
+		case 8:
+			ok = unicode.IsPrint(r)
+		case 9:
+			ok = unicode.IsPunct(r) || unicode.IsSymbol(r)
+		case 10:
+			ok = unicode.IsSpace(r)
+		case 11:
+			ok = unicode.IsUpper(r)
+		case 12:
+			ok = strings.ContainsRune("0123456789abcdefABCDEF", r)
+		}
+		m.Ret(b2u(ok))
+	})
+	reg("_getwc", func(m *Machine) { m.Ret(^uint32(0)) })
+	reg("_ungetwc", func(m *Machine) { m.Ret(^uint32(0)) })
+	reg("_putwc", func(m *Machine) { m.Ret(m.Arg(0)) })
+
+	// ---- semaphores (sem_t: one word, the count) ----
+	semWait := func(m *Machine, try bool) {
+		p := m.Arg(0)
+		for tries := 0; ; tries++ {
+			if v := m.r32(p); v > 0 {
+				m.w32(p, v-1)
+				m.Ret(0)
+				return
+			}
+			if try || tries > 2000 || m.Halt != "" {
+				break
+			}
+			if m.curThread != nil {
+				if m.retryLater() {
+					return
+				}
+				break
+			}
+			m.skew += 0.001
+			m.runThreads(100000)
+		}
+		m.w32(m.errnoP, 11) // EAGAIN (ETIMEDOUT for a timed wait: callers retry either way)
+		m.Ret(^uint32(0))
+	}
+	reg("_sem_init", func(m *Machine) { m.w32(m.Arg(0), m.Arg(2)); m.Ret(0) })
+	reg("_sem_destroy", ret0)
+	reg("_sem_post", func(m *Machine) { m.w32(m.Arg(0), m.r32(m.Arg(0))+1); m.Ret(0) })
+	reg("_sem_getvalue", func(m *Machine) { m.w32(m.Arg(1), m.r32(m.Arg(0))); m.Ret(0) })
+	reg("_sem_wait", func(m *Machine) { semWait(m, false) })
+	reg("_sem_timedwait", func(m *Machine) { semWait(m, false) })
+	reg("_sem_trywait", func(m *Machine) { semWait(m, true) })
+
+	// ---- event polling: nothing ever arrives ----
+	reg("_epoll_create", func(m *Machine) { m.Ret(900) })
+	reg("_epoll_ctl", ret0)
+	reg("_epoll_wait", func(m *Machine) { m.Ret(0); m.block(float64(int32(m.Arg(3))) / 1000) })
+	reg("_pipe", func(m *Machine) {
+		m.nextFile++
+		a := m.nextFile
+		m.files[a] = &cFile{}
+		m.nextFile++
+		m.files[m.nextFile] = &cFile{}
+		m.w32(m.Arg(0), a)
+		m.w32(m.Arg(0)+4, m.nextFile)
+		m.Ret(0)
+	})
+	reg("_poll", func(m *Machine) { m.Ret(0) })
+	reg("_select", func(m *Machine) { m.Ret(0) })
+
+	// ---- no network ----
+	for _, n := range []string{"getaddrinfo", "getnameinfo", "gethostbyname", "getpeername", "recvmsg", "sendmsg", "bind", "sendfile", "inet_pton"} {
+		reg("_"+n, retM1)
+	}
+	reg("_freeaddrinfo", ret0)
+	reg("_gai_strerror", func(m *Machine) { m.Ret(m.newCString("no network")) })
+	reg("_inet_addr", func(m *Machine) { m.Ret(^uint32(0)) })
+	reg("_inet_ntop", ret0)
+	reg("_gethostname", func(m *Machine) { copy(m.bytes(m.Arg(0), 10), "localhost\x00"); m.Ret(0) })
+
+	// ---- files ----
+	reg("_mkstemp", retM1)
+	reg("_rmdir", m.importFn("_unlink"))
+	reg("_truncate", ret0)
+	reg("_ftruncate", ret0)
+	reg("_dup2", func(m *Machine) { m.Ret(m.Arg(1)) })
+
+	// ---- Android ----
+	props := map[string]string{"ro.build.version.sdk": "19", "ro.build.version.release": "4.4.4", "ro.product.model": "Nexus 7",
+		"ro.product.manufacturer": "asus", "ro.product.brand": "google", "ro.product.device": "flo", "ro.hardware": "flo",
+		"ro.product.cpu.abi": "armeabi-v7a", "ro.product.cpu.abi2": "armeabi", "ro.board.platform": "msm8960"}
+	reg("___system_property_get", func(m *Machine) {
+		v := props[m.cstring(m.Arg(0))]
+		copy(m.bytes(m.Arg(1), uint32(len(v))+1), v+"\x00")
+		m.Ret(uint32(len(v)))
+	})
+	logcat := func(m *Machine, prio uint32, tag, msg string) {
+		m.Log("android: %s/%s: %s", string("??VDIWEF"[min(prio, 7)]), tag, strings.TrimRight(msg, "\n"))
+	}
+	reg("___android_log_write", func(m *Machine) {
+		logcat(m, m.Arg(0), m.cstring(m.Arg(1)), m.cstring(m.Arg(2)))
+		m.Ret(1)
+	})
+	reg("___android_log_print", func(m *Machine) {
+		logcat(m, m.Arg(0), m.cstring(m.Arg(1)), m.cformat(m.cstring(m.Arg(2)), &varargs{m: m, idx: 3}, false))
+		m.Ret(1)
+	})
+	reg("___android_log_vprint", func(m *Machine) {
+		logcat(m, m.Arg(0), m.cstring(m.Arg(1)), m.cformat(m.cstring(m.Arg(2)), &varargs{m: m, va: m.Arg(3)}, false))
+		m.Ret(1)
+	})
+	reg("___android_log_assert", func(m *Machine) { m.stop("assertion: " + m.cstring(m.Arg(0))) })
+	// the ARM unwinder asks which library's unwind table covers pc
+	reg("___gnu_Unwind_Find_exidx", func(m *Machine) {
+		pc := m.Arg(0)
+		for _, l := range m.libs {
+			if pc >= l.Base && pc < l.Base+l.Size && l.exidx[0] != 0 {
+				m.w32(m.Arg(1), l.exidx[1]/8)
+				m.Ret(l.exidx[0])
+				return
+			}
+		}
+		m.w32(m.Arg(1), 0)
+		m.Ret(0)
+	})
+
+	// ---- SHA-1 (libcrypto's spelling) ----
+	shas := map[uint32]hash.Hash{}
+	reg("_SHA1Init", func(m *Machine) { shas[m.Arg(0)] = sha1.New(); m.Ret(1) })
+	reg("_SHA1Update", func(m *Machine) {
+		if h := shas[m.Arg(0)]; h != nil {
+			h.Write(m.bytes(m.Arg(1), m.Arg(2)))
+		}
+		m.Ret(1)
+	})
+	reg("_SHA1Final", func(m *Machine) { // SHA1Final(digest, ctx)
+		if h := shas[m.Arg(1)]; h != nil {
+			copy(m.bytes(m.Arg(0), 20), h.Sum(nil))
+			delete(shas, m.Arg(1))
+		}
+		m.Ret(1)
+	})
+
+	// the dynamic linker: the app's libraries are all loaded already; a
+	// handle is 1 + the library's index (0x100 for Android's own)
+	reg("_dlopen", func(m *Machine) {
+		name := m.cstring(m.Arg(0))
+		base := name[strings.LastIndexByte(name, '/')+1:]
+		for i, l := range m.libs {
+			if l.Name == base {
+				m.Ret(uint32(i + 1))
+				return
+			}
+		}
+		if name == "" || strings.HasPrefix(base, "lib") {
+			m.Ret(0x100) // Android's own libraries (and the program itself)
+			return
+		}
+		m.Ret(0)
+	})
+	reg("_dlsym", func(m *Machine) {
+		h, name := m.Arg(0), m.cstring(m.Arg(1))
+		if h >= 1 && int(h) <= len(m.libs) {
+			m.Ret(m.libs[h-1].Exports[name])
+			return
+		}
+		if v := m.LibSymbol(name); v != 0 {
+			m.Ret(v)
+			return
+		}
+		if i, ok := m.importIdx["_"+name]; ok && m.imports[i].fn != nil {
+			m.Ret(m.imports[i].stub)
+			return
+		}
+		m.Ret(0)
+	})
+	reg("_dlclose", ret0)
+	reg("_dlerror", ret0)
+	reg("_dladdr", func(m *Machine) {
+		pc, info := m.Arg(0), m.Arg(1)
+		for _, l := range m.libs {
+			if pc >= l.Base && pc < l.Base+l.Size {
+				clear(m.bytes(info, 16))
+				m.w32(info, m.newCString(m.Android.libDir()+"/"+l.Name))
+				m.w32(info+4, l.Base)
+				m.Ret(1)
+				return
+			}
+		}
+		m.Ret(0)
+	})
+
+	registerZlib(m)
+}
+
+func b2u(b bool) uint32 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func itoa32(v uint32) string {
+	if v == 0 {
+		return "0"
+	}
+	var b []byte
+	for v > 0 {
+		b = append([]byte{byte('0' + v%10)}, b...)
+		v /= 10
+	}
+	return string(b)
+}
+
+// decodeRune decodes UTF-8, 0 bytes when it is cut short.
+func decodeRune(b []byte) (rune, int) {
+	if len(b) == 0 {
+		return 0, 0
+	}
+	if b[0] < 0x80 {
+		return rune(b[0]), 1
+	}
+	n := 2
+	switch {
+	case b[0] >= 0xf0:
+		n = 4
+	case b[0] >= 0xe0:
+		n = 3
+	}
+	if len(b) < n {
+		return 0, 0
+	}
+	r := []rune(string(b[:n]))
+	return r[0], n
+}
+
+// ---- zlib ----
+
+// zstream is the state of one z_stream: input gathered until it can all be
+// decoded (Unity and Mono hand over whole buffers), output handed out as
+// room allows.
+type zstream struct {
+	deflate bool
+	wbits   int32
+	in      bytes.Buffer
+	out     []byte
+	done    bool
+}
+
+func registerZlib(m *Machine) {
+	reg := m.Register
+	streams := map[uint32]*zstream{}
+	const (
+		zOK        = 0
+		zStreamEnd = 1
+		zBufError  = 0xfffffffb // -5
+		zDataError = 0xfffffffd // -3
+		zFinish    = 4
+	)
+	// z_stream (32-bit): next_in 0, avail_in 4, total_in 8, next_out 12,
+	// avail_out 16, total_out 20, msg 24, state 28, ..., adler 48
+	pump := func(m *Machine, z uint32, s *zstream, flush uint32) uint32 {
+		if n := m.r32(z + 4); n > 0 {
+			s.in.Write(m.bytes(m.r32(z), n))
+			m.w32(z, m.r32(z)+n)
+			m.w32(z+4, 0)
+			m.w32(z+8, m.r32(z+8)+n)
+		}
+		if !s.done && (!s.deflate || flush == zFinish) {
+			var out []byte
+			var err error
+			if s.deflate {
+				var b bytes.Buffer
+				var w io.WriteCloser
+				switch {
+				case s.wbits < 0:
+					w, _ = flate.NewWriter(&b, 6)
+				case s.wbits > 15:
+					w = gzip.NewWriter(&b)
+				default:
+					w = zlib.NewWriter(&b)
+				}
+				w.Write(s.in.Bytes())
+				w.Close()
+				out = b.Bytes()
+			} else {
+				var r io.Reader
+				src := bytes.NewReader(s.in.Bytes())
+				switch {
+				case s.wbits < 0:
+					r = flate.NewReader(src)
+				case s.wbits > 15+16: // automatic: zlib or gzip
+					if bytes.HasPrefix(s.in.Bytes(), []byte{0x1f, 0x8b}) {
+						r, err = gzip.NewReader(src)
+					} else {
+						r, err = zlib.NewReader(src)
+					}
+				case s.wbits > 15:
+					r, err = gzip.NewReader(src)
+				default:
+					r, err = zlib.NewReader(src)
+				}
+				if err == nil {
+					out, err = io.ReadAll(r)
+				}
+				if err == io.ErrUnexpectedEOF || err == io.EOF {
+					return zOK // more input to come
+				}
+				if err != nil {
+					return zDataError
+				}
+			}
+			s.out, s.done = out, true
+		}
+		room := m.r32(z + 16)
+		n := min(room, uint32(len(s.out)))
+		if n > 0 {
+			copy(m.bytes(m.r32(z+12), n), s.out[:n])
+			s.out = s.out[n:]
+			m.w32(z+12, m.r32(z+12)+n)
+			m.w32(z+16, room-n)
+			m.w32(z+20, m.r32(z+20)+n)
+		}
+		if s.done && len(s.out) == 0 {
+			return zStreamEnd
+		}
+		if n == 0 && room == 0 {
+			return zBufError
+		}
+		return zOK
+	}
+	initS := func(deflate bool, wbits int32) func(m *Machine) {
+		return func(m *Machine) {
+			z := m.Arg(0)
+			streams[z] = &zstream{deflate: deflate, wbits: wbits}
+			m.w32(z+8, 0)
+			m.w32(z+20, 0)
+			m.w32(z+24, 0)
+			m.Ret(zOK)
+		}
+	}
+	reg("_inflateInit_", initS(false, 15))
+	reg("_inflateInit2_", func(m *Machine) { initS(false, int32(m.Arg(1)))(m) })
+	reg("_deflateInit_", initS(true, 15))
+	reg("_deflateInit2_", func(m *Machine) { initS(true, int32(m.Arg(3)))(m) })
+	step := func(m *Machine) {
+		z := m.Arg(0)
+		s := streams[z]
+		if s == nil {
+			m.Ret(0xfffffffe) // Z_STREAM_ERROR
+			return
+		}
+		m.Ret(pump(m, z, s, m.Arg(1)))
+	}
+	reg("_inflate", step)
+	reg("_deflate", step)
+	end := func(m *Machine) { delete(streams, m.Arg(0)); m.Ret(zOK) }
+	reg("_inflateEnd", end)
+	reg("_deflateEnd", end)
+	reg("_inflateReset", func(m *Machine) {
+		if s := streams[m.Arg(0)]; s != nil {
+			*s = zstream{wbits: s.wbits}
+		}
+		m.Ret(zOK)
+	})
+	reg("_crc32", func(m *Machine) {
+		c, p, n := m.Arg(0), m.Arg(1), m.Arg(2)
+		if p == 0 {
+			m.Ret(0)
+			return
+		}
+		m.Ret(crc32.Update(c, crc32.IEEETable, m.bytes(p, n)))
+	})
+	reg("_adler32", func(m *Machine) {
+		a, p, n := m.Arg(0), m.Arg(1), m.Arg(2)
+		if p == 0 {
+			m.Ret(1)
+			return
+		}
+		s1, s2 := a&0xffff, a>>16
+		for _, c := range m.bytes(p, n) {
+			s1 = (s1 + uint32(c)) % 65521
+			s2 = (s2 + s1) % 65521
+		}
+		m.Ret(s2<<16 | s1)
+	})
+	_ = binary.LittleEndian
+}

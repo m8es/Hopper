@@ -51,6 +51,9 @@ type Machine struct {
 	CPU           *arm.CPU
 	RAM           []byte
 	App           *App
+	Android       *AndroidApp // set when running an Android app (android.go)
+	libs          []*ELFLib   // its libraries
+	jni           *jniState   // its Java (jni.go)
 	Exe           *MachO
 	Log           func(format string, a ...any)
 	Halt          string // set when the app stops: why
@@ -161,21 +164,7 @@ func NewMachine(app *App) (*Machine, error) {
 		}
 		copy(m.RAM[s.VMAddr:], exe.data[s.FileOff:s.FileOff+n])
 	}
-	c := arm.New(m.RAM, 0, nullBus{})
-	c.Reset()
-	c.SetCPSR(arm.ModeUSR, 0x1f)
-	// VFP on, as iOS leaves it
-	c.CPACR = 0xf << 20
-	c.FPEXC = 1 << 30
-	c.SetSVCHook(m.svc)
-	c.OnUndef = func(c *arm.CPU, pc, insn uint32) bool {
-		m.stop(fmt.Sprintf("unknown instruction %08x at %#x", insn, pc))
-		return true
-	}
-	m.CPU = c
-	// the return trap
-	m.w32(stubLimit-8, 0xef000000|svcReturn) // svc #svcReturn
-	m.w32(stubLimit-4, 0xe12fff1e)           // bx lr
+	m.initCPU()
 	m.objc = newObjC(m)
 	registerAll(m)
 	if err := m.bindImports(); err != nil {
