@@ -13,8 +13,7 @@ package pixter
 // stream-1 interrupt. Hopper plays the halfwords as 16-bit stereo at
 // MultiAudioRate.
 
-// MultiAudioRate is the sound's sample rate (assumed: the codec's set-up
-// over SPI is not decoded).
+// MultiAudioRate is the sound's sample rate (see MultiClk).
 const MultiAudioRate = 22050
 
 type dmaStream struct {

@@ -48,8 +48,9 @@ type Multi struct {
 	// to N: index 0 is A).
 	In [14]uint8
 
-	Unknown func(write bool, a, v, pc uint32)
-	Insns   uint64
+	Unknown   func(write bool, a, v, pc uint32)
+	GPIOWrite func(port int, level uint8) // debugging
+	Insns     uint64
 }
 
 // NewMulti builds a Pixter Multimedia from its console ROM and a
@@ -182,6 +183,9 @@ func (m *Multi) Write(a uint32, size int, v uint32) {
 		} else {
 			m.gpio[i].out = uint8(v)
 		}
+		if m.GPIOWrite != nil {
+			m.GPIOWrite(i, m.gpio[i].out&m.gpio[i].dir|m.In[i]&^m.gpio[i].dir)
+		}
 		if i == 7 { // PH0-1: the BEX strobes
 			lv := func(j int) uint8 { p := m.gpio[j]; return p.out&p.dir | m.In[j]&^p.dir }
 			m.bex.strobe(lv(7)&3, lv(8))
@@ -210,8 +214,11 @@ func (m *Multi) Write(a uint32, size int, v uint32) {
 	}
 }
 
-// MultiClk is the LH79524's system clock as the Pixter sets it (assumed).
-const MultiClk = 76204800
+// MultiClk is the LH79524's system clock: an 11.2896 MHz crystal times 7.
+// The sound codec (TLV320DAC26) is set up over SPI with its PLL off and
+// Q = 14, so it runs at MCLK/(128*14); with MCLK the SSP clock (system
+// clock / 2) that is exactly 22050 Hz.
+const MultiClk = 79027200
 
 const multiClocksPerInsn = 2
 
