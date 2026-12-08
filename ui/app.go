@@ -243,6 +243,8 @@ type App struct {
 	tipSet        bool                 // a mark was clicked in this click
 	mgFwOK        map[string]bool      // MobiGo firmware present, by system
 	mgFwAt        map[string]time.Time // when that was last looked up
+	exLight       bool                 // the Didj's Lightning libraries are there for the Explorer
+	exLightAt     time.Time            // when that was last looked up
 	runCart       string               // cartridge file it was started with
 	clickArrows   byte
 	clickHeld     []byte // ClickStart keyboard keys held, oldest first

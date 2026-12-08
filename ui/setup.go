@@ -752,8 +752,20 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 		[]btn{{"Choose flash dump…", a.chooseDidjDump}}) + gap
 	exSys, _ := emu.SystemByID("explorer")
 	exOK := a.systemReady(exSys)
-	y += card(x, w, 0, "Leapster Explorer", exOK, st(exOK),
-		"Needs the packages LeapFrog Connect downloads for the Leapster Explorer: Firmware Base.lfp, Firmware Bulk Empty.lfp and the language packs (Language Pack.lf2 and Language Pack EN.lf2). Choose the folder that holds them. Hopper builds the console's memory from them on first start and keeps it in Storage\\LeapsterExplorer.",
+	exSt := st(exOK)
+	if exOK {
+		if time.Since(a.exLightAt) > 3*time.Second {
+			a.exLight, a.exLightAt = emu.ExplorerHasLightning(filepath.Join(a.Dir, "Firmware", exSys.Folder)), time.Now()
+		}
+		if a.exLight {
+			exSt = "ready, with Lightning"
+		} else {
+			exSt = "ready, without Lightning"
+		}
+	}
+	y += card(x, w, 0, "Leapster Explorer", exOK, exSt,
+		"Needs the packages LeapFrog Connect downloads for the Leapster Explorer: Firmware Base.lfp, Firmware Bulk Empty.lfp and the language packs (Language Pack.lf2 and Language Pack EN.lf2). Choose the folder that holds them. Hopper builds the console's memory from them on first start and keeps it in Storage\\LeapsterExplorer. "+
+			"Many games also need LeapFrog's Lightning libraries: the Didj's package of them (DIDJ-0x000E000B, from the Didj's LeapFrog Connect downloads) works. Put it with the others or in Firmware\\Didj, or drop it on Hopper.",
 		[]btn{{"Choose folder…", a.chooseExplorerFolder}}) + gap
 	ixSys, _ := emu.SystemByID("ixl")
 	ixOK := a.systemReady(ixSys)

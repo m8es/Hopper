@@ -48,6 +48,8 @@ type didjCore struct {
 	explorer                            bool
 	setupDir                            string
 	setupPending, setupTyped, setupSeen bool
+	setupScript                         string // the script typed when setupPending
+	lightningPending                    bool   // the Lightning libraries are being installed
 }
 
 // DidjFirmware finds the flash dump in dir: a file of exactly the size of

@@ -49,9 +49,19 @@ const ExplorerSetupFile = explorerSetupFile
 // (computed, so the echoed command does not match) when done, then restarts
 // the menu program.
 const explorerSetupScript = "cd /LF/Bulk && { [ -d LanguagePack_en/Audio ] || tar -xf /dev/mtd5 2>/dev/null; }; " +
-	"if [ -d .hopper ]; then cp .hopper/libopengles_lite.so /LF/Base/Brio/lib/ && rm -r .hopper; fi; " +
+	"if [ -d .hopper ]; then cp .hopper/*.so /LF/Base/Brio/lib/ && rm -r .hopper; fi; " +
 	"rm -f /LF/doom /LF/Bulk/*/doom; sync; cd / && " +
 	"echo HOPPER-SETUP-$((40+2)) && killall AppManager\n"
+
+// explorerLightningScript installs the Lightning libraries on a console set
+// up before they were to hand: Hopper's partition then holds only them.
+const explorerLightningScript = "cd /LF/Bulk && tar -xf /dev/mtd5 2>/dev/null; " +
+	"if [ -d .hopper ]; then cp .hopper/*.so /LF/Base/Brio/lib/ && rm -r .hopper; fi; sync; cd / && " +
+	"echo HOPPER-SETUP-$((40+2)) && killall AppManager\n"
+
+// explorerLightningFile records in storage that the Lightning libraries
+// are installed.
+const explorerLightningFile = "lightning.ok"
 
 // explorerSetupAt is when (console time) the setup script is typed: the
 // shell is up well before.
@@ -61,6 +71,7 @@ const explorerSetupAt = 20e9
 type ExplorerPackages struct {
 	Base, BulkEmpty string   // .lfp files
 	Bulk            []string // .lf2 language packs (folders for /LF/Bulk)
+	Lightning       string   // a Didj package holding the Lightning libraries, or
 }
 
 // ExplorerFirmware finds the Explorer's packages in dir (or a folder in it).
@@ -88,6 +99,10 @@ func ExplorerFirmware(dir string) (*ExplorerPackages, error) {
 					if p.BulkEmpty == "" {
 						p.BulkEmpty = path
 					}
+				case "lightning":
+					if p.Lightning == "" {
+						p.Lightning = path
+					}
 				}
 			case ".lf2":
 				if top := lf2Folder(path); strings.HasPrefix(top, "LanguagePack") {
@@ -97,6 +112,9 @@ func ExplorerFirmware(dir string) (*ExplorerPackages, error) {
 		}
 	}
 	walk(dir, 0)
+	if p.Lightning == "" {
+		p.Lightning = findLightning(filepath.Join(filepath.Dir(dir), "Didj"))
+	}
 	sort.Strings(p.Bulk)
 	switch {
 	case p.Base == "":
@@ -109,8 +127,51 @@ func ExplorerFirmware(dir string) (*ExplorerPackages, error) {
 	return &p, nil
 }
 
-// explorerLFPKind tells a Firmware Base package ("base") or a Bulk Empty
-// one ("bulk") by the files inside.
+// findLightning finds a Didj Lightning package in dir (or a folder in it).
+func findLightning(dir string) string {
+	found := ""
+	var walk func(d string, depth int)
+	walk = func(d string, depth int) {
+		entries, _ := os.ReadDir(d)
+		for _, e := range entries {
+			path := filepath.Join(d, e.Name())
+			if e.IsDir() {
+				if depth < 2 {
+					walk(path, depth+1)
+				}
+			} else if found == "" && strings.EqualFold(filepath.Ext(e.Name()), ".lfp") && explorerLFPKind(path) == "lightning" {
+				found = path
+			}
+		}
+	}
+	walk(dir, 0)
+	return found
+}
+
+// ExplorerPackageKind tells which of the Leapster Explorer's packages a
+// file is: "base", "bulk", "language" (an .lf2 language pack), "lightning"
+// (the Didj's Lightning libraries), or "".
+func ExplorerPackageKind(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".lfp":
+		return explorerLFPKind(path)
+	case ".lf2":
+		if strings.HasPrefix(lf2Folder(path), "LanguagePack") {
+			return "language"
+		}
+	}
+	return ""
+}
+
+// ExplorerHasLightning reports whether the Lightning libraries are to hand
+// for the Explorer whose packages are in fwDir.
+func ExplorerHasLightning(fwDir string) bool {
+	p, err := ExplorerFirmware(fwDir)
+	return err == nil && p.Lightning != ""
+}
+
+// explorerLFPKind tells a Firmware Base package ("base"), a Bulk Empty
+// one ("bulk") or a Didj Lightning one ("lightning") by the files inside.
 func explorerLFPKind(path string) string {
 	z, err := zip.OpenReader(path)
 	if err != nil {
@@ -124,6 +185,8 @@ func explorerLFPKind(path string) string {
 			kind = "base"
 		case strings.HasSuffix(f.Name, ",bulk.ubi") && kind == "":
 			kind = "bulk"
+		case strings.HasSuffix(f.Name, "/libLightningBase.so") && kind == "":
+			kind = "lightning"
 		}
 	}
 	if kind == "base" {
@@ -221,11 +284,74 @@ func explorerStaging(p *ExplorerPackages) ([]byte, error) {
 	tw.WriteHeader(&tar.Header{Name: ".hopper/", Typeflag: tar.TypeDir, Mode: 0o755})
 	tw.WriteHeader(&tar.Header{Name: ".hopper/libopengles_lite.so", Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(gl))})
 	tw.Write(gl)
+	if err := addLightning(tw, p.Lightning); err != nil {
+		return nil, err
+	}
 	if err := tw.Close(); err != nil {
 		return nil, err
 	}
 	if buf.Len() > lf1000.ExplorerFlash-lf1000.ExplorerHopper {
 		return nil, errors.New("the language packs do not fit in the space Hopper keeps for them")
+	}
+	return buf.Bytes(), nil
+}
+
+// explorerPutPages writes data into the flash from byte offset off, a page
+// (with its ECC) at a time; blank pages are left erased.
+func explorerPutPages(n *lf2000.NAND, off int, data []byte) {
+	for i := 0; i < len(data); i += 2048 {
+		chunk := data[i:min(i+2048, len(data))]
+		blank := true
+		for _, b := range chunk {
+			if b != 0xff {
+				blank = false
+				break
+			}
+		}
+		if !blank {
+			n.SetPage(uint32((off+i)/2048), lf1000.ExplorerPage(chunk))
+		} else {
+			n.SetPage(uint32((off+i)/2048), nil)
+		}
+	}
+	n.Dirty = true
+}
+
+// addLightning puts the Lightning libraries of the Didj package at path
+// (if any) in .hopper of a staging archive.
+func addLightning(tw *tar.Writer, path string) error {
+	if path == "" {
+		return nil
+	}
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		return err
+	}
+	defer z.Close()
+	for _, f := range z.File {
+		if n := filepath.Base(f.Name); strings.HasPrefix(n, "libLightning") && strings.HasSuffix(n, ".so") {
+			b, err := readZipFile(f)
+			if err != nil {
+				return fmt.Errorf("%s: %v", filepath.Base(path), err)
+			}
+			tw.WriteHeader(&tar.Header{Name: ".hopper/" + n, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(b))})
+			tw.Write(b)
+		}
+	}
+	return nil
+}
+
+// lightningStaging is the archive for Hopper's partition that only brings
+// the Lightning libraries, for a console set up before they were to hand.
+func lightningStaging(path string) ([]byte, error) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	tw.WriteHeader(&tar.Header{Name: ".hopper/", Typeflag: tar.TypeDir, Mode: 0o755})
+	if err := addLightning(tw, path); err != nil {
+		return nil, err
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
 	}
 	return buf.Bytes(), nil
 }
@@ -239,21 +365,7 @@ func newExplorerFlash() *lf2000.NAND {
 // BuildExplorerFlash makes the console's flash from its packages.
 func BuildExplorerFlash(p *ExplorerPackages) (*lf2000.NAND, error) {
 	n := newExplorerFlash()
-	put := func(off int, data []byte) {
-		for i := 0; i < len(data); i += 2048 {
-			chunk := data[i:min(i+2048, len(data))]
-			blank := true
-			for _, b := range chunk {
-				if b != 0xff {
-					blank = false
-					break
-				}
-			}
-			if !blank {
-				n.SetPage(uint32((off+i)/2048), lf1000.ExplorerPage(chunk))
-			}
-		}
-	}
+	put := func(off int, data []byte) { explorerPutPages(n, off, data) }
 	for _, part := range []struct {
 		pkg  string
 		n    int
@@ -313,6 +425,8 @@ func explorerFlash(fwDir, storageDir string) (n *lf2000.NAND, live string, fresh
 			return n, live, serr != nil, nil
 		}
 	}
+	// a new flash: the Lightning libraries (if any) come with the rest
+	os.Remove(filepath.Join(storageDir, explorerLightningFile))
 	p, err := ExplorerFirmware(fwDir)
 	if err != nil {
 		return nil, "", false, err
@@ -337,7 +451,21 @@ func StartExplorer(fwDir, storageDir, cart string) (*Session, error) {
 		return nil, err
 	}
 	c := &didjCore{live: live, pix: make([]byte, 320*240*4), cart: cart, fwDir: fwDir, vol: 0.75,
-		explorer: true, setupDir: storageDir, setupPending: fresh}
+		explorer: true, setupDir: storageDir, setupPending: fresh, setupScript: explorerSetupScript}
+	// the Lightning libraries, for a console set up before they were to hand
+	if pk, err := ExplorerFirmware(fwDir); err == nil && pk.Lightning != "" {
+		if _, err := os.Stat(filepath.Join(storageDir, explorerLightningFile)); err != nil {
+			c.lightningPending = true
+			if !fresh {
+				stage, err := lightningStaging(pk.Lightning)
+				if err != nil {
+					return nil, err
+				}
+				explorerPutPages(flash, lf1000.ExplorerHopper, stage)
+				c.setupPending, c.setupScript = true, explorerLightningScript
+			}
+		}
+	}
 	m, err := c.newMachine(flash, cart)
 	if err != nil {
 		return nil, err
@@ -408,13 +536,19 @@ func (c *didjCore) explorerStep() {
 		return
 	}
 	if !c.setupTyped && c.m.NowNS >= explorerSetupAt {
-		c.m.ConsoleInput([]byte("\n" + explorerSetupScript))
+		c.m.ConsoleInput([]byte("\n" + c.setupScript))
 		c.setupTyped = true
 	}
 	if c.setupSeen {
 		c.setupPending = false
-		os.WriteFile(filepath.Join(c.setupDir, explorerSetupFile), []byte("language packs and OpenGL stand-in installed\r\n"), 0o644)
-		os.Remove(filepath.Join(c.setupDir, "setup.ok"))
+		if c.setupScript == explorerSetupScript {
+			os.WriteFile(filepath.Join(c.setupDir, explorerSetupFile), []byte("language packs and OpenGL stand-in installed\r\n"), 0o644)
+			os.Remove(filepath.Join(c.setupDir, "setup.ok"))
+		}
+		if c.lightningPending {
+			c.lightningPending = false
+			os.WriteFile(filepath.Join(c.setupDir, explorerLightningFile), []byte("Lightning libraries (from the Didj's package) installed\r\n"), 0o644)
+		}
 		c.saveTo(false)
 	}
 }
@@ -441,14 +575,14 @@ func ExplorerCartOK(path string) bool {
 // ExplorerGameIn reports whether a cartridge file (a LeapPad2 one, say) is
 // a Leapster Explorer game that runs here, with its name: its meta.inf names
 // the Leapster Explorer, and it does not need LeapFrog's Lightning package
-// (LST3-0x00170030), which Connect installs separately and Hopper does not
-// have.
-func ExplorerGameIn(path string) (title string, ok bool) {
+// (LST3-0x00170030) unless lightning says the libraries are to hand (see
+// ExplorerPackages.Lightning).
+func ExplorerGameIn(path string, lightning bool) (title string, ok bool) {
 	if !ExplorerCartOK(path) {
 		return "", false
 	}
 	name, device, depends, found := lf1000.CartMeta(path)
-	if !found || !strings.Contains(device, "LeapsterExplorer") || strings.Contains(depends, "0x00170030") {
+	if !found || !strings.Contains(device, "LeapsterExplorer") || !lightning && strings.Contains(depends, "0x00170030") {
 		return "", false
 	}
 	return name, true

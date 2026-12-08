@@ -36,6 +36,15 @@
 - iOS: the device's volume reads as full (the audio session, AVAudioSession and the music
   player), so apps such as Wreck-It Ralph no longer warn that the volume is off. Pages drawn with
   shaders use all the PC's processor cores.
+- Leapster Explorer: games that need LeapFrog's Lightning libraries (about 25 of the cartridges
+  tried, Brave among them) now run, with the Didj's own Lightning package (DIDJ-0x000E000B, from
+  the Didj's LeapFrog Connect downloads): put it in Firmware\LeapsterExplorer or Firmware\Didj,
+  or drop it on Hopper. The Explorer installs the libraries the next time it starts (also one set
+  up before), and those games are listed under it. Brave was played from the home screen into its
+  Adventure mode. The Set up page says whether Lightning is there.
+- Dropping a folder of Didj or Leapster Explorer packages adds each file to the right console
+  (it used to be taken for LeapPad2 firmware), and the Explorer's packages can be dropped one by
+  one.
 - Leapster Explorer: save states. They are kept as the difference from the flash Hopper builds
   from the packages in Firmware\LeapsterExplorer (a state made with other packages says so), and
   they keep the power and sound chip's settings.

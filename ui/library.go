@@ -268,6 +268,7 @@ func (a *App) explorerGamesInLeapPad2(sys emu.System, old map[string]*game) []*g
 	dir := a.cartDirOf(lp2)
 	ents, _ := os.ReadDir(dir)
 	var out []*game
+	lightning := emu.ExplorerHasLightning(filepath.Join(a.Dir, "Firmware", sys.Folder))
 	for _, e := range ents {
 		if e.IsDir() || strings.ToLower(filepath.Ext(e.Name())) != ".bin" {
 			continue
@@ -281,7 +282,7 @@ func (a *App) explorerGamesInLeapPad2(sys emu.System, old map[string]*game) []*g
 			out = append(out, g)
 			continue
 		}
-		title, ok := emu.ExplorerGameIn(p)
+		title, ok := emu.ExplorerGameIn(p, lightning)
 		if !ok {
 			continue
 		}
