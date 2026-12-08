@@ -171,6 +171,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.ixlName.on && a.page == pgFirmware {
 		return false // typing a name: the keys are characters, not actions
 	}
+	if a.Sess != nil && a.PlayOpen && a.Sess.IOSEditing() && vk != 0x1B {
+		return false // an iOS text field: the keys are characters
+	}
 	if a.capKey != "" {
 		if !down {
 			return true

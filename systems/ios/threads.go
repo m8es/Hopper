@@ -130,6 +130,27 @@ func (m *Machine) block(sleep float64) {
 	m.runThreads(200000)
 }
 
+// retryLater makes the running worker give up the processor and call the
+// current host function again when it next runs (the SVC that called it is
+// re-executed, with the same arguments), so it can wait for a lock that
+// another thread holds. It reports false where that isn't possible: on the
+// main thread, or inside a callback the host made.
+func (m *Machine) retryLater() bool {
+	t := m.curThread
+	if t == nil || m.depth != m.threadDepth {
+		return false
+	}
+	c := m.CPU
+	if c.T {
+		return false // stubs are ARM code; a Thumb SVC isn't one of them
+	}
+	c.R[15] -= 4
+	t.wake = m.clock()
+	m.yielded = true
+	c.Halted = true
+	return true
+}
+
 // spawnMessage starts a thread that sends sel to target with arg (for
 // NSThread and performSelectorInBackground:). It returns the thread.
 func (m *Machine) spawnMessage(target, sel, arg uint32) *gThread {
@@ -296,7 +317,10 @@ func registerThreads(m *Machine) {
 				break // give up waiting rather than hang
 			}
 			if m.curThread != nil {
-				break // a worker can't wait inside the call: it takes the lock
+				if m.retryLater() {
+					return
+				}
+				break // inside a host callback: it can't wait, so it takes the lock
 			}
 			m.runThreads(100000)
 		}
@@ -315,6 +339,32 @@ func registerThreads(m *Machine) {
 		}
 		m.Ret(0)
 	})
+	// spin locks: a word that is 0 when free. A thread that finds it taken
+	// waits like it would for a mutex.
+	spin := func(m *Machine, try bool) {
+		p := m.Arg(0)
+		for tries := 0; m.r32(p) != 0; tries++ {
+			if try {
+				m.Ret(0)
+				return
+			}
+			if m.curThread != nil {
+				if m.retryLater() {
+					return
+				}
+				break
+			}
+			if tries > 2000 || m.Halt != "" || len(m.threads) == 0 {
+				break // nobody else can free it: take it rather than hang
+			}
+			m.runThreads(100000)
+		}
+		m.w32(p, 1)
+		m.Ret(1)
+	}
+	reg("_OSSpinLockLock", func(m *Machine) { spin(m, false) })
+	reg("_OSSpinLockTry", func(m *Machine) { spin(m, true) })
+	reg("_OSSpinLockUnlock", func(m *Machine) { m.w32(m.Arg(0), 0); m.Ret(0) })
 	reg("_pthread_mutex_destroy", func(m *Machine) { delete(mtx, m.Arg(0)); m.Ret(0) })
 
 	// condition variables: a counter of signals

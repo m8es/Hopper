@@ -1,6 +1,7 @@
 package ios
 
 import (
+	"math"
 	"encoding/binary"
 	"runtime"
 	"sync"
@@ -26,6 +27,8 @@ func (d *drawState) fastOK() bool {
 	if d.blend {
 		ok := (d.bs == 0x0302 || d.bs == 1) && d.bd == 0x0303 && d.bsa == d.bs && d.bda == d.bd
 		ok = ok || d.bs == 1 && d.bd == 0 && d.bsa == 1 && d.bda == 0
+		// additive: (ONE, ONE) and (SRC_ALPHA, ONE)
+		ok = ok || (d.bs == 1 || d.bs == 0x0302) && d.bd == 1 && d.bsa == d.bs && d.bda == 1
 		if !ok {
 			return false
 		}
@@ -127,8 +130,13 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 	aRef := int32(d.aRef*255 + 0.5)
 	white := ci == [4]int32{256, 256, 256, 256}
 	flat := uint32(ci[0]*255>>8) | uint32(ci[1]*255>>8)<<8 | uint32(ci[2]*255>>8)<<16 | uint32(ci[3]*255>>8)<<24
-	blendMode := 0 // 0 none, 1 src-alpha, 2 premultiplied (ONE, 1-SA)
-	if d.blend && d.bd == 0x0303 {
+	blendMode := 0 // 0 none, 1 src-alpha, 2 premultiplied (ONE, 1-SA), 3 (ONE, ONE), 4 (SRC_ALPHA, ONE)
+	if d.blend && d.bd == 1 {
+		blendMode = 3
+		if d.bs == 0x0302 {
+			blendMode = 4
+		}
+	} else if d.blend && d.bd == 0x0303 {
 		if d.bs == 0x0302 {
 			blendMode = 1
 		} else {
@@ -136,15 +144,22 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 		}
 	}
 	// pixel-aligned 1:1 sprites: sample exactly, as bilinear would
+	// (flipped too), and exact halvings (a 2x texture drawn at half size,
+	// with every sample midway between four texels: their average)
+	half := false
 	if textured && !near {
 		ds, dt := as*65536, at*65536
 		ds2, dt2 := bs*65536, bt*65536
-		if ds > 65535 && ds < 65537 && dt2 > 65535 && dt2 < 65537 && dt > -1 && dt < 1 && ds2 > -1 && ds2 < 1 {
+		unit := func(v, k float32) bool { return v > k*65536-1 && v < k*65536+1 || v < -k*65536+1 && v > -k*65536-1 }
+		if dt > -1 && dt < 1 && ds2 > -1 && ds2 < 1 {
 			fs := as*(float32(minx)+0.5) + bs*(float32(miny)+0.5) + cs
 			ft := at*(float32(minx)+0.5) + bt*(float32(miny)+0.5) + ct
-			fx, fy := fs-float32(int32(fs)), ft-float32(int32(ft))
-			if fx > 0.49 && fx < 0.51 && fy > 0.49 && fy < 0.51 {
+			fx, fy := fs-float32(math.Floor(float64(fs))), ft-float32(math.Floor(float64(ft)))
+			if unit(ds, 1) && unit(dt2, 1) && fx > 0.49 && fx < 0.51 && fy > 0.49 && fy < 0.51 {
 				near = true
+			}
+			if unit(ds, 2) && unit(dt2, 2) && (fx < 0.01 || fx > 0.99) && (fy < 0.01 || fy > 0.99) {
+				half = true
 			}
 		}
 	}
@@ -226,7 +241,11 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 						c10 := binary.LittleEndian.Uint32(tpix[r0+x1*4:])
 						c01 := binary.LittleEndian.Uint32(tpix[r1+x0*4:])
 						c11 := binary.LittleEndian.Uint32(tpix[r1+x1*4:])
-						px = lerp32(lerp32(c00, c10, fx), lerp32(c01, c11, fx), fy)
+						if half {
+							px = avg32(avg32(c00, c10), avg32(c01, c11))
+						} else {
+							px = lerp32(lerp32(c00, c10, fx), lerp32(c01, c11, fx), fy)
+						}
 					}
 					if replace {
 						if u.t.format == 0x1907 || u.t.format == 0x1909 {
@@ -278,6 +297,16 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 					if a < 255 {
 						px = addSat32(px, scale32(binary.LittleEndian.Uint32(pix[o:]), uint32(256-(a+a>>7))))
 					}
+				case 3:
+					if px == 0 {
+						continue
+					}
+					px = addSat32(px, binary.LittleEndian.Uint32(pix[o:]))
+				case 4:
+					if a == 0 {
+						continue
+					}
+					px = addSat32(scale32(px, uint32(a+a>>7)), binary.LittleEndian.Uint32(pix[o:]))
 				}
 				binary.LittleEndian.PutUint32(pix[o:], px)
 			}
@@ -318,6 +347,9 @@ func lerp32(a, b, f uint32) uint32 {
 	ga := ((a>>8&0x00ff00ff)*g + (b>>8&0x00ff00ff)*f) & 0xff00ff00
 	return rb | ga
 }
+
+// avg32 is lerp32(a, b, 128): each channel's average, rounded down.
+func avg32(a, b uint32) uint32 { return a&b + (a^b)&0xfefefefe>>1 }
 
 // scale32 multiplies every channel by f/256.
 func scale32(a, f uint32) uint32 {

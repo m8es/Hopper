@@ -53,3 +53,17 @@ func TestDrawBitmapStable(t *testing.T) {
 	drawBitmap(dst, bg, Affine{A: 0.5, B: 0.2, C: -0.1, D: 0.6, TX: -20, TY: 600}, 0.9, Rect{})
 	t.Logf("%x", sha256.Sum256(dst.pix))
 }
+
+// avg32 must give exactly what bilinear filtering gives midway.
+func TestAvg32MatchesLerp(t *testing.T) {
+	x := uint32(12345)
+	for i := 0; i < 200000; i++ {
+		x = x*1664525 + 1013904223
+		a := x
+		x = x*1664525 + 1013904223
+		b := x
+		if avg32(a, b) != lerp32(a, b, 128) {
+			t.Fatalf("avg32(%08x, %08x) = %08x, lerp32 %08x", a, b, avg32(a, b), lerp32(a, b, 128))
+		}
+	}
+}

@@ -20,6 +20,10 @@ type control struct {
 	lines    int    // UILabel numberOfLines (0 = as many as fit)
 	lbMode   int    // UILabel lineBreakMode
 	linesSet bool   // numberOfLines was set (the default is 1)
+	// UITextField
+	placeholder uint32
+	delegate    uint32
+	editing     bool
 	image    uint32 // UIImageView image
 	anims    uint32 // animation images
 	value    float32
@@ -74,6 +78,7 @@ func registerWidgets(m *Machine) {
 		return c
 	}
 	_ = cs
+	defer registerTextField(m, ctlOf)
 	ctl.inst["addTarget:action:forControlEvents:"] = func(m *Machine, self, sel uint32) {
 		c := ctlOf(self)
 		c.targets = append(c.targets, ctlTarget{m.Arg(2), m.Arg(3), m.Arg(4)})
