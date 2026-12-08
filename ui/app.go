@@ -670,6 +670,25 @@ func (a *App) Launch(sysID, cart, title string) {
 			s.BeenaVoice(true)
 		}
 		a.toast("Beena: the mouse is the pen (B: on the book's page instead of the TV), keys 1-6 open the book at that page (0 closes it), arrows and Space are the left pad")
+	case "vflash":
+		if cart == "" {
+			a.toast("Choose a disc: each V.Flash game is on its own disc")
+			return
+		}
+		path := filepath.Join(a.cartDirOf(sys), cart)
+		if strings.EqualFold(filepath.Ext(cart), ".7z") {
+			a.unpackVFlash(path)
+			return
+		}
+		s, err := emu.StartVFlash(filepath.Join(a.Dir, "Firmware", sys.Folder), path)
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("V.Flash: the disc takes about half a minute to load. Arrows are the joystick, Enter is Enter, Z X C V the coloured buttons, Esc Exit. No sound yet.")
 	case "pixtermulti":
 		path := ""
 		if cart != "" {

@@ -234,7 +234,7 @@ func (a *App) importVReaderCopies() {
 }
 
 // vflashDiscText describes copying V.Flash and V.Smile Pro discs.
-const vflashDiscText = "V.Flash and V.Smile Pro games are CDs, and any PC CD or DVD drive reads them: put the disc in the drive and click \"Copy the disc\". Hopper makes a BIN/CUE copy (the same file a raw-reading disc tool makes) in Cartridges\\VFlash. Hopper can't play V.Flash games yet; the copy is ready for when it can."
+const vflashDiscText = "V.Flash and V.Smile Pro games are CDs, and any PC CD or DVD drive reads them: put the disc in the drive and click \"Copy the disc\". Hopper makes a BIN/CUE copy (the same file a raw-reading disc tool makes) in Cartridges\\VFlash. Then start it from the games."
 
 // copyVFlashDisc copies the V.Flash disc in the first CD drive that holds
 // one.

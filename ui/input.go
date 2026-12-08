@@ -222,6 +222,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.pxKey(vk, down) {
 		return true
 	}
+	if a.vfKey(vk, down) {
+		return true
+	}
 	if a.pnpKey(vk, down) {
 		return true
 	}
@@ -276,6 +279,15 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 			return
 		}
 	}
+	if fromPad && s != nil && s.IsVFlash() {
+		// the V.Flash's coloured buttons, as the V.Smile's
+		if name, ok := vsPad[ac.id]; ok {
+			if name != "" && (playing || !down) {
+				s.VFlashButton(name, down)
+			}
+			return
+		}
+	}
 	if fromPad && s != nil && s.IsTelestory() && (ac.id == "shake" || ac.id == "rotate") {
 		// X and Y are the Telestory's yellow and green buttons (A red, B blue)
 		if playing || !down {
@@ -319,6 +331,10 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 		}
 		if s != nil && s.IsVSmile() && (playing || !down) {
 			s.VSmileButton(map[string]string{"btn_a": "ok", "btn_b": "quit", "btn_l": "help", "btn_r": "abc", "btn_hint": "help", "btn_pause": "abc"}[ac.id], down)
+			return
+		}
+		if s != nil && s.IsVFlash() && (playing || !down) {
+			s.VFlashButton(map[string]string{"btn_a": "enter", "btn_b": "exit", "btn_l": "lr", "btn_r": "lr", "btn_hint": "help", "btn_pause": "exit"}[ac.id], down)
 			return
 		}
 		if s != nil && s.IsPlugNPlay() && (playing || !down) {
@@ -867,6 +883,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"iXL: click or drag to touch; Home is its Home button, Page Up and Page Down its volume. Stories are read with the iXL on its side: Rotate (F9) turns the picture.",
 		"LeapPad: click the page pictures to touch them with the pen; Left and Right (or Page Up and Page Down) turn the pictures, G touches GO for the page shown, End is the power button.",
 		"V.Smile and V.Smile Motion: the arrows are the joystick, Enter or Space OK, Z X C V the red, yellow, green and blue buttons, H Help, Esc or Backspace Quit, A ABC. On a controller: A OK, B Quit, X Y and the bumpers red, yellow, green, blue, left trigger Help, Start ABC.",
+		"V.Flash: the arrows are the joystick, Enter or Space Enter, Z X C V the red, yellow, green and blue buttons, H Help, Esc or Backspace Exit, A the L/R button. On a controller: A Enter, B Exit, X Y and the bumpers red, yellow, green, blue. There is no sound yet.",
 		"V.Smile Baby: Z X C V B are the yellow, blue, orange, green and red keys, N the cloud, Space or Enter the ball, Esc Exit, 1 2 3 the mode switch.",
 		"Telestory: Left and Right turn the page, Z X C V are the red, blue, yellow and green buttons, R Read To Me, Enter or Esc Menu. On a controller: A B X Y red, blue, yellow, green; the bumpers turn the page. On the headphones screen, red (TV) shows the pictures; green (No TV) is the toy's listen-only mode, with a blank screen: Ctrl+R (or Restart rather than Continue) brings the choice back.",
 		"Plug & Play: the arrows are the joystick, Space A, Backspace B, C the C button, Enter or Esc Menu; the blaster games aim with the mouse.",
@@ -1504,6 +1521,24 @@ func (a *App) vsKey(vk uint32, down bool) bool {
 	}
 	a.testKeySent("V.Smile", name, down)
 	a.Sess.VSmileButton(name, down)
+	return true
+}
+
+// vfKey passes the PC keyboard to a V.Flash's controller: the arrows are
+// its joystick, Enter or Space Enter, Z X C V the red, yellow, green and
+// blue buttons, H Help, Esc or Backspace Exit, A the L/R button.
+func (a *App) vfKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsVFlash() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		0x0d: "enter", 0x20: "enter", 'Z': "red", 'X': "yellow", 'C': "green", 'V': "blue",
+		'H': "help", 0x1b: "exit", 0x08: "exit", 'A': "lr"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("V.Flash", name, down)
+	a.Sess.VFlashButton(name, down)
 	return true
 }
 

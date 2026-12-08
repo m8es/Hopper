@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"leapemu/core/sevenz"
 	"leapemu/dump"
@@ -493,4 +494,21 @@ func (f *progressFile) Write(p []byte) (int, error) {
 		f.say(fmt.Sprintf("Unpacking %s: %d%%…", f.name, *f.done*100/f.total))
 	}
 	return n, err
+}
+
+// unpackVFlash unpacks a V.Flash disc kept as a .7z next to it, once; the
+// game is then started from its .bin.
+func (a *App) unpackVFlash(p string) {
+	if r, _, _, _ := a.work.get(); r {
+		a.toast("Wait for the job that is running to finish, then start the game again")
+		return
+	}
+	a.run("Unpacking "+filepath.Base(p)+"…", func(say func(string)) (string, error) {
+		msg, err := a.addArchive(p, say)
+		a.gamesAt = time.Time{} // look at the games again
+		if err != nil {
+			return "", err
+		}
+		return msg + " Start it again to play.", nil
+	})
 }
