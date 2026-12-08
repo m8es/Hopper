@@ -131,6 +131,11 @@ func (a *App) scanGames(force bool) {
 			} else if sys.ID == "leappad1" || sys.ID == "ltleappad" {
 				pic = emu.LeapPadCover(p) // the book's front cover, in its pages folder
 			}
+			if pic == "" { // a picture Hopper took while it was played
+				if cp := a.capturePath(sys, e.Name()); exists(cp) {
+					pic = cp
+				}
+			}
 			stamp := fi.ModTime()
 			if pic != "" {
 				if pf, err := os.Stat(pic); err == nil && pf.ModTime().After(stamp) {
@@ -848,7 +853,7 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		}
 		c.BlitRGBA(g.art, g.aw, g.ah, ax+(aw-dw)/2, ay+(artH-dh)/2, dw, dh, true)
 	} else {
-		drawFrog(c, ax+aw/2-a.px(30), ay+artH/2-a.px(34), a.px(60))
+		a.drawCover(c, ax, ay, aw, artH, g)
 	}
 	ty := ay + artH + a.px(12)
 	// title, up to two lines

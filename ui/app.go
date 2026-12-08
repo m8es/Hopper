@@ -238,6 +238,7 @@ type App struct {
 	Uninstall   func(deleteData bool) error
 	runSys      string                // system the running session belongs to
 	volShownAt  time.Time             // when the play window's volume last changed
+	cover       coverCapture          // the running game's picture being chosen (covers.go)
 	tiltPad     struct{ x, y, r int } // the tilt pad's place in the play window
 	tiltPadV    [2]float64            // where its dot is pulled: right, down the screen
 	tiltDrag    bool
@@ -1526,6 +1527,7 @@ func (a *App) noteLive() bool {
 func (a *App) DrawPlay(c *Canvas) {
 	t0 := time.Now()
 	defer a.notePicture(t0)
+	a.captureTick()
 	mh, mx, my := a.hits, a.mx, a.my
 	a.hits, a.mx, a.my = a.phits[:0], a.pmx, a.pmy
 	defer func() { a.phits, a.hits, a.mx, a.my = a.hits, mh, mx, my }()

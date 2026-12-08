@@ -1,6 +1,12 @@
 # Changelog
 
 ## 0.33.25 (not released yet)
+- Game cards have pictures. While you play, Hopper keeps the most colourful screen of the game
+  itself (not the console's menus or logos, and not the garbled screens some games show while
+  loading) from its first three minutes, and shows it on the game's card. Games not played yet
+  show a cover in a colour of their own with their initials and console. A picture you put next
+  to a game's file, with the same name, is used instead and never replaced. Hopper's pictures
+  are kept in Storage\Pictures.
 - Volume for every console: the play window's bar has - and + with the running console's own
   volume (10% to 400%, remembered for each console), and Settings has a Volume for all consoles
   together. Louder than 100% raises quiet consoles such as the V.Reader; very loud sound clips.

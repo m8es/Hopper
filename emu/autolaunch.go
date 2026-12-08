@@ -137,6 +137,21 @@ func (s *Session) noteUserTouch(x, y int, down bool) (column int) {
 	return column
 }
 
+// PlayingCart reports whether a cartridge's game (or an app) is running,
+// not the console's own menus: for the MobiGos, whether the processor is
+// mostly in cartridge memory.
+func (s *Session) PlayingCart() bool {
+	if s.mg != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.mg.inCart > 30
+	}
+	if s.small() || s.IsIOS() {
+		return true
+	}
+	return s.InGame() // the LeapPad2 family: an app other than its own menus
+}
+
 // InGame reports whether the tablet is running something other than its own
 // menus (a cartridge game, an app), which are drawn the other way up.
 func (s *Session) InGame() bool {
