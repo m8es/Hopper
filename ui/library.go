@@ -814,9 +814,12 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		if g.sys.ID == "ios" {
 			badge = "App"
 		}
-		if !playable {
+		if !playable || a.sysTab == "" {
+			// in All games, which console the card starts (consoles that
+			// share a cartridge folder list the same file each)
 			badge = g.sys.Name
 		}
+		badge = fitText(a.F.Small, badge, aw-a.px(20))
 		pw := a.F.Small.Width(badge) + a.px(20)
 		c.RoundRect(ax, by+a.px(8), pw, a.px(24), a.px(12), cHover)
 		c.Text(a.F.Small, ax+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, badge, cInk)
@@ -833,7 +836,9 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		case g.lightning && !a.explorerLightning():
 			meta = "needs Lightning"
 		}
-		c.Text(a.F.Small, ax+pw+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, meta, cMuted)
+		if room := aw - pw - a.px(10); room > a.px(20) {
+			c.Text(a.F.Small, ax+pw+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, fitText(a.F.Small, meta, room), cMuted)
+		}
 	}
 	// The whole card selects; a second click soon after plays (double-click).
 	if y+h > top {

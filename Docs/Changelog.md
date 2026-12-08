@@ -55,6 +55,9 @@
 - Console descriptions brought up to date: the ClickStart has music and speech, the InnoTab 2
   cartridges, the camera and save states, and the Beena's music uses its wave ROM (the stand-in
   synthesizer only plays without it).
+- Games page, All games: each game card names the console it starts. Consoles that share a
+  cartridge folder (MobiGo and MobiGo 2, V.Smile and V.Smile Motion) list the same file once each,
+  which looked like duplicates.
 - Games page: a console that needs firmware says so under its name ("Needs firmware: see Set up");
   the words used to run off the right edge of narrow cards.
 - Status page: the LeapPad2's cartridges, cameras and microphone show as working, as they have for
