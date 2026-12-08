@@ -394,3 +394,289 @@ func (m *Machine) prefs(name string) *jobj {
 	m.jni.idIdx[k] = m.jni.ref(o)
 	return o
 }
+
+// jproxy is a Java object made by native code that implements Java
+// interfaces (JNIBridge.newInterfaceProxy): calling one of its methods
+// calls back into the app through JNIBridge.invoke.
+type jproxy struct {
+	ptr    uint64
+	ifaces []uint32
+	unity  bool // made by ReflectionHelper.newProxyInstance (C#'s AndroidJavaProxy)
+}
+
+// callJava calls a method of a Java object: one written in Go, or a proxy's
+// method through native code. It returns the result.
+func (m *Machine) callJava(o *jobj, iface, name, sig string, args ...uint32) uint32 {
+	if o == nil {
+		return 0
+	}
+	if p, ok := o.val.(jproxy); ok && p.unity {
+		arr := m.jni.ref(&jobj{cls: "[Ljava/lang/Object;", val: append([]uint32(nil), args...)})
+		r, _ := m.CallNative("com/unity3d/player/ReflectionHelper.nativeProxyInvoke(ILjava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
+			0, uint32(p.ptr), m.jni.newString(name), arr)
+		return r
+	}
+	if p, ok := o.val.(jproxy); ok {
+		key := "bitter/jnibridge/JNIBridge.invoke(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;"
+		meth := m.jni.ref(&jobj{cls: "java/lang/reflect/Method", val: &jmethod{cls: iface, name: name, sig: sig}})
+		arr := m.jni.ref(&jobj{cls: "[Ljava/lang/Object;", val: append([]uint32(nil), args...)})
+		// (env, class, long ptr in r2:r3, Class, Method, Object[])
+		r, _ := m.CallNative(key, 0, uint32(p.ptr), uint32(p.ptr>>32), m.jni.class(iface), meth, arr)
+		return r
+	}
+	mt := &jmethod{cls: o.cls, name: name, sig: sig}
+	a := make([]uint64, len(args))
+	for i, v := range args {
+		a[i] = uint64(v)
+	}
+	return uint32(m.jni.invoke(m, mt, o, a))
+}
+
+// later runs Java work (a posted Runnable, a Handler's message) when the
+// main thread next waits, as Android's own threads would.
+func (m *Machine) javaLater(f func()) { m.javaQueue = append(m.javaQueue, f) }
+
+// runJavaQueue runs the posted Java work; called from the main thread's waits.
+func (m *Machine) runJavaQueue() {
+	if m.inJavaQueue || len(m.javaQueue) == 0 {
+		return
+	}
+	m.inJavaQueue = true
+	defer func() { m.inJavaQueue = false }()
+	q := m.javaQueue // what was posted before now: work it posts runs next time
+	m.javaQueue = nil
+	for _, f := range q {
+		if m.Halt != "" {
+			break
+		}
+		f()
+	}
+}
+
+func init() {
+	jm := javaMethods
+	jm["bitter/jnibridge/JNIBridge.newInterfaceProxy(J[Ljava/lang/Class;)Ljava/lang/Object;"] = func(c *jcall) uint64 {
+		var ifaces []uint32
+		if o := c.Obj(1); o != nil {
+			ifaces, _ = o.val.([]uint32)
+		}
+		cls := "bitter/jnibridge/Proxy"
+		return c.New(&jobj{cls: cls, val: jproxy{ptr: c.args[0], ifaces: ifaces}})
+	}
+	jm["bitter/jnibridge/JNIBridge.disableInterfaceProxy(Ljava/lang/Object;)V"] = func(c *jcall) uint64 { return 0 }
+	jm["java/lang/reflect/Method.getName()Ljava/lang/String;"] = func(c *jcall) uint64 {
+		if mt, ok := c.this.val.(*jmethod); ok {
+			return c.Str2(mt.name)
+		}
+		return 0
+	}
+	jm["java/lang/reflect/Method.getDeclaringClass()Ljava/lang/Class;"] = func(c *jcall) uint64 {
+		if mt, ok := c.this.val.(*jmethod); ok {
+			return uint64(c.m.jni.class(mt.cls))
+		}
+		return 0
+	}
+	// threads with loopers and handlers: their work runs when the main
+	// thread next waits
+	jm["android/os/HandlerThread.<init>(Ljava/lang/String;)V"] = func(c *jcall) uint64 { return 0 }
+	jm["java/lang/Thread.start()V"] = func(c *jcall) uint64 { return 0 }
+	jm["android/os/HandlerThread.getLooper()Landroid/os/Looper;"] = func(c *jcall) uint64 { return c.New(&jobj{cls: "android/os/Looper"}) }
+	jm["android/os/HandlerThread.quit()Z"] = func(c *jcall) uint64 { return 1 }
+	jm["android/os/Looper.getMainLooper()Landroid/os/Looper;"] = func(c *jcall) uint64 { return c.New(&jobj{cls: "android/os/Looper"}) }
+	jm["android/os/Looper.myLooper()Landroid/os/Looper;"] = jm["android/os/Looper.getMainLooper()Landroid/os/Looper;"]
+	jm["android/os/Handler.<init>(Landroid/os/Looper;Landroid/os/Handler$Callback;)V"] = func(c *jcall) uint64 {
+		c.this.fields = map[string]any{"callback": c.args[1]}
+		return 0
+	}
+	jm["android/os/Handler.<init>(Landroid/os/Looper;)V"] = func(c *jcall) uint64 { return 0 }
+	jm["android/os/Handler.<init>()V"] = func(c *jcall) uint64 { return 0 }
+	msg := func(c *jcall, what int32, obj uint64) uint64 {
+		return c.New(&jobj{cls: "android/os/Message", fields: map[string]any{"what": uint64(uint32(what)), "obj": obj, "target": uint64(c.m.jni.ref(c.this))}})
+	}
+	jm["android/os/Handler.obtainMessage(I)Landroid/os/Message;"] = func(c *jcall) uint64 { return msg(c, c.Int(0), 0) }
+	jm["android/os/Handler.obtainMessage(ILjava/lang/Object;)Landroid/os/Message;"] = func(c *jcall) uint64 { return msg(c, c.Int(0), c.args[1]) }
+	jm["android/os/Handler.obtainMessage(IIILjava/lang/Object;)Landroid/os/Message;"] = func(c *jcall) uint64 {
+		h := msg(c, c.Int(0), c.args[3])
+		o := c.m.jni.obj(uint32(h))
+		o.fields["arg1"], o.fields["arg2"] = c.args[1], c.args[2]
+		return h
+	}
+	deliver := func(m *Machine, msgH uint32) {
+		mo := m.jni.obj(msgH)
+		if mo == nil {
+			return
+		}
+		h := m.jni.obj(uint32(mo.fields["target"].(uint64)))
+		if h == nil || h.fields == nil {
+			return
+		}
+		cb, _ := h.fields["callback"].(uint64)
+		if cb == 0 {
+			return
+		}
+		m.javaLater(func() {
+			m.callJava(m.jni.obj(uint32(cb)), "android/os/Handler$Callback", "handleMessage", "(Landroid/os/Message;)Z", msgH)
+		})
+	}
+	jm["android/os/Message.sendToTarget()V"] = func(c *jcall) uint64 { deliver(c.m, c.m.jni.ref(c.this)); return 0 }
+	jm["android/os/Handler.sendMessage(Landroid/os/Message;)Z"] = func(c *jcall) uint64 { deliver(c.m, uint32(c.args[0])); return 1 }
+	run := func(c *jcall) uint64 {
+		r := c.Obj(0)
+		c.m.javaLater(func() { c.m.callJava(r, "java/lang/Runnable", "run", "()V") })
+		return 1
+	}
+	jm["android/app/Activity.runOnUiThread(Ljava/lang/Runnable;)V"] = run
+	jm["android/os/Handler.post(Ljava/lang/Runnable;)Z"] = run
+	jm["android/view/View.post(Ljava/lang/Runnable;)Z"] = run
+}
+
+// javaTypeName gives a type descriptor as Java writes it ("I" -> "int",
+// "Landroid/os/Message;" -> "android.os.Message", "[B" -> "byte[]").
+func javaTypeName(d string) string {
+	dims := 0
+	for strings.HasPrefix(d, "[") {
+		d, dims = d[1:], dims+1
+	}
+	n := map[string]string{"I": "int", "Z": "boolean", "B": "byte", "C": "char", "S": "short", "J": "long", "F": "float", "D": "double", "V": "void"}[d]
+	if n == "" {
+		n = strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(d, "L"), ";"), "/", ".")
+	}
+	return n + strings.Repeat("[]", dims)
+}
+
+// sigTypes splits a signature's parameters and gives its result.
+func sigTypes(sig string) (params []string, ret string) {
+	i := strings.IndexByte(sig, '(')
+	j := strings.IndexByte(sig, ')')
+	if i < 0 || j < i {
+		return nil, "V"
+	}
+	p := sig[i+1 : j]
+	for len(p) > 0 {
+		k := 0
+		for k < len(p) && p[k] == '[' {
+			k++
+		}
+		if p[k] == 'L' {
+			k = strings.IndexByte(p, ';')
+		}
+		params = append(params, p[:k+1])
+		p = p[k+1:]
+	}
+	return params, sig[j+1:]
+}
+
+func init() {
+	javaMethods["java/lang/reflect/Method.toString()Ljava/lang/String;"] = func(c *jcall) uint64 {
+		if c.this == nil {
+			return 0
+		}
+		mt, ok := c.this.val.(*jmethod)
+		if !ok || mt == nil {
+			return 0
+		}
+		ps, ret := sigTypes(mt.sig)
+		var names []string
+		for _, p := range ps {
+			names = append(names, javaTypeName(p))
+		}
+		return c.Str2("public abstract " + javaTypeName(ret) + " " + javaTypeName("L"+mt.cls+";") + "." + mt.name + "(" + strings.Join(names, ",") + ")")
+	}
+}
+
+func init() {
+	jm := javaMethods
+	// boxed values
+	jm["java/lang/Boolean.<init>(Z)V"] = func(c *jcall) uint64 { c.this.val = c.Bool(0); return 0 }
+	jm["java/lang/Boolean.booleanValue()Z"] = func(c *jcall) uint64 { b, _ := c.this.val.(bool); return uint64(b2u(b)) }
+	jm["java/lang/Integer.<init>(I)V"] = func(c *jcall) uint64 { c.this.val = int64(c.Int(0)); return 0 }
+	jm["java/lang/Integer.intValue()I"] = func(c *jcall) uint64 { v, _ := c.this.val.(int64); return uint64(uint32(v)) }
+	jm["java/lang/Long.<init>(J)V"] = func(c *jcall) uint64 { c.this.val = int64(c.args[0]); return 0 }
+	jm["java/lang/Long.longValue()J"] = func(c *jcall) uint64 { v, _ := c.this.val.(int64); return uint64(v) }
+	jm["java/lang/Float.floatValue()F"] = func(c *jcall) uint64 { v, _ := c.this.val.(float32); return uint64(math.Float32bits(v)) }
+	// Choreographer: frame callbacks come when the main thread next waits
+	jm["android/view/Choreographer.getInstance()Landroid/view/Choreographer;"] = func(c *jcall) uint64 {
+		return c.New(&jobj{cls: "android/view/Choreographer"})
+	}
+	jm["android/view/Choreographer.postFrameCallback(Landroid/view/Choreographer$FrameCallback;)V"] = func(c *jcall) uint64 {
+		c.m.frameCallbacks = append(c.m.frameCallbacks, c.Obj(0))
+		return 0
+	}
+	jm["android/view/Choreographer.removeFrameCallback(Landroid/view/Choreographer$FrameCallback;)V"] = func(c *jcall) uint64 { return 0 }
+	jm["android/view/Window.setFlags(II)V"] = func(c *jcall) uint64 { return 0 }
+	jm["android/view/Window.addFlags(I)V"] = func(c *jcall) uint64 { return 0 }
+	jm["android/view/Window.clearFlags(I)V"] = func(c *jcall) uint64 { return 0 }
+}
+
+// AndroidVsync is the display's frame signal: the Choreographer's frame
+// callbacks waiting for it are called (each once; they post themselves
+// again for the next frame).
+func (m *Machine) AndroidVsync() {
+	cbs := m.frameCallbacks
+	m.frameCallbacks = nil
+	for _, cb := range cbs {
+		t := m.jni.ref(&jobj{cls: "java/lang/Long", val: int64(m.clock() * 1e9)})
+		m.callJava(cb, "android/view/Choreographer$FrameCallback", "doFrame", "(J)V", t)
+	}
+}
+
+// Activity is the app's activity object (UnityPlayerActivity).
+func (m *Machine) Activity() uint32 {
+	if m.activity == 0 {
+		m.activity = m.jni.ref(&jobj{cls: "com/unity3d/player/UnityPlayerActivity"})
+	}
+	return m.activity
+}
+
+func init() {
+	act := func(c *jcall) uint64 { return uint64(c.m.Activity()) }
+	javaMethods["com/unity3d/player/UnityPlayer.currentActivity(field:Landroid/app/Activity;)"] = act
+	javaMethods["com/unity3d/player/UnityPlayer.currentActivity(field:Ljava/lang/Object;)"] = act
+}
+
+func init() {
+	jm := javaMethods
+	rh := "com/unity3d/player/ReflectionHelper"
+	clsOf := func(c *jcall, i int) string {
+		if o := c.Obj(i); o != nil {
+			if s, ok := o.val.(string); ok {
+				return strings.ReplaceAll(s, ".", "/")
+			}
+		}
+		return "java/lang/Object"
+	}
+	// C#'s AndroidJavaObject finds methods and fields through these
+	jm[rh+".getMethodID(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Method;"] = func(c *jcall) uint64 {
+		return c.New(&jobj{cls: "java/lang/reflect/Method", val: &jmethod{cls: clsOf(c, 0), name: c.Str(1), sig: c.Str(2), static: c.Bool(3)}})
+	}
+	jm[rh+".getConstructorID(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Constructor;"] = func(c *jcall) uint64 {
+		return c.New(&jobj{cls: "java/lang/reflect/Constructor", val: &jmethod{cls: clsOf(c, 0), name: "<init>", sig: c.Str(1)}})
+	}
+	jm[rh+".getFieldID(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Field;"] = func(c *jcall) uint64 {
+		return c.New(&jobj{cls: "java/lang/reflect/Field", val: &jmethod{cls: clsOf(c, 0), name: c.Str(1), sig: "field:" + c.Str(2), static: c.Bool(3)}})
+	}
+	jm[rh+".newProxyInstance(ILjava/lang/Class;)Ljava/lang/Object;"] = func(c *jcall) uint64 {
+		return c.New(&jobj{cls: "com/unity3d/player/Proxy", val: jproxy{ptr: c.args[0], ifaces: []uint32{uint32(c.args[1])}, unity: true}})
+	}
+	jm[rh+".newProxyInstance(I[Ljava/lang/Class;)Ljava/lang/Object;"] = func(c *jcall) uint64 {
+		var ifaces []uint32
+		if o := c.Obj(1); o != nil {
+			ifaces, _ = o.val.([]uint32)
+		}
+		return c.New(&jobj{cls: "com/unity3d/player/Proxy", val: jproxy{ptr: c.args[0], ifaces: ifaces, unity: true}})
+	}
+	jm[rh+".setNativeExceptionOnProxy(Ljava/lang/Object;JZ)V"] = func(c *jcall) uint64 { return 0 }
+	jm["java/lang/System.nanoTime()J"] = func(c *jcall) uint64 { return uint64(c.m.clock() * 1e9) }
+	jm["java/lang/Class.getName()Ljava/lang/String;"] = func(c *jcall) uint64 {
+		s, _ := c.this.val.(string)
+		return c.Str2(strings.ReplaceAll(s, "/", "."))
+	}
+}
+
+func init() {
+	forName := func(c *jcall) uint64 {
+		return uint64(c.m.jni.class(strings.ReplaceAll(c.Str(0), ".", "/")))
+	}
+	javaMethods["java/lang/Class.forName(Ljava/lang/String;)Ljava/lang/Object;"] = forName
+	javaMethods["java/lang/Class.forName(Ljava/lang/String;)Ljava/lang/Class;"] = forName
+}

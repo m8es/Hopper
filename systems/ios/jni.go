@@ -160,8 +160,23 @@ func (j *jniState) invoke(m *Machine, mt *jmethod, this *jobj, args []uint64) ui
 	if this != nil && !mt.static {
 		cls = this.cls
 	}
+	if m.Trace {
+		m.Log("android: java call %s.%s%s on %s", mt.cls, mt.name, mt.sig, cls)
+	}
 	for _, k := range []string{cls + "." + mt.name + mt.sig, mt.cls + "." + mt.name + mt.sig, "*." + mt.name + mt.sig} {
 		if f := javaMethods[k]; f != nil {
+			return f(&jcall{m: m, this: this, args: args, sig: mt.sig})
+		}
+	}
+	// C#'s AndroidJavaObject asks for objects as java/lang/Object: the
+	// same method with its real result type
+	if i := strings.IndexByte(mt.sig, ')'); i >= 0 && strings.HasSuffix(mt.sig, "Ljava/lang/Object;") {
+		for c := cls; c != ""; c = javaSupers[c] {
+			if f := javaByParams(c + "." + mt.name + mt.sig[:i+1]); f != nil {
+				return f(&jcall{m: m, this: this, args: args, sig: mt.sig})
+			}
+		}
+		if f := javaByParams(mt.cls + "." + mt.name + mt.sig[:i+1]); f != nil {
 			return f(&jcall{m: m, this: this, args: args, sig: mt.sig})
 		}
 	}
@@ -371,7 +386,25 @@ func (m *Machine) registerJNIEnv() {
 	reg("jni:GetStaticFieldID", func(m *Machine) {
 		m.Ret(j.methodID(clsName(m.Arg(1)), m.cstring(m.Arg(2)), "field:"+m.cstring(m.Arg(3)), true))
 	})
-	reg("jni:FromReflectedMethod", retArg(1))
+	reg("jni:FromReflectedMethod", func(m *Machine) {
+		if o := j.obj(m.Arg(1)); o != nil {
+			if mt, ok := o.val.(*jmethod); ok && mt != nil {
+				m.Ret(j.methodID(mt.cls, mt.name, mt.sig, mt.static))
+				return
+			}
+		}
+		m.Ret(0)
+	})
+	reg("jni:FromReflectedField", func(m *Machine) {
+		if o := j.obj(m.Arg(1)); o != nil {
+			if mt, ok := o.val.(*jmethod); ok && mt != nil {
+				m.Ret(j.methodID(mt.cls, mt.name, mt.sig, mt.static))
+				return
+			}
+		}
+		m.Ret(0)
+	})
+	reg("jni:ToReflectedField", func(m *Machine) { m.Ret(j.ref(&jobj{cls: "java/lang/reflect/Field", val: j.method(m.Arg(2))})) })
 	reg("jni:ToReflectedMethod", func(m *Machine) { m.Ret(j.ref(&jobj{cls: "java/lang/reflect/Method", val: j.method(m.Arg(2))})) })
 
 	// calls: Call<T>Method, CallNonvirtual<T>Method (one more argument: the
@@ -387,7 +420,11 @@ func (m *Machine) registerJNIEnv() {
 					m.Ret64(0)
 					return
 				}
-				m.retJava(letter, j.invoke(m, mt, j.obj(m.Arg(1)), m.readArgs(mt.sig, kind, 3)))
+				o := j.obj(m.Arg(1))
+				if o == nil && m.Trace {
+					m.Log("android: java call on bad handle %#x", m.Arg(1))
+				}
+				m.retJava(letter, j.invoke(m, mt, o, m.readArgs(mt.sig, kind, 3)))
 			})
 			reg("jni:CallNonvirtual"+t+"Method"+suf, func(m *Machine) {
 				mt := j.method(m.Arg(3))
@@ -432,7 +469,7 @@ func (m *Machine) registerJNIEnv() {
 		if mt == nil {
 			return 0
 		}
-		for _, k := range []string{mt.cls + "." + mt.name + mt.sig, "*." + mt.name + mt.sig} {
+		for _, k := range []string{mt.cls + "." + mt.name + "(" + mt.sig + ")", mt.cls + "." + mt.name + mt.sig, "*." + mt.name + mt.sig} {
 			if f := javaMethods[k]; f != nil {
 				return f(&jcall{m: m, this: o, sig: mt.sig})
 			}
@@ -727,3 +764,22 @@ func (m *Machine) CallNative(key string, this uint32, args ...uint32) (uint32, b
 	r, _ := m.Call(fn, append([]uint32{m.jni.env, this}, args...)...)
 	return r, true
 }
+
+// javaByParams finds a Go Java method by class, name and parameters, with
+// any result type.
+func javaByParams(prefix string) func(c *jcall) uint64 {
+	if f, ok := javaParamIdx[prefix]; ok {
+		return f
+	}
+	var found func(c *jcall) uint64
+	for k, f := range javaMethods {
+		if strings.HasPrefix(k, prefix) && !strings.Contains(k[len(prefix):], "(") {
+			found = f
+			break
+		}
+	}
+	javaParamIdx[prefix] = found
+	return found
+}
+
+var javaParamIdx = map[string]func(c *jcall) uint64{}

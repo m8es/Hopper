@@ -35,31 +35,35 @@ type HostFunc func(m *Machine)
 
 // Machine is a running app.
 type Machine struct {
-	fontsByName   map[string]*ttf.Font                   // the app's own fonts (fonts.go)
-	mkFont        func(name uint32, size float32) uint32 // makes a UIFont (widgets.go)
-	mixr          *mixer                                 // sound output (mixer.go)
-	inDisplay     map[uint32]bool                        // layers whose -display is running
-	caAnims       map[uint32][]*runningAnim              // layer -> its running animations
-	audioEnds     []audioEnd
-	finishAudio   func()
-	appeared      map[uint32]bool // view controllers that have had viewDidAppear:
-	loadNib       func(name string, owner, ext uint32) uint32
-	skew          float64 // emulated time a nested run loop let pass
-	touchEndHooks []func(t *touchState)
-	glCrop        func(t *glTex) ([4]float32, bool)
-	logged        map[string]bool
-	CPU           *arm.CPU
-	RAM           []byte
-	App           *App
-	Android       *AndroidApp // set when running an Android app (android.go)
-	libs          []*ELFLib   // its libraries
-	jni           *jniState   // its Java (jni.go)
-	glSetCurrent  func(g *glCtx)
-	egl           *eglState // Android's EGL (egl.go)
-	sigActs       map[uint32]sigAction
-	Exe           *MachO
-	Log           func(format string, a ...any)
-	Halt          string // set when the app stops: why
+	fontsByName    map[string]*ttf.Font                   // the app's own fonts (fonts.go)
+	mkFont         func(name uint32, size float32) uint32 // makes a UIFont (widgets.go)
+	mixr           *mixer                                 // sound output (mixer.go)
+	inDisplay      map[uint32]bool                        // layers whose -display is running
+	caAnims        map[uint32][]*runningAnim              // layer -> its running animations
+	audioEnds      []audioEnd
+	finishAudio    func()
+	appeared       map[uint32]bool // view controllers that have had viewDidAppear:
+	loadNib        func(name string, owner, ext uint32) uint32
+	skew           float64 // emulated time a nested run loop let pass
+	touchEndHooks  []func(t *touchState)
+	glCrop         func(t *glTex) ([4]float32, bool)
+	logged         map[string]bool
+	CPU            *arm.CPU
+	RAM            []byte
+	App            *App
+	Android        *AndroidApp // set when running an Android app (android.go)
+	libs           []*ELFLib   // its libraries
+	jni            *jniState   // its Java (jni.go)
+	glSetCurrent   func(g *glCtx)
+	egl            *eglState // Android's EGL (egl.go)
+	sigActs        map[uint32]sigAction
+	javaQueue      []func() // Java work posted to other threads (android_java.go)
+	inJavaQueue    bool
+	activity       uint32  // the activity object's handle
+	frameCallbacks []*jobj // Choreographer frame callbacks waiting for the next frame
+	Exe            *MachO
+	Log            func(format string, a ...any)
+	Halt           string // set when the app stops: why
 
 	imports   []importSlot
 	importIdx map[string]int
@@ -303,7 +307,7 @@ func (m *Machine) svc(c *arm.CPU, imm uint32) {
 		if s.name == "_objc_msgSend" && c.R[0] != 0 {
 			m.Log("ios: [%s %s] (%#x, %#x) from %#x self %#x", m.objc.className(m.objc.isa(c.R[0])), m.objc.selName(c.R[1]), c.R[2], c.R[3], c.R[14], c.R[0])
 		} else {
-			m.Log("ios: %s(%#x, %#x, %#x, %#x) from %#x", s.name, c.R[0], c.R[1], c.R[2], c.R[3], c.R[14])
+			m.Log("ios: [%x] %s(%#x, %#x, %#x, %#x) from %#x", m.curThreadID(), s.name, c.R[0], c.R[1], c.R[2], c.R[3], c.R[14])
 		}
 	}
 	if s.fn == nil {

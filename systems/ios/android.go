@@ -365,3 +365,18 @@ func (m *Machine) linuxSyscall(c *arm.CPU) {
 		c.R[0] = uint32(0xffffffda) // -ENOSYS
 	}
 }
+
+// AndroidFrame runs one frame of the app: a sixtieth of a second passes,
+// the Choreographer's callbacks run, Unity renders, and the other threads
+// get their turn. It reports whether the app is still running.
+func (m *Machine) AndroidStep() bool {
+	if m.Halt != "" {
+		return false
+	}
+	m.ticks += tickRate / 60
+	m.AndroidVsync()
+	m.runJavaQueue()
+	m.CallNative("com/unity3d/player/UnityPlayer.nativeRender()Z", 0)
+	m.runThreads(300000)
+	return m.Halt == ""
+}

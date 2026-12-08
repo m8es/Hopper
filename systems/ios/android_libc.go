@@ -544,7 +544,7 @@ func registerAndroid(m *Machine) {
 				break
 			}
 			if m.curThread != nil {
-				if m.retryLater() {
+				if m.waitOn(p, 0.25) {
 					return
 				}
 				break
@@ -557,7 +557,7 @@ func registerAndroid(m *Machine) {
 	}
 	reg("_sem_init", func(m *Machine) { m.w32(m.Arg(0), m.Arg(2)); m.Ret(0) })
 	reg("_sem_destroy", ret0)
-	reg("_sem_post", func(m *Machine) { m.w32(m.Arg(0), m.r32(m.Arg(0))+1); m.Ret(0) })
+	reg("_sem_post", func(m *Machine) { m.w32(m.Arg(0), m.r32(m.Arg(0))+1); m.wakeWaiters(m.Arg(0)); m.Ret(0) })
 	reg("_sem_getvalue", func(m *Machine) { m.w32(m.Arg(1), m.r32(m.Arg(0))); m.Ret(0) })
 	reg("_sem_wait", func(m *Machine) { semWait(m, false) })
 	reg("_sem_timedwait", func(m *Machine) { semWait(m, false) })
