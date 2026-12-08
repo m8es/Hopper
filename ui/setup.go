@@ -700,14 +700,16 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 
 	y += a.drawDropArea(c, x, y, w, running) + a.px(14)
 
-	lpStatus := "not set up yet"
+	lpStatus, lpOK := "not set up yet", a.fwOK
 	if a.fwOK {
 		lpStatus = "ready"
 		if _, err := os.Stat(filepath.Join(a.fwDir(), "bulk-content.tar.gz")); err != nil {
-			lpStatus = "ready, without the built-in apps"
+			// without the language pack and built-in apps a new tablet
+			// stops at its "Download LeapFrog Connect" screen
+			lpStatus, lpOK = "system only: add Connect's downloads", false
 		}
 	}
-	y += card(x, w, 0, "LeapPad2", a.fwOK, lpStatus,
+	y += card(x, w, 0, "LeapPad2", lpOK, lpStatus,
 		"LeapFrog Connect, LeapFrog's own program for the tablet, downloads the LeapPad2's system software when a tablet is plugged in. "+
 			"Hopper builds its firmware from those downloads: install LeapFrog Connect, update a LeapPad2 with it, then press Find. "+
 			"A firmware folder or zip from an earlier Hopper works too.",

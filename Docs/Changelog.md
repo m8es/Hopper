@@ -44,6 +44,9 @@
   the words used to run off the right edge of narrow cards.
 - Status page: the LeapPad2's cartridges, cameras and microphone show as working, as they have for
   a while.
+- Set up page: a LeapPad2 with the system but not LeapFrog Connect's other downloads (language pack,
+  built-in apps) no longer shows as "ready". A tablet set up from that stops at its "Download and
+  install LeapFrog Connect" screen; the card now says "system only" and points to Find.
 ## 0.33.23 (8 December 2026)
 - New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
   Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;
