@@ -74,7 +74,7 @@ func (m *Machine) mix() *mixer {
 // mixFrame makes the output for emulated time up to the current frame.
 func (m *Machine) mixFrame() {
 	x := m.mix()
-	want := int(int64(m.frames) * AudioRate / 60)
+	want := int(m.ticks * AudioRate / tickRate)
 	n := want - x.done
 	if n <= 0 {
 		return
