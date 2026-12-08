@@ -308,6 +308,10 @@ func (m *Machine) svc(c *arm.CPU, imm uint32) {
 			m.Log("ios: [%s %s] (%#x, %#x) from %#x self %#x", m.objc.className(m.objc.isa(c.R[0])), m.objc.selName(c.R[1]), c.R[2], c.R[3], c.R[14], c.R[0])
 		} else {
 			m.Log("ios: [%x] %s(%#x, %#x, %#x, %#x) from %#x", m.curThreadID(), s.name, c.R[0], c.R[1], c.R[2], c.R[3], c.R[14])
+			switch s.name {
+			case "_open", "_fopen", "_stat", "_lstat", "_opendir", "_access", "_mkdir", "_unlink", "_rename":
+				m.Log("ios:   path %q", m.cstring(c.R[0]))
+			}
 		}
 	}
 	if s.fn == nil {

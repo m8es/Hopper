@@ -228,6 +228,14 @@ func registerAndroid(m *Machine) {
 		m.Ret(0)
 	})
 	reg("_pthread_attr_destroy", ret0)
+	// thread-specific values, each thread its own (Mono keeps the running
+	// thread's MonoThread there)
+	tls := map[uint64]uint32{}
+	reg("_pthread_getspecific", func(m *Machine) { m.Ret(tls[uint64(m.curThreadID())<<32|uint64(m.Arg(0))]) })
+	reg("_pthread_setspecific", func(m *Machine) {
+		tls[uint64(m.curThreadID())<<32|uint64(m.Arg(0))] = m.Arg(1)
+		m.Ret(0)
+	})
 	reg("_pthread_attr_setstacksize", func(m *Machine) { m.w32(m.Arg(0)+8, m.Arg(1)); m.Ret(0) })
 	reg("_pthread_attr_getstacksize", func(m *Machine) { m.w32(m.Arg(1), m.r32(m.Arg(0)+8)); m.Ret(0) })
 	reg("_pthread_attr_setstack", func(m *Machine) { m.w32(m.Arg(0)+4, m.Arg(1)); m.w32(m.Arg(0)+8, m.Arg(2)); m.Ret(0) })
@@ -699,6 +707,81 @@ func registerAndroid(m *Machine) {
 				return
 			}
 		}
+		m.Ret(0)
+	})
+
+	// struct stat with bionic's (ARM) layout: st_dev 0, st_mode 16,
+	// st_nlink 20, st_size 48, st_blksize 56, st_blocks 64, times from 72,
+	// st_ino 96; 104 bytes
+	putStat := func(m *Machine, st uint32, mode uint32, size int64, mod int64) {
+		clear(m.bytes(st, 104))
+		m.w32(st, 0xb319)
+		m.w32(st+12, 1)
+		m.w32(st+16, mode)
+		m.w32(st+20, 1)
+		m.w32(st+24, 10123)
+		m.w32(st+28, 10123)
+		m.w64(st+48, uint64(size))
+		m.w32(st+56, 4096)
+		m.w64(st+64, uint64((size+511)/512))
+		for i := uint32(0); i < 3; i++ {
+			m.w32(st+72+i*8, uint32(mod))
+		}
+		m.w64(st+96, 1)
+	}
+	statPath := func(m *Machine) {
+		ok, dir, size, mod := m.stat(m.cstring(m.Arg(0)))
+		if !ok {
+			m.w32(m.errnoP, 2) // ENOENT
+			m.Ret(^uint32(0))
+			return
+		}
+		mode := uint32(0o100644)
+		if dir {
+			mode = 0o40755
+		}
+		putStat(m, m.Arg(1), mode, size, mod.Unix())
+		m.Ret(0)
+	}
+	reg("_stat", statPath)
+	reg("_lstat", statPath)
+	reg("_stat64", statPath)
+	reg("_lstat64", statPath)
+	fstat := func(m *Machine) {
+		fd := m.Arg(0)
+		mode, size := uint32(0o100644), int64(0)
+		if fd <= 2 {
+			mode = 0o20620
+		} else if f := m.files[fd-2]; f != nil {
+			size = int64(len(f.data))
+		}
+		putStat(m, m.Arg(1), mode, size, m.start.Unix())
+		m.Ret(0)
+	}
+	reg("_fstat", fstat)
+	reg("_fstat64", fstat)
+	// file systems: a 16 GB card with 8 GB free
+	statfs := func(m *Machine) {
+		p := m.Arg(1)
+		clear(m.bytes(p, 84))
+		m.w32(p, 0xef53)
+		m.w32(p+4, 4096)
+		m.w64(p+8, 4<<20)  // blocks
+		m.w64(p+16, 2<<20) // free
+		m.w64(p+24, 2<<20) // available
+		m.Ret(0)
+	}
+	reg("_statfs", statfs)
+	reg("_fstatfs", statfs)
+	reg("_statvfs", func(m *Machine) {
+		p := m.Arg(1)
+		clear(m.bytes(p, 72))
+		m.w32(p, 4096)
+		m.w32(p+4, 4096)
+		m.w64(p+8, 4<<20)
+		m.w64(p+16, 2<<20)
+		m.w64(p+24, 2<<20)
+		m.w32(p+64, 255)
 		m.Ret(0)
 	})
 

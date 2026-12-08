@@ -180,6 +180,43 @@ func (j *jniState) invoke(m *Machine, mt *jmethod, this *jobj, args []uint64) ui
 			return f(&jcall{m: m, this: this, args: args, sig: mt.sig})
 		}
 	}
+	// C# passes arguments typed as java/lang/Object too: a method of the
+	// same name taking as many arguments
+	if strings.Contains(mt.sig, "Ljava/lang/Object;") {
+		n := len(args)
+		for c := cls; c != ""; c = javaSupers[c] {
+			if f := javaByArity(c+"."+mt.name+"(", n); f != nil {
+				return f(&jcall{m: m, this: this, args: args, sig: mt.sig})
+			}
+		}
+		if f := javaByArity("*."+mt.name+"(", n); f != nil {
+			return f(&jcall{m: m, this: this, args: args, sig: mt.sig})
+		}
+	}
+	// the app's own classes (SDKs, plugins): a method that gives an object
+	// gives an object of its kind, so that the game carries on
+	own := !strings.HasPrefix(mt.cls, "java/") && !strings.HasPrefix(mt.cls, "android/")
+	if _, ret := sigArgs(mt.sig); own && ret == 'L' && !strings.HasSuffix(mt.sig, ")Ljava/lang/String;") {
+		rc := mt.sig[strings.IndexByte(mt.sig, ')')+1:]
+		rc = strings.TrimSuffix(strings.TrimPrefix(rc, "L"), ";")
+		if rc == "java/lang/Object" {
+			rc = mt.cls
+		}
+		if k := mt.cls + "." + mt.name + mt.sig; !j.logged[k] {
+			j.logged[k] = true
+			m.Log("android: java %s (not written: a new %s)", k, rc)
+		}
+		if mt.static && (mt.name == "instance" || mt.name == "getInstance" || mt.name == "sharedInstance") {
+			k := "single:" + rc
+			if h, ok := j.idIdx[k]; ok {
+				return uint64(h)
+			}
+			h := j.ref(&jobj{cls: rc})
+			j.idIdx[k] = h
+			return uint64(h)
+		}
+		return uint64(j.ref(&jobj{cls: rc}))
+	}
 	if k := mt.cls + "." + mt.name + mt.sig; !j.logged[k] {
 		j.logged[k] = true
 		m.Log("android: java %s (not written: returns 0)", k)
@@ -783,3 +820,15 @@ func javaByParams(prefix string) func(c *jcall) uint64 {
 }
 
 var javaParamIdx = map[string]func(c *jcall) uint64{}
+
+// javaByArity finds a Go Java method by class and name with n arguments.
+func javaByArity(prefix string, n int) func(c *jcall) uint64 {
+	for k, f := range javaMethods {
+		if strings.HasPrefix(k, prefix) {
+			if a, _ := sigArgs(k[len(prefix)-1:]); len(a) == n {
+				return f
+			}
+		}
+	}
+	return nil
+}

@@ -3,9 +3,11 @@ package ios
 import (
 	"encoding/json"
 	"math"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -679,4 +681,126 @@ func init() {
 	}
 	javaMethods["java/lang/Class.forName(Ljava/lang/String;)Ljava/lang/Object;"] = forName
 	javaMethods["java/lang/Class.forName(Ljava/lang/String;)Ljava/lang/Class;"] = forName
+}
+
+// motion is a MotionEvent: one finger.
+type motion struct {
+	action int32 // 0 down, 1 up, 2 move
+	x, y   float32
+	time   int64 // ms
+}
+
+// AndroidTouch passes a touch on the screen (x, y in screen pixels) to the
+// app: action 0 down, 1 up, 2 move.
+func (m *Machine) AndroidTouch(action int, x, y float32) {
+	ev := m.jni.ref(&jobj{cls: "android/view/MotionEvent", val: &motion{action: int32(action), x: x, y: y, time: int64(m.clock() * 1000)}})
+	m.CallNative("com/unity3d/player/UnityPlayer.nativeInjectEvent(Landroid/view/InputEvent;)Z", 0, ev)
+}
+
+func init() {
+	javaSupers["android/view/MotionEvent"] = "android/view/InputEvent"
+	jm := javaMethods
+	me := "android/view/MotionEvent"
+	mo := func(c *jcall) *motion { v, _ := c.this.val.(*motion); return v }
+	f32 := func(f float32) uint64 { return uint64(math.Float32bits(f)) }
+	for _, k := range []string{me, "android/view/InputEvent"} {
+		jm[k+".getSource()I"] = func(c *jcall) uint64 { return 0x1002 } // touchscreen
+		jm[k+".getDeviceId()I"] = func(c *jcall) uint64 { return 1 }
+		jm[k+".getEventTime()J"] = func(c *jcall) uint64 {
+			if e := mo(c); e != nil {
+				return uint64(e.time)
+			}
+			return 0
+		}
+	}
+	jm[me+".getAction()I"] = func(c *jcall) uint64 { return uint64(mo(c).action) }
+	jm[me+".getActionMasked()I"] = jm[me+".getAction()I"]
+	jm[me+".getActionIndex()I"] = func(c *jcall) uint64 { return 0 }
+	jm[me+".getPointerCount()I"] = func(c *jcall) uint64 { return 1 }
+	jm[me+".getPointerId(I)I"] = func(c *jcall) uint64 { return 0 }
+	jm[me+".getToolType(I)I"] = func(c *jcall) uint64 { return 1 } // finger
+	jm[me+".getButtonState()I"] = func(c *jcall) uint64 { return 0 }
+	jm[me+".getHistorySize()I"] = func(c *jcall) uint64 { return 0 }
+	jm[me+".getX(I)F"] = func(c *jcall) uint64 { return f32(mo(c).x) }
+	jm[me+".getY(I)F"] = func(c *jcall) uint64 { return f32(mo(c).y) }
+	jm[me+".getX()F"] = jm[me+".getX(I)F"]
+	jm[me+".getY()F"] = jm[me+".getY(I)F"]
+	jm[me+".getRawX()F"] = jm[me+".getX(I)F"]
+	jm[me+".getRawY()F"] = jm[me+".getY(I)F"]
+	jm[me+".getPressure(I)F"] = func(c *jcall) uint64 { return f32(1) }
+	jm[me+".getSize(I)F"] = func(c *jcall) uint64 { return f32(0.1) }
+	jm[me+".getAxisValue(II)F"] = func(c *jcall) uint64 {
+		switch c.Int(0) {
+		case 0:
+			return f32(mo(c).x)
+		case 1:
+			return f32(mo(c).y)
+		}
+		return 0
+	}
+	jm[me+".obtain(Landroid/view/MotionEvent;)Landroid/view/MotionEvent;"] = func(c *jcall) uint64 {
+		if o := c.Obj(0); o != nil {
+			cp := *o.val.(*motion)
+			return c.New(&jobj{cls: me, val: &cp})
+		}
+		return 0
+	}
+	jm[me+".recycle()V"] = func(c *jcall) uint64 { return 0 }
+}
+
+// The Smart Cycle's bike, as the games' Java bridge to it
+// (com.fisherprice.smartcycle.unitybridge.UnityBridge) answers.
+func init() {
+	jm := javaMethods
+	ub := "com/fisherprice/smartcycle/unitybridge/UnityBridge"
+	single := func(c *jcall) uint64 {
+		k := "single:" + ub
+		if h, ok := c.m.jni.idIdx[k]; ok {
+			return uint64(h)
+		}
+		h := c.m.jni.ref(&jobj{cls: ub})
+		c.m.jni.idIdx[k] = h
+		return uint64(h)
+	}
+	jm[ub+".instance()L"+ub+";"] = single
+	jm[ub+".anyPeripheralsConnected()Z"] = func(c *jcall) uint64 { return 1 }
+	jm[ub+".checkBluetoothAndPermissions()I"] = func(c *jcall) uint64 { return 0 }
+	jm[ub+".getDeviceInt()I"] = func(c *jcall) uint64 { return 1 }
+	jm[ub+".getFirmwareVersion()Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("8") }
+	jm[ub+".getBatteryLevel()Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("HIGH") }
+	jm[ub+".getLanguage()Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("en") }
+	jm[ub+".getCountry()Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("US") }
+	jm["java/lang/String.<init>(Ljava/lang/String;)V"] = func(c *jcall) uint64 { c.this.val = c.Str(0); return 0 }
+	javaStatics["android/content/pm/PackageManager.FEATURE_TOUCHSCREEN"] = "android.hardware.touchscreen"
+	javaStatics["android/content/pm/PackageManager.PERMISSION_GRANTED"] = int32(0)
+	javaStatics["android/content/pm/PackageManager.GET_META_DATA"] = int32(128)
+	javaStatics["android/content/Context.DISPLAY_SERVICE"] = "display"
+	javaStatics["android/content/Context.MEDIA_ROUTER_SERVICE"] = "media_router"
+	javaStatics["android/content/pm/PackageManager.FEATURE_AUDIO_LOW_LATENCY"] = "android.hardware.audio.low_latency"
+}
+
+func init() {
+	// android.net.Uri's encode keeps letters, digits and _-!.~'()*
+	keep := func(b byte) bool {
+		return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || strings.IndexByte("_-!.~'()*", b) >= 0
+	}
+	javaMethods["android/net/Uri.encode(Ljava/lang/String;)Ljava/lang/String;"] = func(c *jcall) uint64 {
+		s := c.Str(0)
+		var b strings.Builder
+		for i := 0; i < len(s); i++ {
+			if keep(s[i]) {
+				b.WriteByte(s[i])
+			} else {
+				b.WriteString("%" + strings.ToUpper(strconv.FormatInt(int64(s[i])+0x100, 16)[1:]))
+			}
+		}
+		return c.Str2(b.String())
+	}
+	javaMethods["android/net/Uri.decode(Ljava/lang/String;)Ljava/lang/String;"] = func(c *jcall) uint64 {
+		s, err := url.PathUnescape(strings.ReplaceAll(c.Str(0), "+", "%2B"))
+		if err != nil {
+			s = c.Str(0)
+		}
+		return c.Str2(s)
+	}
 }

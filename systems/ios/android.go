@@ -3,6 +3,7 @@ package ios
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ type AndroidApp struct {
 	apk         *zip.Reader
 	apkData     []byte            // the .apk's bytes
 	obbs        map[string][]byte // guest path -> OBB bytes
+	dirs        map[string]bool   // folders inside the .apk
 	f           *os.File
 }
 
@@ -101,6 +103,17 @@ func OpenAndroidApp(p string) (*AndroidApp, error) {
 		}
 		if a.Package == "" {
 			a.Package = strings.TrimSuffix(path.Base(apkFile.Name), ".apk")
+		}
+	}
+	if len(a.obbs) > 0 {
+		// Unity finds a split game's files in its .apk: give it one that
+		// holds the OBBs' files too
+		parts := [][]byte{a.apkData}
+		for _, b := range a.obbs {
+			parts = append(parts, b)
+		}
+		if merged, err := mergeZips(parts...); err == nil {
+			a.apkData = merged // (the OBBs stay where the game looks for them)
 		}
 	}
 	a.apk, err = zip.NewReader(bytes.NewReader(a.apkData), int64(len(a.apkData)))
@@ -308,6 +321,15 @@ func (m *Machine) initCPU() {
 	c.FPEXC = 1 << 30
 	c.SetSVCHook(m.svc)
 	c.OnUndef = func(c *arm.CPU, pc, insn uint32) bool {
+		if pc >= stubLimit-8 && pc < stubLimit {
+			// the return trap reached in Thumb state (a function that
+			// returned with "mov pc, lr"): the call has returned all the same
+			if m.Trace {
+				m.Log("android: Thumb return trap, lr %#x sp %#x", c.R[14], c.R[13])
+			}
+			m.svc(c, svcReturn)
+			return true
+		}
 		m.stop(fmt.Sprintf("unknown instruction %08x at %#x", insn, pc))
 		return true
 	}
@@ -338,8 +360,20 @@ func (m *Machine) androidDirExists(p string) bool {
 	a := m.Android
 	p = path.Clean(strings.Replace(p, "/storage/emulated/0/", "/sdcard/", 1))
 	switch p {
-	case "/proc", "/proc/self", "/proc/self/task", "/proc/" + itoa32(androidPID):
+	case "/proc", "/proc/self", "/proc/self/task", "/proc/" + itoa32(androidPID), "/sdcard", "/data", "/data/app":
 		return true
+	}
+	// folders inside the .apk (Unity's own file system looks there)
+	if rel, ok := strings.CutPrefix(p, a.apkPath()+"/"); ok {
+		if a.dirs == nil {
+			a.dirs = map[string]bool{}
+			for _, f := range a.apk.File {
+				for d := path.Dir(f.Name); d != "." && d != "/" && !a.dirs[d]; d = path.Dir(d) {
+					a.dirs[d] = true
+				}
+			}
+		}
+		return a.dirs[rel]
 	}
 	for _, d := range []string{a.apkPath(), a.libDir(), a.obbDir(), a.dataDir() + "/files", a.cacheDir(), a.extDir() + "/files"} {
 		if d == p || strings.HasPrefix(d, p+"/") {
@@ -379,4 +413,59 @@ func (m *Machine) AndroidStep() bool {
 	m.CallNative("com/unity3d/player/UnityPlayer.nativeRender()Z", 0)
 	m.runThreads(300000)
 	return m.Halt == ""
+}
+
+// mergeZips joins zip archives into one whose central directory lists the
+// entries of all of them (the first one's when names repeat). Unity reads a
+// game's files from its .apk; a game split into an .apk and an OBB is given
+// both in one, as if it had not been split.
+func mergeZips(parts ...[]byte) ([]byte, error) {
+	var out bytes.Buffer
+	var cd bytes.Buffer
+	seen := map[string]bool{}
+	n := 0
+	for _, z := range parts {
+		base := uint32(out.Len())
+		eocd := bytes.LastIndex(z, []byte("PK\x05\x06"))
+		if eocd < 0 || eocd+22 > len(z) {
+			return nil, errors.New("not a zip archive")
+		}
+		cdSize := binary.LittleEndian.Uint32(z[eocd+12:])
+		cdOff := binary.LittleEndian.Uint32(z[eocd+16:])
+		if uint64(cdOff)+uint64(cdSize) > uint64(len(z)) {
+			return nil, errors.New("damaged zip archive")
+		}
+		out.Write(z[:cdOff]) // the entries' data
+		for p := cdOff; p+46 <= cdOff+cdSize; {
+			if string(z[p:p+4]) != "PK\x01\x02" {
+				return nil, errors.New("damaged zip directory")
+			}
+			nl := uint32(binary.LittleEndian.Uint16(z[p+28:]))
+			el := uint32(binary.LittleEndian.Uint16(z[p+30:]))
+			ml := uint32(binary.LittleEndian.Uint16(z[p+32:]))
+			end := p + 46 + nl + el + ml
+			name := string(z[p+46 : p+46+nl])
+			if !seen[name] {
+				seen[name] = true
+				rec := append([]byte(nil), z[p:end]...)
+				binary.LittleEndian.PutUint32(rec[42:], binary.LittleEndian.Uint32(rec[42:])+base)
+				cd.Write(rec)
+				n++
+			}
+			p = end
+		}
+	}
+	if n > 0xffff || out.Len()+cd.Len() > 0xffffffff {
+		return nil, errors.New("the archives are too large to join")
+	}
+	off := uint32(out.Len())
+	out.Write(cd.Bytes())
+	var e [22]byte
+	copy(e[:], "PK\x05\x06")
+	binary.LittleEndian.PutUint16(e[8:], uint16(n))
+	binary.LittleEndian.PutUint16(e[10:], uint16(n))
+	binary.LittleEndian.PutUint32(e[12:], uint32(cd.Len()))
+	binary.LittleEndian.PutUint32(e[16:], off)
+	out.Write(e[:])
+	return out.Bytes(), nil
 }
