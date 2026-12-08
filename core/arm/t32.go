@@ -21,11 +21,11 @@ func (c *CPU) execThumb16(i uint32) {
 		if i&(1<<10) == 0 {
 			b = c.R[b]
 		}
-		op := uint32(4)
 		if i&(1<<9) != 0 {
-			op = 2
+			c.R[rd] = c.addFlags(c.R[rn], ^b, true, sf)
+		} else {
+			c.R[rd] = c.addFlags(c.R[rn], b, false, sf)
 		}
-		c.R[rd], _ = c.dp(op, c.R[rn], b, false, sf)
 	case 4:
 		rd := (i >> 8) & 7
 		c.R[rd] = i & 0xff
@@ -33,13 +33,13 @@ func (c *CPU) execThumb16(i uint32) {
 			c.setNZ(i & 0xff)
 		}
 	case 5:
-		c.dp(10, c.R[(i>>8)&7], i&0xff, false, true)
+		c.addFlags(c.R[(i>>8)&7], ^(i & 0xff), true, true)
 	case 6:
 		rd := (i >> 8) & 7
-		c.R[rd], _ = c.dp(4, c.R[rd], i&0xff, false, sf)
+		c.R[rd] = c.addFlags(c.R[rd], i&0xff, false, sf)
 	case 7:
 		rd := (i >> 8) & 7
-		c.R[rd], _ = c.dp(2, c.R[rd], i&0xff, false, sf)
+		c.R[rd] = c.addFlags(c.R[rd], ^(i & 0xff), true, sf)
 	case 8:
 		if i&(1<<10) == 0 {
 			rd, rm := i&7, (i>>3)&7
@@ -50,7 +50,7 @@ func (c *CPU) execThumb16(i uint32) {
 			case 1:
 				c.R[rd], _ = c.dp(1, a, b, c.C, sf)
 			case 2, 3, 4, 7:
-				typ := map[uint32]uint32{2: 0, 3: 1, 4: 2, 7: 3}[(i>>6)&15]
+				typ := [8]uint32{2: 0, 3: 1, 4: 2, 7: 3}[(i>>6)&7]
 				r, co := c.shiftReg(a, typ, b)
 				c.R[rd] = r
 				if sf {
