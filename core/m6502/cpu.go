@@ -201,7 +201,7 @@ func (c *CPU) adc(v byte) {
 		if hi&8 != 0 {
 			c.P |= FlagN
 		}
-		if (^(c.A^v))&(c.A^byte(hi<<4))&0x80 != 0 {
+		if (^(c.A ^ v))&(c.A^byte(hi<<4))&0x80 != 0 {
 			c.P |= FlagV
 		}
 		if hi > 9 {

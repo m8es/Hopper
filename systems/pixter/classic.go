@@ -36,10 +36,10 @@ type Classic struct {
 	tbl   uint64 // oscillator tick of the next TBL interrupt
 	tbh   uint64
 
-	pen     touch
-	cartIn  bool
-	snd     clSound
-	ee      i2cEEPROM
+	pen    touch
+	cartIn bool
+	snd    clSound
+	ee     i2cEEPROM
 
 	Unknown func(write bool, a uint16, v byte)
 	Insns   uint64
