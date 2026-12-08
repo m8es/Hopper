@@ -86,6 +86,9 @@ func registerViewControllers(m *Machine) {
 	}
 	vc.inst["shouldAutorotateToInterfaceOrientation:"] = func(m *Machine, self, sel uint32) { m.Ret(1) }
 	vc.inst["shouldAutorotate"] = func(m *Machine, self, sel uint32) { m.Ret(1) }
+	// asks UIKit to turn to the device's orientation now: Hopper's device
+	// does not turn, and the turn of an app started in portrait comes by itself
+	vc.class["attemptRotationToDeviceOrientation"] = func(m *Machine, self, sel uint32) {}
 	vc.inst["supportedInterfaceOrientations"] = func(m *Machine, self, sel uint32) { m.Ret(30) }
 	vc.inst["interfaceOrientation"] = func(m *Machine, self, sel uint32) { m.Ret(m.ui.orientation) }
 	vc.inst["title"] = func(m *Machine, self, sel uint32) { m.Ret(st(self).title) }
