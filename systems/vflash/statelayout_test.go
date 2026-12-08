@@ -6,7 +6,7 @@ import "testing"
 // state contains and old states would no longer load: undo the layout
 // change, or, if it is deliberate, update the value (and say so in the
 // changelog).
-const layout uint64 = 0xc34d5523a2e43e2b
+const layout uint64 = 0x45e05c2364104510
 
 func TestStateLayout(t *testing.T) {
 	m := &Machine{regs: map[uint32]uint32{}, gpu: newGPU(nil)}

@@ -9,7 +9,7 @@ package vflash
 //	0xC8 + 5      sprite: ?, y<<16|x (signed, from the screen's centre),
 //	              h<<16|w, v<<16|u in the texture, tint
 //	0x87          texture position y<<12|x; 0x8F the CLUT's; 0x86 format
-//	0x96          flush: the frame is finished
+//	0x96          flush: the frame is finished (see vblank)
 //	0x20nnnnnn    register writes (n 16-bit values follow)
 //	0x0A / 0x44   vertex buffer and indexed triangles (3D: not drawn yet)
 //
@@ -24,7 +24,28 @@ type gpu struct {
 	texFmt       uint32
 	clutX, clutY uint32
 	frames       int
-	drawn        int
+	drawn        int // sprites since the last finished frame
+	// screens drawn without sprites (fills and 3D only, as Spider-Man's Game
+	// Zone): video frames since a frame with sprites was finished, and
+	// whether a frame without them was finished since
+	spriteAge int
+	plain     bool
+}
+
+// vblank is called once a video frame. Frames are normally shown when a
+// list with sprites finishes, since games finish their background clears
+// separately; a screen with no sprites for half a second is shown as it
+// stands instead.
+func (g *gpu) vblank() {
+	if g.spriteAge < 30 {
+		g.spriteAge++
+		return
+	}
+	if g.plain {
+		g.shot = g.fb
+		g.frames++
+		g.plain = false
+	}
 }
 
 func newGPU(ram []byte) *gpu { return &gpu{ram: ram} }
@@ -135,6 +156,9 @@ func (g *gpu) run(a uint32, depth int) {
 				g.shot = g.fb
 				g.frames++
 				g.drawn = 0
+				g.spriteAge = 0
+			} else {
+				g.plain = true
 			}
 		case op == 0x20 || op == 0x40:
 			k := w & 0xffff

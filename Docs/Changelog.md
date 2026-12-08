@@ -12,6 +12,10 @@
 - V.Flash: waits in which a game only re-reads a word of memory until an interrupt changes it are
   skipped to the next event. The Incredibles now runs faster than real time where it ran at about
   two thirds speed, and Spider-Man loads more than twice as fast.
+- V.Flash: a screen drawn without sprites (only fills and 3D) is shown after half a second, where
+  the last menu used to stay up: Spider-Man's Game Zone now shows its own (green) screen, as the
+  game is still running; its 3D is not drawn yet and it goes no further. Sound voices fed by the
+  console's DSP now run to their end (silently) instead of playing for ever.
 - iOS: Spider-Man: An Origin Story gets past its title screen into the story. Five things stopped it:
   its loading thread never got the lock the main thread kept taking back; Hopper reused a freed
   block of memory at once (Unity still walks a list holding it); the garbage collector was never

@@ -100,9 +100,7 @@ func (m *Machine) mixSound() {
 		end := uint64(m.spuReg(k, 4)) << 32
 		loop := uint64(m.spuReg(k, 8)) << 32
 		mode := m.spuReg(k, 0xc)
-		if mode&0x1e0 != 0 {
-			continue // a stream from the DSP
-		}
+		stream := mode&0x1e0 != 0 // filled by the DSP: kept silent, but it runs and ends
 		looping := mode&0x10 != 0
 		step := uint64(m.spuReg(k, 0x10)&0xffff) << 32 / 4096 * spuRefRate / OutRate * 2 // bytes
 		vol := m.spuReg(k, 0x20)
@@ -110,7 +108,7 @@ func (m *Machine) mixSound() {
 		for i := 0; i < n && v.On; i++ {
 			a := uint32(v.Pos>>32) &^ 1
 			var s int64
-			if a >= ramBase && a+2 <= ramBase+ramSize {
+			if !stream && a >= ramBase && a+2 <= ramBase+ramSize {
 				s = int64(int16(binary.LittleEndian.Uint16(m.ram[a-ramBase:])))
 			}
 			acc[2*i] += s * vl

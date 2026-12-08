@@ -171,6 +171,7 @@ func (m *Machine) step() {
 	}
 	if f := c.Insns / FrameInsns; f != m.frames {
 		m.frames = f
+		m.gpu.vblank()
 		for port := range m.uart {
 			if m.regs[0x90020004+uint32(port)<<16]&1 != 0 && len(m.uart[port].rx) == 0 {
 				m.uart[port].rx = append(m.uart[port].rx, joyReport(m.Pad.X, m.Pad.Y, int(m.Pad.Keys))...)
