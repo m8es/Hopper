@@ -20,63 +20,97 @@ import (
 // sym is a number as terms: w[a*5+b] is the weight of T_a·C_b, with
 // T_0 = C_0 = 1.
 type sym struct {
-	w   [25]float32
+	// k is the value when t is nil (a plain number, the common case);
+	// otherwise t holds every weight. t is never changed once made.
+	k   float32
+	t   *[25]float32
 	bad bool // not of that form
 }
 
-func symConst(f float32) sym { var s sym; s.w[0] = f; return s }
+func symConst(f float32) sym { return sym{k: f} }
 
 func (s sym) isConst() bool {
+	if s.t == nil {
+		return !s.bad
+	}
 	for i := 1; i < 25; i++ {
-		if s.w[i] != 0 {
+		if s.t[i] != 0 {
 			return false
 		}
 	}
 	return !s.bad
 }
 
-func (s sym) val() float32 { return s.w[0] }
+func (s sym) val() float32 {
+	if s.t == nil {
+		return s.k
+	}
+	return s.t[0]
+}
+
+// weights gives all 25 weights.
+func (s sym) weights() (w [25]float32) {
+	if s.t == nil {
+		w[0] = s.k
+		return
+	}
+	return *s.t
+}
+
+// with gives s with weight i set to x.
+func (s sym) with(i int, x float32) sym {
+	w := s.weights()
+	w[i] = x
+	return sym{t: &w, bad: s.bad}
+}
 
 func symAdd(a, b sym, k float32) sym {
-	r := a
-	for i := range r.w {
-		r.w[i] += k * b.w[i]
+	if a.t == nil && b.t == nil {
+		return sym{k: a.k + k*b.k, bad: a.bad || b.bad}
 	}
-	r.bad = a.bad || b.bad
-	return r
+	w, bw := a.weights(), b.weights()
+	for i := range w {
+		w[i] += k * bw[i]
+	}
+	return sym{t: &w, bad: a.bad || b.bad}
 }
 
 func symMul(a, b sym) sym {
+	bad := a.bad || b.bad
+	if a.t == nil && b.t == nil {
+		return sym{k: a.k * b.k, bad: bad}
+	}
 	if b.isConst() {
 		a, b = b, a
 	}
-	var r sym
-	r.bad = a.bad || b.bad
 	if a.isConst() {
-		k := a.w[0]
-		for i := range r.w {
-			r.w[i] = k * b.w[i]
+		k := a.val()
+		w := b.weights()
+		for i := range w {
+			w[i] *= k
 		}
-		return r
+		return sym{t: &w, bad: bad}
 	}
-	for i, x := range a.w {
+	aw, bw := a.weights(), b.weights()
+	var r [25]float32
+	for i, x := range aw {
 		if x == 0 {
 			continue
 		}
 		ai, bi := i/5, i%5
-		for j, y := range b.w {
+		for j, y := range bw {
 			if y == 0 {
 				continue
 			}
 			aj, bj := j/5, j%5
 			if ai != 0 && aj != 0 || bi != 0 && bj != 0 {
-				r.bad = true
+				bad = true
 				continue
 			}
-			r.w[(ai+aj)*5+bi+bj] += x * y
+			r[(ai+aj)*5+bi+bj] += x * y
 		}
 	}
-	return r
+	return sym{t: &r, bad: bad}
 }
 
 // glslVal is a value: a type and its components (column-major for
@@ -1067,7 +1101,7 @@ func (r *glslRun) bindSlot(name string, k int) sym {
 		r.cSlots = append(r.cSlots, slot)
 		idx = len(r.cSlots) - 1
 	}
-	s.w[1+idx] = 1 // T_0·C_(idx+1)
+	s = s.with(1+idx, 1) // T_0·C_(idx+1)
 	return s
 }
 
@@ -1172,7 +1206,7 @@ func matMulVal(a, b *glslVal) *glslVal {
 	am, bm := strings.HasPrefix(a.typ, "mat"), strings.HasPrefix(b.typ, "mat")
 	if allConst(a) && allConst(b) {
 		// plain numbers (a vertex shader's usual case): no symbolic terms
-		f := func(v *glslVal, i int) float32 { return v.c[i].w[0] }
+		f := func(v *glslVal, i int) float32 { return v.c[i].val() }
 		cst := func(out *glslVal, i int, x float32) { out.c[i] = symConst(x) }
 		switch {
 		case am && bm:
@@ -1355,7 +1389,7 @@ func (r *glslRun) builtin(name string, args []*glslVal) *glslVal {
 		}
 		out := newVal("vec4")
 		for k := 0; k < 4; k++ {
-			out.c[k].w[(1+k)*5] = 1
+			out.c[k] = out.c[k].with((1+k)*5, 1)
 		}
 		return out
 	}

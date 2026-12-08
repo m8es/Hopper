@@ -94,7 +94,7 @@ func reduceFrag(r *glslRun, out []sym) *fragProg {
 		if out[j].bad {
 			fp.ok = false
 		}
-		for i, w := range out[j].w {
+		for i, w := range out[j].weights() {
 			if w != 0 {
 				fp.terms[j] = append(fp.terms[j], fragTerm{a: i / 5, b: i % 5, w: w})
 			}
@@ -733,9 +733,9 @@ func (m *Machine) fragAtVertex(p *glProgram, fp *fragProg, vr *glslRun) (mul, ad
 			fp.skip = true
 		}
 		if fp.usesTex {
-			mul[j] = out[j].w[(j+1)*5]
+			mul[j] = out[j].weights()[(j+1)*5]
 		}
-		add[j] = out[j].w[0]
+		add[j] = out[j].weights()[0]
 	}
 	return
 }
@@ -785,7 +785,7 @@ func (p *glProgram) combinedFrag(first *glslRun) *fragProg {
 			}
 			for a := 1; a < 5; a++ {
 				for b := 0; b < 5; b++ {
-					w := ri[j].w[a*5+b]
+					w := ri[j].weights()[a*5+b]
 					if w == 0 {
 						continue
 					}
@@ -798,7 +798,7 @@ func (p *glProgram) combinedFrag(first *glslRun) *fragProg {
 						used++
 						slot = used
 					}
-					out[j].w[slot*5+b] += w
+					out[j] = out[j].with(slot*5+b, out[j].weights()[slot*5+b]+w)
 				}
 			}
 		}
