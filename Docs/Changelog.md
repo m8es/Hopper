@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.33.21 (7 December 2026)
+- iOS apps keep real time on a PC that can't draw 60 frames a second: each frame stands for the
+  time it really took, so animations and sound run at the right speed with fewer frames, as on a
+  slow iPad. Planes' sound no longer stops and starts every second.
+- iOS drawing is faster for scaled pictures (Cars 2 about 25%, Planes about 15% a frame), with
+  the same pixels.
+
 ## 0.33.20 (7 December 2026)
 - iOS text fields work: tap one and type with the PC keyboard (Backspace and Enter too).
   Cinderella's name entry takes a name.
