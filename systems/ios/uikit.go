@@ -152,6 +152,8 @@ type uiState struct {
 	keyWindow                     uint32
 	windows                       []uint32
 	orientation                   uint32 // UIInterfaceOrientation
+	turnPending                   bool   // the first view controller is still to be told it turned from portrait
+	turnAsked                     int    // the frame it was asked whether it may turn
 	displayLinks                  []uint32
 	running                       bool
 	touch                         *touchState
@@ -172,7 +174,11 @@ func (m *Machine) uiMain(principal, delegateName uint32) {
 	o := m.objc
 	// the orientation the app starts in
 	m.ui.orientation = 1
-	if s, ok := m.App.Info["UIInterfaceOrientation"].(string); ok {
+	// An empty UIInterfaceOrientation (Unity's Spider-Man) starts the app
+	// as the device is held: in its first supported orientation, with the
+	// first view controller told of the turn once the app is running.
+	s, _ := m.App.Info["UIInterfaceOrientation"].(string)
+	if s != "" {
 		m.ui.orientation = map[string]uint32{"UIInterfaceOrientationPortrait": 1, "UIInterfaceOrientationPortraitUpsideDown": 2,
 			"UIInterfaceOrientationLandscapeLeft": 4, "UIInterfaceOrientationLandscapeRight": 3}[s]
 	} else if l, ok := m.App.Info["UISupportedInterfaceOrientations"].([]any); ok && len(l) > 0 {
@@ -184,6 +190,8 @@ func (m *Machine) uiMain(principal, delegateName uint32) {
 	if m.ui.orientation == 0 {
 		m.ui.orientation = 1
 	}
+	_, keyed := m.App.Info["UIInterfaceOrientation"]
+	m.ui.turnPending = keyed && s == "" && m.ui.orientation != 1
 	cls := o.hosts["UIApplication"].cls
 	if principal != 0 {
 		if c := o.classByName(o.str(principal)); c != 0 {
