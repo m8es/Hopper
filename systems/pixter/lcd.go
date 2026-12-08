@@ -56,8 +56,11 @@ func (l *lcd) size() (w, h int) {
 }
 
 // Frame renders the screen as RGBA (ScreenW x ScreenH).
-func (m *Color) Frame(dst []byte) {
-	l := &m.lcd
+func (m *Color) Frame(dst []byte) { m.lcd.render(dst, ScreenW, ScreenH, m.read8, m.read16) }
+
+// render draws the panel (sw x sh of it) as RGBA, reading video memory
+// through rd8 and rd16.
+func (l *lcd) render(dst []byte, ScreenW, ScreenH int, rd8 func(uint32) byte, rd16 func(uint32) uint16) {
 	for i := range dst {
 		dst[i] = 0
 	}
@@ -86,12 +89,12 @@ func (m *Color) Frame(dst []byte) {
 			o := (y*ScreenW + x) * 4
 			switch bpp {
 			case 16:
-				v := m.read16(row + uint32(x)*2)
+				v := rd16(row + uint32(x)*2)
 				r, g, b := v&31, v>>5&31, v>>10&31
 				dst[o], dst[o+1], dst[o+2] = byte(r<<3|r>>2), byte(g<<3|g>>2), byte(b<<3|b>>2)
 			default:
 				bit := uint32(x) * uint32(bpp)
-				by := m.read8(row + bit/8)
+				by := rd8(row + bit/8)
 				// PL110 packs little-endian pixels within a byte.
 				idx := by >> (bit & 7) & (1<<bpp - 1)
 				c := rgb[idx]
