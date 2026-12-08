@@ -65,6 +65,17 @@
 - Set up page: a LeapPad2 with the system but not LeapFrog Connect's other downloads (language pack,
   built-in apps) no longer shows as "ready". A tablet set up from that stops at its "Download and
   install LeapFrog Connect" screen; the card now says "system only" and points to Find.
+- MobiGo: about 10% faster.
+- MobiGo: a game whose program runs off into blank memory (as a damaged dump does) now stops with
+  a message saying the cartridge file may be damaged, where it used to sit on the MobiGo logo.
+- Games page: each console's card shows its kind of console (a tablet, a TV with its joystick, a
+  handheld, or an open book with its pen) instead of the same tablet for all. On a first start,
+  with no games yet, a welcome card says where to begin and leads to the Set up page.
+- Save states page: with nothing running it asks you to turn a console on instead of showing the
+  LeapPad2's slots; while a console runs, it says whose slots these are.
+- Controls page: long headings wrap instead of being cut short, and Ctrl+R (restart) moves to the
+  notes. Settings: the picture rotation choices are called "Turn menus" and "Turn games".
+- iXL: disc titles keep their spaces ("Handy Manny", not "HandyManny").
 ## 0.33.23 (8 December 2026)
 - New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
   Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;
