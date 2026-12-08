@@ -65,6 +65,9 @@
   built-in apps) no longer shows as "ready". A tablet set up from that stops at its "Download and
   install LeapFrog Connect" screen; the card now says "system only" and points to Find.
 - MobiGo: about 10% faster.
+- MobiGo and MobiGo 2: a game's Reset progress clears it on both consoles (they share their
+  cartridges, and each game has a card under both), and it also clears the MobiGo 2's "Continue"
+  moments, which hold the console's memory with the old saves and brought them back.
 - MobiGo: a game whose program runs off into blank memory (as a damaged dump does) now stops with
   a message saying the cartridge file may be damaged, where it used to sit on the MobiGo logo.
 - Games page: each console's card shows its kind of console (a tablet, a TV with its joystick, a
