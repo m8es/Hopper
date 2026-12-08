@@ -44,5 +44,9 @@ func (m *Machine) teleRead(addr uint32) uint16 {
 	if addr >= teleRAMBase {
 		return m.ExtRAM[addr-teleRAMBase]
 	}
-	return m.BIOS[int(addr)%len(m.BIOS)]
+	n := len(m.BIOS)
+	if n&(n-1) == 0 { // a power of two, as the books are: no division
+		return m.BIOS[int(addr)&(n-1)]
+	}
+	return m.BIOS[int(addr)%n]
 }
