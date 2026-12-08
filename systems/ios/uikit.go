@@ -154,6 +154,7 @@ type uiState struct {
 	displayLinks                  []uint32
 	running                       bool
 	touch                         *touchState
+	editing                       uint32 // the UITextField being typed into
 	claimed                       bool
 	rootVC                        map[uint32]uint32
 	animDepth                     int

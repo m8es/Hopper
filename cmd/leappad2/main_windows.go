@@ -544,6 +544,9 @@ func playProc(hwnd, m, wp, lp uintptr) (ret uintptr) {
 		if keyMsg(m, wp, lp) {
 			return 0
 		}
+	case wmChar:
+		app.Char(rune(wp)) // typing into a game's text field
+		return 0
 	case wmPaint:
 		paint(hwnd, &playSurf, app.PlayStamp, app.DrawPlay)
 		return 0

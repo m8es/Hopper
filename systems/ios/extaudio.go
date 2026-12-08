@@ -156,7 +156,7 @@ func registerExtAudio(m *Machine) {
 	})
 	reg("_ExtAudioFileSeek", func(m *Machine) {
 		if f := files[m.Arg(0)]; f != nil {
-			off := int64(uint64(m.Arg(2)) | uint64(m.Arg(3))<<32)
+			off := int64(uint64(m.Arg(1)) | uint64(m.Arg(2))<<32) // r1:r2 in Apple's ABI
 			f.pos = float64(off) * f.rate / f.snd.rate
 		}
 		m.Ret(0)

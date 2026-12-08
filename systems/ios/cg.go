@@ -268,6 +268,52 @@ func drawBitmap(dst, src *bitmap, t Affine, alpha float32, clip Rect) {
 	spix, dpix := src.pix, dst.pix
 	unit := func(v int32) bool { return v == 0 || v == 65536 || v == -65536 }
 	steps := unit(dsx) && unit(dsy) && (dsx == 0) != (dsy == 0)
+	// a quarter turn walks the source down its columns, a cache miss a
+	// pixel: do the rows in bands 64 pixels wide, so a source cache line
+	// read for one row is still there for the next rows
+	if dsx == 0 && !exact {
+		parallelRows(iy0, iy1, (ix1-ix0)*(iy1-iy0), func(ya, yb int) {
+			for xb := ix0; xb < ix1; xb += 64 {
+				xe := min(xb+64, ix1)
+				for y := ya; y < yb; y++ {
+					p := inv.apply(Point{float32(xb) + 0.5, float32(y) + 0.5})
+					sx := int32((p.X-0.5)*65536 + 0.5)
+					sy := int32((p.Y-0.5)*65536 + 0.5)
+					if !(steps && sx&0xffff == 0 && sy&0xffff == 0) {
+						quarterRow(dpix[y*dst.w*4:], spix, sw, sh, sx, sy, dsy, xb, xe, al)
+						continue
+					}
+					ix := (sx + 32768) >> 16
+					if ix < 0 || ix >= sw {
+						continue
+					}
+					drow := dpix[y*dst.w*4:]
+					for x := xb; x < xe; x, sy = x+1, sy+dsy {
+						iy := (sy + 32768) >> 16
+						if iy < 0 || iy >= sh {
+							continue
+						}
+						px := binary.LittleEndian.Uint32(spix[(iy*sw+ix)*4:])
+						if px == 0 {
+							continue
+						}
+						if al < 256 {
+							px = scale32(px, al)
+						}
+						o := x * 4
+						a := px >> 24
+						if a == 255 {
+							binary.LittleEndian.PutUint32(drow[o:], px)
+							continue
+						}
+						d := binary.LittleEndian.Uint32(drow[o:])
+						binary.LittleEndian.PutUint32(drow[o:], addSatPM(px, scale32(d, 256-(a+a>>7))))
+					}
+				}
+			}
+		})
+		return
+	}
 	rows := func(ya, yb int) {
 		for y := ya; y < yb; y++ {
 			p := inv.apply(Point{float32(ix0) + 0.5, float32(y) + 0.5})

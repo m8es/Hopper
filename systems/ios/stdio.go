@@ -147,28 +147,30 @@ func registerStdio(m *Machine) {
 		out(f, string(m.bytes(buf, size*n)))
 		m.Ret(n)
 	})
-	reg("_fseek", func(m *Machine) {
+	seek := func(m *Machine, off int64, whence uint32) {
 		f := m.fileOf(m.Arg(0))
 		if f == nil {
 			m.Ret(0xffffffff)
 			return
 		}
-		off := int(int32(m.Arg(1)))
-		switch m.Arg(2) {
+		switch whence {
 		case 0:
-			f.pos = off
+			f.pos = int(off)
 		case 1:
-			f.pos += off
+			f.pos += int(off)
 		case 2:
-			f.pos = len(f.data) + off
+			f.pos = len(f.data) + int(off)
 		}
 		if f.pos < 0 {
 			f.pos = 0
 		}
 		f.eof = false
 		m.Ret(0)
-	})
-	reg("_fseeko", m.importFn("_fseek"))
+	}
+	reg("_fseek", func(m *Machine) { seek(m, int64(int32(m.Arg(1))), m.Arg(2)) })
+	// off_t is 64-bit. Apple's armv7 ABI doesn't align it to an even register
+	// pair, so it takes r1:r2 and whence is in r3.
+	reg("_fseeko", func(m *Machine) { seek(m, int64(uint64(m.Arg(1))|uint64(m.Arg(2))<<32), m.Arg(3)) })
 	reg("_ftell", func(m *Machine) {
 		if f := m.fileOf(m.Arg(0)); f != nil {
 			m.Ret(uint32(f.pos))
@@ -176,7 +178,13 @@ func registerStdio(m *Machine) {
 		}
 		m.Ret(0xffffffff)
 	})
-	reg("_ftello", m.importFn("_ftell"))
+	reg("_ftello", func(m *Machine) {
+		if f := m.fileOf(m.Arg(0)); f != nil {
+			m.Ret64(uint64(f.pos))
+			return
+		}
+		m.Ret64(^uint64(0))
+	})
 	reg("_rewind", func(m *Machine) {
 		if f := m.fileOf(m.Arg(0)); f != nil {
 			f.pos, f.eof = 0, false
@@ -251,6 +259,24 @@ func registerStdio(m *Machine) {
 		m.Ret(0)
 	})
 	reg("_puts", func(m *Machine) { out(m.files[1], m.cstring(m.Arg(0))+"\n"); m.Ret(0) })
+	// perror(s): "s: <message for errno>" on stderr
+	reg("_perror", func(m *Machine) {
+		msg := "error"
+		if m.errnoP != 0 {
+			msg = fmt.Sprintf("error %d", m.r32(m.errnoP))
+		}
+		if s := m.cstring(m.Arg(0)); s != "" {
+			msg = s + ": " + msg
+		}
+		out(m.files[2], msg+"\n")
+	})
+	// no network: sockets can't be made (EAFNOSUPPORT)
+	reg("_socket", func(m *Machine) {
+		if m.errnoP != 0 {
+			m.w32(m.errnoP, 47)
+		}
+		m.Ret(0xffffffff)
+	})
 	reg("_putchar", func(m *Machine) { out(m.files[1], string([]byte{byte(m.Arg(0))})); m.Ret(m.Arg(0)) })
 	reg("_printf", func(m *Machine) {
 		s := m.cformat(m.cstring(m.Arg(0)), &varargs{m: m, idx: 1}, false)
@@ -365,8 +391,9 @@ func registerStdio(m *Machine) {
 	})
 	reg("_pread", func(m *Machine) {
 		f := fdFile(m.Arg(0))
-		off := int(m.Arg(3))
-		if f == nil || off >= len(f.data) {
+		// off_t is 64-bit: r3 and the first stack word (Apple's ABI splits it)
+		off := int(int64(uint64(m.Arg(3)) | uint64(m.Arg(4))<<32))
+		if f == nil || off < 0 || off >= len(f.data) {
 			m.Ret(0)
 			return
 		}
@@ -381,9 +408,10 @@ func registerStdio(m *Machine) {
 			m.CPU.R[1] = 0xffffffff
 			return
 		}
-		// off_t is 64-bit: r2:r3 after the fd's register (r1 is skipped)
-		off := int64(uint64(m.Arg(2)) | uint64(m.Arg(3))<<32)
-		whence := m.Arg(4)
+		// off_t is 64-bit, in r1:r2 (Apple's ABI doesn't skip to an even
+		// register), and whence is in r3
+		off := int64(uint64(m.Arg(1)) | uint64(m.Arg(2))<<32)
+		whence := m.Arg(3)
 		switch whence {
 		case 1:
 			off += int64(f.pos)

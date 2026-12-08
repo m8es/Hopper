@@ -901,6 +901,10 @@ func (a *App) Char(r rune) {
 	if a.ixlNameKey(r) {
 		return
 	}
+	if a.Sess != nil && a.PlayOpen && a.Sess.IOSEditing() {
+		a.Sess.IOSType(r) // the app's text field has the keyboard
+		return
+	}
 	if a.page == pgLibrary {
 		switch {
 		case r == 8: // backspace
