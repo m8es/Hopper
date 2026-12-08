@@ -1,6 +1,7 @@
 package emu
 
 import (
+	"archive/zip"
 	"errors"
 	"fmt"
 	"os"
@@ -70,7 +71,10 @@ func IOSAppInfo(path string) (IOSApp, error) {
 func StartIOS(path, storageDir string) (*Session, error) {
 	a, err := ios.OpenIPA(path)
 	if err != nil {
-		return nil, fmt.Errorf("%s is not an iOS app: %v", filepath.Base(path), err)
+		if errors.Is(err, zip.ErrFormat) {
+			return nil, fmt.Errorf("%s is not an iOS app: an .ipa file is a zip archive, and this file is not one (it may be damaged or only partly downloaded)", filepath.Base(path))
+		}
+		return nil, fmt.Errorf("%s is not an iOS app Hopper can read (%v)", filepath.Base(path), err)
 	}
 	if enc, err := a.Encrypted(); err == nil && enc {
 		a.Close()
