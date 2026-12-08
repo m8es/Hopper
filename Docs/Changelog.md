@@ -1,14 +1,13 @@
 # Changelog
 
 ## 0.33.24 (8 December 2026)
-- New console: the V.Flash (VTech, 2006; the V.Smile Pro in Europe). Put its boot ROM (a 2 MB
-  file such as 70004.bin) in Firmware\VFlash and the discs (BIN/CUE images, or the .7z they come
-  in: Hopper unpacks one the first time it is started) in Cartridges\VFlash. The disc loads as on
-  the console (it takes about half a minute), then the games show their titles and menus and can
-  be played through their 2D screens: the arrows are the joystick, Enter is Enter, Z X C V the
-  coloured buttons (green selects, red goes back). Save states work. The 3D pictures and the sound are not
-  emulated yet. Loading runs at about three quarters of full speed, the games themselves at full
-  speed.
+- New console: the V.Flash (VTech, 2006; the V.Smile Pro in Europe), first steps. Put its boot ROM
+  (a 2 MB file such as 70004.bin) in Firmware\VFlash and the discs (BIN/CUE images, or the .7z
+  they come in: Hopper unpacks one the first time it is started) in Cartridges\VFlash. The disc
+  loads as on the console (about half a minute), then the games show their titles and menus: the
+  arrows are the joystick, Enter is Enter, Z X C V the coloured buttons (green selects, red goes
+  back). Save states work. Spider-Man's Knowledge World opens, but its Game Zone does not start
+  yet; the 3D pictures and the sound are not emulated yet.
 - iOS: Spider-Man: An Origin Story gets past its title screen into the story. Five things stopped it:
   its loading thread never got the lock the main thread kept taking back; Hopper reused a freed
   block of memory at once (Unity still walks a list holding it); the garbage collector was never
