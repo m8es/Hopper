@@ -940,7 +940,7 @@ func slotName(slot int) string {
 // SaveSlot saves the tablet's state into a slot.
 func (a *App) SaveSlot(slot int) {
 	if a.Sess == nil {
-		a.toast("Power on first")
+		a.toast("Turn on a console or game first")
 		return
 	}
 	if a.saving {
@@ -967,7 +967,7 @@ func (a *App) SaveSlot(slot int) {
 // LoadSlot restores the tablet from a slot.
 func (a *App) LoadSlot(slot int) {
 	if a.Sess == nil {
-		a.toast("Power on first")
+		a.toast("Turn on a console or game first")
 		return
 	}
 	if _, err := os.Stat(a.statePath(slot)); err != nil {
@@ -1023,7 +1023,15 @@ func (a *App) slot(i int) *slotInfo {
 
 func (a *App) drawStates(c *Canvas, x, y, w int) {
 	ytitle := y
-	y = a.heading(c, x, y, w, "Save states", "Freeze the console exactly as it is and come back to that moment later. Each console has its own slots.")
+	sub := "Freeze the console exactly as it is and come back to that moment later. Each console has its own slots: turn one on to use them."
+	if a.Sess != nil {
+		name := "LeapPad2"
+		if sys, ok := emu.SystemByID(a.runSys); ok {
+			name = sys.Name
+		}
+		sub = "Freeze the console exactly as it is and come back to that moment later. These are the " + name + "'s slots; each console has its own."
+	}
+	y = a.heading(c, x, y, w, "Save states", sub)
 	w = min(w, a.px(820))
 	gap := a.px(16)
 	cwid := (w - 2*gap) / 3
@@ -1053,8 +1061,11 @@ func (a *App) drawStates(c *Canvas, x, y, w int) {
 		c.Outline(cx, cy, cwid, chgt, a.px(12), 1, cLine, cCard)
 		tx, ty := cx+a.px(12), cy+a.px(12)
 		c.Fill(tx, ty, tw, th, cDeep)
-		s := a.slot(i)
-		line := "Empty"
+		var s *slotInfo
+		line := "Turn on a console to use"
+		if a.Sess != nil {
+			s, line = a.slot(i), "Empty"
+		}
 		if s != nil && s.info != nil {
 			if len(s.thumb) == s.info.ThumbW*s.info.ThumbH*4 && s.info.ThumbW > 0 {
 				// Shown the way the picture is currently turned, fitted into the frame.
@@ -1089,6 +1100,9 @@ func (a *App) drawStates(c *Canvas, x, y, w int) {
 		c.Text(a.F.Small, tx, ty+th+a.px(34), line, cMuted)
 		slot := i
 		bx := tx
+		if a.Sess == nil {
+			continue
+		}
 		bx += a.button(c, bx, ty+th+a.px(54), 0, "Save", false, func() { a.SaveSlot(slot) }) + a.px(8)
 		if s != nil && s.info != nil && s.info.Version == Version {
 			a.button(c, bx, ty+th+a.px(54), 0, "Load", true, func() { a.LoadSlot(slot) })
