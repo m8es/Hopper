@@ -82,6 +82,12 @@
   now take the fast drawing path.
 - Console page: with nothing running it says to turn a console on. A console that switches itself
   off now says it does so when left alone, and how to turn it on again.
+- V.Flash: a disc .7z whose download was cut short shows "incomplete download" on its card,
+  instead of failing only when started.
+- A zipped cartridge (ClickStart, V.Smile, Telestory, Plug & Play, SmarTV) or an .ipa that will not
+  open now says the file is damaged or only partly downloaded, in place of the zip reader's error.
+- iOS: toolbar buttons and items, a text view's font and thread scheduling settings, which
+  Spider-Man and Wreck-It Ralph ask for.
 ## 0.33.23 (8 December 2026)
 - New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
   Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;
