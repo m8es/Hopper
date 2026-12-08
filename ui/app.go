@@ -1917,8 +1917,8 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	y += a.choice(c, x, y, w, "Upscaling", "How the picture is enlarged to fit the window.", []string{"Sharp", "Smooth", "Enhanced 4K", "Pixel perfect"}, a.Set.Filter, func(i int) { a.Set.Filter = i; a.save() })
 	half := (w - a.px(24)) / 2
 	x2 := x + half + a.px(24)
-	a.choice(c, x, y, half, "Menus", "Sign-in and home screens.", []string{"0", "90", "180", "270"}, a.Set.Rotate, func(i int) { a.Set.Rotate = i; a.save() })
-	y += a.choice(c, x2, y, half, "Games", "Hopper switches by itself.", []string{"0", "90", "180", "270"}, a.Set.GameRotate, func(i int) { a.Set.GameRotate = i; a.save() })
+	a.choice(c, x, y, half, "Turn menus", "Sign-in and home screens.", []string{"0°", "90°", "180°", "270°"}, a.Set.Rotate, func(i int) { a.Set.Rotate = i; a.save() })
+	y += a.choice(c, x2, y, half, "Turn games", "Hopper switches by itself.", []string{"0°", "90°", "180°", "270°"}, a.Set.GameRotate, func(i int) { a.Set.GameRotate = i; a.save() })
 	y0 := y
 	y += a.toggle(c, x, y, half, "Fill the window", "Make the picture as large as the window allows.", a.Set.Fill, func() { a.Set.Fill = !a.Set.Fill; a.save() })
 	y += a.toggle(c, x, y, half, "Show the tablet's shell", "Draw the tablet's body around the picture.", a.Set.Shell, func() { a.Set.Shell = !a.Set.Shell; a.save() })
