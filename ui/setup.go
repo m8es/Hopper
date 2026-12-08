@@ -734,7 +734,7 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	m2Body := "Needs your MobiGo 2's 128 KB internal ROM, 2 MB SPI flash and 132 MB NAND flash. Choose a folder or zip holding them; Hopper finds each by its size."
 	m1Body := "Needs your MobiGo's 8 MB system ROM: a .bin, or a .zip holding it. Cartridges are shared with the MobiGo 2."
 	csBtns := []btn{{"Choose BIOS file…", a.chooseClickBIOS}}
-	m2Btns := []btn{{"Folder…", a.chooseMobiGo2Folder}, {"Zip…", a.chooseMobiGo2Zip}, {"Name…", a.editMobiGoName}}
+	m2Btns := []btn{{"Folder…", a.chooseMobiGo2Folder}, {"Zip…", a.chooseMobiGo2Zip}, {"Child's name…", a.editMobiGoName}}
 	hh := max(measureCard(third, csBody, csBtns), measureCard(third, m2Body, m2Btns), measureCard(third, m1Body, nil))
 	card(x, third, hh, "ClickStart", csOK, st(csOK), csBody, csBtns)
 	card(x+third+gap, third, hh, "MobiGo 2", m2OK, st(m2OK), m2Body, m2Btns)
