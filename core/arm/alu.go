@@ -70,6 +70,16 @@ func addc(a, b uint32, cin bool) (r uint32, co, vo bool) {
 	return
 }
 
+// addFlags is a + b + cin, setting N, Z, C and V when s (ADD, and SUB/CMP
+// as a + ^b + 1).
+func (c *CPU) addFlags(a, b uint32, cin bool, s bool) uint32 {
+	r, co, vo := addc(a, b, cin)
+	if s {
+		c.N, c.Z, c.C, c.V = int32(r) < 0, r == 0, co, vo
+	}
+	return r
+}
+
 func (c *CPU) setNZ(r uint32) {
 	c.N = int32(r) < 0
 	c.Z = r == 0
