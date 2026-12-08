@@ -80,7 +80,7 @@ type Machine struct {
 	ui               uiState
 	frames           int
 	ticks            int64 // emulated time the frames have covered, in 1/tickRate s
-	mainParked       bool // UIApplicationMain has taken over the main thread
+	mainParked       bool  // UIApplicationMain has taken over the main thread
 	parkNow          bool
 	imageCache       map[string]uint32
 	ctxStack         []uint32 // UIGraphics context stack
