@@ -163,6 +163,39 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 			}
 		}
 	}
+	// sample is a bilinear fetch at texel position s, t (16.16, centres at
+	// whole numbers), with the texture's wrap modes
+	sample := func(s, t int32) uint32 {
+		x0, y0 := s>>16, t>>16
+		fx, fy := uint32((s>>8)&255), uint32((t>>8)&255)
+		var x1, y1 int32
+		if clampS || !p2w || wrapS == 0x8370 {
+			x1 = wrap(x0+1, tw, wrapS, p2w)
+			x0 = wrap(x0, tw, wrapS, p2w)
+		} else {
+			x1 = (x0 + 1) & (tw - 1)
+			x0 &= tw - 1
+		}
+		if clampT || !p2h || wrapT == 0x8370 {
+			y1 = wrap(y0+1, th, wrapT, p2h)
+			y0 = wrap(y0, th, wrapT, p2h)
+		} else {
+			y1 = (y0 + 1) & (th - 1)
+			y0 &= th - 1
+		}
+		r0, r1 := y0*tw*4, y1*tw*4
+		c00 := binary.LittleEndian.Uint32(tpix[r0+x0*4:])
+		c10 := binary.LittleEndian.Uint32(tpix[r0+x1*4:])
+		c01 := binary.LittleEndian.Uint32(tpix[r1+x0*4:])
+		c11 := binary.LittleEndian.Uint32(tpix[r1+x1*4:])
+		if half {
+			return avg32(avg32(c00, c10), avg32(c01, c11))
+		}
+		return lerp32(lerp32(c00, c10, fx), lerp32(c01, c11, fx), fy)
+	}
+	// the common case gets a loop of its own: filtered texture, white,
+	// no alpha test, depth (if any) flat
+	tight := textured && !near && !replace && !d.alphaTest && (!depth || flatZ)
 	rows := func(ya, yb int) {
 		for y := ya; y < yb; y++ {
 			py := float32(y) + 0.5
@@ -196,6 +229,35 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 			t := int32(ft*65536) - 32768
 			ds, dt := int32(as*65536), int32(at*65536)
 			row := y * cw
+			if tight {
+				// the covered pixels of a row are contiguous: find them,
+				// then run without per-pixel edge tests
+				in := func(e0, e1, e2 float32) bool {
+					return (e0 > 0 || e0 == 0 && tl[0]) && (e1 > 0 || e1 == 0 && tl[1]) && (e2 > 0 || e2 == 0 && tl[2])
+				}
+				for x < xe && !in(e0, e1, e2) {
+					x, e0, e1, e2, s, t = x+1, e0+ex[0], e1+ex[1], e2+ex[2], s+ds, t+dt
+				}
+				end := x
+				for k := xe - 1; k > x; k-- {
+					dk := float32(k - x)
+					if in(e0+ex[0]*dk, e1+ex[1]*dk, e2+ex[2]*dk) {
+						end = k + 1
+						break
+					}
+				}
+				if end == x && x < xe {
+					end = x + 1 // just the first
+				}
+				if x < end {
+					var drow []float32
+					if depth {
+						drow = dep[row+x : row+end]
+					}
+					spanBilinear(pix[(row+x)*4:(row+end)*4], drow, tpix, tw, th, s, t, ds, dt, blendMode, depth, dFunc, dWrite, sz[0], half, white, ci, sample)
+				}
+				continue
+			}
 			for ; x < xe; x, e0, e1, e2, s, t = x+1, e0+ex[0], e1+ex[1], e2+ex[2], s+ds, t+dt {
 				if !((e0 > 0 || e0 == 0 && tl[0]) && (e1 > 0 || e1 == 0 && tl[1]) && (e2 > 0 || e2 == 0 && tl[2])) {
 					continue
@@ -219,33 +281,7 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 						iy := wrap((t+32768)>>16, th, wrapT, p2h)
 						px = binary.LittleEndian.Uint32(tpix[(iy*tw+ix)*4:])
 					} else {
-						x0, y0 := s>>16, t>>16
-						fx, fy := uint32((s>>8)&255), uint32((t>>8)&255)
-						var x1, y1 int32
-						if clampS || !p2w || wrapS == 0x8370 {
-							x1 = wrap(x0+1, tw, wrapS, p2w)
-							x0 = wrap(x0, tw, wrapS, p2w)
-						} else {
-							x1 = (x0 + 1) & (tw - 1)
-							x0 &= tw - 1
-						}
-						if clampT || !p2h || wrapT == 0x8370 {
-							y1 = wrap(y0+1, th, wrapT, p2h)
-							y0 = wrap(y0, th, wrapT, p2h)
-						} else {
-							y1 = (y0 + 1) & (th - 1)
-							y0 &= th - 1
-						}
-						r0, r1 := y0*tw*4, y1*tw*4
-						c00 := binary.LittleEndian.Uint32(tpix[r0+x0*4:])
-						c10 := binary.LittleEndian.Uint32(tpix[r0+x1*4:])
-						c01 := binary.LittleEndian.Uint32(tpix[r1+x0*4:])
-						c11 := binary.LittleEndian.Uint32(tpix[r1+x1*4:])
-						if half {
-							px = avg32(avg32(c00, c10), avg32(c01, c11))
-						} else {
-							px = lerp32(lerp32(c00, c10, fx), lerp32(c01, c11, fx), fy)
-						}
+						px = sample(s, t)
 					}
 					if replace {
 						if u.t.format == 0x1907 || u.t.format == 0x1909 {
@@ -369,4 +405,75 @@ func addSat32(a, b uint32) uint32 {
 		out |= v << sh
 	}
 	return out
+}
+
+// spanBilinear draws a run of covered pixels with a filtered texture (see
+// rasterFast's tight case): dst is the run's pixels, dep its depths when
+// testing depth. Texels away from the texture's edges are read directly;
+// the rest go through sample, which applies the wrap modes.
+func spanBilinear(dst []byte, dep []float32, tpix []byte, tw, th, s, t, ds, dt int32, blendMode int,
+	depth bool, dFunc uint32, dWrite bool, z float32, half, white bool, ci [4]int32, sample func(s, t int32) uint32) {
+	n := len(dst) / 4
+	for i := 0; i < n; i, s, t = i+1, s+ds, t+dt {
+		if depth && !depthPass(dFunc, z, dep[i]) {
+			continue
+		}
+		var px uint32
+		x0, y0 := s>>16, t>>16
+		if uint32(x0) < uint32(tw-1) && uint32(y0) < uint32(th-1) {
+			o := (y0*tw + x0) * 4
+			r := tpix[o : o+tw*4+8]
+			c00 := binary.LittleEndian.Uint32(r)
+			c10 := binary.LittleEndian.Uint32(r[4:])
+			c01 := binary.LittleEndian.Uint32(r[tw*4:])
+			c11 := binary.LittleEndian.Uint32(r[tw*4+4:])
+			if half {
+				px = avg32(avg32(c00, c10), avg32(c01, c11))
+			} else {
+				fx, fy := uint32((s>>8)&255), uint32((t>>8)&255)
+				px = lerp32(lerp32(c00, c10, fx), lerp32(c01, c11, fx), fy)
+			}
+		} else {
+			px = sample(s, t)
+		}
+		if !white { // modulated by the vertex colour
+			r := (int32(px&255) * ci[0]) >> 8
+			g := (int32(px>>8&255) * ci[1]) >> 8
+			b := (int32(px>>16&255) * ci[2]) >> 8
+			a := (int32(px>>24) * ci[3]) >> 8
+			px = uint32(r) | uint32(g)<<8 | uint32(b)<<16 | uint32(a)<<24
+		}
+		if depth && dWrite {
+			dep[i] = z
+		}
+		a := int32(px >> 24)
+		o := i * 4
+		switch blendMode {
+		case 1:
+			if a == 0 {
+				continue
+			}
+			if a < 255 {
+				px = lerp32(binary.LittleEndian.Uint32(dst[o:]), px, uint32(a+a>>7))
+			}
+		case 2:
+			if a == 0 && px == 0 {
+				continue
+			}
+			if a < 255 {
+				px = addSat32(px, scale32(binary.LittleEndian.Uint32(dst[o:]), uint32(256-(a+a>>7))))
+			}
+		case 3:
+			if px == 0 {
+				continue
+			}
+			px = addSat32(px, binary.LittleEndian.Uint32(dst[o:]))
+		case 4:
+			if a == 0 {
+				continue
+			}
+			px = addSat32(scale32(px, uint32(a+a>>7)), binary.LittleEndian.Uint32(dst[o:]))
+		}
+		binary.LittleEndian.PutUint32(dst[o:], px)
+	}
 }
