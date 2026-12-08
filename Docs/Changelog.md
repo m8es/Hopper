@@ -91,6 +91,8 @@
 - iOS: Wreck-It Ralph's Read opens the story; it used to stop the app. A thread waiting for a lock
   held by a sleeping thread now lets time pass, so the sleeper wakes and lets go (before, the lock
   was taken from it, and Unity's loader lost the file it was reading).
+- Games page: a console's tab lists the files in its folder that it does not recognise as its games,
+  where they used to be left out without a word.
 - iOS: apps get a network that only knows the device itself (sockets, the loopback interface), and
   memory mapped at a fixed address, which Unity and its garbage collector ask for. Spider-Man and
   Wreck-It can be started from the Games page; Wreck-It's races still stop.
