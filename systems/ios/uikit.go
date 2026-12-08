@@ -1,9 +1,9 @@
 package ios
 
 import (
-	"time"
 	"fmt"
 	"math"
+	"time"
 )
 
 // UIKit: the application object and its run loop, the screen, the device,
