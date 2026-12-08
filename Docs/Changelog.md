@@ -78,6 +78,10 @@
 - iOS: Spider-Man and Wreck-It Ralph (Unity) now show in landscape, upright and filling the screen;
   they started in portrait, with the sides of their pages cut off. Both leave their start-up
   orientation blank, and Unity turns its picture only when told the device has turned.
+- iOS: Spider-Man draws about a third faster: its flat pages, seen through a perspective camera,
+  now take the fast drawing path.
+- Console page: with nothing running it says to turn a console on. A console that switches itself
+  off now says it does so when left alone, and how to turn it on again.
 ## 0.33.23 (8 December 2026)
 - New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
   Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;
