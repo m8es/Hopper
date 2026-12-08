@@ -722,6 +722,7 @@ type glslRun struct {
 	isolate  int
 	discard  bool
 	unsure   bool // something could not be followed exactly
+	multiTex bool // a second lookup at other coordinates
 	steps    int
 }
 
@@ -1368,6 +1369,7 @@ func (r *glslRun) builtin(name string, args []*glslVal) *glslVal {
 				// marked, so the shader is approximate only if it is used
 				// (Unity's two-stage combiners sample both units even when
 				// the second stage ignores its texture).
+				r.multiTex = true
 				out := newVal("vec4")
 				for k := range out.c {
 					out.c[k].bad = true

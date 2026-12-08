@@ -35,6 +35,12 @@ type glProgram struct {
 	// fragSh is the shader they were found for.
 	fragLocs []int
 	fragSh   *glslShader
+	// vc and fc are the shaders compiled for plain numbers (nil when
+	// they use something that form doesn't follow), with their frames
+	// and uniform loaders
+	vc, fc       *glslProg
+	vfr, ffr     []float32
+	vload, fload func(fr []float32)
 	// fragGlobals are reused by per-vertex fragment runs
 	fragGlobals   map[string]*glslVal
 	fragGlobalsSh *glslShader
@@ -254,6 +260,15 @@ func registerGLES2(m *Machine, c func() *glCtx) {
 			}
 		}
 		p.linked = p.vsh != nil && p.fsh != nil && p.vsh.err == "" && p.fsh.err == ""
+		p.vc, p.fc = nil, nil
+		if p.linked && !noCompiledGLSL {
+			if p.vc = compileGLSL(p.vsh, false); p.vc != nil {
+				p.vfr, p.vload = p.vc.NewFrame(), p.vc.uniformLoader(p.vsh, p)
+			}
+			if p.fc = compileGLSL(p.fsh, true); p.fc != nil {
+				p.ffr, p.fload = p.fc.NewFrame(), p.fc.uniformLoader(p.fsh, p)
+			}
+		}
 		if !p.linked {
 			p.log = "shader not understood"
 		}
@@ -673,7 +688,7 @@ func (m *Machine) fragFor(p *glProgram) *fragProg {
 	}
 	if !fp.ok && r.sh.err == "" && len(r.texUnits) <= 1 && !fp.discard {
 		// run per vertex instead
-		fp = &fragProg{usesTex: r.usesTex, texFrom: r.texFrom, texUnit: r.texUnit, perVert: true, ok: true}
+		fp = &fragProg{usesTex: r.usesTex, texFrom: r.texFrom, texUnit: r.texUnit, perVert: true, ok: true, skip: r.multiTex}
 	}
 	if !fp.ok {
 		m.logOnce("gl: a fragment shader does more than Hopper follows; it is drawn approximately")
@@ -739,6 +754,30 @@ func (m *Machine) fragAtVertex(p *glProgram, fp *fragProg, vr *glslRun) (mul, ad
 	}
 	return
 }
+
+// fragAtVertexC is fragAtVertex for a compiled shader: run with every
+// texel 0 for the additive part, then with every texel 1 for the factor.
+func fragAtVertexC(fc *glslProg, fr []float32, usesTex bool) (mul, add [4]float32) {
+	probe := float32(0)
+	fc.tex = func(unit int, coord []float32, out []float32) { out[0], out[1], out[2], out[3] = probe, probe, probe, probe }
+	o := fc.globals["gl_FragColor"].off
+	clear(fr[o : o+4])
+	fc.Run(fr)
+	copy(add[:], fr[o:o+4])
+	if !usesTex {
+		return
+	}
+	probe = 1
+	clear(fr[o : o+4])
+	fc.Run(fr)
+	for j := 0; j < 4; j++ {
+		mul[j] = fr[o+j] - add[j]
+	}
+	return
+}
+
+// noCompiledGLSL turns the compiled shader form off (tests compare).
+var noCompiledGLSL bool
 
 // combinedFrag reduces a fragment shader that samples several units at the
 // same coordinates. Each lookup's part is found by running the shader with
@@ -867,61 +906,141 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 	}
 	cache := make([]glVert, maxI+1)
 	have := make([]bool, maxI+1)
+	// compiled path
+	vc := p.vc
+	var vatt []struct {
+		off, n int
+		a      *glAttrib
+	}
+	var fcVary [][3]int // fragment offset, vertex offset, size
+	pfr := p.ffr
+	if vc != nil {
+		p.vload(p.vfr)
+		for _, at := range attrs {
+			gv := vc.globals[at.name]
+			vatt = append(vatt, struct {
+				off, n int
+				a      *glAttrib
+			}{gv.off, glslSize(gv.typ), at.a})
+		}
+		if fp.perVert && p.fc != nil {
+			p.fload(pfr)
+			for _, gv := range p.fsh.globals {
+				if gv.qual != "varying" {
+					continue
+				}
+				if src, ok := vc.globals[gv.name]; ok {
+					fcVary = append(fcVary, [3]int{p.fc.globals[gv.name].off, src.off, min(glslSize(gv.typ), glslSize(src.typ))})
+				}
+			}
+		}
+	}
+	varying := func(name string) []float32 {
+		if vc != nil {
+			gv, ok := vc.globals[name]
+			if !ok {
+				return nil
+			}
+			return p.vfr[gv.off : gv.off+glslSize(gv.typ)]
+		}
+		if vv := vr.globals[name]; vv != nil {
+			out := make([]float32, len(vv.c))
+			for k := range vv.c {
+				out[k] = vv.c[k].val()
+			}
+			return out
+		}
+		return nil
+	}
 	vert := func(i int) *glVert {
 		if have[i] {
 			return &cache[i]
 		}
 		have[i] = true
 		v := &cache[i]
-		for _, at := range attrs {
-			val := vr.globals[at.name]
-			cur := at.a.cur
-			if !at.a.on && cur == [4]float32{} {
-				cur[3] = 1
-			}
-			for k := range val.c {
-				f := float32(0)
-				switch {
-				case at.a.on && k < at.a.p.size:
-					f = m.fetch(g, &at.a.p, i, k, at.a.norm)
-				case at.a.on:
-					if k == 3 {
-						f = 1
-					}
-				case k < 4:
-					f = cur[k]
+		if vc != nil {
+			fr := p.vfr
+			for _, at := range vatt {
+				cur := at.a.cur
+				if !at.a.on && cur == [4]float32{} {
+					cur[3] = 1
 				}
-				val.c[k] = symConst(f)
+				for k := 0; k < at.n; k++ {
+					f := float32(0)
+					switch {
+					case at.a.on && k < at.a.p.size:
+						f = m.fetch(g, &at.a.p, i, k, at.a.norm)
+					case at.a.on:
+						if k == 3 {
+							f = 1
+						}
+					case k < 4:
+						f = cur[k]
+					}
+					fr[at.off+k] = f
+				}
 			}
+			pos := vc.globals["gl_Position"].off
+			clear(fr[pos : pos+4])
+			vc.Run(fr)
+			v.x, v.y, v.z, v.w = fr[pos], fr[pos+1], fr[pos+2], fr[pos+3]
+		} else {
+			for _, at := range attrs {
+				val := vr.globals[at.name]
+				cur := at.a.cur
+				if !at.a.on && cur == [4]float32{} {
+					cur[3] = 1
+				}
+				for k := range val.c {
+					f := float32(0)
+					switch {
+					case at.a.on && k < at.a.p.size:
+						f = m.fetch(g, &at.a.p, i, k, at.a.norm)
+					case at.a.on:
+						if k == 3 {
+							f = 1
+						}
+					case k < 4:
+						f = cur[k]
+					}
+					val.c[k] = symConst(f)
+				}
+			}
+			pos := vr.globals["gl_Position"]
+			for k := range pos.c {
+				pos.c[k] = symConst(0)
+			}
+			vr.steps = 0
+			vr.runMain()
+			v.x, v.y, v.z, v.w = pos.c[0].val(), pos.c[1].val(), pos.c[2].val(), pos.c[3].val()
 		}
-		pos := vr.globals["gl_Position"]
-		for k := range pos.c {
-			pos.c[k] = symConst(0)
-		}
-		vr.steps = 0
-		vr.runMain()
-		v.x, v.y, v.z, v.w = pos.c[0].val(), pos.c[1].val(), pos.c[2].val(), pos.c[3].val()
 		// colour inputs
 		v.col = [4]float32{1, 1, 1, 1}
 		var cs [5]float32
 		cs[0] = 1
 		for k, s := range slots {
-			if vv := vr.globals[s.v]; vv != nil && s.c < len(vv.c) {
-				cs[1+k] = vv.c[s.c].val()
+			if vv := varying(s.v); s.c < len(vv) {
+				cs[1+k] = vv[s.c]
 			}
 		}
-		if fp.perVert {
+		switch {
+		case fp.perVert && vc != nil && p.fc != nil:
+			for _, f := range fcVary {
+				copy(pfr[f[0]:f[0]+f[2]], p.vfr[f[1]:f[1]+f[2]])
+			}
+			v.col, v.add = fragAtVertexC(p.fc, pfr, fp.usesTex)
+		case fp.perVert:
 			v.col, v.add = m.fragAtVertex(p, fp, vr)
-		} else if fp.modulate || fp.plain {
+		case fp.modulate || fp.plain:
 			for j := 0; j < 4; j++ {
 				v.col[j] = fp.colW[j] * cs[fp.colSlot[j]]
 			}
-		} else {
+		default:
 			copy(v.col[:], cs[1:])
 		}
 		if fp.usesTex {
-			if tv := vr.globals[fp.texFrom]; tv != nil && len(tv.c) >= 2 {
-				v.tc[0] = [2]float32{tv.c[0].val(), tv.c[1].val()}
+			if tv := varying(fp.texFrom); len(tv) >= 2 {
+				v.tc[0] = [2]float32{tv[0], tv[1]}
 			}
 		}
 		return v
@@ -964,8 +1083,8 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 				continue
 			}
 			s := float32(1)
-			if ps := vr.globals["gl_PointSize"]; ps != nil {
-				s = max(1, ps.c[0].val())
+			if ps := varying("gl_PointSize"); len(ps) > 0 {
+				s = max(1, ps[0])
 			}
 			cx := (v.x/v.w+1)*d.vp[2]/2 + d.vp[0]
 			cy := (v.y/v.w+1)*d.vp[3]/2 + d.vp[1]
