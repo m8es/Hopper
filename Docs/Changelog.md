@@ -38,7 +38,8 @@
 - Didj and Leapster Explorer: the Save states page shows each state's picture and time (they
   were not read back).
 - Console descriptions brought up to date: the ClickStart has music and speech, the InnoTab 2
-  cartridges, the camera and save states.
+  cartridges, the camera and save states, and the Beena's music uses its wave ROM (the stand-in
+  synthesizer only plays without it).
 - Games page: a console that needs firmware says so under its name ("Needs firmware: see Set up");
   the words used to run off the right edge of narrow cards.
 - Status page: the LeapPad2's cartridges, cameras and microphone show as working, as they have for
