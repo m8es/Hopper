@@ -7,8 +7,8 @@ import "testing"
 // change, or, if it is deliberate, update the value (and say so in the
 // changelog).
 const (
-	colorLayout   uint64 = 0x1faecb066f903818
-	classicLayout uint64 = 0x9607e67798af20a2
+	colorLayout   uint64 = 0x7a4f4f1a8dc5f67f
+	classicLayout uint64 = 0x19e9172b3ad66379
 	multiLayout   uint64 = 0x5574c92018c46fdb
 )
 

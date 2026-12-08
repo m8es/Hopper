@@ -109,17 +109,16 @@ func StartPixterClassic(fwDir, storeDir, cart string) (*Session, error) {
 		return nil, err
 	}
 	var cd *pixter.Dump
+	var ct pixter.Tunes
 	if cart != "" {
-		if cd, err = PixterDump(cart); err != nil || cd.Kind != pixter.KindClassic {
+		var ft *pixter.FileTunes
+		if cd, ft, err = pixter.OpenDump(cart); err != nil || cd.Kind != pixter.KindClassic {
 			return nil, errors.New(filepath.Base(cart) + " is not a Pixter cartridge dump")
 		}
+		ct = ft
 	}
 	pc := &pixterCore{cl: pixter.NewClassic(fw.Code, cd, ram)}
-	var ct [][]byte
-	if cd != nil {
-		ct = cd.Melodies
-	}
-	pc.cl.SetMelodies(fw.Melodies, ct)
+	pc.cl.SetMelodies(fw.Tunes(), ct)
 	if storeDir != "" {
 		os.MkdirAll(storeDir, 0o755)
 		pc.flash = filepath.Join(storeDir, "EEPROM.bin")

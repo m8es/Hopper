@@ -330,7 +330,7 @@ func (m *Classic) Touch(x, y int, down bool) {
 }
 
 // SetMelodies gives the console's and the cartridge's melody recordings.
-func (m *Classic) SetMelodies(console, cart [][]byte) {
+func (m *Classic) SetMelodies(console, cart Tunes) {
 	m.snd.melody.tunes, m.snd.cartMel.tunes = console, cart
 }
 

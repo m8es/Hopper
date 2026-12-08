@@ -105,19 +105,17 @@ func StartPixter(fwDir, storeDir, cart string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	var cd *pixter.Dump
+	var code []byte
+	var tunes pixter.Tunes
 	if cart != "" {
-		if cd, err = PixterDump(cart); err != nil || !cd.IsCart() {
+		cd, ft, err := pixter.OpenDump(cart) // the melodies stay in the file
+		if err != nil || !cd.IsCart() {
 			return nil, errors.New(filepath.Base(cart) + " is not a Pixter Color cartridge dump")
 		}
-	}
-	var code []byte
-	var tunes [][]byte
-	if cd != nil {
-		code, tunes = cd.Code, cd.Melodies
+		code, tunes = cd.Code, ft
 	}
 	pc := &pixterCore{m: pixter.NewColor(fw.Code, code)}
-	pc.m.SetMelodies(fw.Melodies, tunes)
+	pc.m.SetMelodies(fw.Tunes(), tunes)
 	if storeDir != "" {
 		os.MkdirAll(storeDir, 0o755)
 		pc.flash = filepath.Join(storeDir, "Save chip.bin")

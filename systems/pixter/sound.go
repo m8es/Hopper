@@ -23,8 +23,20 @@ const OutRate = 22050
 // is timer 0 at /16 with a compare of 403.
 const SysClk = 51712000
 
+// Tunes are a melody chip's recordings.
+type Tunes interface {
+	Len() int
+	Tune(i int) []byte // nil where absent
+}
+
+// MemTunes are recordings held in memory.
+type MemTunes [][]byte
+
+func (t MemTunes) Len() int          { return len(t) }
+func (t MemTunes) Tune(i int) []byte { return t[i] }
+
 type melodyChip struct {
-	tunes [][]byte
+	tunes Tunes
 	msT   uint64 // clock ticks in a millisecond (0: the Pixter Color's)
 
 	clk, data bool
@@ -83,7 +95,7 @@ func (c *melodyChip) finish(now uint64) {
 		return
 	}
 	idx := int(c.cmd & (1<<(n-3) - 1))
-	if idx == 1<<(n-3)-1 || idx >= len(c.tunes) || c.tunes[idx] == nil {
+	if idx == 1<<(n-3)-1 || c.tunes == nil || idx >= c.tunes.Len() || c.tunes.Tune(idx) == nil {
 		c.cur = 0
 		return
 	}
@@ -96,11 +108,15 @@ func (c *melodyChip) playing() bool { return c.cur != 0 }
 
 // next gives the next output sample (signed, about +-127*4).
 func (c *melodyChip) next() int32 {
-	if c.cur == 0 || c.cur > len(c.tunes) {
+	if c.cur == 0 || c.tunes == nil || c.cur > c.tunes.Len() {
 		c.cur = 0
 		return 0
 	}
-	tune := c.tunes[c.cur-1]
+	tune := c.tunes.Tune(c.cur - 1)
+	if len(tune) == 0 {
+		c.cur = 0
+		return 0
+	}
 	if c.pos >= len(tune) {
 		c.pos = 0
 	}
@@ -200,6 +216,6 @@ func (m *Color) melodyLines() {
 }
 
 // SetMelodies gives the console's and the cartridge's melodies.
-func (m *Color) SetMelodies(console, cart [][]byte) {
+func (m *Color) SetMelodies(console, cart Tunes) {
 	m.snd.inner.tunes, m.snd.cart.tunes = console, cart
 }

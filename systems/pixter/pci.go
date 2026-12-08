@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"os"
 )
 
 // Kinds of Pixter a dump is for.
@@ -127,4 +128,117 @@ func Probe(r io.ReaderAt) (kind int, cart bool, err error) {
 		return 0, false, err
 	}
 	return kind, binary.LittleEndian.Uint32(w[:]) == 0xaa5566cc, nil
+}
+
+// Melodies are the dump's recordings, in memory.
+func (d *Dump) Tunes() Tunes { return MemTunes(d.Melodies) }
+
+// FileTunes reads a dump's recordings from its file when they are wanted,
+// keeping only the last one: some dumps hold hundreds of megabytes of
+// them (Symphony Painter).
+type FileTunes struct {
+	Path  string
+	Off   []uint32 // start of each melody (0: none)
+	End   []uint32
+	cache []byte
+	at    int
+}
+
+func (t *FileTunes) Len() int { return len(t.Off) }
+
+func (t *FileTunes) Tune(i int) []byte {
+	if i < 0 || i >= len(t.Off) || t.Off[i] == 0 {
+		return nil
+	}
+	if t.cache != nil && t.at == i {
+		return t.cache
+	}
+	f, err := os.Open(t.Path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	b := make([]byte, t.End[i]-t.Off[i])
+	if _, err := f.ReadAt(b, int64(t.Off[i])); err != nil {
+		return nil
+	}
+	t.cache, t.at = b, i
+	return b
+}
+
+// OpenDump reads a .pci file's header and code, leaving the melodies in
+// the file (Melodies is nil; use the returned Tunes).
+func OpenDump(path string) (*Dump, *FileTunes, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	var h [20]byte
+	if _, err := f.ReadAt(h[:], 0); err != nil || h[15] != 1 {
+		return nil, nil, errors.New("not a Pixter dump")
+	}
+	d := &Dump{}
+	switch string(h[:15]) {
+	case "PIXTER CLASSIC!":
+		d.Kind = KindClassic
+	case "PIXTER COLOR!!!":
+		d.Kind = KindColor
+	case "PIXTER MULTI!!!":
+		d.Kind = KindMulti
+	default:
+		return nil, nil, errors.New("not a Pixter dump")
+	}
+	n := int(binary.LittleEndian.Uint32(h[16:]))
+	if n > 4096 {
+		return nil, nil, errors.New("damaged Pixter dump (melody table)")
+	}
+	tab := make([]byte, 4*n+12)
+	if _, err := f.ReadAt(tab, 20); err != nil {
+		return nil, nil, err
+	}
+	mel := make([]uint32, n)
+	for i := range mel {
+		mel[i] = binary.LittleEndian.Uint32(tab[4*i:])
+	}
+	c0 := binary.LittleEndian.Uint32(tab[4*n:])
+	c1 := binary.LittleEndian.Uint32(tab[4*n+4:])
+	end := binary.LittleEndian.Uint32(tab[4*n+8:])
+	if int64(end) != fi.Size() || c0 == 0 || c0 > end || c1 > end {
+		return nil, nil, errors.New("damaged Pixter dump (offsets)")
+	}
+	starts := append(append([]uint32{}, mel...), c0, c1, end)
+	next := func(o uint32) uint32 {
+		e := end
+		for _, s := range starts {
+			if s > o && s < e {
+				e = s
+			}
+		}
+		return e
+	}
+	read := func(o uint32) ([]byte, error) {
+		b := make([]byte, next(o)-o)
+		_, err := f.ReadAt(b, int64(o))
+		return b, err
+	}
+	if d.Code, err = read(c0); err != nil {
+		return nil, nil, err
+	}
+	if c1 != 0 {
+		if d.Code1, err = read(c1); err != nil {
+			return nil, nil, err
+		}
+	}
+	ft := &FileTunes{Path: path, Off: mel, End: make([]uint32, n)}
+	for i, o := range mel {
+		if o != 0 {
+			ft.End[i] = next(o)
+		}
+	}
+	return d, ft, nil
 }

@@ -2,6 +2,7 @@ package pixter
 
 import (
 	"bytes"
+	"os"
 	"testing"
 )
 
@@ -74,5 +75,41 @@ func TestMultiStateRoundTrip(t *testing.T) {
 	b.Run(1000)
 	if a.CPU.R[0] != b.CPU.R[0] || a.read8(0x20000000) != b.read8(0x20000000) {
 		t.Fatalf("after restore r0 %d, want %d", b.CPU.R[0], a.CPU.R[0])
+	}
+}
+
+// OpenDump reads the same code and melodies as Parse.
+func TestOpenDump(t *testing.T) {
+	// a dump with two melodies (one absent) and code
+	var b []byte
+	b = append(b, "PIXTER COLOR!!!"...)
+	b = append(b, 1)
+	le := func(v uint32) { b = append(b, byte(v), byte(v>>8), byte(v>>16), byte(v>>24)) }
+	le(3)
+	hdr := 20 + 4*3 + 12
+	le(uint32(hdr))      // melody 0
+	le(0)                // melody 1: none
+	le(uint32(hdr + 10)) // melody 2
+	le(uint32(hdr + 16)) // code 0
+	le(0)
+	le(uint32(hdr + 24))
+	b = append(b, []byte("0123456789abcdefCODECODE")...)
+	path := t.TempDir() + "/x.pci"
+	os.WriteFile(path, b, 0o644)
+	d, ft, err := OpenDump(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(d.Code) != string(p.Code) || ft.Len() != 3 {
+		t.Fatalf("code %q len %d", d.Code, ft.Len())
+	}
+	for i := 0; i < 3; i++ {
+		if string(ft.Tune(i)) != string(p.Melodies[i]) {
+			t.Fatalf("melody %d %q, want %q", i, ft.Tune(i), p.Melodies[i])
+		}
 	}
 }
