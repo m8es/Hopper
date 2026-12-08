@@ -403,6 +403,13 @@ func (b *Bus) ReadCode(addr uint32) uint16 {
 			return w[addr&0xffff]
 		}
 	}
+	if addr>>16 == 2 && len(b.BoardROM) >= 0x10000 && !b.internalROMFetchMirror {
+		// the board ROM's first page (0x20000-0x2FFFF, below the chip
+		// selects) never changes: cache it like a chip-select window
+		c := &b.irq
+		c.code, c.codePage, c.codeOK = b.BoardROM[:0x10000], 2, true
+		return c.code[addr&0xffff]
+	}
 	rom := b.InternalROM
 	if addr >= mmioBase && addr <= mmioEnd {
 		if len(rom) != 0 && addr < uint32(len(rom)) {
