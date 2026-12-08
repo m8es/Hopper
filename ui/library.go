@@ -8,6 +8,7 @@ import (
 	"image/draw"
 	_ "image/jpeg"
 	_ "image/png"
+	"leapemu/core/sevenz"
 	"math"
 	"os"
 	"path/filepath"
@@ -153,7 +154,9 @@ func (a *App) scanGames(force bool) {
 					if fileExists(strings.TrimSuffix(p, filepath.Ext(p)) + ".bin") {
 						continue
 					}
-					g.readable = true
+					if g.readable = sevenz.Complete(p); !g.readable {
+						g.status = "incomplete download"
+					}
 				default:
 					continue
 				}
@@ -833,6 +836,8 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 			meta = "not playable yet"
 		case g.version != "":
 			meta = "version " + g.version
+		case !g.readable && g.status != "":
+			meta = g.status
 		case !g.readable:
 			meta = "unrecognised file"
 		case g.lightning && !a.explorerLightning():
