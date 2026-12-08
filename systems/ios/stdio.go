@@ -42,6 +42,14 @@ func registerStdio(m *Machine) {
 	dataSymbols["___stderrp"] = ptrVar(stderr)
 	dataSymbols["___stdinp"] = ptrVar(stdin)
 	var line [3]strings.Builder
+	m.flushStd = func() {
+		for k := 1; k <= 2; k++ {
+			if line[k].Len() > 0 {
+				m.Log("ios: %s: %s", map[int]string{1: "stdout", 2: "stderr"}[k], line[k].String())
+				line[k].Reset()
+			}
+		}
+	}
 	out := func(f *cFile, s string) {
 		if f.std != 0 {
 			line[f.std].WriteString(s)

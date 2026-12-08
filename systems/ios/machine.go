@@ -71,6 +71,7 @@ type Machine struct {
 	StorageDir       string // where the app's Documents, Library and tmp live
 	stretBuf         uint32 // struct result buffer while a host method runs
 	postNotification func(name string, object uint32)
+	flushStd         func()    // logs what stdout and stderr hold without a newline yet
 	timers           []uint32  // scheduled NSTimers
 	later            []delayed // performSelector:...afterDelay: and friends
 	uniq             uint32
@@ -194,6 +195,9 @@ func (nullBus) Write(addr uint32, size int, v uint32) {}
 // stop halts the app with a reason.
 func (m *Machine) stop(why string) {
 	if m.Halt == "" {
+		if m.flushStd != nil {
+			m.flushStd() // the last words, often an error with no newline
+		}
 		m.Halt = why
 		m.Log("ios: stopped: %s", why)
 	}
