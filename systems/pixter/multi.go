@@ -37,6 +37,7 @@ type Multi struct {
 	adc      adc
 	pen      touch
 	nd       nand
+	bex      xbus // the save memory on the internal BEX bus: data PI0-7, strobes PH0-1
 	dma      dmac
 	pcm      []int16
 	left     int16
@@ -80,6 +81,7 @@ func (m *Multi) Reset() {
 	m.adc.Sample = m.sample
 	m.dma = dmac{}
 	m.pcm = nil
+	m.bex.reset()
 	m.CPU.Reset()
 	m.CPU.FlushTLB()
 }
@@ -129,7 +131,11 @@ func (m *Multi) Read(a uint32, size int) uint32 {
 		if a&8 != 0 {
 			return uint32(p.dir)
 		}
-		return uint32(p.out&p.dir | m.In[i]&^p.dir)
+		in := m.In[i]
+		if i == 8 && m.bex.driving {
+			in = m.bex.data
+		}
+		return uint32(p.out&p.dir | in&^p.dir)
 	case a >= 0x4c000000 && a < 0x50000000: // nCS3: the NAND cartridge
 		return m.nandRead()
 	case a >= 0x48000000 && a < 0x4c000000: // nCS2: nothing (the bus floats high)
@@ -175,6 +181,10 @@ func (m *Multi) Write(a uint32, size int, v uint32) {
 			m.gpio[i].dir = uint8(v)
 		} else {
 			m.gpio[i].out = uint8(v)
+		}
+		if i == 7 { // PH0-1: the BEX strobes
+			lv := func(j int) uint8 { p := m.gpio[j]; return p.out&p.dir | m.In[j]&^p.dir }
+			m.bex.strobe(lv(7)&3, lv(8))
 		}
 		return
 	case a >= 0x4c000000 && a < 0x50000000:
@@ -381,3 +391,19 @@ func (m *Multi) Button(n int, down bool) {
 
 // RunFrame runs a 60th of a second.
 func (m *Multi) RunFrame() { m.Run(MultiClk / multiClocksPerInsn / 60) }
+
+// Flash is the save memory (on the internal BEX bus, as the Color's).
+func (m *Multi) Flash() []byte { return m.bex.flash }
+
+// SetFlash loads the save memory.
+func (m *Multi) SetFlash(b []byte) {
+	copy(m.bex.flash, b)
+	m.bex.Dirty = false
+}
+
+// FlashDirty reports writes since the last call.
+func (m *Multi) FlashDirty() bool {
+	d := m.bex.Dirty
+	m.bex.Dirty = false
+	return d
+}

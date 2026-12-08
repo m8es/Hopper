@@ -101,7 +101,8 @@ var consoleMemory = map[string][]string{
 	"innotab2":      {"changes.bin"},
 	"beena":         {"SD card.img"},
 	"pixter":        {"Save chip.bin"},
-	"pixterclassic": {"EEPROM.bin"},
+	"pixterclassic": {"EEPROM.bin", "Flash.bin"},
+	"pixtermulti":   {"Save chip.bin"},
 }
 
 // consoleSaveFiles lists every save of a console that belongs to a game or a

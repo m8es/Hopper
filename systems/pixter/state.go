@@ -212,6 +212,7 @@ func (m *Classic) RunFrame() { m.Run(ClassicOsc / 60) }
 var multiCodec = &snap.Codec{
 	Skip: map[string]bool{
 		"Multi.ram": true, "Multi.cart": true, "Multi.Insns": true, "Multi.pcm": true,
+		"xbus.flash": true, "xbus.Dirty": true,
 		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.V5": true, "CPU.V6": true, "CPU.BE": true,
 	},
 	SkipTypes: map[string]bool{"pixter.Multi": true},

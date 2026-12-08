@@ -75,7 +75,13 @@ func StartPixterMulti(fwDir, storeDir, cart string) (*Session, error) {
 	if cart != "" {
 		s.cartName = filepath.Base(cart)
 	}
-	_ = storeDir // the save memory is not emulated yet
+	if storeDir != "" {
+		os.MkdirAll(storeDir, 0o755)
+		pc.flash = filepath.Join(storeDir, "Save chip.bin")
+		if b, err := os.ReadFile(pc.flash); err == nil {
+			pc.mm.SetFlash(b)
+		}
+	}
 	go s.pixterLoop()
 	return s, nil
 }

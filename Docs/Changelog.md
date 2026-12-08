@@ -17,8 +17,7 @@
 - New console: the Pixter Multimedia (Fisher-Price, 2005; Sharp LH79524). Put its console ROM
   (PixterMulti_ConsoleROM.pci) in Firmware\PixterMulti and cartridges in Cartridges\PixterMulti.
   The stylus, the pad (arrow keys) and A/B (Space, Backspace) work, with sound and the
-  cartridges' videos and save states; all 7 cartridges reach their menus. The save memory is
-  still to come.
+  cartridges' videos, the save memory and save states; all 7 cartridges reach their menus.
 
 ## 0.33.22 (7 December 2026)
 - Telestory: Cinderella, Winnie the Pooh and The Lion King (the 2006 books) now narrate cleanly.

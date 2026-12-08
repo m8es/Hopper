@@ -222,11 +222,16 @@ func (c *pixterCore) size() (w, h int) {
 // saveFlash writes the save chip (or EEPROM) out when the game has
 // changed it.
 func (c *pixterCore) saveFlash() {
-	if c.flash == "" || c.mm != nil {
+	if c.flash == "" {
 		return
 	}
 	var b []byte
-	if c.cl != nil {
+	if c.mm != nil {
+		if !c.mm.FlashDirty() {
+			return
+		}
+		b = c.mm.Flash()
+	} else if c.cl != nil {
 		if c.flash2 != "" && c.cl.FlashDirty() {
 			writeFileAtomic(c.flash2, c.cl.Flash())
 		}
