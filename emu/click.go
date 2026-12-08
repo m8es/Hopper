@@ -108,7 +108,7 @@ func loadWords(path string) ([]uint16, error) {
 	if strings.EqualFold(filepath.Ext(path), ".zip") {
 		z, err := zip.OpenReader(path)
 		if err != nil {
-			return nil, err
+			return nil, damagedZip(path, err)
 		}
 		defer z.Close()
 		var best *zip.File
@@ -122,12 +122,12 @@ func loadWords(path string) ([]uint16, error) {
 		}
 		r, err := best.Open()
 		if err != nil {
-			return nil, err
+			return nil, damagedZip(path, err)
 		}
 		b, err = io.ReadAll(r)
 		r.Close()
 		if err != nil {
-			return nil, err
+			return nil, damagedZip(path, err)
 		}
 	} else {
 		var err error
@@ -732,4 +732,14 @@ func (s *Session) SetClickVoice(on bool) {
 	s.mu.Lock()
 	s.cs.m.SetVoiceMute(!on)
 	s.mu.Unlock()
+}
+
+// damagedZip words a zip reader's error for the player: a zip that will not
+// open or unpack is almost always damaged or only partly downloaded.
+func damagedZip(path string, err error) error {
+	if errors.Is(err, zip.ErrFormat) || errors.Is(err, zip.ErrChecksum) || errors.Is(err, zip.ErrAlgorithm) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || strings.Contains(err.Error(), "flate") {
+		return fmt.Errorf("%s is damaged (%v): it may be only partly downloaded. Download or copy it again", filepath.Base(path), err)
+	}
+	return err
 }
