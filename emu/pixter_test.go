@@ -31,11 +31,11 @@ func TestPixterSession(t *testing.T) {
 	}
 	s.SetTurbo(true)
 	deadline := time.Now().Add(20 * time.Second)
-	for s.px.frames < 240 && time.Now().Before(deadline) {
+	for pxFrames(s) < 240 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if s.px.frames < 240 {
-		t.Fatalf("only %d frames", s.px.frames)
+	if pxFrames(s) < 240 {
+		t.Fatalf("only %d frames", pxFrames(s))
 	}
 	pix, w, h, on, _ := s.Frame()
 	if !on || w != 160 || h != 180 || len(pix) != w*h*4 {
@@ -65,4 +65,11 @@ func TestPixterSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Stop()
+}
+
+// pxFrames reads the frame count under the session's lock.
+func pxFrames(s *Session) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.px.frames
 }

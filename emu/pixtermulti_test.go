@@ -25,7 +25,7 @@ func TestPixterMultiSession(t *testing.T) {
 	}
 	s.SetTurbo(true)
 	deadline := time.Now().Add(60 * time.Second)
-	for s.px.frames < 400 && time.Now().Before(deadline) {
+	for pxFrames(s) < 400 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	pix, w, h, on, _ := s.Frame()
@@ -39,7 +39,7 @@ func TestPixterMultiSession(t *testing.T) {
 		}
 	}
 	if lit < 2000 {
-		t.Fatalf("screen nearly black (%d lit) after %d frames", lit, s.px.frames)
+		t.Fatalf("screen nearly black (%d lit) after %d frames", lit, pxFrames(s))
 	}
 	st := filepath.Join(t.TempDir(), "s.state")
 	errc := make(chan error, 1)

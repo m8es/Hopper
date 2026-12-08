@@ -171,9 +171,10 @@ func (s *Session) pixterLoop() {
 				}
 			}
 		}
+		idle := paused || s.off || s.crash != ""
 		s.mu.Unlock()
 		s.pace.busy(time.Since(iterAt))
-		if paused || s.off || s.crash != "" {
+		if idle {
 			time.Sleep(20 * time.Millisecond)
 			next = time.Now()
 			winStart, winFrames = time.Now(), 0
