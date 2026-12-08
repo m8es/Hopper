@@ -42,7 +42,49 @@ func DumpProblem(data []byte) string {
 			return fmt.Sprintf("This cartridge file looks badly dumped: data bit %d is almost always 1, so the game will likely freeze or glitch. Clean the cartridge's contacts and dump it again.", b)
 		}
 	}
-	return blockGlitches(data)
+	if why := blockGlitches(data); why != "" {
+		return why
+	}
+	return staleBlockStarts(data)
+}
+
+// staleBlockStarts looks for 8 KB blocks whose first bytes are a copy of
+// the block 4 MB (or 8 MB) lower while the rest of the block differs: what
+// a dumper produces when its high address line settles late at the start of
+// each block. Sofia the First (MobiGo) had 534 such blocks, which show as
+// noise across the top of many pictures. A good dump has none, or one by
+// chance.
+func staleBlockStarts(data []byte) string {
+	const blk, head = 0x2000, 0x80
+	bad := 0
+	for _, step := range []int{0x400000, 0x800000} {
+		for p := step; p+blk <= len(data); p += blk {
+			a, b := data[p:p+head], data[p-step:p-step+head]
+			if string(a) != string(b) || plainFill(a) || string(data[p:p+blk]) == string(data[p-step:p-step+blk]) {
+				continue
+			}
+			bad++
+		}
+	}
+	if bad >= 16 {
+		return fmt.Sprintf("This cartridge file looks badly dumped: the start of %d of its 8 KB blocks holds data from 4 MB earlier, so pictures will show patches of noise. Dump the cartridge again (if your dumper has a slower read setting, use it).", bad)
+	}
+	return ""
+}
+
+// plainFill reports a run that is mostly one byte (padding), which says
+// nothing when it matches.
+func plainFill(b []byte) bool {
+	var count [256]int
+	for _, c := range b {
+		count[c]++
+	}
+	for _, c := range count {
+		if c > len(b)*7/8 {
+			return true
+		}
+	}
+	return false
 }
 
 // blockGlitches looks for words misread at a regular spacing, which is what
