@@ -221,8 +221,14 @@ func (m *Machine) dmaTick() {
 	}
 }
 
+// readTrace, when set (by tests), sees each read outside RAM.
+var readTrace func(a uint32)
+
 // Read is the bus outside RAM.
 func (m *Machine) Read(a uint32, size int) uint32 {
+	if readTrace != nil {
+		readTrace(a)
+	}
 	switch {
 	case a < 0x01000000:
 		return rd(m.rom, a&uint32(len(m.rom)-1), size)

@@ -225,6 +225,9 @@ func (m *Machine) deliverSector() {
 	d.stat |= 0x20&m.regs[0xc4000068] | poll // bit 5: a Q frame is ready
 }
 
+// seekTrace, when set (by tests), sees each sector a read starts at.
+var seekTrace func(lba int)
+
 // decode passes sector lba to the decoder; it gives the status bits to raise.
 func (m *Machine) decode(lba int) uint32 {
 	d := &m.cd
@@ -235,6 +238,9 @@ func (m *Machine) decode(lba int) uint32 {
 			return 0
 		}
 		m.regs[0xc400001c] |= 1 << 24
+		if seekTrace != nil {
+			seekTrace(lba)
+		}
 	}
 	sec := m.disc.Sector(lba)
 	ok := d.fifoN < 4 // otherwise the records are all in use
