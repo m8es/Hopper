@@ -375,7 +375,12 @@ func (d *drawState) raster(a, b, c glVert) {
 	nu := len(d.units)
 	var col [4]rastAttr
 	var tcs [2][2]rastAttr
-	persp := iw[0] != iw[1] || iw[1] != iw[2]
+	// A triangle facing the camera has the same w at its corners; rounding
+	// leaves differences of about 1e-7 (Unity's perspective camera on
+	// Spider-Man's flat pages), which would cost the affine fast path for
+	// nothing. Under 1e-5 of w the texture error stays far below a texel.
+	lo, hi := min(iw[0], iw[1], iw[2]), max(iw[0], iw[1], iw[2])
+	persp := hi-lo > 1e-5*max(abs32(hi), abs32(lo))
 	for i, v := range vs {
 		f := float32(1)
 		if persp {
