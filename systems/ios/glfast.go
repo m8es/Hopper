@@ -1,8 +1,8 @@
 package ios
 
 import (
-	"math"
 	"encoding/binary"
+	"math"
 	"runtime"
 	"sync"
 )

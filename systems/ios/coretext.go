@@ -60,7 +60,6 @@ func (r *ctRun) span(loc, n int) float32 {
 	return r.offset(loc+n) - r.offset(loc)
 }
 
-
 type ctLine struct {
 	start, n        int
 	runs            []*ctRun
