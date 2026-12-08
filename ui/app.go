@@ -1951,7 +1951,7 @@ func (a *App) drawConsole(c *Canvas, x, y, w, h int) {
 	lh := a.F.Mono.Height() + a.px(2)
 	rows := (bh - a.px(24)) / lh
 	if a.Sess == nil {
-		c.Text(a.F.Mono, x+a.px(16), y1+a.px(12), "Powered off.", 0x7F9A8C)
+		c.Text(a.F.Mono, x+a.px(16), y1+a.px(12), "Nothing is running. Turn on a console to see what it prints here.", 0x7F9A8C)
 		return
 	}
 	lines := a.Sess.Console(rows)
