@@ -463,9 +463,12 @@ func registerWidgets(m *Machine) {
 	sv.inst["isDecelerating"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	sv.inst["isTracking"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 
-	// the accelerometer: flat on a table
+	// the accelerometer: flat on a table, as CMMotionManager reports too.
+	// Its delegate hears it at the interval asked.
 	acc := o.hosts["UIAccelerometer"]
-	var sharedAcc uint32
+	accel := o.defineHost("UIAcceleration", "NSObject", 4)
+	var sharedAcc, accDelegate uint32
+	accEvery, accNext := 0.1, 0.0
 	acc.class["sharedAccelerometer"] = func(m *Machine, self, sel uint32) {
 		if sharedAcc == 0 {
 			sharedAcc = o.alloc(acc.cls)
@@ -473,8 +476,37 @@ func registerWidgets(m *Machine) {
 		}
 		m.Ret(sharedAcc)
 	}
-	acc.inst["setDelegate:"] = func(m *Machine, self, sel uint32) {}
-	acc.inst["setUpdateInterval:"] = func(m *Machine, self, sel uint32) {}
+	acc.inst["delegate"] = func(m *Machine, self, sel uint32) { m.Ret(accDelegate) }
+	acc.inst["setDelegate:"] = func(m *Machine, self, sel uint32) { accDelegate = m.Arg(2) }
+	acc.inst["updateInterval"] = func(m *Machine, self, sel uint32) { m.RetD(accEvery) }
+	acc.inst["setUpdateInterval:"] = func(m *Machine, self, sel uint32) {
+		accEvery = min(max(m.ArgD(2), 1.0/100), 1)
+	}
+	type accState struct{ x, y, z, t float64 }
+	accVal := func(f func(a *accState) float64) func(m *Machine, self, sel uint32) {
+		return func(m *Machine, self, sel uint32) {
+			a, _ := o.state[self].(*accState)
+			if a == nil {
+				a = &accState{}
+			}
+			m.RetD(f(a))
+		}
+	}
+	accel.inst["x"] = accVal(func(a *accState) float64 { return a.x })
+	accel.inst["y"] = accVal(func(a *accState) float64 { return a.y })
+	accel.inst["z"] = accVal(func(a *accState) float64 { return a.z })
+	accel.inst["timestamp"] = accVal(func(a *accState) float64 { return a.t })
+	m.frameHooks = append(m.frameHooks, func(m *Machine) {
+		d := accDelegate
+		if d == 0 || sharedAcc == 0 || m.clock() < accNext || !o.respondsTo(o.isa(d), "accelerometer:didAccelerate:") {
+			return
+		}
+		accNext = m.clock() + accEvery
+		p := o.alloc(accel.cls)
+		o.state[p] = &accState{z: -1, t: m.clock()}
+		o.msgSend(d, "accelerometer:didAccelerate:", sharedAcc, p)
+		o.release(p)
+	})
 
 	// UIFont: a face (the app's own font by name, or a stand-in for
 	// Apple's) and a size
