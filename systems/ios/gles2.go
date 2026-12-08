@@ -927,6 +927,7 @@ func (g *glCtx) drawSetup2(fp *fragProg) *drawState {
 	if !fp.modulate && !fp.plain {
 		d.prog = fp
 	}
+	d.overOne = true
 	if fp.plain {
 		d.units = nil
 	}
