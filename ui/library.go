@@ -673,25 +673,8 @@ func (a *App) drawSystemCard(c *Canvas, x, y, w, h, artH int, sys emu.System, to
 	}()
 	ax, ay, aw := x+a.px(12), y+a.px(12), w-a.px(24)
 	c.RoundRect(ax, ay, aw, artH, a.px(10), cDeep)
-	// a little picture of the console
-	bw, bh := aw*72/100, aw*40/100
-	if sys.ID != "leapstergs" {
-		bx, by := ax+(aw-bw)/2, ay+(artH-bh)/2
-		c.RoundRect(bx, by, bw, bh, bh*22/100, cShell)
-		c.RoundRect(bx+bh*10/100, by+bh*10/100, bw-bh*20/100, bh*80/100, bh*16/100, cShell2)
-		c.RoundRect(bx+bw*22/100, by+bh*18/100, bw*56/100, bh*64/100, a.px(4), cDeep)
-		d := bh * 26 / 100
-		c.RoundRect(bx+bw*6/100, by+(bh-d)/2, d, d, d/2, cShell)
-		c.RoundRect(bx+bw-bw*6/100-d*7/10, by+(bh-d*7/10)/2, d*7/10, d*7/10, d*35/100, cShell)
-	} else {
-		bw = aw * 78 / 100
-		bx, by := ax+(aw-bw)/2, ay+(artH-bh)/2
-		c.RoundRect(bx, by, bw, bh, bh/2, cShell)
-		c.RoundRect(bx+bw*30/100, by+bh*16/100, bw*40/100, bh*68/100, a.px(4), cDeep)
-		d := bh * 30 / 100
-		c.RoundRect(bx+bw*8/100, by+(bh-d)/2, d, d, d/2, cShell2)
-		c.RoundRect(bx+bw-bw*8/100-d, by+(bh-d)/2, d, d, d/2, cShell2)
-	}
+	// a little picture of the console, in its family's shape
+	a.drawConsoleGlyph(c, ax, ay, aw, artH, sys.ID)
 	ty := ay + artH + a.px(12)
 	c.Text(a.F.Strong, ax, ty, fitText(a.F.Strong, sys.Name, aw), cInk)
 	if sys.Supported && !a.systemReady(sys) {
@@ -1210,4 +1193,73 @@ func (a *App) hasExtraVersions(sysID string) bool {
 		}
 	}
 	return false
+}
+
+// consoleShape is the family a console's picture is drawn from.
+func consoleShape(id string) string {
+	switch id {
+	case "leapstergs", "explorer", "didj", "mobigo", "mobigo2", "pixter", "pixterclassic", "pixtermulti", "vreader":
+		return "handheld"
+	case "clickstart", "vsmile", "vsmilemotion", "vsmilebaby", "plugnplay", "smartv", "beena", "vflash", "telestory":
+		return "tv"
+	case "leappad1", "ltleappad":
+		return "book"
+	}
+	return "tablet"
+}
+
+// drawConsoleGlyph draws a simple picture of a console of id's family,
+// centred in the well at (ax, ay), aw wide and artH high.
+func (a *App) drawConsoleGlyph(c *Canvas, ax, ay, aw, artH int, id string) {
+	bw, bh := aw*72/100, aw*40/100
+	switch consoleShape(id) {
+	case "handheld":
+		bw = aw * 78 / 100
+		bx, by := ax+(aw-bw)/2, ay+(artH-bh)/2
+		c.RoundRect(bx, by, bw, bh, bh/2, cShell)
+		c.RoundRect(bx+bw*30/100, by+bh*16/100, bw*40/100, bh*68/100, a.px(4), cDeep)
+		d := bh * 30 / 100
+		// a cross of a direction pad on the left, a button on the right
+		cx, cy, t := bx+bw*15/100, by+bh/2, d*36/100
+		c.RoundRect(cx-d/2, cy-t/2, d, t, t/3, cShell2)
+		c.RoundRect(cx-t/2, cy-d/2, t, d, t/3, cShell2)
+		c.RoundRect(bx+bw-bw*8/100-d, by+(bh-d)/2, d, d, d/2, cShell2)
+	case "tv":
+		// a television on its stand, with a joystick beside it
+		tw, th := aw*58/100, aw*40/100
+		tx, ty := ax+aw*12/100, ay+(artH-th)/2-a.px(6)
+		c.RoundRect(tx+tw/2-tw/8, ty+th-a.px(2), tw/4, a.px(10), a.px(3), cShell2)
+		c.RoundRect(tx+tw/2-tw/4, ty+th+a.px(6), tw/2, a.px(5), a.px(2), cShell2)
+		c.RoundRect(tx, ty, tw, th, th*12/100, cShell)
+		c.RoundRect(tx+th*9/100, ty+th*9/100, tw-th*18/100, th*82/100, a.px(4), cDeep)
+		jw, jh := aw*16/100, aw*12/100
+		jx, jy := tx+tw+aw*5/100, ty+th+a.px(11)-jh
+		c.RoundRect(jx+jw/2-jw/12, jy-jh*70/100, jw/6, jh*80/100, jw/12, cShell2)
+		c.RoundRect(jx+jw/2-jw/6, jy-jh*85/100, jw/3, jw/3, jw/6, cShell)
+		c.RoundRect(jx, jy, jw, jh, jh*30/100, cShell)
+	case "book":
+		// an open book on its base, with the pen beside it
+		bw, bh = aw*64/100, aw*42/100
+		bx, by := ax+(aw-bw)/2-a.px(6), ay+(artH-bh)/2
+		c.RoundRect(bx-a.px(4), by-a.px(4), bw+a.px(8), bh+a.px(8), bh*14/100, cShell)
+		pw := bw/2 - a.px(3)
+		c.RoundRect(bx, by, pw, bh, a.px(4), cShell2)
+		c.RoundRect(bx+bw-pw, by, pw, bh, a.px(4), cShell2)
+		for i := 1; i <= 3; i++ { // lines of print
+			ly := by + bh*i/5
+			c.RoundRect(bx+pw*15/100, ly, pw*70/100, a.px(3), a.px(1), cShell)
+			c.RoundRect(bx+bw-pw+pw*15/100, ly, pw*70/100, a.px(3), a.px(1), cShell)
+		}
+		px := bx + bw + a.px(14)
+		c.RoundRect(px, by-a.px(2), a.px(7), bh*85/100, a.px(3), cShell2)
+		c.RoundRect(px+a.px(1), by+bh*85/100-a.px(4), a.px(5), a.px(8), a.px(2), cShell)
+	default: // a tablet
+		bx, by := ax+(aw-bw)/2, ay+(artH-bh)/2
+		c.RoundRect(bx, by, bw, bh, bh*22/100, cShell)
+		c.RoundRect(bx+bh*10/100, by+bh*10/100, bw-bh*20/100, bh*80/100, bh*16/100, cShell2)
+		c.RoundRect(bx+bw*22/100, by+bh*18/100, bw*56/100, bh*64/100, a.px(4), cDeep)
+		d := bh * 26 / 100
+		c.RoundRect(bx+bw*6/100, by+(bh-d)/2, d, d, d/2, cShell)
+		c.RoundRect(bx+bw-bw*6/100-d*7/10, by+(bh-d*7/10)/2, d*7/10, d*7/10, d*35/100, cShell)
+	}
 }
