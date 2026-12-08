@@ -383,6 +383,10 @@ func registerThreads(m *Machine) {
 				}
 				break // inside a host callback: it can't wait, so it takes the lock
 			}
+			// the main thread is blocked: time passes, so an owner that
+			// sleeps (Unity's loader polls with nanosleep while it holds the
+			// lock) wakes and can let go
+			m.skew += 0.001
 			m.runThreads(100000)
 		}
 		s.owner = me
