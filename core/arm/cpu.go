@@ -455,9 +455,15 @@ func (c *CPU) Run(n int) int {
 		if c.Halted {
 			break
 		}
-		if !c.T && c.Trace == nil && !c.IRQLine && !c.FIQLine {
-			i += c.runARM(n-i) - 1
-			continue
+		if c.Trace == nil && !c.IRQLine && !c.FIQLine {
+			if !c.T {
+				i += c.runARM(n-i) - 1
+				continue
+			}
+			if k := c.runThumb(n - i); k > 0 {
+				i += k - 1
+				continue
+			}
 		}
 		c.step()
 	}

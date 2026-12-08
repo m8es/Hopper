@@ -112,3 +112,67 @@ func (c *CPU) runARM(n int) int {
 	}
 	return i
 }
+
+// runThumb is step's Thumb half in a loop: while the code stays in one RAM
+// page and nothing needs the slow path (an interrupt line, a trace, a
+// mode change), instructions are fetched straight from the page. Each
+// instruction does exactly what step does with it.
+func (c *CPU) runThumb(n int) int {
+	i := 0
+	for i < n && c.T && !c.Halted && !c.IRQLine && !c.FIQLine {
+		pc := c.R[15]
+		if pc>>12 != c.xTag || pc&0xffe == 0xffe {
+			c.step() // maps the page, or an instruction across two pages
+			i++
+			continue
+		}
+		page := c.Ram[c.xOff : c.xOff+4096 : c.xOff+4096]
+		tag := c.xTag
+		hx := c.hx()
+		for i < n {
+			hw1 := uint32(binary.LittleEndian.Uint16(page[(pc^hx)&0xfff:]))
+			leave := false
+			c.R[15] = pc + 4
+			c.itAdv = true
+			if hw1 >= 0xe800 {
+				hw2 := uint32(binary.LittleEndian.Uint16(page[((pc+2)^hx)&0xfff:]))
+				if c.IT == 0 || c.condPass(c.IT>>4) {
+					c.execThumb32(hw1, hw2)
+				}
+				if !c.branch {
+					pc += 4
+					c.R[15] = pc
+				} else {
+					c.branch = false
+					pc = c.R[15]
+					leave = !c.T
+				}
+			} else {
+				if c.IT == 0 || c.condPass(c.IT>>4) {
+					c.execThumb16(hw1)
+				}
+				if !c.branch {
+					pc += 2
+					c.R[15] = pc
+				} else {
+					c.branch = false
+					pc = c.R[15]
+					leave = !c.T
+				}
+			}
+			if c.itAdv && c.IT != 0 {
+				if c.IT&7 == 0 {
+					c.IT = 0
+				} else {
+					c.IT = c.IT&0xe0 | (c.IT<<1)&0x1f
+				}
+			}
+			i++
+			// (T only changes with a branch, checked above)
+			if leave || pc>>12 != tag || pc&0xffe == 0xffe || c.Halted || c.IRQLine || c.FIQLine || c.xTag != tag {
+				break
+			}
+		}
+	}
+	return i
+}
