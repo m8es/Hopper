@@ -18,6 +18,12 @@
   (PixterMulti_ConsoleROM.pci) in Firmware\PixterMulti and cartridges in Cartridges\PixterMulti.
   The stylus, the pad (arrow keys) and A/B (Space, Backspace) work, with sound and the
   cartridges' videos, the save memory and save states; all 7 cartridges reach their menus.
+- MobiGo 2: "Reset progress" on a game now clears that game's save. The MobiGo 2 keeps its
+  games' saves in slots of its settings record, inside its own memory, and only the game's
+  "Continue" moment used to be moved aside, so the game came back with its progress. Hopper now
+  clears the game's slot the next time the console is turned on (the console writes the cleared
+  record itself), and leaves the other games' saves alone. Resetting the whole console also
+  clears the saves its firmware's memory starts with (a real console's dump carries them).
 
 ## 0.33.22 (7 December 2026)
 - Telestory: Cinderella, Winnie the Pooh and The Lion King (the 2006 books) now narrate cleanly.

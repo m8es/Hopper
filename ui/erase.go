@@ -191,20 +191,63 @@ func (a *App) eraseClick(key, what, sysID string, files func() []string, running
 	}
 	a.eraseArmed = eraseArm{}
 	fs := files()
-	if len(fs) == 0 {
+	cart := strings.TrimPrefix(key, "game:")
+	if !strings.HasPrefix(key, "game:") {
+		cart = ""
+	}
+	mem := a.consoleSaved(sysID, cart)
+	if len(fs) == 0 && !mem {
 		a.toast(what + " has no progress to reset yet")
 		return
 	}
-	n, dest, err := a.moveToErased(sysID, fs)
+	n, dest, err := 0, "", error(nil)
+	if len(fs) > 0 {
+		n, dest, err = a.moveToErased(sysID, fs)
+	}
+	if err == nil && mem {
+		err = a.eraseConsoleSaved(sysID, cart)
+	}
 	if err != nil {
 		a.fail("resetting progress", err.Error())
 		return
 	}
 	note := ""
-	if !strings.HasPrefix(key, "sys:") && len(consoleMemory[sysID]) > 0 {
+	switch {
+	case mem && cart != "":
+		note = "; its save in the console's memory is cleared when the console is next turned on"
+	case mem:
+		note = "; the games' saves in the console's memory are cleared when it is next turned on"
+	case cart != "" && len(consoleMemory[sysID]) > 0:
 		note = " (saves kept in the console's own memory are reset from the console's tile)"
 	}
+	if n == 0 {
+		a.toast(fmt.Sprintf("Reset the progress of %s%s", what, note))
+		return
+	}
 	a.toast(fmt.Sprintf("Reset the progress of %s: %d file(s) moved to %s%s", what, n, dest, note))
+}
+
+// consoleSaved reports whether a game (cart, a path; "" for every game) has
+// saves inside the console's own memory that Hopper can reset on their own:
+// the MobiGo 2's. For a whole console this also covers the saves its
+// firmware's memory starts with, which it goes back to.
+func (a *App) consoleSaved(sysID, cart string) bool {
+	if sysID != "mobigo2" {
+		return false
+	}
+	sys, _ := emu.SystemByID(sysID)
+	st := filepath.Join(a.Dir, "Storage", a.storageFolder(sysID))
+	fw := filepath.Join(a.Dir, "Firmware", sys.Folder)
+	if cart == "" {
+		return emu.MobiGoHasSaves(st, fw)
+	}
+	return emu.MobiGoGameSaved(st, fw, cart)
+}
+
+// eraseConsoleSaved has those saves cleared the next time the console is
+// turned on.
+func (a *App) eraseConsoleSaved(sysID, cart string) error {
+	return emu.EraseMobiGoSave(filepath.Join(a.Dir, "Storage", a.storageFolder(sysID)), cart)
 }
 
 func (a *App) eraseArmedFor(key string) bool {
@@ -257,10 +300,18 @@ func (a *App) eraseRunningSaves() {
 	if len(files) > 0 {
 		n, dest, err = a.moveToErased(sysID, files)
 	}
+	mem := false
+	if sys, ok := emu.SystemByID(sysID); ok && err == nil {
+		if p := filepath.Join(a.cartDirOf(sys), cart); a.consoleSaved(sysID, p) {
+			mem, err = true, a.eraseConsoleSaved(sysID, p)
+		}
+	}
 	a.Launch(sysID, cart, title)
 	switch {
 	case err != nil:
 		a.fail("resetting progress", err.Error())
+	case mem:
+		a.toast("Reset the progress of " + title + " and started it again; its save in the console's memory was cleared")
 	case n == 0:
 		a.toast(title + " had no progress of its own to reset; it was started again. (Saves kept in the console's own memory are reset from the console's tile.)")
 	default:
