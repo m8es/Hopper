@@ -20,8 +20,7 @@
   its loading thread never got the lock the main thread kept taking back; Hopper reused a freed
   block of memory at once (Unity still walks a list holding it); the garbage collector was never
   shown the other threads, so it threw away textures still in use; a system call overwrote the
-  collector's memory; and a common kind of shader drew nothing. It still shows in portrait, so the
-  sides of its landscape pages are cut off.
+  collector's memory; and a common kind of shader drew nothing.
 - iOS (all OpenGL ES 2 apps): shaders that copy a vertex colour into a variable, change part of it
   or use only some of its channels now draw with that colour, where they used to draw transparent
   black; texture coordinates kept in a variable are followed too.
@@ -76,6 +75,9 @@
 - Controls page: long headings wrap instead of being cut short, and Ctrl+R (restart) moves to the
   notes. Settings: the picture rotation choices are called "Turn menus" and "Turn games".
 - iXL: disc titles keep their spaces ("Handy Manny", not "HandyManny").
+- iOS: Spider-Man and Wreck-It Ralph (Unity) now show in landscape, upright and filling the screen;
+  they started in portrait, with the sides of their pages cut off. Both leave their start-up
+  orientation blank, and Unity turns its picture only when told the device has turned.
 ## 0.33.23 (8 December 2026)
 - New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
   Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;
