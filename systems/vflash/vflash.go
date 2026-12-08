@@ -64,7 +64,12 @@ type Machine struct {
 	// the free-running counter's last value read, and how often in a row
 	frLast  uint32
 	frSame  int
-	Skipped uint64 // instructions skipped while the game waited on the counter
+	Skipped uint64 // instructions skipped while the game waited (counter or poll loop)
+	// poll-loop waits: the loop the last chunk ended in, and the hardware
+	// reads made so far (a loop that reads hardware isn't skipped)
+	spinLoop  uint32
+	hwReads   uint64
+	spinReads uint64
 	// Pad is the controller: stick (-127..127, up and right positive) and
 	// buttons (Btn...).
 	Pad struct {
@@ -179,6 +184,103 @@ func (m *Machine) step() {
 		m.dsp.stat = 0xfd00 | m.dsp.stat&0xff | 8
 	}
 	c.IRQLine = m.irqStatus()&m.irqEnMask() != 0
+	m.pollSkip()
+}
+
+// pollSkip skips the time a game spends in a loop that only reads RAM
+// and branches back (waiting for an interrupt handler to change a word):
+// once two chunks in a row end inside the same such loop with no hardware
+// read between, nothing can change until the next scheduled event, so the
+// clock moves straight to it.
+func (m *Machine) pollSkip() {
+	c := m.CPU
+	start := m.pollLoop(c.R[15])
+	if start == 0 || c.IRQLine || m.hwReads != m.spinReads {
+		m.spinLoop, m.spinReads = start, m.hwReads
+		return
+	}
+	if start != m.spinLoop {
+		m.spinLoop = start
+		return
+	}
+	next := m.nextEvent()
+	if next > c.Insns {
+		m.Skipped += next - c.Insns
+		c.Insns = next
+	}
+}
+
+// nextEvent is when the next timed thing happens.
+func (m *Machine) nextEvent() uint64 {
+	t := m.CPU.Insns
+	next := (t/tickInsns + 1) * tickInsns
+	next = min(next, (t/FrameInsns+1)*FrameInsns)
+	next = min(next, (t/(freeRunInsns*0x10000)+1)*freeRunInsns*0x10000)
+	if m.cd.spinning && m.cd.focusOn {
+		next = min(next, max(m.cd.secDue, t))
+	}
+	if m.dsp.acks > 0 && m.dsp.stat&8 == 0 {
+		next = min(next, max(m.dsp.due, t))
+	}
+	for _, d := range m.dma.due {
+		if d != 0 {
+			next = min(next, max(d, t))
+		}
+	}
+	return next
+}
+
+// pollLoop reports the start of the poll loop pc is in, or 0. A poll loop
+// is up to 8 ARM instructions ending in a conditional branch back to its
+// start, with only loads (no write-back, not to the PC) and data
+// processing that doesn't write the PC in between: it changes nothing
+// but registers, and leaves only when memory changes.
+func (m *Machine) pollLoop(pc uint32) uint32 {
+	if m.CPU.T || pc < ramBase || pc >= ramBase+ramSize-64 {
+		return 0
+	}
+	word := func(a uint32) uint32 { return binary.LittleEndian.Uint32(m.ram[a-ramBase:]) }
+	for i := uint32(0); i < 8; i++ {
+		b := pc + 4*i
+		w := word(b)
+		if w>>28 == 0xe || w>>28 == 0xf || w>>24&0xf != 0xa {
+			continue // not a conditional branch without link
+		}
+		off := int32(w<<8) >> 6
+		start := uint32(int32(b) + 8 + off)
+		if off >= 0 || start > pc || b-start > 32 {
+			return 0
+		}
+		for a := start; a < b; a += 4 {
+			if !pollInsn(word(a)) {
+				return 0
+			}
+		}
+		return start
+	}
+	return 0
+}
+
+// pollInsn reports whether x may be in a poll loop: an unconditional load
+// with an immediate offset and no write-back, or data processing with an
+// immediate or immediate-shifted register, neither writing the PC.
+func pollInsn(x uint32) bool {
+	if x>>28 != 0xe {
+		return false
+	}
+	rd := x >> 12 & 15
+	switch {
+	case x>>26&3 == 1: // LDR/LDRB/STR/STRB
+		return x>>25&1 == 0 && x>>24&1 == 1 && x>>21&1 == 0 && x>>20&1 == 1 && rd != 15
+	case x>>25&7 == 0 && x>>4&1 == 1 && x>>7&1 == 1: // extra loads and stores, multiplies
+		return x>>5&3 != 0 && x>>24&1 == 1 && x>>22&1 == 1 && x>>21&1 == 0 && x>>20&1 == 1 && rd != 15
+	case x>>26&3 == 0 && (x>>25&1 == 1 || x>>4&1 == 0): // data processing
+		if op := x >> 21 & 15; op >= 8 && op <= 11 {
+			return x>>20&1 == 1 // TST/TEQ/CMP/CMN (without S it is something else)
+		}
+		return rd != 15
+	}
+	return false
 }
 
 func (m *Machine) irqEnMask() uint32 { return m.regs[irqEnKey] }
@@ -230,6 +332,9 @@ var readTrace func(a uint32)
 func (m *Machine) Read(a uint32, size int) uint32 {
 	if readTrace != nil {
 		readTrace(a)
+	}
+	if a >= 0x80000000 {
+		m.hwReads++
 	}
 	switch {
 	case a < 0x01000000:

@@ -9,6 +9,9 @@
   back). Save states work. Spider-Man's Knowledge World opens, but its Game Zone does not start
   yet. Sound effects and the sounds the games keep in memory play; the music and speech the
   console decodes from the disc, and the 3D pictures, are not emulated yet.
+- V.Flash: waits in which a game only re-reads a word of memory until an interrupt changes it are
+  skipped to the next event. The Incredibles now runs faster than real time where it ran at about
+  two thirds speed, and Spider-Man loads more than twice as fast.
 - iOS: Spider-Man: An Origin Story gets past its title screen into the story. Five things stopped it:
   its loading thread never got the lock the main thread kept taking back; Hopper reused a freed
   block of memory at once (Unity still walks a list holding it); the garbage collector was never
