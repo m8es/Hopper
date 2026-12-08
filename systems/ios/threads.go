@@ -286,13 +286,16 @@ func registerThreads(m *Machine) {
 			m.block(sec)
 		}
 	}
-	reg("_usleep", func(m *Machine) { m.Ret(0); m.block(float64(m.Arg(0)) / 1e6) })
-	reg("_sleep", func(m *Machine) { m.Ret(0); m.block(float64(m.Arg(0))) })
+	// The argument is read before Ret, which overwrites r0 where it was.
+	reg("_usleep", func(m *Machine) { d := float64(m.Arg(0)) / 1e6; m.Ret(0); m.block(d) })
+	reg("_sleep", func(m *Machine) { d := float64(m.Arg(0)); m.Ret(0); m.block(d) })
 	reg("_nanosleep", func(m *Machine) {
-		m.Ret(0)
+		d := 0.0
 		if p := m.Arg(0); p != 0 {
-			m.block(float64(m.r32(p)) + float64(m.r32(p+4))/1e9)
+			d = float64(m.r32(p)) + float64(m.r32(p+4))/1e9
 		}
+		m.Ret(0)
+		m.block(d)
 	})
 	reg("_sched_yield", sleepFor(0))
 	reg("_pthread_yield_np", sleepFor(0))

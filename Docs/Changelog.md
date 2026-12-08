@@ -18,6 +18,14 @@
 - iOS (all OpenGL ES 2 apps): shaders that copy a vertex colour into a variable, change part of it
   or use only some of its channels now draw with that colour, where they used to draw transparent
   black; texture coordinates kept in a variable are followed too.
+- iOS (all apps): sleep, usleep and nanosleep slept for no time at all, because each wrote its
+  result over its argument before reading it. Threads that wait by sleeping now wait, instead of
+  spinning and taking the processor from the others.
+- iOS: Wreck-It Ralph gets past its title to its menu. Its menu is a movie in three planes (YUV),
+  which needs three texture units: apps now get eight, and shaders that read several textures at
+  the same place are drawn exactly.
+- iOS: opendir, readdir, readdir_r, rewinddir and closedir, and two more std::string functions
+  (rfind of a string, replace between iterators). Spider-Man lists a folder that way.
 ## 0.33.23 (8 December 2026)
 - New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
   Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;

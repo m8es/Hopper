@@ -196,3 +196,86 @@ void main() { v_color = a_col; v_uv = a_uv; gl_Position = a_pos; }`
 		}
 	}
 }
+
+// A movie shader samples three planes (Y, Cr, Cb) at the same coordinates on
+// three units. Each gets a channel of one combined texture, which is built
+// from the planes at their own sizes.
+func TestGLSLYUVPlanes(t *testing.T) {
+	m := &Machine{}
+	p := testProgram(t, `attribute vec4 v; attribute vec4 uv; varying highp vec2 xlv_TEXCOORD0;
+void main() { gl_Position = v; xlv_TEXCOORD0 = uv.xy; }`, `
+varying highp vec2 xlv_TEXCOORD0;
+uniform sampler2D _YTex;
+uniform highp vec4 _TintColor;
+uniform sampler2D _CrTex;
+uniform sampler2D _CbTex;
+void main ()
+{
+	mediump vec4 rgbVec;
+	mediump vec4 yuvVec;
+	lowp vec4 tmpvar_1;
+	tmpvar_1.w = 1.0;
+	tmpvar_1.x = texture2D (_YTex, xlv_TEXCOORD0).x;
+	tmpvar_1.y = texture2D (_CrTex, xlv_TEXCOORD0).y;
+	tmpvar_1.z = texture2D (_CbTex, xlv_TEXCOORD0).z;
+	yuvVec = tmpvar_1;
+	rgbVec.x = dot (vec4(1.16438, 0.0, 1.59603, -0.870785), yuvVec);
+	rgbVec.y = dot (vec4(1.16438, -0.391762, -0.812969, 0.529594), yuvVec);
+	rgbVec.z = dot (vec4(1.16438, 2.01723, 0.0, -1.08139), yuvVec);
+	rgbVec.w = 1.0;
+	gl_FragColor = rgbVec * _TintColor;
+}`)
+	setUniform(p, "_YTex", 0)
+	setUniform(p, "_CrTex", 1)
+	setUniform(p, "_CbTex", 2)
+	setUniform(p, "_TintColor", 1, 1, 1, 1)
+	fp := m.fragFor(p)
+	if !fp.ok || fp.comp == nil {
+		t.Fatalf("not combined: %+v", fp)
+	}
+	if want := [4]texSrc{{0, 0}, {1, 1}, {2, 2}, {-1, 0}}; *fp.comp != want {
+		t.Fatalf("channels %v, want %v", *fp.comp, want)
+	}
+	y, cr, cb := float32(0.5), float32(0.25), float32(0.75)
+	out := fp.eval([4]float32{y, cr, cb, 1}, [4]float32{1, 1, 1, 1})
+	want := [4]float32{
+		1.16438*y + 1.59603*cb - 0.870785,
+		1.16438*y - 0.391762*cr - 0.812969*cb + 0.529594,
+		1.16438*y + 2.01723*cr - 1.08139,
+		1,
+	}
+	for i := range out {
+		if d := out[i] - want[i]; d > 1e-4 || d < -1e-4 {
+			t.Fatalf("got %v, want %v", out, want)
+		}
+	}
+
+	// the combined texture: a 4×2 luma plane and 2×1 chroma planes
+	plane := func(w, h int, v ...byte) *glTex {
+		tx := &glTex{glSurface: glSurface{w: w, h: h}}
+		for _, b := range v {
+			tx.pix = append(tx.pix, b, b, b, 255)
+		}
+		return tx
+	}
+	g := &glCtx{share: &glShare{tex: map[uint32]*glTex{
+		1: plane(4, 2, 10, 20, 30, 40, 50, 60, 70, 80),
+		2: plane(2, 1, 100, 110),
+		3: plane(2, 1, 200, 210),
+	}}}
+	g.texBound[0], g.texBound[1], g.texBound[2] = 1, 2, 3
+	ct := g.combine(fp.comp)
+	if ct == nil || ct.w != 4 || ct.h != 2 {
+		t.Fatalf("combined texture %+v", ct)
+	}
+	texel := func(x, y int) [4]byte {
+		i := (y*4 + x) * 4
+		return [4]byte(ct.pix[i : i+4])
+	}
+	if got := texel(0, 0); got != [4]byte{10, 100, 200, 255} {
+		t.Errorf("texel 0,0 = %v", got)
+	}
+	if got := texel(3, 1); got != [4]byte{80, 110, 210, 255} {
+		t.Errorf("texel 3,1 = %v", got)
+	}
+}

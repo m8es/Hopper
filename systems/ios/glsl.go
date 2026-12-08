@@ -12,6 +12,7 @@ package ios
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -679,9 +680,15 @@ type glslRun struct {
 	texFrom string   // the varying used for texture coordinates
 	texUnit int      // the sampler's unit
 	usesTex bool
-	discard bool
-	unsure  bool // something could not be followed exactly
-	steps   int
+	// texUnits are the units sampled, in order, when a shader samples
+	// several at the same coordinates (a YUV movie's three planes).
+	// isolate > 0 makes only lookup isolate-1 give the texture's value and
+	// the others zero; -1 makes them all zero.
+	texUnits []int
+	isolate  int
+	discard  bool
+	unsure   bool // something could not be followed exactly
+	steps    int
 }
 
 type glslReturn struct{ v *glslVal }
@@ -1266,6 +1273,21 @@ func (r *glslRun) builtin(name string, args []*glslVal) *glslVal {
 			return &glslVal{typ: "vec4", c: []sym{symConst(1), symConst(1), symConst(1), symConst(1)}}
 		}
 		if len(args) > 1 {
+			unit := 0
+			if len(args[0].c) > 0 {
+				unit = int(args[0].c[0].val())
+			}
+			if r.usesTex && r.texFrom == args[1].from && r.texFrom != "" {
+				// the same coordinates: perhaps another unit
+				i := slices.Index(r.texUnits, unit)
+				if i < 0 {
+					i = len(r.texUnits)
+					r.texUnits = append(r.texUnits, unit)
+				}
+				if r.isolate != 0 && r.isolate != i+1 {
+					return &glslVal{typ: "vec4", c: []sym{symConst(0), symConst(0), symConst(0), symConst(0)}}
+				}
+			}
 			if r.usesTex && r.texFrom != args[1].from {
 				// a second texture lookup: only one is drawn. Its value is
 				// marked, so the shader is approximate only if it is used
@@ -1283,8 +1305,10 @@ func (r *glslRun) builtin(name string, args []*glslVal) *glslVal {
 					r.unsure = true
 				}
 				r.usesTex = true
-				if len(args[0].c) > 0 {
-					r.texUnit = int(args[0].c[0].val())
+				r.texUnit = unit
+				r.texUnits = []int{unit}
+				if r.isolate != 0 && r.isolate != 1 {
+					return &glslVal{typ: "vec4", c: []sym{symConst(0), symConst(0), symConst(0), symConst(0)}}
 				}
 			}
 		}

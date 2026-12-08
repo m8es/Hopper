@@ -516,6 +516,102 @@ func registerStdio(m *Machine) {
 		m.Ret(0)
 	})
 	reg("_chdir", func(m *Machine) { m.Ret(0) })
+	// Directories. iOS uses the 64-bit-inode struct dirent: d_ino (8),
+	// d_seekoff (8), d_reclen (2), d_namlen (2), d_type (1), d_name (1024).
+	type dirStream struct {
+		path  string
+		names []string
+		next  int
+		ent   uint32 // the dirent readdir returns
+	}
+	dirs := map[uint32]*dirStream{}
+	const direntSize = 1048
+	reg("_opendir", func(m *Machine) {
+		p := m.cstring(m.Arg(0))
+		ok, isDir, _, _ := m.stat(p)
+		if !ok || !isDir {
+			if m.errnoP != 0 {
+				m.w32(m.errnoP, map[bool]uint32{false: 2, true: 20}[ok]) // ENOENT, ENOTDIR
+			}
+			m.Ret(0)
+			return
+		}
+		h := m.malloc(32)
+		dirs[h] = &dirStream{path: p, names: append([]string{".", ".."}, m.listDir(p)...)}
+		m.Ret(h)
+	})
+	// fill writes the next entry into ent and reports whether there was one.
+	fill := func(m *Machine, d *dirStream, ent uint32) bool {
+		if d.next >= len(d.names) {
+			return false
+		}
+		name := d.names[d.next]
+		d.next++
+		if len(name) > 1023 {
+			name = name[:1023]
+		}
+		clear(m.bytes(ent, direntSize))
+		m.w32(ent, uint32(d.next)) // any non-zero inode number
+		m.w32(ent+8, uint32(d.next))
+		reclen := (21 + len(name) + 1 + 3) &^ 3
+		m.RAM[ent+16], m.RAM[ent+17] = byte(reclen), byte(reclen>>8)
+		m.RAM[ent+18], m.RAM[ent+19] = byte(len(name)), byte(len(name)>>8)
+		typ := byte(8) // DT_REG
+		if name == "." || name == ".." {
+			typ = 4
+		} else if _, dir, _, _ := m.stat(strings.TrimSuffix(d.path, "/") + "/" + name); dir {
+			typ = 4 // DT_DIR
+		}
+		m.RAM[ent+20] = typ
+		copy(m.RAM[ent+21:], name)
+		return true
+	}
+	reg("_readdir", func(m *Machine) {
+		d := dirs[m.Arg(0)]
+		if d == nil {
+			m.Ret(0)
+			return
+		}
+		if d.ent == 0 {
+			d.ent = m.malloc(direntSize)
+		}
+		if !fill(m, d, d.ent) {
+			m.Ret(0) // the end: errno unchanged
+			return
+		}
+		m.Ret(d.ent)
+	})
+	reg("_readdir_r", func(m *Machine) {
+		d, ent, res := dirs[m.Arg(0)], m.Arg(1), m.Arg(2)
+		if d == nil {
+			m.Ret(9) // EBADF
+			return
+		}
+		if fill(m, d, ent) {
+			m.w32(res, ent)
+		} else {
+			m.w32(res, 0)
+		}
+		m.Ret(0)
+	})
+	reg("_rewinddir", func(m *Machine) {
+		if d := dirs[m.Arg(0)]; d != nil {
+			d.next = 0
+		}
+	})
+	reg("_closedir", func(m *Machine) {
+		h := m.Arg(0)
+		if d := dirs[h]; d != nil {
+			if d.ent != 0 {
+				m.free(d.ent)
+			}
+			delete(dirs, h)
+			m.free(h)
+			m.Ret(0)
+			return
+		}
+		m.Ret(0xffffffff)
+	})
 	reg("_access", func(m *Machine) {
 		ok, _, _, _ := m.stat(m.cstring(m.Arg(0)))
 		if m.Trace {

@@ -10,6 +10,7 @@ package ios
 import (
 	"encoding/binary"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -56,12 +57,18 @@ type fragProg struct {
 	cSlots  []string
 	discard bool
 	ok      bool
+	// comp, when set, says the shader samples several units at the same
+	// coordinates: T_k (k = 1..4) is channel comp[k-1].ch of the texture on
+	// unit comp[k-1].unit (unit -1: unused), drawn from one combined texture.
+	comp *[4]texSrc
 	// reductions to fixed function
 	modulate bool       // out = T ⊙ col, col from the slots/weights below
 	plain    bool       // out = col, no texture
 	colW     [4]float32 // weight per channel
 	colSlot  [4]int     // C index per channel (0 = 1)
 }
+
+type texSrc struct{ unit, ch int }
 
 type fragTerm struct {
 	a, b int
@@ -627,6 +634,8 @@ func (m *Machine) fragFor(p *glProgram) *fragProg {
 	var fp *fragProg
 	if !r.runMain() {
 		fp = &fragProg{}
+	} else if len(r.texUnits) > 1 {
+		fp = p.combinedFrag(r)
 	} else {
 		fp = reduceFrag(r, r.globals["gl_FragColor"].c)
 	}
@@ -637,6 +646,76 @@ func (m *Machine) fragFor(p *glProgram) *fragProg {
 		p.cache = map[string]*fragProg{}
 	}
 	p.cache[string(key)] = fp
+	return fp
+}
+
+// combinedFrag reduces a fragment shader that samples several units at the
+// same coordinates. Each lookup's part is found by running the shader with
+// only that lookup giving its texture; every channel the shader uses then
+// gets a channel of one combined texture. That holds when the result is a
+// sum over the lookups (no lookup's value multiplies another's), and at
+// most four channels are used in all.
+func (p *glProgram) combinedFrag(first *glslRun) *fragProg {
+	run := func(iso int) *glslRun {
+		r := &glslRun{sh: p.fsh, frag: true, globals: p.globalsFor(p.fsh, true), isolate: iso}
+		if !r.runMain() {
+			return nil
+		}
+		return r
+	}
+	approx := func() *fragProg {
+		fp := reduceFrag(first, first.globals["gl_FragColor"].c)
+		fp.ok = false
+		return fp
+	}
+	units := first.texUnits
+	base := run(-1)
+	if base == nil || first.unsure {
+		return approx()
+	}
+	out := slices.Clone(base.globals["gl_FragColor"].c)
+	var comp [4]texSrc
+	for k := range comp {
+		comp[k].unit = -1
+	}
+	used := 0
+	for i, u := range units {
+		r := run(i + 1)
+		if r == nil || !slices.Equal(r.cSlots, first.cSlots) || r.unsure {
+			return approx()
+		}
+		ri := r.globals["gl_FragColor"].c
+		for j := range out {
+			if j >= len(ri) {
+				break
+			}
+			if ri[j].bad {
+				out[j].bad = true
+			}
+			for a := 1; a < 5; a++ {
+				for b := 0; b < 5; b++ {
+					w := ri[j].w[a*5+b]
+					if w == 0 {
+						continue
+					}
+					slot := slices.Index(comp[:], texSrc{u, a - 1}) + 1
+					if slot == 0 {
+						if used == 4 {
+							return approx()
+						}
+						comp[used] = texSrc{u, a - 1}
+						used++
+						slot = used
+					}
+					out[j].w[slot*5+b] += w
+				}
+			}
+		}
+	}
+	first.texUnit = units[0]
+	fp := reduceFrag(first, out)
+	fp.comp = &comp
+	fp.modulate, fp.plain = false, false
 	return fp
 }
 
@@ -801,21 +880,26 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 // drawSetup2 is drawSetup for a shader draw: the sampler's texture, and
 // the reduced fragment program when it isn't plain texturing.
 func (g *glCtx) drawSetup2(fp *fragProg) *drawState {
-	saveOn, saveEnv := g.texOn, g.env
-	g.texOn = [2]bool{}
-	unit := min(max(fp.texUnit, 0), 1)
-	if fp.usesTex {
-		g.texOn[unit] = true
-		g.env[unit] = texEnv{mode: 0x2100, scaleRGB: 1, scaleA: 1}
-	}
+	saveOn := g.texOn
+	g.texOn = [glUnits]bool{}
 	d := g.drawSetup()
-	g.texOn, g.env = saveOn, saveEnv
+	g.texOn = saveOn
 	if d == nil {
 		return nil
 	}
-	if fp.usesTex && len(d.units) == 0 {
+	d.units = nil
+	if fp.usesTex {
+		var t *glTex
+		if fp.comp != nil {
+			t = g.combine(fp.comp)
+		} else if u := fp.texUnit; u >= 0 && u < glUnits {
+			t = g.share.tex[g.texBound[u]]
+		}
 		// no texture bound: GL samples black
-		d.units = nil
+		if t != nil && t.w > 0 && len(t.pix) >= t.w*t.h*4 {
+			env := simpleEnv(texEnv{mode: 0x2100, scaleRGB: 1, scaleA: 1})
+			d.units = []drawUnit{{t: t, env: env, near: t.magF == 0x2600}}
+		}
 	}
 	if !fp.modulate && !fp.plain {
 		d.prog = fp
@@ -824,6 +908,69 @@ func (g *glCtx) drawSetup2(fp *fragProg) *drawState {
 		d.units = nil
 	}
 	return d
+}
+
+// combine builds the combined texture of a shader that samples several
+// units: channel k of each texel comes from the texture comp[k] names, read
+// at the same place (scaled, as the planes of a YUV picture differ in size).
+func (g *glCtx) combine(comp *[4]texSrc) *glTex {
+	var src [4]*glTex
+	var big *glTex
+	for k, c := range comp {
+		if c.unit < 0 || c.unit >= glUnits {
+			continue
+		}
+		t := g.share.tex[g.texBound[c.unit]]
+		if t == nil || t.w == 0 || len(t.pix) < t.w*t.h*4 {
+			continue
+		}
+		src[k] = t
+		if big == nil || t.w*t.h > big.w*big.h {
+			big = t
+		}
+	}
+	if big == nil {
+		return nil
+	}
+	ct := g.combined
+	if ct == nil {
+		ct = &glTex{}
+		g.combined = ct
+	}
+	w, h := big.w, big.h
+	ct.w, ct.h, ct.format = w, h, 0x1908
+	ct.minF, ct.magF, ct.wrapS, ct.wrapT = big.minF, big.magF, big.wrapS, big.wrapT
+	if cap(ct.pix) < w*h*4 {
+		ct.pix = make([]byte, w*h*4)
+	}
+	ct.pix = ct.pix[:w*h*4]
+	for k := 0; k < 4; k++ {
+		t := src[k]
+		if t == nil {
+			v := byte(0)
+			if k == 3 {
+				v = 255
+			}
+			for i := k; i < len(ct.pix); i += 4 {
+				ct.pix[i] = v
+			}
+			continue
+		}
+		ch := comp[k].ch
+		if t.w == w && t.h == h {
+			for i := 0; i < w*h; i++ {
+				ct.pix[i*4+k] = t.pix[i*4+ch]
+			}
+			continue
+		}
+		for y := 0; y < h; y++ {
+			row := (y * t.h / h) * t.w
+			for x := 0; x < w; x++ {
+				ct.pix[(y*w+x)*4+k] = t.pix[(row+x*t.w/w)*4+ch]
+			}
+		}
+	}
+	return ct
 }
 
 // progColour evaluates a reduced fragment program for one pixel.
