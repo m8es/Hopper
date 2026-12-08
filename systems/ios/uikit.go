@@ -3,6 +3,7 @@ package ios
 import (
 	"fmt"
 	"math"
+	"time"
 )
 
 // UIKit: the application object and its run loop, the screen, the device,
@@ -254,7 +255,19 @@ func (m *Machine) uiMain(principal, delegateName uint32) {
 
 // RunFrame runs one frame's worth of the app's event handling: due
 // timers, display links and delayed messages, then draws the screen.
-func (m *Machine) RunFrame() {
+func (m *Machine) RunFrame() { m.runFrame(tickRate / 60) }
+
+// RunFrameFor runs a frame that stands for dt of the app's time: more
+// than 1/60 s when the PC can't keep up, so the app's clock, animations
+// and sound keep real time at a lower frame rate, as a slow device's do.
+// dt is held between 1/240 and 1/15 s (frames that start a little early
+// or late even out: the steps add up to real time).
+func (m *Machine) RunFrameFor(dt time.Duration) {
+	t := int64(dt.Seconds()*tickRate + 0.5)
+	m.runFrame(min(max(t, tickRate/240), tickRate/15))
+}
+
+func (m *Machine) runFrame(dt int64) {
 	if m.Halt != "" || !m.ui.running {
 		return
 	}
@@ -273,6 +286,7 @@ func (m *Machine) RunFrame() {
 	}
 	m.objc.popPool(tok)
 	m.frames++
+	m.ticks += dt
 	m.mixFrame()
 	m.runThreads(300000)
 }

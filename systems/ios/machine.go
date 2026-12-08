@@ -79,7 +79,8 @@ type Machine struct {
 	nextFile         uint32
 	ui               uiState
 	frames           int
-	mainParked       bool // UIApplicationMain has taken over the main thread
+	ticks            int64 // emulated time the frames have covered, in 1/tickRate s
+	mainParked       bool  // UIApplicationMain has taken over the main thread
 	parkNow          bool
 	imageCache       map[string]uint32
 	ctxStack         []uint32 // UIGraphics context stack
@@ -111,10 +112,14 @@ type delayed struct {
 	sel         string
 }
 
+// tickRate counts emulated frame time: a common multiple of 60 frames and
+// 32000 sound samples a second, so both are whole numbers of ticks.
+const tickRate = 960000
+
 // clock is seconds since the app started: emulated time, advanced by
 // each frame, so runs repeat exactly and timers keep pace with frames.
 func (m *Machine) clock() float64 {
-	return float64(m.frames)/60 + float64(m.CPU.Insns)*1e-9 + m.skew
+	return float64(m.ticks)/tickRate + float64(m.CPU.Insns)*1e-9 + m.skew
 }
 
 // Now is the emulated wall clock: the start time plus emulated time, so
