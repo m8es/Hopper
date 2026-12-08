@@ -81,7 +81,7 @@ var actions = []action{
 	{"fullscreen", "Full screen", "Emulator", 0x7A, -1, false},
 	{"screenshot", "Screenshot", "Emulator", 0x7B, -1, false},
 	{"controls", "Show this page", "Emulator", 0x70, padBack, false},
-	{"restart", "Restart the game (also Ctrl+R)", "Emulator", 0, -1, false},
+	{"restart", "Restart the game", "Emulator", 0, -1, false},
 }
 
 // keyName gives a readable name for a Windows virtual-key code.
@@ -812,14 +812,18 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 				y += a.px(14)
 			}
 			group = ac.group
-			c.Text(a.F.Strong, x, y, fitText(a.F.Strong, group, colK-x-a.px(8)), cInk)
+			// a long heading takes a second line rather than being cut short
+			lines := wrapTitle(a.F.Strong, group, colK-x-a.px(8), 3)
+			for i, l := range lines {
+				c.Text(a.F.Strong, x, y+i*a.px(22), l, cInk)
+			}
 			c.Text(a.F.Small, colK+a.px(10), y+a.px(3), "Keyboard", cMuted)
 			lbl := "Controller"
 			if group == "Tablet" {
 				lbl = padState
 			}
 			c.Text(a.F.Small, colP+a.px(10), y+a.px(3), fitText(a.F.Small, lbl, cw-a.px(10)), cMuted)
-			y += a.px(26)
+			y += a.px(26) + (len(lines)-1)*a.px(22)
 		}
 		// the action's name: smaller type, then cut short, when it is too long
 		room := colK - x - a.px(12)
@@ -873,7 +877,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 	// the right column ends sooner: the notes on each console's keys go there
 	ny := y + a.px(14)
 	for _, note := range []string{
-		"Esc always leaves full screen. Tablet keys act while the game window is open.",
+		"Esc always leaves full screen. Ctrl+R also restarts the game. Tablet keys act while the game window is open.",
 		"Slow motion steps through half speed, quarter speed and normal. Step one frame pauses the game, then moves it on one frame each time.",
 		"ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.",
 		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc, F3 or * is Exit (back to the game's menu; F3 also in full screen, where Esc leaves full screen), F2 is Help, [ and ] are its arrow keys, / is ?. The tilt keys above (W, A, S, D unless changed), Home, End, Page Up and Page Down tilt it; the tilt keys do not type. On a game controller the pad or left stick is its arrows, B is Exit (back), Start is OK, Y is Help and A touches at the pointer (moved with the right stick).",
