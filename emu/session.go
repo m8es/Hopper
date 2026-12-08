@@ -957,7 +957,13 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 		}
 		return
 	}
-	if s.io != nil || s.lp != nil || s.px != nil {
+	if s.px != nil {
+		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right"}[b]; n != "" {
+			s.PixterButton(n, down)
+		}
+		return
+	}
+	if s.io != nil || s.lp != nil {
 		return
 	}
 	if s.it != nil {

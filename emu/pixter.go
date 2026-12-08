@@ -19,6 +19,7 @@ import (
 type pixterCore struct {
 	m       *pixter.Color
 	cl      *pixter.Classic
+	mm      *pixter.Multi
 	frames  uint64
 	pix     []byte // RGBA of the last picture
 	picGen  uint64
@@ -196,6 +197,10 @@ func (s *Session) pixterLoop() {
 }
 
 func (c *pixterCore) runFrame() {
+	if c.mm != nil {
+		c.mm.RunFrame()
+		return
+	}
 	if c.cl != nil {
 		c.cl.RunFrame()
 		return
@@ -205,6 +210,9 @@ func (c *pixterCore) runFrame() {
 
 // size is the picture: the screen and the touch panel's strip under it.
 func (c *pixterCore) size() (w, h int) {
+	if c.mm != nil {
+		return pixter.MultiScreenW, pixter.MultiScreenH
+	}
 	if c.cl != nil {
 		return pixter.ClassicScreen, pixter.ClassicTouchH
 	}
@@ -214,7 +222,7 @@ func (c *pixterCore) size() (w, h int) {
 // saveFlash writes the save chip (or EEPROM) out when the game has
 // changed it.
 func (c *pixterCore) saveFlash() {
-	if c.flash == "" {
+	if c.flash == "" || c.mm != nil {
 		return
 	}
 	var b []byte
@@ -245,7 +253,9 @@ func writeFileAtomic(path string, b []byte) {
 // audio turns the new mono samples into 16-bit stereo at AudioRate.
 func (c *pixterCore) audio() []byte {
 	var in []int16
-	if c.cl != nil {
+	if c.mm != nil {
+		in = c.mm.PCM()
+	} else if c.cl != nil {
 		in = c.cl.PCM()
 	} else {
 		in = c.m.PCM()
@@ -272,6 +282,14 @@ func (c *pixterCore) audio() []byte {
 // (the touch panel runs on over them), drawn as a dim band.
 func (c *pixterCore) draw() {
 	w, h := c.size()
+	if c.mm != nil {
+		if len(c.pix) != w*h*4 {
+			c.pix = make([]byte, w*h*4)
+		}
+		c.mm.Frame(c.pix)
+		c.picGen++
+		return
+	}
 	sh := pixter.ScreenH
 	if c.cl != nil {
 		sh = pixter.ClassicScreen
@@ -324,6 +342,10 @@ func (s *Session) pixterFrame() (pix []byte, w, h int, on bool, gen uint64) {
 func (s *Session) pixterTouch(x, y int, down bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.px.mm != nil {
+		s.px.mm.Touch(x, y, down)
+		return
+	}
 	if s.px.cl != nil {
 		s.px.cl.Touch(x, y, down)
 		return
@@ -351,6 +373,10 @@ func (s *Session) pixterSave(path, version string, done func(error)) bool {
 		return false
 	}
 	c := s.px
+	if c.mm != nil {
+		s.mu.Unlock()
+		return false // not yet for the Multimedia
+	}
 	if c.cl != nil {
 		c.classicSave(path, s.cartName, version, done)
 		s.mu.Unlock()
@@ -406,7 +432,9 @@ func (s *Session) pixterLoad(path string) (string, error) {
 		}
 		return "", fmt.Errorf("this state belongs to %s; start that cartridge first", info.Cart)
 	}
-	if s.px.cl != nil {
+	if s.px.mm != nil {
+		err = errors.New("save states are not available for the Pixter Multimedia yet")
+	} else if s.px.cl != nil {
 		err = s.px.cl.RestoreState(st)
 	} else {
 		err = s.px.m.RestoreState(st)
@@ -441,6 +469,10 @@ func (s *Session) PixterReset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.px.saveFlash()
+	if s.px.mm != nil {
+		s.px.mm.Reset()
+		return
+	}
 	if s.px.cl != nil {
 		s.px.cl.Reset()
 		return

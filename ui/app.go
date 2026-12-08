@@ -670,6 +670,20 @@ func (a *App) Launch(sysID, cart, title string) {
 			s.BeenaVoice(true)
 		}
 		a.toast("Beena: the mouse is the pen (B: on the book's page instead of the TV), keys 1-6 open the book at that page (0 closes it), arrows and Space are the left pad")
+	case "pixtermulti":
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartPixterMulti(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path)
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("Pixter Multimedia: the mouse is the stylus, the arrows are the pad, Space is A and Backspace is B")
 	case "pixterclassic":
 		path := ""
 		if cart != "" {

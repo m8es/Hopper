@@ -17,9 +17,11 @@ const (
 type lcd struct {
 	reg [0x40]uint32
 	pal [256]uint16
+
+	cplStride bool // line length from TIMING2's CPL (LH79524)
 }
 
-func (l *lcd) reset() { *l = lcd{} }
+func (l *lcd) reset() { *l = lcd{cplStride: l.cplStride} }
 
 func (l *lcd) read(o uint32) uint32 {
 	if o >= 0x200 && o < 0x400 {
@@ -82,6 +84,13 @@ func (l *lcd) render(dst []byte, ScreenW, ScreenH int, rd8 func(uint32) byte, rd
 		rgb[i] = [3]byte{byte(r<<3 | r>>2), byte(g<<3 | g>>2), byte(b<<3 | b>>2)}
 	}
 	fw, _ := l.size()
+	if l.reg[0x1c/4]&0x20 != 0 && l.cplStride {
+		// TFT: each line is CPL+1 (TIMING2 bits 25:16) pixels long; the
+		// Pixter Multimedia sets 162 for a 160-pixel panel.
+		if c := int(l.reg[2]>>16&0x3ff) + 1; c > fw {
+			fw = c
+		}
+	}
 	stride := uint32(fw) * uint32(bpp) / 8
 	for y := 0; y < h; y++ {
 		row := base + uint32(y)*stride

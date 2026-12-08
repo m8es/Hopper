@@ -13,7 +13,12 @@
   their menus.
 - The Pixter Plus and Pixter 2.0 console ROMs run too (with only that ROM in
   Firmware\PixterClassic; the Classic's is used when it is there). The Plus keeps drawings in its
-  flash. The 2.0's infrared link and the Pixter Multimedia are not supported yet.
+  flash. The 2.0's infrared link is not emulated.
+- New console: the Pixter Multimedia (Fisher-Price, 2005; Sharp LH79524). Put its console ROM
+  (PixterMulti_ConsoleROM.pci) in Firmware\PixterMulti and cartridges in Cartridges\PixterMulti.
+  The stylus, the pad (arrow keys) and A/B (Space, Backspace) work, with sound and the
+  cartridges' videos; all 7 cartridges reach their menus. Save states and the save memory are
+  still to come.
 
 ## 0.33.22 (7 December 2026)
 - Telestory: Cinderella, Winnie the Pooh and The Lion King (the 2006 books) now narrate cleanly.

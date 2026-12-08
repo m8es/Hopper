@@ -219,6 +219,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.vsKey(vk, down) {
 		return true
 	}
+	if a.pxKey(vk, down) {
+		return true
+	}
 	if a.pnpKey(vk, down) {
 		return true
 	}
@@ -320,6 +323,10 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 		}
 		if s != nil && s.IsPlugNPlay() && (playing || !down) {
 			s.PlugNPlayButton(map[string]string{"btn_a": "a", "btn_b": "b", "btn_l": "c", "btn_r": "c", "btn_pause": "menu"}[ac.id], down)
+			return
+		}
+		if s != nil && s.IsPixterMulti() && (playing || !down) {
+			s.PixterButton(map[string]string{"btn_a": "a", "btn_b": "b"}[ac.id], down)
 			return
 		}
 		if s != nil && s.IsDidj() && (playing || !down) {
@@ -1435,6 +1442,22 @@ func (a *App) beenaKey(vk uint32, down bool) bool {
 		return true
 	}
 	return false
+}
+
+// pxKey passes the PC keyboard to a Pixter Multimedia: the arrows are its
+// pad, Space or Z its A button and Backspace or X its B button.
+func (a *App) pxKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsPixterMulti() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		0x20: "a", 'Z': "a", 0x08: "b", 'X': "b"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Pixter", name, down)
+	a.Sess.PixterButton(name, down)
+	return true
 }
 
 // pnpKey passes the PC keyboard to a Plug & Play game's controller: the
