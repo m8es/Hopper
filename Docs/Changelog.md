@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.33.24 (8 December 2026)
+- iOS: Spider-Man: An Origin Story gets past its title screen into the story. Five things stopped it:
+  its loading thread never got the lock the main thread kept taking back; Hopper reused a freed
+  block of memory at once (Unity still walks a list holding it); the garbage collector was never
+  shown the other threads, so it threw away textures still in use; a system call overwrote the
+  collector's memory; and a common kind of shader drew nothing. It still shows in portrait, so the
+  sides of its landscape pages are cut off.
+- iOS (all OpenGL ES 2 apps): shaders that copy a vertex colour into a variable, change part of it
+  or use only some of its channels now draw with that colour, where they used to draw transparent
+  black; texture coordinates kept in a variable are followed too.
 ## 0.33.23 (8 December 2026)
 - New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
   Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;

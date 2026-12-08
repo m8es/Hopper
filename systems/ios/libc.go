@@ -753,11 +753,32 @@ func registerLibc(m *Machine) {
 	})
 	reg("_thread_suspend", func(m *Machine) { m.Ret(0) })
 	reg("_thread_resume", func(m *Machine) { m.Ret(0) })
+	// thread_info: only the flavor's own words are written (the count is
+	// the room the caller has, often THREAD_INFO_MAX = 1024, not the
+	// size of its buffer: Boehm's collector passes a 10-word struct so).
 	reg("_thread_info", func(m *Machine) {
-		if out, cnt := m.Arg(2), m.Arg(3); out != 0 && cnt != 0 {
-			n := min(m.r32(cnt), 32)
-			clear(m.bytes(out, n*4))
+		out, cnt := m.Arg(2), m.Arg(3)
+		var n uint32
+		switch m.Arg(1) {
+		case 3: // THREAD_BASIC_INFO
+			n = 10
+		case 4: // THREAD_IDENTIFIER_INFO
+			n = 6
+		default:
+			m.Ret(4) // KERN_INVALID_ARGUMENT
+			return
 		}
+		if out == 0 || cnt == 0 || m.r32(cnt) < n {
+			m.Ret(4)
+			return
+		}
+		clear(m.bytes(out, n*4))
+		if n == 10 {
+			m.w32(out+24, 1) // run_state: TH_STATE_RUNNING
+		} else {
+			m.w32(out, m.Arg(0)) // thread_id
+		}
+		m.w32(cnt, n)
 		m.Ret(0)
 	})
 	reg("_mach_port_deallocate", func(m *Machine) { m.Ret(0) })

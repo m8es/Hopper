@@ -788,8 +788,9 @@ func (r *glslRun) exec(n *glslNode) {
 	case "decl":
 		v := newVal(n.typ)
 		if len(n.kids) > 0 {
+			// a varying stays one (texture coordinates kept in a local);
+			// its colour terms are bound when it is changed or used
 			v = r.convert(r.eval(n.kids[0]), n.typ)
-			v.from = ""
 		}
 		r.scopes[len(r.scopes)-1][n.name] = v
 	case "expr":
@@ -907,6 +908,12 @@ func (r *glslRun) eval(n *glslNode) *glslVal {
 		out := &glslVal{typ: vecType(len(c)), c: c}
 		if v.from != "" && n.name == "xy"[:min(2, len(n.name))] && len(n.name) <= 2 {
 			out.from = v.from
+		} else if v.from != "" { // a varying's colour components, those used
+			for i := range out.c {
+				if k := swizIdx[n.name[i]]; k < len(v.c) {
+					out.c[i] = r.bindSlot(v.from, k)
+				}
+			}
 		}
 		return out
 	case "index":
@@ -923,12 +930,15 @@ func (r *glslRun) eval(n *glslNode) *glslVal {
 		}
 		return newVal("float")
 	case "assign":
-		rv := r.eval(n.kids[1])
+		rv := r.bindColour(r.eval(n.kids[1]))
 		if n.op != "=" {
 			cur := r.eval(n.kids[0])
 			rv = r.arith(n.op[:1], cur, rv)
 		}
 		v, idx := r.lvalue(n.kids[0])
+		if v.from != "" { // a local holding a varying, changed in part
+			v.c = r.bindColour(v).c
+		}
 		if len(rv.c) == 1 && len(idx) > 1 {
 			for _, i := range idx {
 				v.c[i] = rv.c[0]
@@ -1027,26 +1037,31 @@ func (r *glslRun) bindColour(v *glslVal) *glslVal {
 	out := v.copy()
 	out.from = ""
 	for k := range out.c {
-		slot := v.from + "." + strconv.Itoa(k)
-		idx := -1
-		for i, s := range r.cSlots {
-			if s == slot {
-				idx = i
-			}
-		}
-		if idx < 0 {
-			if len(r.cSlots) >= 4 {
-				r.unsure = true
-				continue
-			}
-			r.cSlots = append(r.cSlots, slot)
-			idx = len(r.cSlots) - 1
-		}
-		var s sym
-		s.w[1+idx] = 1 // T_0·C_(idx+1)
-		out.c[k] = s
+		out.c[k] = r.bindSlot(v.from, k)
 	}
 	return out
+}
+
+// bindSlot is component k of varying name as a colour input.
+func (r *glslRun) bindSlot(name string, k int) sym {
+	slot := name + "." + strconv.Itoa(k)
+	idx := -1
+	for i, s := range r.cSlots {
+		if s == slot {
+			idx = i
+		}
+	}
+	var s sym
+	if idx < 0 {
+		if len(r.cSlots) >= 4 {
+			r.unsure = true
+			return s
+		}
+		r.cSlots = append(r.cSlots, slot)
+		idx = len(r.cSlots) - 1
+	}
+	s.w[1+idx] = 1 // T_0·C_(idx+1)
+	return s
 }
 
 func (r *glslRun) arith(op string, a, b *glslVal) *glslVal {
@@ -1252,7 +1267,15 @@ func (r *glslRun) builtin(name string, args []*glslVal) *glslVal {
 		}
 		if len(args) > 1 {
 			if r.usesTex && r.texFrom != args[1].from {
-				r.unsure = true // a second texture lookup: only one is drawn
+				// a second texture lookup: only one is drawn. Its value is
+				// marked, so the shader is approximate only if it is used
+				// (Unity's two-stage combiners sample both units even when
+				// the second stage ignores its texture).
+				out := newVal("vec4")
+				for k := range out.c {
+					out.c[k].bad = true
+				}
+				return out
 			}
 			if !r.usesTex {
 				r.texFrom = args[1].from

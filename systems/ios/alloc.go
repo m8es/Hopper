@@ -4,12 +4,26 @@ import "fmt"
 
 // allocator is the guest heap: size classes for small blocks (free lists),
 // and first-fit over freed large blocks.
+//
+// A freed block is not handed out again at once: it waits in a quarantine
+// until quarantineBytes of later frees have pushed it out. Games that use
+// an object after freeing it (Spider-Man keeps deleted sound streams in a
+// list it walks every frame) then still find what was there, as they mostly
+// do on a real iPad, whose allocator rarely gives the same block straight
+// back; reusing the newest freed block first made them crash.
 type allocator struct {
 	next, limit uint32
 	sizes       map[uint32]uint32   // block -> rounded size
 	free        map[uint32][]uint32 // rounded size -> free blocks
 	used        uint32
+	quar        []freed // freed blocks not yet reusable, oldest first
+	quarHead    int
+	quarBytes   uint32
 }
+
+type freed struct{ p, size uint32 }
+
+const quarantineBytes = 16 << 20
 
 func (h *allocator) init(base, limit uint32) {
 	h.next, h.limit = base, limit
@@ -51,6 +65,13 @@ func (h *allocator) alloc(n uint32) uint32 {
 	}
 	p := (h.next + align - 1) &^ (align - 1)
 	if uint64(p)+uint64(r) > uint64(h.limit) {
+		if h.quarHead < len(h.quar) { // out of room: the quarantine goes first
+			for _, q := range h.quar[h.quarHead:] {
+				h.free[q.size] = append(h.free[q.size], q.p)
+			}
+			h.quar, h.quarHead, h.quarBytes = h.quar[:0], 0, 0
+			return h.alloc(n)
+		}
 		return 0
 	}
 	h.next = p + r
@@ -65,8 +86,19 @@ func (h *allocator) release(p uint32) bool {
 		return false
 	}
 	delete(h.sizes, p)
-	h.free[r] = append(h.free[r], p)
 	h.used -= r
+	h.quar = append(h.quar, freed{p, r})
+	h.quarBytes += r
+	for h.quarBytes > quarantineBytes && h.quarHead < len(h.quar) {
+		q := h.quar[h.quarHead]
+		h.quarHead++
+		h.quarBytes -= q.size
+		h.free[q.size] = append(h.free[q.size], q.p)
+	}
+	if h.quarHead > 4096 && h.quarHead*2 > len(h.quar) { // drop the used front
+		h.quar = append(h.quar[:0], h.quar[h.quarHead:]...)
+		h.quarHead = 0
+	}
 	return true
 }
 

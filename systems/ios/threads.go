@@ -30,8 +30,9 @@ type gThread struct {
 }
 
 type mutexState struct {
-	owner uint32 // thread id holding it, 0 free
-	count int    // for recursive mutexes
+	owner   uint32 // thread id holding it, 0 free
+	count   int    // for recursive mutexes
+	waiting bool   // another thread is waiting to take it
 }
 
 func (m *Machine) curThreadID() uint32 {
@@ -84,6 +85,7 @@ func (m *Machine) runSlice(t *gThread, budget int) {
 	}
 	m.curThread = t
 	m.threadDepth = m.depth
+	t.started = true
 	// the thread's registers
 	c.Restore(t.run)
 	c.D, c.FPSCR = t.d, t.fpscr
@@ -318,6 +320,7 @@ func registerThreads(m *Machine) {
 			}
 			if m.curThread != nil {
 				if m.retryLater() {
+					s.waiting = true
 					return
 				}
 				break // inside a host callback: it can't wait, so it takes the lock
@@ -331,13 +334,22 @@ func registerThreads(m *Machine) {
 	reg("_pthread_mutex_lock", func(m *Machine) { lock(m, false) })
 	reg("_pthread_mutex_trylock", func(m *Machine) { lock(m, true) })
 	reg("_pthread_mutex_unlock", func(m *Machine) {
-		if s := mtx[m.Arg(0)]; s != nil {
+		s := mtx[m.Arg(0)]
+		if s != nil {
 			s.count--
 			if s.count <= 0 {
 				s.owner, s.count = 0, 0
 			}
 		}
 		m.Ret(0)
+		// The main thread let go of a mutex another thread waits for: a real
+		// scheduler would hand it over now. Without this an app whose main
+		// thread takes the lock again at once, and only ever waits while it
+		// holds it, starves the other thread (Spider-Man's loader).
+		if s != nil && s.owner == 0 && s.waiting && m.curThread == nil {
+			s.waiting = false
+			m.runThreads(20000)
+		}
 	})
 	// spin locks: a word that is 0 when free. A thread that finds it taken
 	// waits like it would for a mutex.
