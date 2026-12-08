@@ -25,6 +25,7 @@ type gThread struct {
 	ret     uint32
 	wake    float64 // clock time it sleeps until
 	stack   uint32
+	stackN  uint32 // its size
 	joiner  bool
 	detach  bool
 }
@@ -166,10 +167,17 @@ func (m *Machine) spawnMessage(target, sel, arg uint32) *gThread {
 }
 
 func (m *Machine) newThread(fn, arg uint32) *gThread {
+	return m.newThreadStack(fn, arg, workerStack)
+}
+
+// newThreadStack is newThread with a stack of at least size bytes.
+func (m *Machine) newThreadStack(fn, arg, size uint32) *gThread {
+	size = min(max(size, workerStack), 16<<20)
+	size = (size + 4095) &^ 4095
 	m.nextThreadID += 0x100
-	t := &gThread{id: 0x2000 + m.nextThreadID}
-	t.stack = m.malloc(workerStack)
-	sp := (t.stack + workerStack - 64) &^ 7
+	t := &gThread{id: 0x2000 + m.nextThreadID, stackN: size}
+	t.stack = m.malloc(size)
+	sp := (t.stack + size - 64) &^ 7
 	t.run.R[0] = arg
 	t.run.R[13] = sp
 	t.run.R[14] = m.imports[m.importIdx["___hopper_thread_exit"]].stub
@@ -192,10 +200,53 @@ func registerThreads(m *Machine) {
 		}
 		return nil
 	}
+	// Thread attributes, in Hopper's own layout of pthread_attr_t (36
+	// bytes and a signature word): +0 signature, +4 detach state, +12
+	// stack size. Apps set them only through these functions.
+	const attrSig = 0x54485241 // "ARHT"
+	reg("_pthread_attr_init", func(m *Machine) {
+		if a := m.Arg(0); a != 0 {
+			clear(m.bytes(a, 40))
+			m.w32(a, attrSig)
+			m.w32(a+4, 1) // PTHREAD_CREATE_JOINABLE
+		}
+		m.Ret(0)
+	})
+	reg("_pthread_attr_setdetachstate", func(m *Machine) { m.w32(m.Arg(0)+4, m.Arg(1)); m.Ret(0) })
+	reg("_pthread_attr_getdetachstate", func(m *Machine) {
+		v := uint32(1)
+		if m.r32(m.Arg(0)) == attrSig {
+			v = m.r32(m.Arg(0) + 4)
+		}
+		m.w32(m.Arg(1), v)
+		m.Ret(0)
+	})
+	reg("_pthread_attr_setstacksize", func(m *Machine) {
+		if m.Arg(1) < 16384 {
+			m.Ret(22) // EINVAL
+			return
+		}
+		m.w32(m.Arg(0)+12, m.Arg(1))
+		m.Ret(0)
+	})
+	reg("_pthread_attr_getstacksize", func(m *Machine) {
+		n := uint32(workerStack)
+		if a := m.Arg(0); m.r32(a) == attrSig && m.r32(a+12) != 0 {
+			n = m.r32(a + 12)
+		}
+		if m.Arg(1) != 0 {
+			m.w32(m.Arg(1), n)
+		}
+		m.Ret(0)
+	})
 	reg("_pthread_create", func(m *Machine) {
 		out, attr, fn, arg := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
-		t := m.newThread(fn, arg)
-		if attr != 0 && m.r32(attr+4)&2 != 0 { // detached (approximately)
+		size := uint32(workerStack)
+		if attr != 0 && m.r32(attr) == attrSig {
+			size = max(size, m.r32(attr+12))
+		}
+		t := m.newThreadStack(fn, arg, size)
+		if attr != 0 && m.r32(attr+4) == 2 { // PTHREAD_CREATE_DETACHED
 			t.detach = true
 		}
 		if out != 0 {
@@ -569,7 +620,7 @@ func registerThreads(m *Machine) {
 	stackOf := func(m *Machine, id uint32) (top, size uint32) {
 		for _, t := range m.threads {
 			if t.id == id {
-				return t.stack + workerStack, workerStack
+				return t.stack + t.stackN, t.stackN
 			}
 		}
 		return stackTop, stackSize
