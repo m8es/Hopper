@@ -408,6 +408,12 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	top := y + headH
 	labelH := a.px(34)
 	total := 0
+	// a first start: no games yet, so say where to begin
+	welcomeH := 0
+	if len(a.games) == 0 && a.sysTab == "" && a.libQuery == "" {
+		welcomeH = a.px(200)
+		total += welcomeH
+	}
 	for _, sc := range secs {
 		if sc.label != "" {
 			total += labelH
@@ -426,6 +432,19 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 	a.navCards, a.navView = a.navCards[:0], h-top
 	a.cardRects = a.cardRects[:0]
 	navRow := 0
+	if welcomeH > 0 {
+		if sy+welcomeH > top && sy < h {
+			bh := welcomeH - gap
+			c.Outline(x, sy, w, bh, a.px(14), 1, cLine, cCard)
+			c.Text(a.F.Strong, x+a.px(20), sy+a.px(18), "Welcome to Hopper", cInk)
+			ty := a.wrap(c, a.F.Body, x+a.px(20), sy+a.px(46), min(w-a.px(40), a.px(760)), "Hopper plays your own cartridges with each console's own system software, which you add once. Start on the Set up page: drop the files you have there, and Hopper works out which console each one is for.", cMuted)
+			n := len(a.hits)
+			a.button(c, x+a.px(20), max(ty+a.px(10), sy+bh-a.px(56)), 0, "Set up a console", true, func() { a.SetPage(pgFirmware) })
+			over = append(over, a.hits[n:]...)
+			a.hits = a.hits[:n]
+		}
+		sy += welcomeH
+	}
 	for _, sc := range secs {
 		if sc.label != "" {
 			if sy+labelH > top && sy < h {
