@@ -14,9 +14,11 @@ import (
 	"leapemu/systems/pixter"
 )
 
-// pixterCore is a running Pixter Color.
+// pixterCore is a running Pixter: a Pixter Color (m) or an original
+// Pixter (cl).
 type pixterCore struct {
 	m       *pixter.Color
+	cl      *pixter.Classic
 	frames  uint64
 	pix     []byte // RGBA of the last picture
 	picGen  uint64
@@ -147,7 +149,7 @@ func (s *Session) pixterLoop() {
 		paused, turbo := s.paused, s.turbo
 		c := s.px
 		if !paused && !s.off {
-			if s.guard(func() { c.m.RunFrame() }) {
+			if s.guard(c.runFrame) {
 				c.frames++
 				if c.frames%120 == 0 {
 					c.saveFlash()
@@ -192,20 +194,54 @@ func (s *Session) pixterLoop() {
 	}
 }
 
-// saveFlash writes the save chip out when the game has changed it.
-func (c *pixterCore) saveFlash() {
-	if c.flash == "" || !c.m.FlashDirty() {
+func (c *pixterCore) runFrame() {
+	if c.cl != nil {
+		c.cl.RunFrame()
 		return
 	}
+	c.m.RunFrame()
+}
+
+// size is the picture: the screen and the touch panel's strip under it.
+func (c *pixterCore) size() (w, h int) {
+	if c.cl != nil {
+		return pixter.ClassicScreen, pixter.ClassicTouchH
+	}
+	return pixter.ScreenW, pixter.TouchH
+}
+
+// saveFlash writes the save chip (or EEPROM) out when the game has
+// changed it.
+func (c *pixterCore) saveFlash() {
+	if c.flash == "" {
+		return
+	}
+	var b []byte
+	if c.cl != nil {
+		if !c.cl.EEPROMDirty() {
+			return
+		}
+		b = c.cl.EEPROM()
+	} else {
+		if !c.m.FlashDirty() {
+			return
+		}
+		b = c.m.Flash()
+	}
 	tmp := c.flash + ".tmp"
-	if err := os.WriteFile(tmp, c.m.Flash(), 0o644); err == nil {
+	if err := os.WriteFile(tmp, b, 0o644); err == nil {
 		os.Rename(tmp, c.flash)
 	}
 }
 
 // audio turns the new mono samples into 16-bit stereo at AudioRate.
 func (c *pixterCore) audio() []byte {
-	in := c.m.PCM()
+	var in []int16
+	if c.cl != nil {
+		in = c.cl.PCM()
+	} else {
+		in = c.m.PCM()
+	}
 	if len(in) == 0 {
 		return nil
 	}
@@ -227,22 +263,32 @@ func (c *pixterCore) audio() []byte {
 // The picture is the screen with the strip of printed buttons under it
 // (the touch panel runs on over them), drawn as a dim band.
 func (c *pixterCore) draw() {
-	const w, h = pixter.ScreenW, pixter.TouchH
+	w, h := c.size()
+	sh := pixter.ScreenH
+	if c.cl != nil {
+		sh = pixter.ClassicScreen
+	}
 	if len(c.pix) != w*h*4 {
 		c.pix = make([]byte, w*h*4)
-		for i := pixter.ScreenW * pixter.ScreenH * 4; i < len(c.pix); i += 4 {
+		for i := w * sh * 4; i < len(c.pix); i += 4 {
 			c.pix[i], c.pix[i+1], c.pix[i+2], c.pix[i+3] = 40, 44, 52, 255
 		}
-		// marks between the button places: the firmware takes the strip
-		// as 18-pixel buttons from the left
-		for y := pixter.ScreenH + 4; y < h-4; y++ {
-			for b := 1; b*18 < w; b++ {
-				i := (y*w + b*18) * 4
-				c.pix[i], c.pix[i+1], c.pix[i+2] = 90, 96, 108
+		if c.cl == nil {
+			// marks between the button places: the firmware takes the
+			// strip as 18-pixel buttons from the left
+			for y := sh + 4; y < h-4; y++ {
+				for b := 1; b*18 < w; b++ {
+					i := (y*w + b*18) * 4
+					c.pix[i], c.pix[i+1], c.pix[i+2] = 90, 96, 108
+				}
 			}
 		}
 	}
-	c.m.Frame(c.pix[:pixter.ScreenW*pixter.ScreenH*4])
+	if c.cl != nil {
+		c.cl.Frame(c.pix[:w*sh*4])
+	} else {
+		c.m.Frame(c.pix[:w*sh*4])
+	}
 	c.picGen++
 }
 
@@ -250,8 +296,9 @@ func (s *Session) pixterFrame() (pix []byte, w, h int, on bool, gen uint64) {
 	s.fmu.Lock()
 	defer s.fmu.Unlock()
 	c := s.px
+	w, h = c.size()
 	if c.pix == nil {
-		return nil, pixter.ScreenW, pixter.TouchH, false, 0
+		return nil, w, h, false, 0
 	}
 	if len(s.frame) != len(c.pix) {
 		s.frame = make([]byte, len(c.pix))
@@ -261,7 +308,7 @@ func (s *Session) pixterFrame() (pix []byte, w, h int, on bool, gen uint64) {
 		s.fseq = c.picGen
 		s.fgen = c.picGen<<1 | 1
 	}
-	return s.frame, pixter.ScreenW, pixter.TouchH, true, s.fgen
+	return s.frame, w, h, true, s.fgen
 }
 
 // pixterTouch is the stylus at (x, y) of the picture (the button strip
@@ -269,6 +316,10 @@ func (s *Session) pixterFrame() (pix []byte, w, h int, on bool, gen uint64) {
 func (s *Session) pixterTouch(x, y int, down bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.px.cl != nil {
+		s.px.cl.Touch(x, y, down)
+		return
+	}
 	s.px.m.Touch(x, y, down)
 }
 
@@ -292,6 +343,11 @@ func (s *Session) pixterSave(path, version string, done func(error)) bool {
 		return false
 	}
 	c := s.px
+	if c.cl != nil {
+		c.classicSave(path, s.cartName, version, done)
+		s.mu.Unlock()
+		return true
+	}
 	st := c.m.CaptureState()
 	info := StateInfo{Version: version, Cart: s.cartName, Saved: time.Now(), Uptime: float64(c.frames) / 60}
 	s.mu.Unlock()
@@ -342,7 +398,12 @@ func (s *Session) pixterLoad(path string) (string, error) {
 		}
 		return "", fmt.Errorf("this state belongs to %s; start that cartridge first", info.Cart)
 	}
-	if err := s.px.m.RestoreState(st); err != nil {
+	if s.px.cl != nil {
+		err = s.px.cl.RestoreState(st)
+	} else {
+		err = s.px.m.RestoreState(st)
+	}
+	if err != nil {
 		return "", err
 	}
 	s.fmu.Lock()
@@ -372,5 +433,9 @@ func (s *Session) PixterReset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.px.saveFlash()
+	if s.px.cl != nil {
+		s.px.cl.Reset()
+		return
+	}
 	s.px.m.Reset()
 }

@@ -6,7 +6,12 @@
   the dark strip under the screen is the row of printed buttons. Sound effects, the melody
   chips' music (from the recordings in the dumps), the save chip and save states work. All 28
   cartridges tried start and reach their menus.
-- The original Pixter, Pixter Plus/2.0 and Pixter Multimedia are not supported yet.
+- New console: the original Pixter (Fisher-Price, 2000), on a new 6502 processor core. Put its
+  console ROM (PixterClassic_ConsoleROM_Classic.pci) in Firmware\PixterClassic and cartridges in
+  Cartridges\PixterClassic. Touch (calibrate it the first time with the two crosshairs), sound
+  effects, both melody chips, the EEPROM and save states work. All 25 cartridges tried reach
+  their menus.
+- The Pixter Plus and 2.0 console ROMs and the Pixter Multimedia are not supported yet.
 
 ## 0.33.22 (7 December 2026)
 - Telestory: Cinderella, Winnie the Pooh and The Lion King (the 2006 books) now narrate cleanly.

@@ -129,6 +129,15 @@ func (a *App) scanGames(force bool) {
 				}
 				g.readable = emu.BeenaCartOK(p)
 				g.title = a.beenaTitle(p, base)
+			} else if sys.ID == "pixterclassic" {
+				if ext != ".pci" {
+					continue
+				}
+				g.readable = emu.PixterClassicCartOK(p)
+				if !g.readable {
+					continue
+				}
+				g.title = emu.PixterClassicCartTitle(e.Name())
 			} else if sys.ID == "pixter" {
 				if ext != ".pci" {
 					continue
@@ -853,6 +862,15 @@ func (a *App) systemReady(sys emu.System) bool {
 	case "vreader":
 		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
 			_, err := emu.VReaderFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
+			if a.mgFwAt == nil {
+				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
+			}
+			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
+		}
+		return a.mgFwOK[sys.ID]
+	case "pixterclassic":
+		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
+			_, err := emu.PixterClassicFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
 			if a.mgFwAt == nil {
 				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
 			}

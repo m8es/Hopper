@@ -91,16 +91,17 @@ func saveStem(n string) string {
 // profiles, settings and games' saves in. Each is made again from the
 // firmware when it is missing. The console's name and identity stay.
 var consoleMemory = map[string][]string{
-	"leappad2":   {"internal-storage.nand", "internal-storage.nand.bak", "internal-storage.nand.content-installed", "internal-storage.nand.system-version"},
-	"clickstart": {"profiles.bin", "profiles.bin.bak"},
-	"mobigo2":    {"nand.bin", "nand.bin.bak"},
-	"vreader":    {"card.bin"},
-	"ixl":        {"card.bin", "base.bin", "child.txt"},
-	"didj":       {"flash.nand", "flash.nand.bak"},
-	"explorer":   {"flash.nand", "flash.nand.bak", "setup.ok"},
-	"innotab2":   {"changes.bin"},
-	"beena":      {"SD card.img"},
-	"pixter":     {"Save chip.bin"},
+	"leappad2":      {"internal-storage.nand", "internal-storage.nand.bak", "internal-storage.nand.content-installed", "internal-storage.nand.system-version"},
+	"clickstart":    {"profiles.bin", "profiles.bin.bak"},
+	"mobigo2":       {"nand.bin", "nand.bin.bak"},
+	"vreader":       {"card.bin"},
+	"ixl":           {"card.bin", "base.bin", "child.txt"},
+	"didj":          {"flash.nand", "flash.nand.bak"},
+	"explorer":      {"flash.nand", "flash.nand.bak", "setup.ok"},
+	"innotab2":      {"changes.bin"},
+	"beena":         {"SD card.img"},
+	"pixter":        {"Save chip.bin"},
+	"pixterclassic": {"EEPROM.bin"},
 }
 
 // consoleSaveFiles lists every save of a console that belongs to a game or a

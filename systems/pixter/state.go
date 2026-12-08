@@ -169,3 +169,42 @@ func (m *Color) FlashDirty() bool {
 
 // RunFrame runs a 60th of a second.
 func (m *Color) RunFrame() { m.Run(InsnHz / 60) }
+
+var classicCodec = &snap.Codec{
+	Skip: map[string]bool{
+		"Classic.rom": true, "Classic.cart": true, "Classic.cart1": true,
+		"melodyChip.tunes": true, "clSound.pcm": true, "i2cEEPROM.Mem": true, "i2cEEPROM.Dirty": true,
+	},
+}
+
+// CaptureState copies the console (which must not be running).
+func (m *Classic) CaptureState() *State {
+	st := &State{sig: classicCodec.Signature(m) ^ 1, ThumbW: ClassicScreen, ThumbH: ClassicScreen,
+		Thumb: make([]byte, ClassicScreen*ClassicScreen*4)}
+	m.Frame(st.Thumb)
+	st.blob = classicCodec.Encode(make([]byte, 0, 1<<16), m)
+	return st
+}
+
+// RestoreState puts a captured state into the console.
+func (m *Classic) RestoreState(st *State) error {
+	if st.sig != classicCodec.Signature(m)^1 {
+		return errors.New("this state was saved by a different version of Hopper, or for another Pixter")
+	}
+	if _, err := classicCodec.Decode(st.blob, m); err != nil {
+		return err
+	}
+	m.CPU.SetBus(m)
+	m.snd.pcm = m.snd.pcm[:0]
+	m.pen = touch{}
+	return nil
+}
+
+// SetEEPROM loads the save EEPROM.
+func (m *Classic) SetEEPROM(b []byte) {
+	copy(m.ee.Mem[:], b)
+	m.ee.Dirty = false
+}
+
+// RunFrame runs a 60th of a second.
+func (m *Classic) RunFrame() { m.Run(ClassicOsc / 60) }

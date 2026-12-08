@@ -25,6 +25,7 @@ const SysClk = 51712000
 
 type melodyChip struct {
 	tunes [][]byte
+	msT   uint64 // clock ticks in a millisecond (0: the Pixter Color's)
 
 	clk, data bool
 	lastEdge  uint64 // system clock of the last line change
@@ -44,8 +45,16 @@ const (
 	ms = SysClk / 1000
 )
 
+func (c *melodyChip) ms() uint64 {
+	if c.msT != 0 {
+		return c.msT
+	}
+	return ms
+}
+
 // lines takes the chip's two input lines at system clock now.
 func (c *melodyChip) lines(now uint64, clk, data bool) {
+	ms := c.ms()
 	c.finish(now)
 	if data && !c.data && !clk {
 		c.riseAt = now
@@ -58,7 +67,7 @@ func (c *melodyChip) lines(now uint64, clk, data bool) {
 	if clk && !c.clk && c.inCmd {
 		c.cmd = c.cmd<<1 | b2u(data)
 		c.bits++
-		c.cmdDone = now + 24*ms
+		c.cmdDone = now + 24*c.ms()
 	}
 	c.clk, c.data = clk, data
 }

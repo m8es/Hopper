@@ -21,7 +21,6 @@ import (
 	"leapemu/guest"
 	"leapemu/systems/gpl16250"
 	"leapemu/systems/lf2000"
-	"leapemu/systems/pixter"
 	"leapemu/systems/spg2xx"
 	"leapemu/systems/w55va91"
 )
@@ -1715,7 +1714,7 @@ func (s *Session) NativeSize() (w, h int) {
 		return 704, 480
 	}
 	if s.px != nil {
-		return pixter.ScreenW, pixter.TouchH
+		return s.px.size()
 	}
 	if s.lp != nil {
 		return padW, padH
