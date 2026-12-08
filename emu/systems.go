@@ -87,7 +87,7 @@ var Systems = []System{
 		Note: "Fisher-Price's 2005 Pixter with video: its console ROM and NAND cartridges (.pci dumps), with the stylus, the pad and A/B buttons, sound, the save memory and save states.",
 		Dump: "Put the Pixter Multimedia's console ROM (PixterMulti_ConsoleROM.pci) in Firmware\\PixterMulti and its cartridge dumps (PixterMulti_*.pci) in Cartridges\\PixterMulti. The .pci format comes from Dmitry Grinberg's Pixter preservation work."},
 	{ID: "vflash", Name: "V.Flash", Folder: "VFlash", Screen: "512 x 240 (TV)", Chip: "VTech ARM926 with a CD drive", Supported: true,
-		Note: "VTech's 2006 CD console (the V.Smile Pro in Europe): its boot ROM and disc images, with the joystick and its buttons, and save states. Games start and reach their titles and menus; playing them, the 3D pictures and the sound are still to come.",
+		Note: "VTech's 2006 CD console (the V.Smile Pro in Europe): its boot ROM and disc images, with the joystick and its buttons, and save states. Games start and reach their titles and menus, with their sound effects; playing them, the 3D pictures, music and speech are still to come.",
 		Dump: "Put the V.Flash boot ROM (a 2 MB file, such as 70004.bin) in Firmware\\VFlash and the discs (BIN/CUE images, or the .7z they come in) in Cartridges\\VFlash. Any PC CD drive copies a disc: see Copy the disc on the Dump page."},
 	{ID: "leapstergs", Name: "LeapsterGS", Folder: "LeapsterGS", Screen: "320 x 240", Chip: "Nexell NXP3200",
 		Note: "Same chip and firmware family as the LeapPad2. Planned next."},

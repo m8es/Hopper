@@ -116,6 +116,13 @@ func (s *Session) vflashLoop() {
 		if !paused && !s.off {
 			if s.guard(c.m.RunFrame) {
 				c.frames++
+				if snd := c.m.TakeSound(); len(snd) > 0 && !turbo {
+					pcm := make([]byte, 2*len(snd))
+					for i, v := range snd {
+						pcm[2*i], pcm[2*i+1] = byte(v), byte(uint16(v)>>8)
+					}
+					s.audioIn(pcm)
+				}
 				if n := c.m.Frames(); n != c.shown {
 					c.shown = n
 					s.fmu.Lock()

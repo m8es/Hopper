@@ -16,7 +16,7 @@ var stateCodec = &snap.Codec{
 	Skip: map[string]bool{
 		"Machine.ram": true, "Machine.rom": true, "Machine.disc": true,
 		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.V5": true, "CPU.V6": true, "CPU.BE": true,
-		"gpu.ram": true,
+		"gpu.ram": true, "spu.out": true,
 	},
 	SkipTypes: map[string]bool{"vflash.Machine": true}, // the CPU's bus
 }

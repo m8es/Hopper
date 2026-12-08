@@ -58,6 +58,7 @@ type Machine struct {
 	gpu  *gpu
 	dsp  gpState
 	uart [2]uartState
+	spu  spu
 
 	frames, wraps, ticks uint64
 	// the free-running counter's last value read, and how often in a row
@@ -141,6 +142,7 @@ func (m *Machine) RunFrame() {
 	for m.CPU.Insns < end {
 		m.step()
 	}
+	m.mixSound()
 }
 
 func (m *Machine) step() {
@@ -234,6 +236,9 @@ func (m *Machine) Read(a uint32, size int) uint32 {
 		return rd(m.rom, a&uint32(len(m.rom)-1), size)
 	case a>>24 == 0xb8:
 		return rd(m.disp[:], a&uint32(len(m.disp)-1), size)
+	case a>>12 == spuBase>>12 && a&0x3c == 0x34:
+		m.mixSound()
+		return m.regs[a&^3]&0xfff8ffff | m.spuStatus(int(a>>6&63))
 	}
 	switch a &^ 3 {
 	case 0x900b0014:
@@ -293,8 +298,14 @@ func (m *Machine) Read(a uint32, size int) uint32 {
 	return m.regs[a&^3]
 }
 
+// writeTrace, when set (by tests), sees each write outside RAM.
+var writeTrace func(a, v uint32)
+
 // Write is the bus outside RAM.
 func (m *Machine) Write(a uint32, size int, v uint32) {
+	if writeTrace != nil {
+		writeTrace(a, v)
+	}
 	switch {
 	case a>>24 == 0xb8:
 		if a == 0xb8000000 { // display status: write 1 to clear
@@ -356,6 +367,10 @@ func (m *Machine) Write(a uint32, size int, v uint32) {
 	}
 	if a>>24 == 0xc4 && m.cdWrite(a, v) {
 		return
+	}
+	if a>>16 == spuBase>>16 {
+		m.mixSound()
+		m.spuWrite(a, v)
 	}
 	m.regs[a&^3] = v
 }

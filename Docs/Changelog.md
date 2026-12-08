@@ -7,7 +7,8 @@
   loads as on the console (about half a minute), then the games show their titles and menus: the
   arrows are the joystick, Enter is Enter, Z X C V the coloured buttons (green selects, red goes
   back). Save states work. Spider-Man's Knowledge World opens, but its Game Zone does not start
-  yet; the 3D pictures and the sound are not emulated yet.
+  yet. Sound effects and the sounds the games keep in memory play; the music and speech the
+  console decodes from the disc, and the 3D pictures, are not emulated yet.
 - iOS: Spider-Man: An Origin Story gets past its title screen into the story. Five things stopped it:
   its loading thread never got the lock the main thread kept taking back; Hopper reused a freed
   block of memory at once (Unity still walks a list holding it); the garbage collector was never
