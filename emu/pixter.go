@@ -56,6 +56,13 @@ func PixterFirmware(dir string) (*pixter.Dump, string, error) {
 		return names[i] < names[j]
 	})
 	for _, n := range names {
+		if f, err := os.Open(filepath.Join(dir, n)); err == nil {
+			kind, cart, err := pixter.Probe(f)
+			f.Close()
+			if err != nil || kind != pixter.KindColor || cart {
+				continue
+			}
+		}
 		d, err := PixterDump(filepath.Join(dir, n))
 		if err == nil && d.Kind == pixter.KindColor && !d.IsCart() {
 			return d, n, nil
@@ -74,12 +81,8 @@ func PixterCartOK(path string) bool {
 		return false
 	}
 	defer f.Close()
-	var b [16]byte
-	if _, err := f.Read(b[:]); err != nil || string(b[:15]) != "PIXTER COLOR!!!" {
-		return false
-	}
-	d, err := PixterDump(path)
-	return err == nil && d.IsCart()
+	kind, cart, err := pixter.Probe(f)
+	return err == nil && kind == pixter.KindColor && cart
 }
 
 // PixterCartTitle is a cartridge's name from its file name

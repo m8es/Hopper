@@ -7,6 +7,7 @@ package pixter
 import (
 	"encoding/binary"
 	"errors"
+	"io"
 )
 
 // Kinds of Pixter a dump is for.
@@ -94,4 +95,36 @@ func Parse(b []byte) (*Dump, error) {
 // Pixter Color cartridge starts with the header word 0xaa5566cc.
 func (d *Dump) IsCart() bool {
 	return len(d.Code) >= 4 && binary.LittleEndian.Uint32(d.Code) == 0xaa5566cc
+}
+
+// Probe reads just enough of a .pci file to tell its kind and whether it
+// is a cartridge, without loading its (possibly very long) melodies.
+func Probe(r io.ReaderAt) (kind int, cart bool, err error) {
+	var h [20]byte
+	if _, err := r.ReadAt(h[:], 0); err != nil || h[15] != 1 {
+		return 0, false, errors.New("not a Pixter dump")
+	}
+	switch string(h[:15]) {
+	case "PIXTER CLASSIC!":
+		kind = KindClassic
+	case "PIXTER COLOR!!!":
+		kind = KindColor
+	case "PIXTER MULTI!!!":
+		kind = KindMulti
+	default:
+		return 0, false, errors.New("not a Pixter dump")
+	}
+	n := int64(binary.LittleEndian.Uint32(h[16:]))
+	if n > 4096 {
+		return 0, false, errors.New("damaged Pixter dump (melody table)")
+	}
+	var o [4]byte
+	if _, err := r.ReadAt(o[:], 20+4*n); err != nil {
+		return 0, false, err
+	}
+	var w [4]byte
+	if _, err := r.ReadAt(w[:], int64(binary.LittleEndian.Uint32(o[:]))); err != nil {
+		return 0, false, err
+	}
+	return kind, binary.LittleEndian.Uint32(w[:]) == 0xaa5566cc, nil
 }
