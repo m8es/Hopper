@@ -213,6 +213,10 @@ func registerThreads(m *Machine) {
 		m.Ret(0)
 	})
 	reg("_pthread_attr_setdetachstate", func(m *Machine) { m.w32(m.Arg(0)+4, m.Arg(1)); m.Ret(0) })
+	// one scheduler for every thread: the policy and priority asked for
+	// are accepted and have no effect
+	reg("_pthread_attr_setschedpolicy", func(m *Machine) { m.Ret(0) })
+	reg("_pthread_attr_setschedparam", func(m *Machine) { m.Ret(0) })
 	reg("_pthread_attr_getdetachstate", func(m *Machine) {
 		v := uint32(1)
 		if m.r32(m.Arg(0)) == attrSig {
