@@ -39,6 +39,7 @@ const (
 	freeRunInsns     = 75000   // the free-running counter at 0x900C000C
 	dmaInsns         = 3000
 	gpuInsns         = 20000 // how long the graphics processor takes over a list
+	spinReads        = 16    // reads of an unchanged counter that make a wait
 )
 
 // Machine is a V.Flash with a disc in.
@@ -59,6 +60,10 @@ type Machine struct {
 	uart [2]uartState
 
 	frames, wraps, ticks uint64
+	// the free-running counter's last value read, and how often in a row
+	frLast  uint32
+	frSame  int
+	Skipped uint64 // instructions skipped while the game waited on the counter
 	// Pad is the controller: stick (-127..127, up and right positive) and
 	// buttons (Btn...).
 	Pad struct {
@@ -249,7 +254,21 @@ func (m *Machine) Read(a uint32, size int) uint32 {
 	case 0xc4000018:
 		return m.cdSens()
 	case 0x900c000c:
-		return 0xffff - uint32(m.CPU.Insns/freeRunInsns)&0xffff
+		v := 0xffff - uint32(m.CPU.Insns/freeRunInsns)&0xffff
+		// A game waiting for its next frame reads the counter over and over
+		// until it changes: rather than run that loop, time moves on to the
+		// next count (the game sees the same values, just sooner).
+		if v != m.frLast {
+			m.frLast, m.frSame = v, 0
+		} else if m.frSame++; m.frSame >= spinReads {
+			skip := freeRunInsns - m.CPU.Insns%freeRunInsns
+			m.CPU.Insns += skip
+			m.Skipped += skip
+			m.frSame = 0
+			v = 0xffff - uint32(m.CPU.Insns/freeRunInsns)&0xffff
+			m.frLast = v
+		}
+		return v
 	case 0xdc000000:
 		return m.irqStatus() & m.irqEnMask()
 	case 0x90090000:

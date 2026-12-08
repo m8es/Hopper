@@ -3,6 +3,8 @@ package vflash
 import (
 	"bytes"
 	"testing"
+
+	"leapemu/core/arm"
 )
 
 // A tiny raw disc: an ISO 9660 volume with 0SYSTEM/BOOT.BIN.
@@ -92,5 +94,24 @@ func TestHalfFloat(t *testing.T) {
 		if d > tol+1 || d < -tol-1 {
 			t.Fatalf("%d -> %04x -> %d", x, h, back)
 		}
+	}
+}
+
+// A game polling the free-running counter for its next frame makes time
+// jump to the next count instead of running the loop; a few reads don't.
+func TestCounterWait(t *testing.T) {
+	m := &Machine{regs: map[uint32]uint32{}, ram: make([]byte, 4096)}
+	m.CPU = arm.New(m.ram, ramBase, m)
+	first := m.Read(0x900c000c, 4)
+	for i := 0; i < spinReads-2; i++ {
+		if v := m.Read(0x900c000c, 4); v != first {
+			t.Fatalf("read %d: %04x, want %04x (no wait yet)", i, v, first)
+		}
+	}
+	for i := 0; i < 2*spinReads; i++ {
+		m.Read(0x900c000c, 4)
+	}
+	if v := m.Read(0x900c000c, 4); v != first-2 || m.Skipped == 0 {
+		t.Fatalf("after a wait: %04x (skipped %d), want %04x", v, m.Skipped, first-2)
 	}
 }

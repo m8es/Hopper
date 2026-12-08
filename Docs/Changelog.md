@@ -7,7 +7,8 @@
   the console (it takes about half a minute), then the games show their titles and menus and can
   be played through their 2D screens: the arrows are the joystick, Enter is Enter, Z X C V the
   coloured buttons (green selects, red goes back). The 3D pictures and the sound are not
-  emulated yet, and it runs at about three quarters of full speed.
+  emulated yet. Loading runs at about three quarters of full speed, the games themselves at full
+  speed.
 - iOS: Spider-Man: An Origin Story gets past its title screen into the story. Five things stopped it:
   its loading thread never got the lock the main thread kept taking back; Hopper reused a freed
   block of memory at once (Unity still walks a list holding it); the garbage collector was never
