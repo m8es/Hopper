@@ -60,3 +60,56 @@ func TestExplorerSession(t *testing.T) {
 		}
 	}
 }
+
+// A Leapster Explorer state saved at its home screen loads back: the clock
+// returns to the moment it was saved, and the system keeps running.
+// EXPLORER_FW as above.
+func TestExplorerState(t *testing.T) {
+	fw := os.Getenv("EXPLORER_FW")
+	if fw == "" {
+		t.Skip("EXPLORER_FW not set")
+	}
+	store := t.TempDir()
+	s, err := StartExplorer(fw, store, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	s.SetTurbo(true)
+	waitUp := func(d time.Duration) {
+		for deadline := time.Now().Add(5 * time.Minute); s.Uptime() < d; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("stuck at %v", s.Uptime())
+			}
+		}
+	}
+	waitUp(40 * time.Second)
+	path := filepath.Join(t.TempDir(), "x.state")
+	done := make(chan error, 1)
+	if !s.SaveState(path, "test", func(err error) { done <- err }) {
+		t.Fatal("SaveState refused")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	info, err := ReadStateInfo(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.I2C == nil || info.Base == "" {
+		t.Fatalf("state info lacks the I2C buses or the base: %+v", info)
+	}
+	waitUp(time.Duration(info.Uptime*float64(time.Second)) + 15*time.Second)
+	if _, err := s.LoadState(path, "test", ""); err != nil {
+		t.Fatal(err)
+	}
+	if up := s.Uptime().Seconds(); up < info.Uptime-1 || up > info.Uptime+5 {
+		t.Fatalf("after loading, uptime %.1f s; saved at %.1f s", up, info.Uptime)
+	}
+	waitUp(time.Duration(info.Uptime*float64(time.Second)) + 20*time.Second)
+	for _, l := range s.Console(400) {
+		if strings.Contains(l, "Kernel panic") || strings.Contains(l, "Oops") {
+			t.Fatal(l)
+		}
+	}
+}

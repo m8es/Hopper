@@ -1,6 +1,9 @@
 package emu
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +43,7 @@ type didjCore struct {
 	vol     float64
 	fwDir   string
 	base    *lf2000.NAND // the flash as first prepared from the dump (states are taken against it)
+	baseSum string       // the Explorer's: a fingerprint of the packages it was built from
 	// a Leapster Explorer (explorer.go) and its one-time setup
 	explorer                            bool
 	setupDir                            string
@@ -388,11 +392,31 @@ func DidjCartTitle(path string) string {
 // stateBase is the flash save states are taken against: the dump with the
 // OpenGL stand-in put in, made when first needed.
 func (c *didjCore) stateBase() (*lf2000.NAND, error) {
-	if c.explorer {
-		return nil, errors.New("save states are not ready for the Leapster Explorer yet")
-	}
 	if c.base != nil {
 		return c.base, nil
+	}
+	if c.explorer {
+		// the flash Hopper builds from the packages, the same every time
+		p, err := ExplorerFirmware(c.fwDir)
+		if err != nil {
+			return nil, err
+		}
+		n, err := BuildExplorerFlash(p)
+		if err != nil {
+			return nil, err
+		}
+		explorerMfgData(n)
+		h := sha256.New()
+		var pg [4]byte
+		for i := 0; i < n.Pages; i++ {
+			if d := n.PageData(uint32(i)); d != nil {
+				binary.LittleEndian.PutUint32(pg[:], uint32(i))
+				h.Write(pg[:])
+				h.Write(d)
+			}
+		}
+		c.base, c.baseSum = n, "explorer:"+hex.EncodeToString(h.Sum(nil)[:12])
+		return n, nil
 	}
 	src, err := DidjFirmware(c.fwDir)
 	if err != nil {
@@ -424,7 +448,8 @@ func (s *Session) didjSave(path, version string, done func(error)) bool {
 		return false
 	}
 	st := s.dj.m.CaptureState(base)
-	info := StateInfo{Version: version, Cart: s.cartName, Saved: time.Now(), Uptime: float64(s.dj.m.NowNS) / 1e9}
+	info := StateInfo{Version: version, Cart: s.cartName, Saved: time.Now(), Uptime: float64(s.dj.m.NowNS) / 1e9,
+		Base: s.dj.baseSum, I2C: s.dj.m.I2CSnapshot()}
 	s.mu.Unlock()
 	st.Meta, _ = json.Marshal(info)
 	go func() {
@@ -478,9 +503,13 @@ func (s *Session) didjLoad(path string) (string, error) {
 		}
 		return "", fmt.Errorf("this state belongs to %s; put that in first", what)
 	}
+	if info.Base != s.dj.baseSum {
+		return "", errors.New("this state was saved with other Leapster Explorer packages in the Firmware folder")
+	}
 	if err := s.dj.m.RestoreState(st, base); err != nil {
 		return "", err
 	}
+	s.dj.m.RestoreI2C(info.I2C)
 	s.dj.m.Flash.Dirty = true
 	s.setOff(false)
 	s.amu.Lock()

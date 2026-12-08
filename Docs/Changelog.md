@@ -32,6 +32,13 @@
 - iOS: the device's volume reads as full (the audio session, AVAudioSession and the music
   player), so apps such as Wreck-It Ralph no longer warn that the volume is off. Pages drawn with
   shaders use all the PC's processor cores.
+- Leapster Explorer: save states. They are kept as the difference from the flash Hopper builds
+  from the packages in Firmware\LeapsterExplorer (a state made with other packages says so), and
+  they keep the power and sound chip's settings.
+- Didj and Leapster Explorer: the Save states page shows each state's picture and time (they
+  were not read back).
+- Console descriptions brought up to date: the ClickStart has music and speech, the InnoTab 2
+  cartridges, the camera and save states.
 ## 0.33.23 (8 December 2026)
 - New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
   Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;

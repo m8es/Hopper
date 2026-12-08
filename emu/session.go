@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"leapemu/systems/lf1000"
 	"math"
 	"os"
 	"path/filepath"
@@ -1347,15 +1348,16 @@ func (s *Session) Stats() Stats {
 
 // StateInfo describes a save state file.
 type StateInfo struct {
-	Version string    `json:"version"`
-	Cart    string    `json:"cartridge"` // file name of the cartridge that was in the slot, or ""
-	Saved   time.Time `json:"saved"`
-	Uptime  float64   `json:"tabletSeconds"`
-	App     string    `json:"app,omitempty"`  // program the tablet was running
-	Base    string    `json:"base,omitempty"` // LeapPad2: name of the storage base file the state is a difference from
-	ThumbW  int       `json:"-"`
-	ThumbH  int       `json:"-"`
-	Thumb   []byte    `json:"-"` // RGBA
+	Version string          `json:"version"`
+	Cart    string          `json:"cartridge"` // file name of the cartridge that was in the slot, or ""
+	Saved   time.Time       `json:"saved"`
+	Uptime  float64         `json:"tabletSeconds"`
+	App     string          `json:"app,omitempty"`  // program the tablet was running
+	Base    string          `json:"base,omitempty"` // LeapPad2: name of the storage base file the state is a difference from; Explorer: the packages' fingerprint
+	I2C     *lf1000.I2CSnap `json:"i2c,omitempty"`  // the Leapster Explorer's I2C buses
+	ThumbW  int             `json:"-"`
+	ThumbH  int             `json:"-"`
+	Thumb   []byte          `json:"-"` // RGBA
 }
 
 // SaveState captures the tablet as it is this instant and writes it to path
@@ -1559,6 +1561,13 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 	f.Seek(0, 0)
 	if info, ok := readVFlashStateInfo(f); ok {
 		return info, nil // a V.Flash state
+	}
+	f.Seek(0, 0)
+	if dst, err := lf1000.ReadState(f, true); err == nil {
+		info := &StateInfo{} // a Didj or Leapster Explorer state
+		json.Unmarshal(dst.Meta, info)
+		info.ThumbW, info.ThumbH, info.Thumb = dst.ThumbW, dst.ThumbH, dst.Thumb
+		return info, nil
 	}
 	f.Seek(0, 0)
 	st, err := lf2000.ReadState(f, true)
