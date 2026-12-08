@@ -116,6 +116,7 @@ func (s *Session) iosLoop() {
 	next := time.Now()
 	winStart, winFrames := time.Now(), 0
 	started := false
+	var lastStart time.Time // when the previous frame began
 	for {
 		select {
 		case <-s.stop:
@@ -133,7 +134,15 @@ func (s *Session) iosLoop() {
 					started = true
 					m.Start()
 				}
-				m.RunFrame()
+				// a frame stands for the real time since the last one, so
+				// on a PC too slow for 60 frames a second the app's clock
+				// and sound still keep real time (with fewer frames)
+				dt := frame
+				if !lastStart.IsZero() && !turbo && s.slowBy() == 1 {
+					dt = iterAt.Sub(lastStart)
+				}
+				lastStart = iterAt
+				m.RunFrameFor(dt)
 			})
 			if ok && m.Halt != "" && s.crash == "" {
 				s.crash = m.Halt
@@ -160,6 +169,7 @@ func (s *Session) iosLoop() {
 		s.mu.Unlock()
 		s.pace.busy(time.Since(iterAt))
 		if paused || s.off || s.crash != "" {
+			lastStart = time.Time{}
 			time.Sleep(20 * time.Millisecond)
 			next = time.Now()
 			winStart, winFrames = time.Now(), 0
