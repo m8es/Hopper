@@ -95,8 +95,9 @@ func reduceFrag(r *glslRun, out []sym) *fragProg {
 	for j := 0; j < 4; j++ {
 		t := fp.terms[j]
 		if len(t) == 0 {
-			mod = false
-			fp.colW[j] = 0
+			// a channel that is always 0 (Unity's combiners leave alpha
+			// out): modulating by a colour of 0 gives the same
+			fp.colW[j], fp.colSlot[j] = 0, 0
 			continue
 		}
 		if len(t) != 1 {

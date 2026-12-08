@@ -404,7 +404,11 @@ func (d *drawState) raster(a, b, c glVert) {
 	flatCol := col[0].v[0] == col[0].v[1] && col[0].v[1] == col[0].v[2] && col[1].v[0] == col[1].v[1] && col[1].v[1] == col[1].v[2] &&
 		col[2].v[0] == col[2].v[1] && col[2].v[1] == col[2].v[2] && col[3].v[0] == col[3].v[1] && col[3].v[1] == col[3].v[2] && !persp
 	flatZ := sz[0] == sz[1] && sz[1] == sz[2]
-	if flatCol && nu <= 1 && d.prog == nil && d.fastOK() {
+	// the fast path clamps the colour to 1 before it multiplies, so a
+	// shader's brightening (colour × 1.18, say) stays on the general path;
+	// up to 1/255 over changes no pixel by more than a level
+	under1 := col[0].v[0] <= 1.004 && col[1].v[0] <= 1.004 && col[2].v[0] <= 1.004 && col[3].v[0] <= 1.004
+	if flatCol && under1 && nu <= 1 && d.prog == nil && d.fastOK() {
 		var st [2][3]float32
 		if nu == 1 {
 			st = [2][3]float32{tcs[0][0].v, tcs[0][1].v}
