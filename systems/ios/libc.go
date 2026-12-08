@@ -26,7 +26,8 @@ type cFile struct {
 	eof   bool
 	err   bool
 	ungot int
-	std   int // 1 stdout, 2 stderr
+	std   int  // 1 stdout, 2 stderr
+	udp   bool // a datagram socket
 }
 
 func registerLibc(m *Machine) {
@@ -702,7 +703,15 @@ func registerLibc(m *Machine) {
 			m.Ret(0xffffffff) // MAP_FAILED
 			return
 		}
-		p := m.malloc(n)
+		var p uint32
+		if a := m.Arg(0); flags&0x10 != 0 && a != 0 && uint64(a)+uint64(n) <= uint64(len(m.RAM)) {
+			// MAP_FIXED over memory the app already has (Boehm's GC unmaps
+			// and remaps heap pages so): fresh zero pages at that address
+			p = a
+			clear(m.bytes(p, n))
+		} else {
+			p = m.malloc(n)
+		}
 		if flags&0x1000 == 0 && fd > 2 { // a file: copy it in
 			if f := m.files[fd-2]; f != nil {
 				off := int(m.Arg(5))
