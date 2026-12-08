@@ -273,9 +273,7 @@ func (m *Machine) ioRead(addr uint32) uint16 {
 		if m.IsVSmile() {
 			return m.IO[r+1]&dir | m.vsPortIn(p)&^dir
 		}
-		if p == 2 && m.IsTelestory() && m.Joy.teleNoise {
-			in = m.telePortC()
-		} else if p == 2 && m.IsJAKKS() {
+		if p == 2 && m.IsJAKKS() {
 			if m.ee.out {
 				in &^= 1
 			} else {
