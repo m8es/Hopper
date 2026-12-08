@@ -1981,11 +1981,12 @@ var hardware = []hwRow{
 	{"Buttons", 2, "Keyboard or controller; see Controls."},
 	{"Save states", 2, "Twelve slots; memory, storage and picture come back exactly. Rewind on the ClickStart and MobiGos."},
 	{"Speed", 2, "Processor speed follows what this PC can do while keeping real time."},
-	{"Cartridges", 1, "Started from the Games page. One title tested so far."},
+	{"Cartridges", 2, "Started from the Games page or the home screen; all 80 tried show their game."},
 	{"3D graphics and HD", 1, "Drawn in software, optionally at 2x to 4x. Covers what the tested game uses."},
 	{"Shake and tilt", 1, "Works at the sensor; not yet tried in a game that uses it, so tilt directions may need reversing in Settings."},
 	{"Controller", 1, "Xbox-style controllers; not yet tried with a real one."},
-	{"Camera, microphone, USB", 0, ""},
+	{"Cameras and microphone", 2, "The cameras see your newest picture in the Camera folder; recording uses the PC's microphone."},
+	{"USB link", 0, "Hopper copies cartridges from a real tablet over USB (Dump page); the emulated tablet has no USB port."},
 	{"Other consoles", 0, "LeapsterGS and LeapPad Ultra are listed on the Games page and planned."},
 }
 

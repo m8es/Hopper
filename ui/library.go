@@ -670,7 +670,12 @@ func (a *App) drawSystemCard(c *Canvas, x, y, w, h, artH int, sys emu.System, to
 	}
 	ty := ay + artH + a.px(12)
 	c.Text(a.F.Strong, ax, ty, fitText(a.F.Strong, sys.Name, aw), cInk)
-	c.Text(a.F.Small, ax, ty+a.px(24), fitText(a.F.Small, sys.Screen+", "+sys.Chip, aw+a.px(8)), cMuted)
+	if sys.Supported && !a.systemReady(sys) {
+		// what the player needs to know first, in place of the specifications
+		c.Text(a.F.Small, ax, ty+a.px(24), fitText(a.F.Small, "Needs firmware: see Set up", aw+a.px(8)), cWarnFg)
+	} else {
+		c.Text(a.F.Small, ax, ty+a.px(24), fitText(a.F.Small, sys.Screen+", "+sys.Chip, aw+a.px(8)), cMuted)
+	}
 	by := y + h - a.px(50)
 	if !sys.Supported {
 		pw := a.F.Small.Width("Planned") + a.px(20)
@@ -683,21 +688,23 @@ func (a *App) drawSystemCard(c *Canvas, x, y, w, h, artH int, sys emu.System, to
 	if running {
 		label = "Show"
 	}
+	btnW := a.px(88)
 	if y+h-a.px(50) >= top-a.px(10) {
 		n := len(a.hits)
 		if !running && a.systemReady(sys) && a.canContinue(sys.ID, "") {
 			bw := a.button(c, ax, by, 0, "Continue", true, func() { a.Continue(sys.ID, "", sys.Name) })
 			a.button(c, ax+bw+a.px(8), by, aw-bw-a.px(8), "Restart", false, func() { a.Launch(sys.ID, "", sys.Name) })
 		} else {
-			a.button(c, ax, by, 0, label, true, func() { a.Launch(sys.ID, "", sys.Name) })
+			btnW = a.button(c, ax, by, 0, label, true, func() { a.Launch(sys.ID, "", sys.Name) })
 		}
 		*over = append(*over, a.hits[n:]...)
 		a.hits = a.hits[:n]
 	}
 	if !a.systemReady(sys) {
-		c.Text(a.F.Small, ax+a.px(96), by+a.px(11), "needs firmware", cWarnFg)
+		// the card says so above; the (i) after the button explains
+		x := ax + btnW + a.px(8)
 		n := len(a.hits)
-		a.info(c, ax+a.px(96)+a.F.Small.Width("needs firmware")+a.px(6), by+a.px(9), "lib:firmware")
+		a.info(c, x, by+a.px(9), "lib:firmware")
 		*over = append(*over, a.hits[n:]...)
 		a.hits = a.hits[:n]
 	}

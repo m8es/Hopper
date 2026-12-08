@@ -39,6 +39,10 @@
   were not read back).
 - Console descriptions brought up to date: the ClickStart has music and speech, the InnoTab 2
   cartridges, the camera and save states.
+- Games page: a console that needs firmware says so under its name ("Needs firmware: see Set up");
+  the words used to run off the right edge of narrow cards.
+- Status page: the LeapPad2's cartridges, cameras and microphone show as working, as they have for
+  a while.
 ## 0.33.23 (8 December 2026)
 - New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
   Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;
