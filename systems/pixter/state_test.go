@@ -108,8 +108,13 @@ func TestOpenDump(t *testing.T) {
 		t.Fatalf("code %q len %d", d.Code, ft.Len())
 	}
 	for i := 0; i < 3; i++ {
-		if string(ft.Tune(i)) != string(p.Melodies[i]) {
-			t.Fatalf("melody %d %q, want %q", i, ft.Tune(i), p.Melodies[i])
+		var got []byte
+		for k := 0; k < ft.Size(i); k++ {
+			got = append(got, ft.At(i, k))
+		}
+		if string(got) != string(p.Melodies[i]) {
+			t.Fatalf("melody %d %q, want %q", i, got, p.Melodies[i])
 		}
 	}
+	ft.Close()
 }

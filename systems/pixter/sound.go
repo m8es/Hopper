@@ -26,14 +26,16 @@ const SysClk = 51712000
 // Tunes are a melody chip's recordings.
 type Tunes interface {
 	Len() int
-	Tune(i int) []byte // nil where absent
+	Size(i int) int      // samples in recording i (0 where absent)
+	At(i, pos int) uint8 // one sample
 }
 
 // MemTunes are recordings held in memory.
 type MemTunes [][]byte
 
-func (t MemTunes) Len() int          { return len(t) }
-func (t MemTunes) Tune(i int) []byte { return t[i] }
+func (t MemTunes) Len() int            { return len(t) }
+func (t MemTunes) Size(i int) int      { return len(t[i]) }
+func (t MemTunes) At(i, pos int) uint8 { return t[i][pos] }
 
 type melodyChip struct {
 	tunes Tunes
@@ -95,7 +97,7 @@ func (c *melodyChip) finish(now uint64) {
 		return
 	}
 	idx := int(c.cmd & (1<<(n-3) - 1))
-	if idx == 1<<(n-3)-1 || c.tunes == nil || idx >= c.tunes.Len() || c.tunes.Tune(idx) == nil {
+	if idx == 1<<(n-3)-1 || c.tunes == nil || idx >= c.tunes.Len() || c.tunes.Size(idx) == 0 {
 		c.cur = 0
 		return
 	}
@@ -112,17 +114,17 @@ func (c *melodyChip) next() int32 {
 		c.cur = 0
 		return 0
 	}
-	tune := c.tunes.Tune(c.cur - 1)
-	if len(tune) == 0 {
+	size := c.tunes.Size(c.cur - 1)
+	if size == 0 {
 		c.cur = 0
 		return 0
 	}
-	if c.pos >= len(tune) {
+	if c.pos >= size {
 		c.pos = 0
 	}
-	v := int32(int8(tune[c.pos])) * c.vol
+	v := int32(int8(c.tunes.At(c.cur-1, c.pos))) * c.vol
 	c.pos++
-	if c.pos >= len(tune) {
+	if c.pos >= size {
 		if c.loop {
 			c.pos = 0
 		} else {

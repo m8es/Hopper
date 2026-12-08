@@ -119,6 +119,9 @@ func StartPixterClassic(fwDir, storeDir, cart string) (*Session, error) {
 	}
 	pc := &pixterCore{cl: pixter.NewClassic(fw.Code, cd, ram)}
 	pc.cl.SetMelodies(fw.Tunes(), ct)
+	if ft, ok := ct.(*pixter.FileTunes); ok {
+		pc.files = ft
+	}
 	if storeDir != "" {
 		os.MkdirAll(storeDir, 0o755)
 		pc.flash = filepath.Join(storeDir, "EEPROM.bin")

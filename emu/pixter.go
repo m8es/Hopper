@@ -24,9 +24,10 @@ type pixterCore struct {
 	pix     []byte // RGBA of the last picture
 	picGen  uint64
 	resamp  float64
-	flash   string // where the save chip is kept
-	flash2  string // the Pixter Plus's flash
-	savedAt uint64 // frame of the last flash write-out
+	flash   string            // where the save chip is kept
+	flash2  string            // the Pixter Plus's flash
+	files   *pixter.FileTunes // the cartridge's melodies, read from its file
+	savedAt uint64            // frame of the last flash write-out
 }
 
 // PixterDump reads a .pci file.
@@ -115,6 +116,9 @@ func StartPixter(fwDir, storeDir, cart string) (*Session, error) {
 		code, tunes = cd.Code, ft
 	}
 	pc := &pixterCore{m: pixter.NewColor(fw.Code, code)}
+	if ft, ok := tunes.(*pixter.FileTunes); ok {
+		pc.files = ft
+	}
 	pc.m.SetMelodies(fw.Tunes(), tunes)
 	if storeDir != "" {
 		os.MkdirAll(storeDir, 0o755)
@@ -361,6 +365,9 @@ func (s *Session) pixterStop() {
 	<-s.done
 	s.mu.Lock()
 	s.px.saveFlash()
+	if s.px.files != nil {
+		s.px.files.Close()
+	}
 	s.mu.Unlock()
 }
 

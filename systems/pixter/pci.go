@@ -133,37 +133,69 @@ func Probe(r io.ReaderAt) (kind int, cart bool, err error) {
 // Melodies are the dump's recordings, in memory.
 func (d *Dump) Tunes() Tunes { return MemTunes(d.Melodies) }
 
-// FileTunes reads a dump's recordings from its file when they are wanted,
-// keeping only the last one: some dumps hold hundreds of megabytes of
-// them (Symphony Painter).
+// FileTunes reads a dump's recordings from its file as they play, a
+// window at a time: some dumps hold hundreds of megabytes of them
+// (Symphony Painter).
 type FileTunes struct {
-	Path  string
-	Off   []uint32 // start of each melody (0: none)
-	End   []uint32
-	cache []byte
-	at    int
+	Path string
+	Off  []uint32 // start of each melody (0: none)
+	End  []uint32
+	f    *os.File
+	win  []byte
+	wi   int // melody and offset the window holds
+	wo   int
 }
+
+const tuneWindow = 64 << 10
 
 func (t *FileTunes) Len() int { return len(t.Off) }
 
-func (t *FileTunes) Tune(i int) []byte {
+func (t *FileTunes) Size(i int) int {
 	if i < 0 || i >= len(t.Off) || t.Off[i] == 0 {
-		return nil
+		return 0
 	}
-	if t.cache != nil && t.at == i {
-		return t.cache
+	return int(t.End[i] - t.Off[i])
+}
+
+func (t *FileTunes) At(i, pos int) uint8 {
+	if t.win == nil || t.wi != i || pos < t.wo || pos >= t.wo+len(t.win) {
+		if !t.load(i, pos) {
+			return 0
+		}
 	}
-	f, err := os.Open(t.Path)
-	if err != nil {
-		return nil
+	return t.win[pos-t.wo]
+}
+
+func (t *FileTunes) load(i, pos int) bool {
+	if t.f == nil {
+		f, err := os.Open(t.Path)
+		if err != nil {
+			return false
+		}
+		t.f = f
 	}
-	defer f.Close()
-	b := make([]byte, t.End[i]-t.Off[i])
-	if _, err := f.ReadAt(b, int64(t.Off[i])); err != nil {
-		return nil
+	n := min(tuneWindow, t.Size(i)-pos)
+	if n <= 0 {
+		return false
 	}
-	t.cache, t.at = b, i
-	return b
+	if cap(t.win) < tuneWindow {
+		t.win = make([]byte, tuneWindow)
+	}
+	t.win = t.win[:n]
+	if _, err := t.f.ReadAt(t.win, int64(t.Off[i])+int64(pos)); err != nil {
+		t.win = nil
+		return false
+	}
+	t.wi, t.wo = i, pos
+	return true
+}
+
+// Close lets go of the file.
+func (t *FileTunes) Close() {
+	if t.f != nil {
+		t.f.Close()
+		t.f = nil
+	}
 }
 
 // OpenDump reads a .pci file's header and code, leaving the melodies in
