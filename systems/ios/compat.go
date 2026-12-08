@@ -47,7 +47,7 @@ var Compat = []Entry{
 	{BundleID: "DisneyDigitalBooks.DisneyClassicsCollection", Name: "Disney Classics Collection", Versions: []string{"1.3"},
 		Status: InProgress, Notes: "iPad. The train menu and its cars (puzzles and more) open and answer touches; the books themselves are untested."},
 	{BundleID: "DisneyDigitalBooks.WreckItRalphStorybookDeluxe", Name: "Wreck-It Ralph Storybook Deluxe", Versions: []string{"1.0"},
-		Status: InProgress, Notes: "iPad, Unity. The title, the Read/Play menu and the race set-up screens work; opening the story or starting a race stops the app (the level's pictures fail to load)."},
+		Status: InProgress, Notes: "iPad, Unity. The title, the Read/Play menu, the story's opening page and the race set-up screens work; starting a race stops the app (an error in the game's code), and the rest of the story is untested."},
 	{BundleID: "DisneyDigitalBooks.PlanesFireRescue", Name: "Planes: Fire & Rescue", Versions: []string{"1.6"},
 		Status: InProgress, Notes: "Menu, story pages and sound work. Tap outside the in-app purchase notice to close it; the activities are untested."},
 	{BundleID: "DisneyDigitalBooks.TSShowtime", Name: "Toy Story: Showtime", Versions: nil,
