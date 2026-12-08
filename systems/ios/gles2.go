@@ -35,6 +35,9 @@ type glProgram struct {
 	// fragSh is the shader they were found for.
 	fragLocs []int
 	fragSh   *glslShader
+	// fragGlobals are reused by per-vertex fragment runs
+	fragGlobals   map[string]*glslVal
+	fragGlobalsSh *glslShader
 }
 
 type glUniform struct {
@@ -70,6 +73,12 @@ type fragProg struct {
 	plain    bool       // out = col, no texture
 	colW     [4]float32 // weight per channel
 	colSlot  [4]int     // C index per channel (0 = 1)
+	// perVert: the shader does more than the terms can say (lighting with
+	// max, dot, pow of its inputs), so it is run at each vertex with that
+	// vertex's varyings, leaving only the texture symbolic; out_j is then
+	// T_j · col_j + add_j, interpolated across the triangle.
+	perVert bool
+	skip    bool // per-vertex runs found something they can't follow
 }
 
 type texSrc struct{ unit, ch int }
@@ -662,6 +671,10 @@ func (m *Machine) fragFor(p *glProgram) *fragProg {
 	} else {
 		fp = reduceFrag(r, r.globals["gl_FragColor"].c)
 	}
+	if !fp.ok && r.sh.err == "" && len(r.texUnits) <= 1 && !fp.discard {
+		// run per vertex instead
+		fp = &fragProg{usesTex: r.usesTex, texFrom: r.texFrom, texUnit: r.texUnit, perVert: true, ok: true}
+	}
 	if !fp.ok {
 		m.logOnce("gl: a fragment shader does more than Hopper follows; it is drawn approximately")
 	}
@@ -670,6 +683,61 @@ func (m *Machine) fragFor(p *glProgram) *fragProg {
 	}
 	p.cache[string(key)] = fp
 	return fp
+}
+
+// fragAtVertex runs the fragment shader with one vertex's varyings (the
+// texture lookup stays symbolic) and returns the texel factor and the
+// additive part per channel.
+func (m *Machine) fragAtVertex(p *glProgram, fp *fragProg, vr *glslRun) (mul, add [4]float32) {
+	if p.fragGlobals == nil || p.fragGlobalsSh != p.fsh {
+		p.fragGlobalsSh = p.fsh
+		p.fragGlobals = p.globalsFor(p.fsh, true)
+	} else {
+		// uniforms may have changed since
+		for _, g := range p.fsh.globals {
+			if g.qual == "uniform" {
+				if loc, ok := p.uniforms[g.name]; ok && int(loc) < len(p.uloc) {
+					p.fragGlobals[g.name] = uniformVal(&p.uloc[loc])
+				}
+			}
+		}
+	}
+	gl := p.fragGlobals
+	for _, g := range p.fsh.globals {
+		if g.qual != "varying" {
+			continue
+		}
+		v := newVal(g.typ)
+		if src := vr.globals[g.name]; src != nil {
+			for k := range v.c {
+				if k < len(src.c) {
+					v.c[k] = symConst(src.c[k].val())
+				}
+			}
+		}
+		if g.name == fp.texFrom {
+			v.from = "varying:" + g.name
+		}
+		gl[g.name] = v
+	}
+	gl["gl_FragColor"] = newVal("vec4")
+	r := &glslRun{sh: p.fsh, frag: true, globals: gl}
+	if !r.runMain() {
+		return [4]float32{1, 1, 1, 1}, [4]float32{}
+	}
+	out := gl["gl_FragColor"].c
+	for j := 0; j < 4 && j < len(out); j++ {
+		if out[j].bad || r.unsure {
+			// a second texture (a projector's falloff) or the like: not
+			// drawn rather than drawn wrongly
+			fp.skip = true
+		}
+		if fp.usesTex {
+			mul[j] = out[j].w[(j+1)*5]
+		}
+		add[j] = out[j].w[0]
+	}
+	return
 }
 
 // combinedFrag reduces a fragment shader that samples several units at the
@@ -748,7 +816,7 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 		return
 	}
 	fp := m.fragFor(p)
-	if fp.discard && len(fp.terms[3]) == 0 {
+	if fp.discard && len(fp.terms[3]) == 0 || fp.skip {
 		return
 	}
 	d := g.drawSetup2(fp)
@@ -842,7 +910,9 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 				cs[1+k] = vv.c[s.c].val()
 			}
 		}
-		if fp.modulate || fp.plain {
+		if fp.perVert {
+			v.col, v.add = m.fragAtVertex(p, fp, vr)
+		} else if fp.modulate || fp.plain {
 			for j := 0; j < 4; j++ {
 				v.col[j] = fp.colW[j] * cs[fp.colSlot[j]]
 			}
@@ -860,7 +930,11 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 		if a > maxI || b > maxI || c > maxI || a < 0 || b < 0 || c < 0 {
 			return
 		}
-		d.clipTriangle(*vert(a), *vert(b), *vert(c))
+		va, vb, vc := *vert(a), *vert(b), *vert(c)
+		if fp.skip {
+			return
+		}
+		d.clipTriangle(va, vb, vc)
 	}
 	n := len(idx)
 	switch mode {

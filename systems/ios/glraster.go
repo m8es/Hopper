@@ -10,6 +10,9 @@ type glVert struct {
 	x, y, z, w float32 // clip space, then window space after divide
 	col        [4]float32
 	tc         [2][2]float32
+	// add is the additive colour of a fragment shader evaluated per vertex
+	// (fragProg.perVert): out = T ⊙ col + add
+	add [4]float32
 }
 
 // drawUnit is a texture unit's state, flattened for one draw call.
@@ -320,6 +323,7 @@ func lerpVert(p, q *glVert, t float32) glVert {
 	v := glVert{x: l(p.x, q.x), y: l(p.y, q.y), z: l(p.z, q.z), w: l(p.w, q.w)}
 	for k := 0; k < 4; k++ {
 		v.col[k] = l(p.col[k], q.col[k])
+		v.add[k] = l(p.add[k], q.add[k])
 	}
 	for u := 0; u < 2; u++ {
 		v.tc[u] = [2]float32{l(p.tc[u][0], q.tc[u][0]), l(p.tc[u][1], q.tc[u][1])}
@@ -374,7 +378,7 @@ func (d *drawState) raster(a, b, c glVert) {
 	inv := 1 / area
 	// attribute planes: value/w at each vertex
 	nu := len(d.units)
-	var col [4]rastAttr
+	var col [8]rastAttr
 	var tcs [2][2]rastAttr
 	// A triangle facing the camera has the same w at its corners; rounding
 	// leaves differences of about 1e-7 (Unity's perspective camera on
@@ -389,6 +393,7 @@ func (d *drawState) raster(a, b, c glVert) {
 		}
 		for k := 0; k < 4; k++ {
 			col[k].v[i] = v.col[k] * f
+			col[4+k].v[i] = v.add[k] * f
 		}
 		for u := 0; u < nu; u++ {
 			tcs[u][0].v[i] = v.tc[u][0] * f
@@ -404,6 +409,9 @@ func (d *drawState) raster(a, b, c glVert) {
 	// flat color (common for textured quads)
 	flatCol := col[0].v[0] == col[0].v[1] && col[0].v[1] == col[0].v[2] && col[1].v[0] == col[1].v[1] && col[1].v[1] == col[1].v[2] &&
 		col[2].v[0] == col[2].v[1] && col[2].v[1] == col[2].v[2] && col[3].v[0] == col[3].v[1] && col[3].v[1] == col[3].v[2] && !persp
+	if d.prog != nil && d.prog.perVert {
+		flatCol = false
+	}
 	flatZ := sz[0] == sz[1] && sz[1] == sz[2]
 	if flatCol && nu <= 1 && d.prog == nil && d.fastOK() {
 		var st [2][3]float32
@@ -423,7 +431,7 @@ func (d *drawState) raster(a, b, c glVert) {
 type rastAttr struct{ v [3]float32 }
 
 // rasterRows is the general rasteriser's work for rows [ya, yb).
-func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl [3]bool, inv float32, sz, iw [3]float32, persp, flatZ, flatCol bool, col *[4]rastAttr, tcs *[2][2]rastAttr) {
+func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl [3]bool, inv float32, sz, iw [3]float32, persp, flatZ, flatCol bool, col *[8]rastAttr, tcs *[2][2]rastAttr) {
 	nu := len(d.units)
 	cw := d.col.w
 	pix := d.col.pix
@@ -469,7 +477,16 @@ func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl
 					t := (b0*tcs[0][1].v[0] + b1*tcs[0][1].v[1] + b2*tcs[0][1].v[2]) * w
 					tex = d.units[0].sample(s, t)
 				}
-				if !d.fragment(pix[pi*4:pi*4+4], d.prog.eval(tex, frag)) {
+				var out [4]float32
+				if d.prog.perVert {
+					for k := 0; k < 4; k++ {
+						a := (b0*col[4+k].v[0] + b1*col[4+k].v[1] + b2*col[4+k].v[2]) * w
+						out[k] = min(max(tex[k]*frag[k]+a, 0), 1)
+					}
+				} else {
+					out = d.prog.eval(tex, frag)
+				}
+				if !d.fragment(pix[pi*4:pi*4+4], out) {
 					continue // alpha test failed: no depth write either
 				}
 				if d.dep != nil && d.dMask && d.depthTest {
