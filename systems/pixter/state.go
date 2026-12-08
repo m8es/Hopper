@@ -208,3 +208,40 @@ func (m *Classic) SetEEPROM(b []byte) {
 
 // RunFrame runs a 60th of a second.
 func (m *Classic) RunFrame() { m.Run(ClassicOsc / 60) }
+
+var multiCodec = &snap.Codec{
+	Skip: map[string]bool{
+		"Multi.ram": true, "Multi.cart": true, "Multi.Insns": true, "Multi.pcm": true,
+		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.V5": true, "CPU.V6": true, "CPU.BE": true,
+	},
+	SkipTypes: map[string]bool{"pixter.Multi": true},
+}
+
+// CaptureState copies the console (which must not be running).
+func (m *Multi) CaptureState() *State {
+	st := &State{sig: multiCodec.Signature(m) ^ 2, ThumbW: MultiScreenW, ThumbH: MultiScreenH,
+		Thumb: make([]byte, MultiScreenW*MultiScreenH*4)}
+	m.Frame(st.Thumb)
+	st.blob = multiCodec.Encode(make([]byte, 0, 1<<20), m)
+	st.blob = append(st.blob, m.ram[mOffSDRAM:mOffEnd]...)
+	return st
+}
+
+// RestoreState puts a captured state into the console.
+func (m *Multi) RestoreState(st *State) error {
+	if st.sig != multiCodec.Signature(m)^2 {
+		return errors.New("this state was saved by a different version of Hopper, or for another Pixter")
+	}
+	rest, err := multiCodec.Decode(st.blob, m)
+	if err != nil {
+		return err
+	}
+	if len(rest) != mOffEnd-mOffSDRAM {
+		return errors.New("this state is damaged")
+	}
+	copy(m.ram[mOffSDRAM:], rest)
+	m.CPU.FlushTLB()
+	m.pcm = m.pcm[:0]
+	m.pen = touch{}
+	return nil
+}

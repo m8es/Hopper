@@ -374,8 +374,17 @@ func (s *Session) pixterSave(path, version string, done func(error)) bool {
 	}
 	c := s.px
 	if c.mm != nil {
+		st := c.mm.CaptureState()
+		info := StateInfo{Version: version, Cart: s.cartName, Saved: time.Now(), Uptime: float64(c.frames) / 60}
 		s.mu.Unlock()
-		return false // not yet for the Multimedia
+		st.Meta, _ = json.Marshal(info)
+		go func() {
+			err := writeStateFile(path, func(f *os.File) error { _, err := st.WriteTo(f); return err })
+			if done != nil {
+				done(err)
+			}
+		}()
+		return true
 	}
 	if c.cl != nil {
 		c.classicSave(path, s.cartName, version, done)
@@ -433,7 +442,7 @@ func (s *Session) pixterLoad(path string) (string, error) {
 		return "", fmt.Errorf("this state belongs to %s; start that cartridge first", info.Cart)
 	}
 	if s.px.mm != nil {
-		err = errors.New("save states are not available for the Pixter Multimedia yet")
+		err = s.px.mm.RestoreState(st)
 	} else if s.px.cl != nil {
 		err = s.px.cl.RestoreState(st)
 	} else {

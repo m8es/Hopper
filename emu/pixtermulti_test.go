@@ -41,5 +41,16 @@ func TestPixterMultiSession(t *testing.T) {
 	if lit < 2000 {
 		t.Fatalf("screen nearly black (%d lit) after %d frames", lit, s.px.frames)
 	}
+	st := filepath.Join(t.TempDir(), "s.state")
+	errc := make(chan error, 1)
+	if !s.SaveState(st, "test", func(e error) { errc <- e }) {
+		t.Fatal("save refused")
+	}
+	if err := <-errc; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LoadState(st, "test", ""); err != nil {
+		t.Fatal(err)
+	}
 	s.Stop()
 }
