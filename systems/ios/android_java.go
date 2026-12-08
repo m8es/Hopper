@@ -804,3 +804,23 @@ func init() {
 		return c.Str2(s)
 	}
 }
+
+func init() {
+	jm := javaMethods
+	jm["android/media/AudioTrack.getNativeOutputSampleRate(I)I"] = func(c *jcall) uint64 { return 48000 }
+	jm["android/media/AudioTrack.getMinBufferSize(III)I"] = func(c *jcall) uint64 { return 3840 }
+	jm["android/media/AudioManager.getProperty(Ljava/lang/String;)Ljava/lang/String;"] = func(c *jcall) uint64 {
+		switch c.Str(0) {
+		case "android.media.property.OUTPUT_SAMPLE_RATE":
+			return c.Str2("48000")
+		case "android.media.property.OUTPUT_FRAMES_PER_BUFFER":
+			return c.Str2("240")
+		}
+		return 0
+	}
+	jm["android/media/AudioManager.getStreamVolume(I)I"] = func(c *jcall) uint64 { return 10 }
+	jm["android/media/AudioManager.getStreamMaxVolume(I)I"] = func(c *jcall) uint64 { return 15 }
+	jm["android/media/AudioManager.getRingerMode()I"] = func(c *jcall) uint64 { return 2 }
+	jm["android/media/AudioManager.requestAudioFocus(Landroid/media/AudioManager$OnAudioFocusChangeListener;II)I"] = func(c *jcall) uint64 { return 1 }
+	javaSupers["android/app/NativeActivity"] = "android/app/Activity"
+}

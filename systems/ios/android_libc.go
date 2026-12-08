@@ -668,6 +668,12 @@ func registerAndroid(m *Machine) {
 		base := name[strings.LastIndexByte(name, '/')+1:]
 		for i, l := range m.libs {
 			if l.Name == base {
+				// a plugin opened by Mono: Unity calls its JNI_OnLoad, as
+				// System.loadLibrary would
+				if f := l.Exports["JNI_OnLoad"]; f != 0 && !l.jniLoaded && l.Name != "libmain.so" && l.Name != "libunity.so" && m.jni != nil {
+					l.jniLoaded = true
+					m.Call(f, m.jni.vm, 0)
+				}
 				m.Ret(uint32(i + 1))
 				return
 			}
@@ -785,8 +791,26 @@ func registerAndroid(m *Machine) {
 		m.Ret(0)
 	})
 
+	// open's flags are Linux's: give the shared open Darwin's
+	if i, ok := m.importIdx["_open"]; ok && m.imports[i].fn != nil {
+		darwinOpen := m.imports[i].fn
+		reg("_open", func(m *Machine) {
+			lf := m.Arg(1)
+			f := lf & 3
+			for _, t := range [][2]uint32{{0x40, 0x200}, {0x80, 0x800}, {0x200, 0x400}, {0x400, 0x8}, {0x800, 0x4}} {
+				if lf&t[0] != 0 {
+					f |= t[1]
+				}
+			}
+			m.CPU.R[1] = f
+			darwinOpen(m)
+		})
+	}
+
 	registerZlib(m)
 	registerSignals(m)
+	registerOpenSL(m)
+	registerAssets(m)
 }
 
 func b2u(b bool) uint32 {

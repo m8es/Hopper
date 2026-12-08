@@ -193,7 +193,7 @@ func (m *Machine) androidFile(p string) ([]byte, bool) {
 		for _, l := range m.libs {
 			fmt.Fprintf(&b, "%08x-%08x r-xp 00000000 b3:19 %d %s/%s\n", l.Base, l.Base+l.Size, 1000+l.Base>>16, a.libDir(), l.Name)
 		}
-		fmt.Fprintf(&b, "%08x-%08x rw-p 00000000 00:00 0          [heap]\n", heapBase, heapLimit)
+		fmt.Fprintf(&b, "%08x-%08x rw-p 00000000 00:00 0          [heap]\n", androidHeapBase, androidRAM)
 		fmt.Fprintf(&b, "%08x-%08x rw-p 00000000 00:00 0          [stack]\n", stackTop-stackSize, stackTop)
 		return []byte(b.String()), true
 	case "/proc/self/stat":
@@ -236,8 +236,9 @@ const androidPID = 100 // what getpid answers
 
 // android memory layout: the libraries above the iOS layout's stack
 const (
-	androidLibBase = 0x10000000
-	androidRAM     = 0x13000000
+	androidLibBase  = 0x10000000
+	androidHeapBase = 0x14000000 // the libraries must end below it
+	androidRAM      = 0x30000000
 )
 
 // NewAndroidMachine loads an Android app's libraries, binds their imports
@@ -246,7 +247,7 @@ func NewAndroidMachine(app *AndroidApp, storage string) (*Machine, error) {
 	m := &Machine{Android: app, RAM: make([]byte, androidRAM), importIdx: map[string]int{}, StorageDir: storage,
 		calls: map[string]int{}, missing: map[string]int{}, Log: func(string, ...any) {}, App: &App{byName: map[string]*zip.File{}}}
 	m.start = time.Now()
-	m.heap.init(heapBase, heapLimit)
+	m.heap.init(androidHeapBase, androidRAM)
 	m.initCPU()
 	m.objc = newObjC(m)
 	registerAll(m)
@@ -262,6 +263,9 @@ func NewAndroidMachine(app *AndroidApp, storage string) (*Machine, error) {
 		l, err := ParseELF(n, b, base)
 		if err != nil {
 			return nil, err
+		}
+		if l.Base+l.Size > androidHeapBase {
+			return nil, fmt.Errorf("the app's libraries are too large (%s ends at %#x)", n, l.Base+l.Size)
 		}
 		if err := l.Load(m.RAM); err != nil {
 			return nil, err
@@ -412,6 +416,7 @@ func (m *Machine) AndroidStep() bool {
 	m.runJavaQueue()
 	m.CallNative("com/unity3d/player/UnityPlayer.nativeRender()Z", 0)
 	m.runThreads(300000)
+	m.mixFrame()
 	return m.Halt == ""
 }
 

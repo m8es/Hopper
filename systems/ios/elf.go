@@ -25,6 +25,7 @@ type ELFLib struct {
 	exidx     [2]uint32 // ARM unwind table: start, size (loaded addresses)
 	segments  []elfSeg
 	initArray [2]uint32 // DT_INIT_ARRAY address and size, before loading
+	jniLoaded bool      // its JNI_OnLoad has been called
 	data      []byte
 }
 
