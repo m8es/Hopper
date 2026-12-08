@@ -267,6 +267,9 @@ func (m *Machine) RunFrame() {
 	m.layoutPass()
 	m.tickAnimations()
 	m.fireDisplayLinks()
+	for _, h := range m.frameHooks {
+		h(m)
+	}
 	m.objc.popPool(tok)
 	m.frames++
 	m.mixFrame()

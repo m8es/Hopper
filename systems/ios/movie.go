@@ -1,15 +1,28 @@
 package ios
 
-// MPMoviePlayerController: there is no video decoder, so a movie "plays"
-// as a black view for as long as the file says it lasts (from its QuickTime
-// header; a moment when that can't be read), then finishes the way a
-// player that hit the end would report it. Books that time narration and
-// page turns from the movie then carry on as they would on a device.
+// MPMoviePlayerController. A movie plays for as long as the file says it
+// lasts (from its QuickTime header; a moment when that can't be read), then
+// finishes the way a player that hit the end would report it, so books that
+// time narration and page turns from the movie carry on as on a device.
+// Hopper has no video decoder of its own: the picture and sound come from
+// HostVideo and HostDecoder when the host program provides them (the
+// Windows build uses Media Foundation); otherwise the movie is a black view.
 
 import (
 	"encoding/binary"
 	"strings"
 )
+
+// VideoStream gives a movie's frames in order: RGBA rows (alpha 255), the
+// size, and the time in seconds each is shown from; ok false at the end.
+type VideoStream interface {
+	Next() (rgba []byte, w, h int, t float64, ok bool)
+	Close()
+}
+
+// HostVideo, when set, opens a movie file's video for decoding. ext is the
+// file's extension. nil when the movie cannot be decoded.
+var HostVideo func(data []byte, ext string) VideoStream
 
 type moviePlayer struct {
 	url      uint32
@@ -20,6 +33,16 @@ type moviePlayer struct {
 	start    float64 // clock when playback began
 	length   float64 // seconds, 0 when unknown
 	elapsed  float64 // played before the last pause
+	// decoding (when the host can)
+	stream   VideoStream
+	next     []byte // the frame after the one shown, and its time
+	nextT    float64
+	nextW    int
+	nextH    int
+	streamOK bool // false: the stream ended or could not be opened
+	frame    *bitmap
+	snd      *sound
+	sndTried bool
 }
 
 // movieLength reads a QuickTime/MP4 file's length from its mvhd atom.
@@ -71,12 +94,14 @@ func registerMovie(m *Machine) {
 	auto := o.autorelease
 	mp := o.defineHost("MPMoviePlayerController", "NSObject", 4)
 	o.defineHost("MPMoviePlayerViewController", "UIViewController", 4)
+	players := map[uint32]*moviePlayer{}
 	st := func(self uint32) *moviePlayer {
 		if p, ok := o.state[self].(*moviePlayer); ok {
 			return p
 		}
 		p := &moviePlayer{}
 		o.state[self] = p
+		players[self] = p
 		return p
 	}
 	center := func() uint32 {
@@ -91,12 +116,99 @@ func registerMovie(m *Machine) {
 		m.later = append(m.later, delayed{at: m.clock() + delay, target: o.retain(center()), sel: "postNotificationName:object:userInfo:",
 			arg: n, arg2: self, arg3: info, nargs: 3})
 	}
+	// ---- picture and sound (when the host decodes) ----
+	moviePath := func(p *moviePlayer) string {
+		if p.url == 0 {
+			return ""
+		}
+		pathObj, _ := o.msgSend(p.url, "path")
+		path := o.str(pathObj)
+		if path == "" {
+			path = strings.TrimPrefix(o.str(p.url), "file://")
+		}
+		return path
+	}
+	extOf := func(path string) string {
+		if i := strings.LastIndexByte(path, '.'); i >= 0 && !strings.ContainsRune(path[i:], '/') {
+			return strings.ToLower(path[i:])
+		}
+		return ".mp4"
+	}
+	closeStream := func(p *moviePlayer) {
+		if p.stream != nil {
+			p.stream.Close()
+		}
+		p.stream, p.next, p.streamOK = nil, nil, false
+	}
+	openStream := func(m *Machine, p *moviePlayer) {
+		closeStream(p)
+		if HostVideo == nil {
+			return
+		}
+		path := moviePath(p)
+		b, err := m.readGuestFile(path)
+		if err != nil {
+			return
+		}
+		if p.stream = HostVideo(b, extOf(path)); p.stream == nil {
+			return
+		}
+		p.streamOK = true
+		p.next, p.nextW, p.nextH, p.nextT, p.streamOK = p.stream.Next()
+		if !p.sndTried && HostDecoder != nil {
+			p.sndTried = true
+			p.snd = hostSound(b, path)
+		}
+	}
+	// soundVoice starts or stops the movie's sound in the mixer
+	soundVoice := func(m *Machine, self uint32, p *moviePlayer, on bool, at float64) {
+		x := m.mix()
+		v := x.voices[self]
+		if v == nil {
+			if !on || p.snd == nil {
+				return
+			}
+			v = &mixVoice{snd: p.snd, vol: 1}
+			x.voices[self] = v
+		}
+		if on {
+			v.pos, v.playing = at*p.snd.rate, true
+		} else {
+			v.playing = false
+		}
+	}
+	// showFrames moves each playing movie's picture to the current time
+	m.frameHooks = append(m.frameHooks, func(m *Machine) {
+		for _, p := range players {
+			if !p.playing || p.stream == nil || p.view == 0 {
+				continue
+			}
+			t := m.clock() - p.start
+			var show []byte
+			var w, h int
+			for p.streamOK && p.next != nil && p.nextT <= t {
+				show, w, h = p.next, p.nextW, p.nextH
+				p.next, p.nextW, p.nextH, p.nextT, p.streamOK = p.stream.Next()
+			}
+			if show == nil || w <= 0 || h <= 0 || len(show) < w*h*4 {
+				continue
+			}
+			if p.frame == nil || p.frame.w != w || p.frame.h != h {
+				p.frame = newBitmap(w, h)
+			}
+			copy(p.frame.pix, show)
+			l := o.layerOf(p.view)
+			l.eagl, l.glImage = true, p.frame
+		}
+	})
 	finish := func(m *Machine, self uint32) {
 		p := st(self)
 		if p.finished {
 			return
 		}
 		p.finished, p.playing = true, false
+		soundVoice(m, self, p, false, 0)
+		closeStream(p)
 		key := o.newString("MPMoviePlayerPlaybackDidFinishReasonUserInfoKey")
 		val := o.newNumber(nsNumber{kind: 'i', i: 0}) // MPMovieFinishReasonPlaybackEnded
 		d, dd := o.newDict(false)
@@ -112,6 +224,12 @@ func registerMovie(m *Machine) {
 	mp.inst["init"] = func(m *Machine, self, sel uint32) { st(self); m.Ret(self) }
 	mp.inst["setContentURL:"] = func(m *Machine, self, sel uint32) {
 		p := st(self)
+		closeStream(p)
+		soundVoice(m, self, p, false, 0)
+		if v := m.mix().voices[self]; v != nil {
+			delete(m.mix().voices, self)
+		}
+		p.snd, p.sndTried, p.frame = nil, false, nil
 		o.retain(m.Arg(2))
 		o.release(p.url)
 		p.url = m.Arg(2)
@@ -157,9 +275,14 @@ func registerMovie(m *Machine) {
 		if p.finished {
 			p.elapsed = 0
 		}
+		fromStart := p.elapsed == 0
 		p.playing, p.finished = true, false
 		p.gen++
 		p.start = m.clock() - p.elapsed
+		if fromStart || p.stream == nil {
+			openStream(m, p)
+		}
+		soundVoice(m, self, p, true, p.elapsed)
 		p.elapsed = 0
 		post(m, self, "MPMoviePlayerLoadStateDidChangeNotification", 0, 0.02)
 		post(m, self, "MPMoviePlayerPlaybackStateDidChangeNotification", 0, 0.02)
@@ -187,6 +310,7 @@ func registerMovie(m *Machine) {
 		if p.playing {
 			p.elapsed += m.clock() - p.start
 			p.playing = false
+			soundVoice(m, self, p, false, 0)
 			p.gen++
 			post(m, self, "MPMoviePlayerPlaybackStateDidChangeNotification", 0, 0.02)
 		}
@@ -216,7 +340,13 @@ func registerMovie(m *Machine) {
 		m.RetD(t)
 	}
 	mp.inst["currentPlaybackRate"] = func(m *Machine, self, sel uint32) { m.RetF(0) }
-	mp.inst["naturalSize"] = func(m *Machine, self, sel uint32) { m.retSize(0, 0) }
+	mp.inst["naturalSize"] = func(m *Machine, self, sel uint32) {
+		if p := st(self); p.frame != nil {
+			m.retSize(float32(p.frame.w), float32(p.frame.h))
+			return
+		}
+		m.retSize(0, 0)
+	}
 	mp.inst["isFullscreen"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	mp.inst["thumbnailImageAtTime:timeOption:"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	for _, s := range []string{"setControlStyle:", "setShouldAutoplay:", "setScalingMode:", "setFullscreen:", "setFullscreen:animated:",
@@ -235,9 +365,12 @@ func registerMovie(m *Machine) {
 	mp.inst["useApplicationAudioSession"] = mp.inst["shouldAutoplay"]
 	mp.inst["dealloc"] = func(m *Machine, self, sel uint32) {
 		if p, ok := o.state[self].(*moviePlayer); ok {
+			closeStream(p)
+			delete(m.mix().voices, self)
 			o.release(p.url)
 			o.release(p.view)
 		}
+		delete(players, self)
 		delete(o.state, self)
 		m.free(self)
 	}
