@@ -767,7 +767,11 @@ func registerCG(m *Machine) {
 			}
 		}
 	}))
-	reg("_CGContextAddArcToPoint", cx(func(m *Machine, c *cgContext) { add(c, m.argPoint(1)); add(c, m.argPoint(3)) }))
+	reg("_CGContextAddArcToPoint", cx(func(m *Machine, c *cgContext) {
+		for _, p := range arcToPoints(c.cur, m.argPoint(1), m.argPoint(3), m.ArgF(5)) {
+			add(c, p)
+		}
+	}))
 	reg("_CGContextAddCurveToPoint", cx(func(m *Machine, c *cgContext) {
 		p0, p1, p2, p3 := c.cur, m.argPoint(1), m.argPoint(3), m.argPoint(5)
 		for i := 1; i <= 16; i++ {
@@ -928,10 +932,17 @@ func registerCG(m *Machine) {
 		s.subs[len(s.subs)-1] = append(s.subs[len(s.subs)-1], p)
 	}
 	reg("_CGPathAddLineToPoint", func(m *Machine) { lineTo(pth(m.Arg(0)), xf(m.Arg(1), m.argPoint(2))) })
+	// CGPathAddArcToPoint(path, m, x1, y1, x2, y2, radius): a line to the
+	// arc's start, then the arc, ending where it touches the second line
 	reg("_CGPathAddArcToPoint", func(m *Machine) {
 		s := pth(m.Arg(0))
-		lineTo(s, xf(m.Arg(1), m.argPoint(2)))
-		lineTo(s, xf(m.Arg(1), m.argPoint(4)))
+		var p0 Point
+		if n := len(s.subs); n > 0 && len(s.subs[n-1]) > 0 {
+			p0 = s.subs[n-1][len(s.subs[n-1])-1]
+		}
+		for _, p := range arcToPoints(p0, xf(m.Arg(1), m.argPoint(2)), xf(m.Arg(1), m.argPoint(4)), m.ArgF(6)) {
+			lineTo(s, p)
+		}
 	})
 	reg("_CGPathAddCurveToPoint", func(m *Machine) {
 		s := pth(m.Arg(0))
@@ -1147,3 +1158,46 @@ func drawGradient(c *cgContext, g *cgGradient, at func(x, y float32) float32) {
 }
 
 func rectF(r Rect) []float32 { return []float32{r.X, r.Y, r.W, r.H} }
+
+// arcToPoints is the path of an arc-to-point from p0: the corner at p1
+// between the lines p0-p1 and p1-p2, rounded with radius r. It ends where
+// the arc touches the second line (not at p2). Degenerate corners give a
+// line to p1.
+func arcToPoints(p0, p1, p2 Point, r float32) []Point {
+	ax, ay := float64(p0.X-p1.X), float64(p0.Y-p1.Y)
+	bx, by := float64(p2.X-p1.X), float64(p2.Y-p1.Y)
+	la, lb := math.Hypot(ax, ay), math.Hypot(bx, by)
+	if r <= 0 || la < 1e-6 || lb < 1e-6 {
+		return []Point{p1}
+	}
+	ax, ay, bx, by = ax/la, ay/la, bx/lb, by/lb
+	cos := ax*bx + ay*by
+	if cos > 0.999999 || cos < -0.999999 {
+		return []Point{p1} // the lines are in line: no corner to round
+	}
+	th := math.Acos(cos)             // the angle between the two lines
+	d := float64(r) / math.Tan(th/2) // from the corner to each tangent point
+	h := float64(r) / math.Sin(th/2) // from the corner to the centre
+	mx, my := ax+bx, ay+by
+	ml := math.Hypot(mx, my)
+	cx, cy := float64(p1.X)+mx/ml*h, float64(p1.Y)+my/ml*h
+	t1x, t1y := float64(p1.X)+ax*d, float64(p1.Y)+ay*d
+	t2x, t2y := float64(p1.X)+bx*d, float64(p1.Y)+by*d
+	a0 := math.Atan2(t1y-cy, t1x-cx)
+	a1 := math.Atan2(t2y-cy, t2x-cx)
+	// the short way round
+	for a1-a0 > math.Pi {
+		a1 -= 2 * math.Pi
+	}
+	for a0-a1 > math.Pi {
+		a1 += 2 * math.Pi
+	}
+	n := max(2, int(math.Abs(a1-a0)*float64(r)/2)) // about 2 units a step
+	n = min(n, 64)
+	out := []Point{{float32(t1x), float32(t1y)}}
+	for i := 1; i <= n; i++ {
+		a := a0 + (a1-a0)*float64(i)/float64(n)
+		out = append(out, Point{float32(cx + float64(r)*math.Cos(a)), float32(cy + float64(r)*math.Sin(a))})
+	}
+	return out
+}

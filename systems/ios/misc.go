@@ -384,12 +384,7 @@ func registerMisc(m *Machine) {
 	// ---- strings from bytes ----
 	str := o.hosts["NSString"]
 	str.inst["initWithBytesNoCopy:length:encoding:freeWhenDone:"] = str.inst["initWithBytes:length:encoding:"]
-	// ---- key-value observing: accepted, never fires ----
 	obj := o.hosts["NSObject"]
-	for _, s := range []string{"addObserver:forKeyPath:options:context:", "removeObserver:forKeyPath:", "removeObserver:forKeyPath:context:",
-		"willChangeValueForKey:", "didChangeValueForKey:"} {
-		obj.inst[s] = func(m *Machine, self, sel uint32) {}
-	}
 	obj.inst["setValue:forKey:"] = func(m *Machine, self, sel uint32) { m.setValueForKey(self, o.str(m.Arg(3)), m.Arg(2)) }
 	vc := o.hosts["UIViewController"]
 	vc.inst["wantsFullScreenLayout"] = func(m *Machine, self, sel uint32) { m.Ret(1) }
