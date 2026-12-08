@@ -31,6 +31,10 @@ type glProgram struct {
 	uloc     []glUniform       // by location
 	cache    map[string]*fragProg
 	log      string
+	// fragLocs are the locations the fragment shader reads (the cache key);
+	// fragSh is the shader they were found for.
+	fragLocs []int
+	fragSh   *glslShader
 }
 
 type glUniform struct {
@@ -198,6 +202,7 @@ func registerGLES2(m *Machine, c func() *glCtx) {
 		p.uniforms = map[string]uint32{}
 		p.uloc = nil
 		p.cache = map[string]*fragProg{}
+		p.fragLocs = nil
 		used := map[uint32]bool{}
 		for n, l := range p.bound {
 			used[l] = true
@@ -621,9 +626,26 @@ func (r *glslRun) runMain() (ok bool) {
 
 // fragFor reduces the program's fragment shader for its current uniforms.
 func (m *Machine) fragFor(p *glProgram) *fragProg {
+	// Only the fragment shader's uniforms decide its reduction: the
+	// vertex shader's (a matrix that changes every draw) would miss the
+	// cache each time.
+	if p.fragSh != p.fsh || p.fragLocs == nil {
+		p.fragSh, p.fragLocs = p.fsh, []int{}
+		names := map[string]bool{}
+		for _, g := range p.fsh.globals {
+			if g.qual == "uniform" {
+				names[g.name] = true
+			}
+		}
+		for i, u := range p.uloc {
+			if names[u.name] {
+				p.fragLocs = append(p.fragLocs, i)
+			}
+		}
+	}
 	var key []byte
-	for _, u := range p.uloc {
-		for _, f := range u.val {
+	for _, i := range p.fragLocs {
+		for _, f := range p.uloc[i].val {
 			key = binary.LittleEndian.AppendUint32(key, math.Float32bits(f))
 		}
 	}
