@@ -26,23 +26,23 @@ const (
 
 // Multi is a Pixter Multimedia.
 type Multi struct {
-	CPU   *arm.CPU
-	ram   []byte
-	remap uint32
-	io    map[uint32]uint32
-	cart  []byte
-	tm    timers
-	vic   vic
-	lcd   lcd
-	adc   adc
-	pen   touch
-	nd    nand
-	dma   dmac
+	CPU      *arm.CPU
+	ram      []byte
+	remap    uint32
+	io       map[uint32]uint32
+	cart     []byte
+	tm       timers
+	vic      vic
+	lcd      lcd
+	adc      adc
+	pen      touch
+	nd       nand
+	dma      dmac
 	pcm      []int16
 	left     int16
 	half     bool
 	idleFrac uint64
-	gpio  [14]gpioPort
+	gpio     [14]gpioPort
 	// In is what the board drives onto each port's input pins (ports A
 	// to N: index 0 is A).
 	In [14]uint8
