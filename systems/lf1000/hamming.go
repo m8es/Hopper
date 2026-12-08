@@ -9,19 +9,21 @@ import "math/bits"
 // parities rp15..rp8, byte 1 rp7..rp0 and byte 2 the column parities, all
 // inverted; an erased block gives FF FF FF.
 func HammingECC(block []byte) [3]byte {
+	// Line parities: bit k of the XOR of the indices of the bytes with odd
+	// parity is the parity over the bytes whose index has bit k set; with
+	// the parity of how many such bytes there are, it gives the clear half.
 	var rp [16]uint8
-	var all byte
-	for i := 0; i < 256; i++ {
-		b := block[i]
+	var all, idx, odd byte
+	for i, b := range block[:256] {
 		all ^= b
-		p := uint8(bits.OnesCount8(b) & 1)
-		for bit := 0; bit < 8; bit++ {
-			if i>>bit&1 == 0 {
-				rp[2*bit] ^= p
-			} else {
-				rp[2*bit+1] ^= p
-			}
+		if bits.OnesCount8(b)&1 != 0 {
+			idx ^= byte(i)
+			odd ^= 1
 		}
+	}
+	for bit := 0; bit < 8; bit++ {
+		set := idx >> bit & 1
+		rp[2*bit+1], rp[2*bit] = set, odd^set
 	}
 	inv := func(v byte) byte { return byte(bits.OnesCount8(v)&1) ^ 1 }
 	var lo, hi byte
