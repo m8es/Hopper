@@ -36,6 +36,19 @@ type game struct {
 	status   string // iOS apps: how far the app has been tried
 	size     int64
 	extra    bool // another dump of a title already shown (hidden unless every version is asked for)
+	// lightning: a Leapster Explorer cartridge that needs LeapFrog's
+	// Lightning libraries
+	lightning bool
+}
+
+// explorerLightning reports whether the Lightning libraries are there for
+// the Leapster Explorer, looked up at most every few seconds.
+func (a *App) explorerLightning() bool {
+	if time.Since(a.exLightAt) > 3*time.Second {
+		sys, _ := emu.SystemByID("explorer")
+		a.exLight, a.exLightAt = emu.ExplorerHasLightning(filepath.Join(a.Dir, "Firmware", sys.Folder)), time.Now()
+	}
+	return a.exLight
 }
 
 func (a *App) cartDirOf(sys emu.System) string {
@@ -178,6 +191,16 @@ func (a *App) scanGames(force bool) {
 				}
 				g.readable = emu.ExplorerCartOK(p)
 				g.title = emu.VReaderCartTitle(e.Name())
+				if g.readable {
+					// the cartridge's own name and icon, as for those kept with the LeapPad2's
+					if t, ok := emu.ExplorerGameIn(p, true); ok && t != "" {
+						g.title = t
+					}
+					if info, err := emu.ReadCartInfo(p); err == nil && info.Icon != nil {
+						icon = info.Icon
+					}
+					g.lightning = emu.ExplorerNeedsLightning(p)
+				}
 			} else if sys.ID == "innotab2" {
 				if ext != ".bin" {
 					continue
@@ -807,6 +830,8 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 			meta = "version " + g.version
 		case !g.readable:
 			meta = "unrecognised file"
+		case g.lightning && !a.explorerLightning():
+			meta = "needs Lightning"
 		}
 		c.Text(a.F.Small, ax+pw+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, meta, cMuted)
 	}

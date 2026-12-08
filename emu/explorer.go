@@ -588,5 +588,12 @@ func ExplorerGameIn(path string, lightning bool) (title string, ok bool) {
 	return name, true
 }
 
+// ExplorerNeedsLightning reports whether a Leapster Explorer cartridge
+// depends on LeapFrog's Lightning package (LST3-0x00170030).
+func ExplorerNeedsLightning(path string) bool {
+	_, _, depends, found := lf1000.CartMeta(path)
+	return found && strings.Contains(depends, "0x00170030")
+}
+
 // IsExplorer reports whether this session is a Leapster Explorer.
 func (s *Session) IsExplorer() bool { return s.dj != nil && s.dj.explorer }

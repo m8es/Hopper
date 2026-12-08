@@ -42,6 +42,8 @@
   or drop it on Hopper. The Explorer installs the libraries the next time it starts (also one set
   up before), and those games are listed under it. Brave was played from the home screen into its
   Adventure mode. The Set up page says whether Lightning is there.
+- Leapster Explorer: cartridges in its own folder show their picture and name from the cartridge,
+  and those that need Lightning say so while the libraries are missing.
 - Dropping a folder of Didj or Leapster Explorer packages adds each file to the right console
   (it used to be taken for LeapPad2 firmware), and the Explorer's packages can be dropped one by
   one.

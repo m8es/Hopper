@@ -754,10 +754,7 @@ func (a *App) drawSetup(c *Canvas, x, y, w int) {
 	exOK := a.systemReady(exSys)
 	exSt := st(exOK)
 	if exOK {
-		if time.Since(a.exLightAt) > 3*time.Second {
-			a.exLight, a.exLightAt = emu.ExplorerHasLightning(filepath.Join(a.Dir, "Firmware", exSys.Folder)), time.Now()
-		}
-		if a.exLight {
+		if a.explorerLightning() {
 			exSt = "ready, with Lightning"
 		} else {
 			exSt = "ready, without Lightning"
