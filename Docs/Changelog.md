@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.33.19 (7 December 2026)
+- iOS movies play, with picture and sound: book intros, animated menus and the Disney Classics
+  clips. Windows decodes them (Media Foundation, part of Windows); before, they were a black
+  screen of the right length.
+- Faster ARM processor core for Thumb code, which almost all iOS apps are built from (about
+  12% less time in the emulated CPU).
+- Starting a cartridge whose file holds data from 4 MB earlier at the start of many 8 KB blocks
+  now warns that it was badly dumped (Sofia the First for MobiGo showed patches of noise this
+  way).
+
 ## 0.33.18 (7 December 2026)
 - Memory: stopping an iOS app, an Advanced Pico Beena, a Didj or a Leapster Explorer now frees
   its memory. Before, each one stayed in memory until Hopper closed (256 MB or more for an iOS
