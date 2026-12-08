@@ -26,6 +26,9 @@
   the same place are drawn exactly.
 - iOS: opendir, readdir, readdir_r, rewinddir and closedir, and two more std::string functions
   (rfind of a string, replace between iterators). Spider-Man lists a folder that way.
+- iOS: the device's volume reads as full (the audio session, AVAudioSession and the music
+  player), so apps such as Wreck-It Ralph no longer warn that the volume is off. Pages drawn with
+  shaders use all the PC's processor cores.
 ## 0.33.23 (8 December 2026)
 - New console: the Pixter Color (Fisher-Price, 2005). Put its console ROM (.pci) in
   Firmware\Pixter and cartridge dumps (.pci) in Cartridges\Pixter. The mouse is the stylus;

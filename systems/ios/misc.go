@@ -229,6 +229,8 @@ func registerMisc(m *Machine) {
 				m.w32(p, math.Float32bits(0.0232))
 			case 0x63686f63: // 'choc' output channels
 				m.w32(p, 2)
+			case 0x63686f76: // 'chov' output volume: full, so apps don't warn it is off
+				m.w32(p, math.Float32bits(1))
 			}
 		}
 		m.Ret(0)
@@ -252,6 +254,29 @@ func registerMisc(m *Machine) {
 	avs.inst["inputIsAvailable"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	avs.inst["currentHardwareSampleRate"] = func(m *Machine, self, sel uint32) { m.RetD(44100) }
 	avs.inst["sampleRate"] = avs.inst["currentHardwareSampleRate"]
+	avs.inst["outputVolume"] = func(m *Machine, self, sel uint32) { m.RetF(1) }
+	// The music player: apps read its volume (the device's) and warn
+	// when it is zero; nothing plays from the music library.
+	mpc := o.defineHost("MPMusicPlayerController", "NSObject", 4)
+	var player uint32
+	mpc.class["iPodMusicPlayer"] = func(m *Machine, self, sel uint32) {
+		if player == 0 {
+			player = o.alloc(mpc.cls)
+			o.refs[player] = 1 << 30
+		}
+		m.Ret(player)
+	}
+	mpc.class["applicationMusicPlayer"] = mpc.class["iPodMusicPlayer"]
+	mpc.class["systemMusicPlayer"] = mpc.class["iPodMusicPlayer"]
+	mpc.inst["volume"] = func(m *Machine, self, sel uint32) { m.RetF(1) }
+	for _, s := range []string{"setVolume:", "play", "pause", "stop", "beginGeneratingPlaybackNotifications",
+		"endGeneratingPlaybackNotifications", "setQueueWithQuery:", "setQueueWithItemCollection:", "setShuffleMode:", "setRepeatMode:",
+		"skipToNextItem", "skipToPreviousItem", "skipToBeginning", "setNowPlayingItem:"} {
+		mpc.inst[s] = func(m *Machine, self, sel uint32) { m.Ret(0) }
+	}
+	for _, s := range []string{"playbackState", "nowPlayingItem", "shuffleMode", "repeatMode"} {
+		mpc.inst[s] = func(m *Machine, self, sel uint32) { m.Ret(0) } // stopped, none
+	}
 	// ---- networking: there is none ----
 	req := o.defineHost("NSURLRequest", "NSObject", 4)
 	o.defineHost("NSMutableURLRequest", "NSURLRequest", 4)
