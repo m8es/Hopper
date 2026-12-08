@@ -196,7 +196,16 @@ func (a *App) eraseClick(key, what, sysID string, files func() []string, running
 		cart = ""
 	}
 	mem := a.consoleSaved(sysID, cart)
-	if len(fs) == 0 && !mem {
+	// The two MobiGos share their cartridges, and each game has a card under
+	// both: a game's reset clears it on the other one too.
+	twin := mobiGoTwin(sysID)
+	var twinFiles []string
+	twinMem := false
+	if twin != "" && cart != "" {
+		twinFiles = a.gameSaveFiles(twin, filepath.Base(cart))
+		twinMem = a.consoleSaved(twin, cart)
+	}
+	if len(fs) == 0 && !mem && len(twinFiles) == 0 && !twinMem {
 		a.toast(what + " has no progress to reset yet")
 		return
 	}
@@ -207,6 +216,27 @@ func (a *App) eraseClick(key, what, sysID string, files func() []string, running
 	if err == nil && mem {
 		err = a.eraseConsoleSaved(sysID, cart)
 	}
+	if err == nil && len(twinFiles) > 0 {
+		var tn int
+		var td string
+		tn, td, err = a.moveToErased(twin, twinFiles)
+		if n == 0 {
+			dest = td
+		}
+		n += tn
+	}
+	if err == nil && twinMem {
+		err = a.eraseConsoleSaved(twin, cart)
+	}
+	if err == nil && mem {
+		// another game's "Continue" moment holds the console's memory as it
+		// was, with these saves: continuing it would bring them back
+		err = a.dropMemoryResumes("mobigo2", &n, &dest)
+	}
+	if err == nil && twinMem {
+		err = a.dropMemoryResumes(twin, &n, &dest)
+	}
+	mem = mem || twinMem
 	if err != nil {
 		a.fail("resetting progress", err.Error())
 		return
@@ -217,6 +247,8 @@ func (a *App) eraseClick(key, what, sysID string, files func() []string, running
 		note = "; its save in the console's memory is cleared when the console is next turned on"
 	case mem:
 		note = "; the games' saves in the console's memory are cleared when it is next turned on"
+	case cart != "" && (sysID == "mobigo2" || twin == "mobigo2"):
+		// the MobiGo 2's memory is looked at per game: this one had nothing there
 	case cart != "" && len(consoleMemory[sysID]) > 0:
 		note = " (saves kept in the console's own memory are reset from the console's tile)"
 	}
@@ -295,15 +327,28 @@ func (a *App) eraseRunningSaves() {
 		return
 	}
 	a.endSessionFor(sysID) // the same console next: no "Continue" moment is saved
-	files := a.gameSaveFiles(sysID, cart)
 	n, dest, err := 0, "", error(nil)
-	if len(files) > 0 {
-		n, dest, err = a.moveToErased(sysID, files)
-	}
 	mem := false
-	if sys, ok := emu.SystemByID(sysID); ok && err == nil {
-		if p := filepath.Join(a.cartDirOf(sys), cart); a.consoleSaved(sysID, p) {
-			mem, err = true, a.eraseConsoleSaved(sysID, p)
+	for _, id := range []string{sysID, mobiGoTwin(sysID)} {
+		if id == "" || err != nil {
+			continue
+		}
+		if files := a.gameSaveFiles(id, cart); len(files) > 0 {
+			var k int
+			var d string
+			k, d, err = a.moveToErased(id, files)
+			if n == 0 {
+				dest = d
+			}
+			n += k
+		}
+		if sys, ok := emu.SystemByID(id); ok && err == nil {
+			if p := filepath.Join(a.cartDirOf(sys), cart); a.consoleSaved(id, p) {
+				mem, err = true, a.eraseConsoleSaved(id, p)
+				if err == nil {
+					err = a.dropMemoryResumes(id, &n, &dest)
+				}
+			}
 		}
 	}
 	a.Launch(sysID, cart, title)
@@ -317,4 +362,34 @@ func (a *App) eraseRunningSaves() {
 	default:
 		a.toast(fmt.Sprintf("Reset the progress of %s and started it again: %d file(s) moved to %s", title, n, dest))
 	}
+}
+
+// mobiGoTwin is the other MobiGo for a MobiGo (they share their cartridges),
+// or "" for any other console.
+func mobiGoTwin(sysID string) string {
+	switch sysID {
+	case "mobigo":
+		return "mobigo2"
+	case "mobigo2":
+		return "mobigo"
+	}
+	return ""
+}
+
+// dropMemoryResumes moves a console's "Continue" moments to its Erased
+// folder: each holds the console's memory as it was when it was taken, so
+// continuing one after a game's saves were cleared there would bring them
+// back. It adds to the count and folder of files moved.
+func (a *App) dropMemoryResumes(sysID string, n *int, dest *string) error {
+	dir := filepath.Join(a.Dir, "Storage", a.storageFolder(sysID), "States")
+	fs, _ := filepath.Glob(filepath.Join(dir, "resume-*.state"))
+	if len(fs) == 0 {
+		return nil
+	}
+	k, d, err := a.moveToErased(sysID, fs)
+	if *n == 0 {
+		*dest = d
+	}
+	*n += k
+	return err
 }
