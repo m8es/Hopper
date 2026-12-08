@@ -64,8 +64,8 @@ var actions = []action{
 	{"tiltup", "Tilt away from you", "Tablet", 'W', -1, true},
 	{"tiltdown", "Tilt toward you", "Tablet", 'S', -1, true},
 	{"tiltmod", "Left stick tilts (hold)", "Tablet", 0, padLT, true},
-	{"btn_a", "A button", "Didj, Explorer and Plug & Play", 'Z', padA, true},
-	{"btn_b", "B button", "Didj, Explorer and Plug & Play", 'X', padB, true},
+	{"btn_a", "A button", "Didj, Explorer, Plug & Play and Pixter Multimedia", 'Z', padA, true},
+	{"btn_b", "B button", "Didj, Explorer, Plug & Play and Pixter Multimedia", 'X', padB, true},
 	{"btn_l", "Left shoulder", "Didj and Explorer", 'Q', padLB, true},
 	{"btn_r", "Right shoulder", "Didj and Explorer", 'E', padRB, true},
 	{"btn_hint", "Hint", "Didj and Explorer", 'H', -1, true},
@@ -871,6 +871,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"Telestory: Left and Right turn the page, Z X C V are the red, blue, yellow and green buttons, R Read To Me, Enter or Esc Menu. On a controller: A B X Y red, blue, yellow, green; the bumpers turn the page. On the headphones screen, red (TV) shows the pictures; green (No TV) is the toy's listen-only mode, with a blank screen: Ctrl+R (or Restart rather than Continue) brings the choice back.",
 		"Plug & Play: the arrows are the joystick, Space A, Backspace B, C the C button, Enter or Esc Menu; the blaster games aim with the mouse.",
 		"SmarTV Adventures: the arrows move, Space or Z is OK, Enter or Esc pauses, X (or Backspace), C and D the other buttons. On a controller: A OK, B and the bumpers the others, Start pause.",
+		"Pixter, Pixter Color and Pixter Multimedia: click or drag to touch with the stylus; the dark strip under the Pixter and Pixter Color screens is the row of printed buttons. The Multimedia's pad is the arrows, A is Space or Z and B Backspace or X (A and B on a controller).",
 		"Beena: 1 to 6 open the book at that page and 0 closes it, Page Up and Page Down turn it; the arrows and Space are the left pad and its button, I J K L and Enter the right pad; B moves the pen between the TV and the book; T English, S subtitles; End resets.",
 	} {
 		ny = a.wrap(c, a.F.Small, x, ny, colW, note, cMuted) + a.px(6)
