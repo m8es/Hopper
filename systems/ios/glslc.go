@@ -54,8 +54,11 @@ type cFunc struct {
 }
 
 type glslProg struct {
-	size    int
-	consts  []struct{ off int; v float32 }
+	size   int
+	consts []struct {
+		off int
+		v   float32
+	}
 	globals map[string]cVar
 	main    func(fr []float32) int
 	init    func(fr []float32)

@@ -759,7 +759,9 @@ func (m *Machine) fragAtVertex(p *glProgram, fp *fragProg, vr *glslRun) (mul, ad
 // texel 0 for the additive part, then with every texel 1 for the factor.
 func fragAtVertexC(fc *glslProg, fr []float32, usesTex bool) (mul, add [4]float32) {
 	probe := float32(0)
-	fc.tex = func(unit int, coord []float32, out []float32) { out[0], out[1], out[2], out[3] = probe, probe, probe, probe }
+	fc.tex = func(unit int, coord []float32, out []float32) {
+		out[0], out[1], out[2], out[3] = probe, probe, probe, probe
+	}
 	o := fc.globals["gl_FragColor"].off
 	clear(fr[o : o+4])
 	fc.Run(fr)
