@@ -1,6 +1,13 @@
 # Changelog
 
 ## 0.33.24 (8 December 2026)
+- Uninstall from inside Hopper: Settings ends with "Uninstall, keep my files" and "Uninstall and
+  delete everything" (each asks for a second click). The first removes the program, its
+  shortcuts and its entry in Windows' list of apps; the second also deletes Hopper's folder with
+  the firmware, games, saves and settings. A folder that holds more than Hopper (Documents, the
+  Desktop, your home folder) is never deleted whole. Uninstalling from Windows' list of apps now
+  also asks whether to delete Documents\Hopper (No unless you choose Yes).
+- A small greeting under the version number.
 - MobiGo: a cartridge file that Hopper finds badly dumped (a data line that read as always 0 or
   always 1, or misread blocks) now says "damaged dump" on its card in the Games page, not only
   in a short message when it starts. Such a dump can hang on a dark screen (Bubble Guppies with

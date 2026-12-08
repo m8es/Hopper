@@ -229,30 +229,33 @@ type App struct {
 	// there); InstallUpdate swaps a downloaded program in and restarts.
 	ProgramDir    string
 	InstallUpdate func(newProgram string) error
-	runSys        string                // system the running session belongs to
-	tiltPad       struct{ x, y, r int } // the tilt pad's place in the play window
-	tiltPadV      [2]float64            // where its dot is pulled: right, down the screen
-	tiltDrag      bool
-	mgTilt        [4]bool // MobiGo tilt keys held: left right up down
-	mgTiltSent    [4]bool
-	libQuery      string // what is typed on the Games page: only matching games show
-	probMu        sync.Mutex
-	dumpMu        sync.Mutex
-	dumps         map[string]dumpCheck // what each MobiGo cartridge file's check found, by path
-	dumpBusy      bool                 // a check is running
-	probAt        time.Time
-	probList      []string
-	tip           tip                  // the note that is open
-	tipSeen       bool                 // its mark was drawn this frame
-	tipSet        bool                 // a mark was clicked in this click
-	mgFwOK        map[string]bool      // MobiGo firmware present, by system
-	mgFwAt        map[string]time.Time // when that was last looked up
-	exLight       bool                 // the Didj's Lightning libraries are there for the Explorer
-	exLightAt     time.Time            // when that was last looked up
-	runCart       string               // cartridge file it was started with
-	clickArrows   byte
-	clickHeld     []byte // ClickStart keyboard keys held, oldest first
-	touching      bool
+	// Uninstall removes Hopper from this PC (and its data folder with
+	// deleteData) and closes it; nil where Hopper cannot do that itself.
+	Uninstall   func(deleteData bool) error
+	runSys      string                // system the running session belongs to
+	tiltPad     struct{ x, y, r int } // the tilt pad's place in the play window
+	tiltPadV    [2]float64            // where its dot is pulled: right, down the screen
+	tiltDrag    bool
+	mgTilt      [4]bool // MobiGo tilt keys held: left right up down
+	mgTiltSent  [4]bool
+	libQuery    string // what is typed on the Games page: only matching games show
+	probMu      sync.Mutex
+	dumpMu      sync.Mutex
+	dumps       map[string]dumpCheck // what each MobiGo cartridge file's check found, by path
+	dumpBusy    bool                 // a check is running
+	probAt      time.Time
+	probList    []string
+	tip         tip                  // the note that is open
+	tipSeen     bool                 // its mark was drawn this frame
+	tipSet      bool                 // a mark was clicked in this click
+	mgFwOK      map[string]bool      // MobiGo firmware present, by system
+	mgFwAt      map[string]time.Time // when that was last looked up
+	exLight     bool                 // the Didj's Lightning libraries are there for the Explorer
+	exLightAt   time.Time            // when that was last looked up
+	runCart     string               // cartridge file it was started with
+	clickArrows byte
+	clickHeld   []byte // ClickStart keyboard keys held, oldest first
+	touching    bool
 }
 
 var pages = []string{"Games", "Save states", "Controls", "Settings", "Set up", "Dump", "Console", "Status", "Test", "Problems"}
@@ -1376,6 +1379,7 @@ func (a *App) Draw(c *Canvas) {
 	drawFrog(c, a.px(20), a.px(18), a.px(46))
 	c.Text(a.F.Title, a.px(76), a.px(22), AppName, 0xFFFFFF)
 	c.Text(a.F.Small, a.px(78), a.px(56), "version "+Version, 0x7FA0A6)
+	c.Text(a.F.Small, a.px(78), a.px(73), "Hello Aaluu", 0x4F7078)
 	y := a.px(92)
 	// the page list shrinks its rows when the window is short, so it never
 	// runs into the footer below it
@@ -1947,6 +1951,7 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	a.toggle(c, x, y, half, "Keep my place", "Closing a game saves the moment for \"Continue\".", !a.Set.NoResume, func() { a.Set.NoResume = !a.Set.NoResume; a.save() })
 	y += a.toggle(c, x2, y, half, "Use the PC's microphone", "Only while the LeapPad2 records your voice.", !a.Set.NoMic, func() { a.Set.NoMic = !a.Set.NoMic; a.save() })
 	y += a.toggle(c, x, y, w, "Make Beena subtitles for all games", a.subsAllNote(), a.Set.BeenaSubsAll, a.toggleSubsAll)
+	a.drawUninstall(c, x, y, w)
 }
 
 func (a *App) drawConsole(c *Canvas, x, y, w, h int) {

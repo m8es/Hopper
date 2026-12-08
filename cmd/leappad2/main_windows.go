@@ -633,6 +633,7 @@ func main() {
 	app = ui.NewApp(dir, scale)
 	app.ProgramDir = appDir()
 	app.InstallUpdate = installUpdate
+	app.Uninstall = uninstall
 	// leftovers of an earlier update
 	os.Remove(filepath.Join(appDir(), ui.AppName+".old.exe"))
 	os.Remove(filepath.Join(appDir(), ui.AppName+".download"))
