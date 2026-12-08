@@ -87,13 +87,14 @@ type Machine struct {
 	screen           *bitmap
 	glPrograms       map[uint32]*glProgram
 	emptyRep         uint32
-	loadingView      map[uint32]bool // view controllers inside -loadView
-	threads          []*gThread      // threads other than the main one
-	curThread        *gThread        // the one running (nil: main)
-	mainSaved        *arm.Context    // the main thread's registers while a worker runs
-	errnoP           uint32          // where errno lives
-	threadDepth      int             // call depth when its slice began
-	yielded          bool            // the running worker gave up the processor
+	loadingView      map[uint32]bool    // view controllers inside -loadView
+	threads          []*gThread         // threads other than the main one
+	curThread        *gThread           // the one running (nil: main)
+	mainSaved        *arm.Context       // the main thread's registers while a worker runs
+	errnoP           uint32             // where errno lives
+	frameHooks       []func(m *Machine) // run once a frame, after timers and animations
+	threadDepth      int                // call depth when its slice began
+	yielded          bool               // the running worker gave up the processor
 	inThreadRun      bool
 	nextThreadID     uint32
 	bundleCache      map[string][]byte // bundle files already read

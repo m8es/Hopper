@@ -45,3 +45,28 @@ func TestDumpProblem(t *testing.T) {
 		t.Fatalf("glitched dump: %q", p)
 	}
 }
+
+// Blocks whose first bytes repeat the block 4 MB lower are reported; one
+// by chance is not.
+func TestStaleBlockStarts(t *testing.T) {
+	data := make([]byte, 16<<20)
+	x := uint32(1)
+	for i := range data {
+		x = x*1103515245 + 12345
+		data[i] = byte(x >> 16)
+	}
+	if why := DumpProblem(data); why != "" {
+		t.Fatalf("random data reported: %s", why)
+	}
+	copy(data[0x400000+0x2000:], data[0x2000:0x2000+0x100])
+	if why := staleBlockStarts(data); why != "" {
+		t.Fatalf("one block reported: %s", why)
+	}
+	for k := 0; k < 40; k++ {
+		p := 0x400000 + k*0x6000
+		copy(data[p:p+0x200], data[p-0x400000:])
+	}
+	if why := DumpProblem(data); why == "" {
+		t.Fatal("40 stale block starts not reported")
+	}
+}
