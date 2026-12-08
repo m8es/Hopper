@@ -28,6 +28,9 @@ type gThread struct {
 	stackN  uint32 // its size
 	joiner  bool
 	detach  bool
+	// signals sent to it, and the handlers it is in (signals.go)
+	sigPending []uint32
+	sigFrames  []sigFrame
 }
 
 type mutexState struct {
@@ -58,7 +61,7 @@ func (m *Machine) runThreads(budget int) {
 	defer func() { m.inThreadRun = false }()
 	now := m.clock()
 	for _, t := range append([]*gThread(nil), m.threads...) {
-		if t.done || t.wake > now || m.Halt != "" {
+		if t.done || t.wake > now && len(t.sigPending) == 0 || m.Halt != "" {
 			continue
 		}
 		m.runSlice(t, budget)
@@ -87,6 +90,7 @@ func (m *Machine) runSlice(t *gThread, budget int) {
 	m.curThread = t
 	m.threadDepth = m.depth
 	t.started = true
+	m.deliverSignal(t)
 	// the thread's registers
 	c.Restore(t.run)
 	c.D, c.FPSCR = t.d, t.fpscr
@@ -246,11 +250,16 @@ func registerThreads(m *Machine) {
 	reg("_pthread_create", func(m *Machine) {
 		out, attr, fn, arg := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
 		size := uint32(workerStack)
-		if attr != 0 && m.r32(attr) == attrSig {
+		detached := attr != 0 && m.r32(attr+4) == 2 // PTHREAD_CREATE_DETACHED
+		switch {
+		case attr != 0 && m.Android != nil: // bionic: flags (1: detached), stack_base, stack_size
+			size = max(size, m.r32(attr+8))
+			detached = m.r32(attr)&1 != 0
+		case attr != 0 && m.r32(attr) == attrSig:
 			size = max(size, m.r32(attr+12))
 		}
 		t := m.newThreadStack(fn, arg, size)
-		if attr != 0 && m.r32(attr+4) == 2 { // PTHREAD_CREATE_DETACHED
+		if detached {
 			t.detach = true
 		}
 		if out != 0 {
@@ -452,6 +461,15 @@ func registerThreads(m *Machine) {
 		}
 		if m.curThread != nil {
 			m.Ret(0)
+			if m.Android != nil && m.depth == m.threadDepth && !m.CPU.T {
+				// it sleeps without the mutex, and takes it again when it
+				// wakes: it resumes at pthread_mutex_lock(mu), which
+				// returns 0 to the caller as pthread_cond_wait does
+				m.CPU.R[0] = mu
+				m.CPU.R[15] = m.stubFor("_pthread_mutex_lock")
+				m.block(0.001)
+				return
+			}
 			m.block(0.001)
 			if s := mtx[mu]; s != nil {
 				s.owner, s.count = m.curThreadID(), 1

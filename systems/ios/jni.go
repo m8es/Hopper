@@ -186,12 +186,12 @@ var jniNames = func() []string {
 			n = append(n, prefix+t+"Method", prefix+t+"MethodV", prefix+t+"MethodA")
 		}
 	}
-	fields := func(prefix string) {
+	fields := func(static string) {
 		for _, t := range types[:9] {
-			n = append(n, prefix+"Get"+t+"Field")
+			n = append(n, "Get"+static+t+"Field")
 		}
 		for _, t := range types[:9] {
-			n = append(n, prefix+"Set"+t+"Field")
+			n = append(n, "Set"+static+t+"Field")
 		}
 	}
 	calls("Call")
@@ -440,6 +440,15 @@ func (m *Machine) registerJNIEnv() {
 		var v any
 		if mt.static {
 			v = j.statics[mt.cls+"."+mt.name]
+			if v == nil {
+				switch c := javaStatics[mt.cls+"."+mt.name].(type) {
+				case string:
+					v = uint64(j.newString(c))
+					j.statics[mt.cls+"."+mt.name] = v
+				case int32:
+					v = uint64(uint32(c))
+				}
+			}
 		} else if o != nil && o.fields != nil {
 			v = o.fields[mt.name]
 		}

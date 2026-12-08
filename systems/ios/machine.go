@@ -54,6 +54,9 @@ type Machine struct {
 	Android       *AndroidApp // set when running an Android app (android.go)
 	libs          []*ELFLib   // its libraries
 	jni           *jniState   // its Java (jni.go)
+	glSetCurrent  func(g *glCtx)
+	egl           *eglState // Android's EGL (egl.go)
+	sigActs       map[uint32]sigAction
 	Exe           *MachO
 	Log           func(format string, a ...any)
 	Halt          string // set when the app stops: why
@@ -286,6 +289,9 @@ func (m *Machine) svc(c *arm.CPU, imm uint32) {
 			m.retDone[n-1] = true
 		}
 		c.Halted = true
+		return
+	case imm == 0 && m.Android != nil: // a Linux system call, made directly
+		m.linuxSyscall(c)
 		return
 	case imm == 0 || int(imm) > len(m.imports):
 		m.stop(fmt.Sprintf("stray SVC #%d at %#x", imm, c.R[15]))

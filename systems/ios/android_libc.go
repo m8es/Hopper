@@ -10,6 +10,7 @@ import (
 	"hash"
 	"hash/crc32"
 	"io"
+	"math"
 	"strings"
 	"unicode"
 )
@@ -178,6 +179,37 @@ func registerAndroid(m *Machine) {
 	})
 	reg("_cacheflush", ret0)
 	reg("_madvise", ret0)
+	// sysconf with bionic's numbering
+	reg("_sysconf", func(m *Machine) {
+		v, ok := map[uint32]uint32{0x06: 100, 0x07: 1024, 0x27: 4096, 0x28: 4096, 0x60: 2, 0x61: 2,
+			0x62: 1856000 / 4, 0x63: 600000 / 4, 0x00: 0x20000, 0x01: 256, 0x02: 100, 0x03: 0x40000}[m.Arg(0)]
+		if !ok {
+			m.w32(m.errnoP, 22)
+			m.Ret(^uint32(0))
+			return
+		}
+		m.Ret(v)
+	})
+	reg("_getpagesize", func(m *Machine) { m.Ret(4096) })
+	// clock_gettime(clock, timespec): the real-time clock follows the
+	// emulated clock from the wall time at start; the others count from 0
+	reg("_clock_gettime", func(m *Machine) {
+		t := m.clock()
+		if m.Arg(0) == 0 { // CLOCK_REALTIME
+			t += float64(m.start.UnixNano()) / 1e9
+		}
+		sec := math.Floor(t)
+		m.w32(m.Arg(1), uint32(sec))
+		m.w32(m.Arg(1)+4, uint32((t-sec)*1e9))
+		m.Ret(0)
+	})
+	reg("_clock_getres", func(m *Machine) {
+		if p := m.Arg(1); p != 0 {
+			m.w32(p, 0)
+			m.w32(p+4, 1)
+		}
+		m.Ret(0)
+	})
 	reg("_mremap", func(m *Machine) {
 		old, oldN, newN := m.Arg(0), m.Arg(1), m.Arg(2)
 		p := m.malloc(newN)
@@ -186,6 +218,27 @@ func registerAndroid(m *Machine) {
 		}
 		m.Ret(p)
 	})
+	// pthread_attr_t is bionic's 24 bytes: flags, stack_base, stack_size,
+	// guard_size, sched_policy, sched_priority
+	reg("_pthread_attr_init", func(m *Machine) {
+		a := m.Arg(0)
+		clear(m.bytes(a, 24))
+		m.w32(a+8, 1<<20)
+		m.w32(a+12, 4096)
+		m.Ret(0)
+	})
+	reg("_pthread_attr_destroy", ret0)
+	reg("_pthread_attr_setstacksize", func(m *Machine) { m.w32(m.Arg(0)+8, m.Arg(1)); m.Ret(0) })
+	reg("_pthread_attr_getstacksize", func(m *Machine) { m.w32(m.Arg(1), m.r32(m.Arg(0)+8)); m.Ret(0) })
+	reg("_pthread_attr_setstack", func(m *Machine) { m.w32(m.Arg(0)+4, m.Arg(1)); m.w32(m.Arg(0)+8, m.Arg(2)); m.Ret(0) })
+	reg("_pthread_attr_setdetachstate", func(m *Machine) { m.w32(m.Arg(0), m.Arg(1)); m.Ret(0) })
+	reg("_pthread_attr_getdetachstate", func(m *Machine) { m.w32(m.Arg(1), m.r32(m.Arg(0))&1); m.Ret(0) })
+	reg("_pthread_attr_setschedpolicy", func(m *Machine) { m.w32(m.Arg(0)+16, m.Arg(1)); m.Ret(0) })
+	reg("_pthread_attr_getschedpolicy", func(m *Machine) { m.w32(m.Arg(1), m.r32(m.Arg(0)+16)); m.Ret(0) })
+	reg("_pthread_attr_setschedparam", func(m *Machine) { m.w32(m.Arg(0)+20, m.r32(m.Arg(1))); m.Ret(0) })
+	reg("_pthread_attr_getschedparam", func(m *Machine) { m.w32(m.Arg(1), m.r32(m.Arg(0)+20)); m.Ret(0) })
+	reg("_pthread_attr_setguardsize", ret0)
+	reg("_pthread_attr_setscope", ret0)
 	reg("_pthread_getattr_np", func(m *Machine) {
 		a := m.Arg(1)
 		base, size := uint32(stackTop), uint32(stackSize)
@@ -195,14 +248,14 @@ func registerAndroid(m *Machine) {
 			}
 		}
 		clear(m.bytes(a, 24))
-		m.w32(a+8, base-size) // stack_base
-		m.w32(a+12, size)
+		m.w32(a+4, base-size) // bionic: flags, stack_base, stack_size, guard_size...
+		m.w32(a+8, size)
 		m.Ret(0)
 	})
 	reg("_pthread_attr_getstack", func(m *Machine) {
 		a := m.Arg(0)
-		m.w32(m.Arg(1), m.r32(a+8))
-		m.w32(m.Arg(2), m.r32(a+12))
+		m.w32(m.Arg(1), m.r32(a+4))
+		m.w32(m.Arg(2), m.r32(a+8))
 		m.Ret(0)
 	})
 	reg("_getrusage", func(m *Machine) { clear(m.bytes(m.Arg(1), 72)); m.Ret(0) })
@@ -650,6 +703,7 @@ func registerAndroid(m *Machine) {
 	})
 
 	registerZlib(m)
+	registerSignals(m)
 }
 
 func b2u(b bool) uint32 {

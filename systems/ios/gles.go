@@ -269,6 +269,7 @@ func registerGL(m *Machine) {
 		reg("_"+name, fn)
 		reg("_"+name+"OES", fn)
 	}
+	m.glSetCurrent = func(g *glCtx) { cur = g }
 	// ---- EAGL ----
 	ctxCls := o.defineHost("EAGLContext", "NSObject", 4)
 	sg := o.defineHost("EAGLSharegroup", "NSObject", 4)

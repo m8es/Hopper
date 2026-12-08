@@ -29,10 +29,12 @@ type AndroidApp struct {
 	Package string
 	Name    string
 	Version string
-	apk     *zip.Reader
-	apkData []byte            // the .apk's bytes
-	obbs    map[string][]byte // guest path -> OBB bytes
-	f       *os.File
+	// VersionCode is the build number (the OBB's name has it)
+	VersionCode int
+	apk         *zip.Reader
+	apkData     []byte            // the .apk's bytes
+	obbs        map[string][]byte // guest path -> OBB bytes
+	f           *os.File
 }
 
 // OpenAndroidApp opens an .apk or .xapk.
@@ -76,9 +78,11 @@ func OpenAndroidApp(p string) (*AndroidApp, error) {
 				Package string `json:"package_name"`
 				Name    string `json:"name"`
 				Version string `json:"version_name"`
+				Code    string `json:"version_code"`
 			}
 			if b, err := read(zf); err == nil && json.Unmarshal(b, &man) == nil {
 				a.Package, a.Name, a.Version = man.Package, man.Name, man.Version
+				fmt.Sscan(man.Code, &a.VersionCode)
 			}
 		case strings.HasSuffix(zf.Name, ".obb"):
 			b, err := read(zf)
@@ -170,6 +174,22 @@ func (m *Machine) androidFile(p string) ([]byte, bool) {
 	if b := androidProc[p]; b != "" {
 		return []byte(b), true
 	}
+	switch strings.Replace(p, "/proc/"+itoa32(androidPID)+"/", "/proc/self/", 1) {
+	case "/proc/self/maps":
+		var b strings.Builder
+		for _, l := range m.libs {
+			fmt.Fprintf(&b, "%08x-%08x r-xp 00000000 b3:19 %d %s/%s\n", l.Base, l.Base+l.Size, 1000+l.Base>>16, a.libDir(), l.Name)
+		}
+		fmt.Fprintf(&b, "%08x-%08x rw-p 00000000 00:00 0          [heap]\n", heapBase, heapLimit)
+		fmt.Fprintf(&b, "%08x-%08x rw-p 00000000 00:00 0          [stack]\n", stackTop-stackSize, stackTop)
+		return []byte(b.String()), true
+	case "/proc/self/stat":
+		return []byte(itoa32(androidPID) + " (" + a.Package + ") R 1 1 0 0 -1 4194624 0 0 0 0 0 0 0 0 20 0 2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"), true
+	case "/proc/self/status":
+		return []byte("Name:\t" + a.Package + "\nState:\tR (running)\nPid:\t" + itoa32(androidPID) + "\nPPid:\t1\nUid:\t10123\t10123\t10123\t10123\nThreads:\t2\nVmRSS:\t100000 kB\n"), true
+	case "/proc/self/cmdline":
+		return []byte(a.Package + "\x00"), true
+	}
 	for k, b := range a.obbs {
 		if p == k || p == strings.Replace(k, "/sdcard/", "/storage/emulated/0/", 1) {
 			return b, true
@@ -198,6 +218,9 @@ func (m *Machine) androidHostPath(p string) (string, bool) {
 	return "", false
 }
 
+// androidPID is the app's process id.
+const androidPID = 100 // what getpid answers
+
 // android memory layout: the libraries above the iOS layout's stack
 const (
 	androidLibBase = 0x10000000
@@ -215,6 +238,7 @@ func NewAndroidMachine(app *AndroidApp, storage string) (*Machine, error) {
 	m.objc = newObjC(m)
 	registerAll(m)
 	registerAndroid(m)
+	registerEGL(m)
 	m.newJNI()
 	base := uint32(androidLibBase)
 	for _, n := range app.Libraries() {
@@ -301,6 +325,9 @@ var androidProc = map[string]string{
 		"Hardware\t: QCT APQ8064 FLO\nRevision\t: 0000\nSerial\t\t: 0000000000000000\n",
 	"/sys/devices/system/cpu/present":  "0-1\n",
 	"/sys/devices/system/cpu/possible": "0-1\n",
+	"/proc/meminfo":                    "MemTotal:        1856000 kB\nMemFree:          600000 kB\nBuffers:           20000 kB\nCached:           300000 kB\n",
+	"/proc/stat":                       "cpu  1000 0 1000 100000 0 0 0 0 0 0\ncpu0 500 0 500 50000 0 0 0 0 0 0\ncpu1 500 0 500 50000 0 0 0 0 0 0\n",
+	"/proc/version":                    "Linux version 3.4.0 (android-build) #1 SMP PREEMPT\n",
 }
 
 // androidData are Android's variables that libraries import.
@@ -310,10 +337,31 @@ var androidData = map[string]func(m *Machine) uint32{}
 func (m *Machine) androidDirExists(p string) bool {
 	a := m.Android
 	p = path.Clean(strings.Replace(p, "/storage/emulated/0/", "/sdcard/", 1))
+	switch p {
+	case "/proc", "/proc/self", "/proc/self/task", "/proc/" + itoa32(androidPID):
+		return true
+	}
 	for _, d := range []string{a.apkPath(), a.libDir(), a.obbDir(), a.dataDir() + "/files", a.cacheDir(), a.extDir() + "/files"} {
 		if d == p || strings.HasPrefix(d, p+"/") {
 			return true
 		}
 	}
 	return false
+}
+
+// linuxSyscall answers the system calls Android code makes itself (svc #0,
+// the call's number in r7): Mono flushes the processor's cache after it
+// writes code.
+func (m *Machine) linuxSyscall(c *arm.CPU) {
+	switch c.R[7] {
+	case 0xf0002: // cacheflush: the processor has no code cache
+		c.R[0] = 0
+	case 224: // gettid
+		c.R[0] = 1000 + m.curThreadID()
+	case 20: // getpid
+		c.R[0] = androidPID
+	default:
+		m.logOnce(fmt.Sprintf("android: system call %d is not written", c.R[7]))
+		c.R[0] = uint32(0xffffffda) // -ENOSYS
+	}
 }
