@@ -451,7 +451,14 @@ func (m *Machine) spuTick() {
 	// plus the speech chip.
 	if s.outAcc += 2 * AudioRate; s.outAcc >= spuTicks2 {
 		s.outAcc -= spuTicks2
-		vs := m.voiceSample()
+		// The speech chip's output, with any step from a sound starting,
+		// stopping or running out turned into a short fade, not a click.
+		vs := m.voiceSample() + m.Joy.voiceTail
+		m.Joy.voiceTail -= m.Joy.voiceTail >> 5
+		if m.Joy.voiceTail > -32 && m.Joy.voiceTail < 32 {
+			m.Joy.voiceTail = 0
+		}
+		m.Joy.voiceLast = vs
 		clip := func(v int32) int16 {
 			v = v/s.sumN + vs
 			if v > 32767 {

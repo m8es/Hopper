@@ -12,8 +12,10 @@ import (
 //
 // Commands: 0x6011, 0x6012, 0x68nn and 0x78nn at start-up (0x78nn trims the
 // chip's clock), 0x7000|n play a sound in format n, 0x0000 "15 words of it
-// follow", 0x6020 and 0x6040 stop. Status: 0x10 playing, 0x40 wants more
-// data, 0x01 finished (given once).
+// follow", 0x6020 and 0x6040 stop. The Telestory sends each with bit 13
+// clear first (0x5002, 0x4020) and repeats it with the bit set only when the
+// chip is idle. Status: 0x10 playing, 0x40 wants more data, 0x04 ready for a
+// new sound's first words (Telestory), 0x01 finished (given once).
 //
 // A sound starts with its length in bytes (32 bits, counting itself). The
 // formats are two of Sunplus's SACM speech and audio codecs:
@@ -39,7 +41,7 @@ const (
 type voice struct {
 	playing  bool
 	finished bool
-	isData   bool
+	isData   bool // a data packet is being received, and the chip asked for it
 	format   uint16
 	got      uint32 // words received, the length's two included
 	total    uint32 // the sound's length in words; 0 until known
@@ -61,9 +63,20 @@ type voice struct {
 
 func (m *Machine) voiceCommand(cmd uint16) {
 	v := &m.voice
-	v.isData = cmd == 0
+	if cmd&0xc000 == 0x4000 {
+		// The Telestory's driver writes each command first with bit 13
+		// clear and, when the chip is idle, again with it set; while the
+		// chip plays it sends only the first form. Both mean the command.
+		cmd |= 0x2000
+	}
+	// A packet is taken only if the chip asked for one (status 0x40): the
+	// Telestory's driver sends 15 zero words after a command otherwise.
+	v.isData = cmd == 0 && v.playing && (v.total == 0 || v.got < v.total) && len(v.fifo)+15 <= voiceFIFO
 	if cmd&0xf800 == 0x7800 {
 		m.Joy.trim = cmd & 0x3ff
+	}
+	if cmd&0xf800 == 0x7000 || cmd == 0x6020 || cmd == 0x6040 {
+		m.Joy.voiceTail = m.Joy.voiceLast // fade from where the output was
 	}
 	switch {
 	case cmd&0xf800 == 0x7000:
@@ -109,10 +122,17 @@ func (m *Machine) voiceStatus() uint16 {
 		}
 		return 0
 	}
+	st := uint16(0x10)
 	if (v.total == 0 || v.got < v.total) && len(v.fifo)+15 <= voiceFIFO {
-		return 0x50
+		st |= 0x40
 	}
-	return 0x10
+	if v.got == 0 && m.IsTelestory() {
+		// Ready for a new sound's first words. The Telestory's driver
+		// keeps a new sound's address aside until it sees this, then
+		// streams from it.
+		st |= 0x04
+	}
+	return st
 }
 
 // voiceDecode turns the next frame in the FIFO into samples; false when
@@ -168,6 +188,7 @@ func (m *Machine) voiceSample() int32 {
 			if !v.decode() {
 				if v.total != 0 && v.got >= v.total { // played out
 					v.playing, v.finished = false, true
+					m.Joy.voiceTail = m.Joy.voiceLast
 					return 0
 				}
 				v.phase = 0 // waiting for data
