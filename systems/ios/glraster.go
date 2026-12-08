@@ -332,8 +332,11 @@ func (d *drawState) raster(a, b, c glVert) {
 	vs := [3]*glVert{&a, &b, &c}
 	for i, v := range vs {
 		w := 1 / v.w
-		sx[i] = (v.x*w+1)*d.vp[2]/2 + d.vp[0]
-		sy[i] = (v.y*w+1)*d.vp[3]/2 + d.vp[1]
+		// snapped to 1/16 pixel, as GPUs do: a triangle whose corners are
+		// in line then has no area at all and draws nothing (unsnapped,
+		// rounding leaves it a hairline)
+		sx[i] = snap16((v.x*w+1)*d.vp[2]/2 + d.vp[0])
+		sy[i] = snap16((v.y*w+1)*d.vp[3]/2 + d.vp[1])
 		sz[i] = v.z*w*0.5 + 0.5
 		iw[i] = w
 	}
@@ -765,3 +768,11 @@ func (m *Machine) glDrawTex(g *glCtx, x, y, z, w, h float32) {
 
 // glDebug, when set (tests), sees every triangle before it is drawn.
 var glDebug func(g *glCtx, a, b, c *glVert, d *drawState)
+
+// snap16 rounds a screen coordinate to the nearest 1/16 pixel.
+func snap16(v float32) float32 {
+	if v != v || v > 1e7 || v < -1e7 {
+		return v
+	}
+	return float32(math.Round(float64(v)*16)) / 16
+}

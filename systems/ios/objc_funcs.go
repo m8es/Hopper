@@ -12,6 +12,9 @@ func registerObjC(m *Machine) {
 			m.CPU.R[1] = 0
 			return
 		}
+		if o.kvo != nil && o.kvo[self] != nil && o.kvoSetter(self) {
+			return
+		}
 		o.send(o.isa(self))
 	})
 	// struct objc_super { id receiver; Class cls; }

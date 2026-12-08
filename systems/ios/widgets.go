@@ -25,6 +25,7 @@ type control struct {
 	delegate    uint32
 	editing     bool
 	image       uint32 // UIImageView image
+	hlImage     uint32 // UIImageView highlightedImage
 	anims       uint32 // animation images
 	value       float32
 	on          bool
@@ -235,6 +236,9 @@ func registerWidgets(m *Machine) {
 		o.retain(img)
 		o.release(c.image)
 		c.image = img
+		if c.high && c.hlImage != 0 {
+			return // the highlighted image is showing
+		}
 		l := o.viewOf(self).l
 		cg := uint32(0)
 		if img != 0 {
@@ -262,7 +266,34 @@ func registerWidgets(m *Machine) {
 	}
 	iv.inst["image"] = func(m *Machine, self, sel uint32) { m.Ret(ctlOf(self).image) }
 	iv.inst["setImage:"] = func(m *Machine, self, sel uint32) { setImage(self, m.Arg(2)) }
-	iv.inst["setHighlightedImage:"] = func(m *Machine, self, sel uint32) {}
+	// a highlighted image shows instead of the image while highlighted
+	showIV := func(self uint32) {
+		c := ctlOf(self)
+		img := c.image
+		if c.high && c.hlImage != 0 {
+			img = c.hlImage
+		}
+		l := o.viewOf(self).l
+		cg := uint32(0)
+		if img != 0 {
+			cg = o.cgImageOf(img)
+		}
+		if l.contents != cg {
+			o.retain(cg)
+			o.release(l.contents)
+			l.contents = cg
+		}
+	}
+	iv.inst["setHighlightedImage:"] = func(m *Machine, self, sel uint32) {
+		c := ctlOf(self)
+		o.retain(m.Arg(2))
+		o.release(c.hlImage)
+		c.hlImage = m.Arg(2)
+		showIV(self)
+	}
+	iv.inst["highlightedImage"] = func(m *Machine, self, sel uint32) { m.Ret(ctlOf(self).hlImage) }
+	iv.inst["setHighlighted:"] = func(m *Machine, self, sel uint32) { ctlOf(self).high = m.Arg(2)&0xff != 0; showIV(self) }
+	iv.inst["isHighlighted"] = func(m *Machine, self, sel uint32) { m.Ret(b2w(ctlOf(self).high)) }
 	iv.inst["setAnimationImages:"] = func(m *Machine, self, sel uint32) {
 		c := ctlOf(self)
 		o.retain(m.Arg(2))
