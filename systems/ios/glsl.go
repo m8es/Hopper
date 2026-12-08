@@ -1147,6 +1147,16 @@ func (r *glslRun) arith(op string, a, b *glslVal) *glslVal {
 	return out
 }
 
+// allConst reports whether every component of v is a plain number.
+func allConst(v *glslVal) bool {
+	for i := range v.c {
+		if !v.c[i].isConst() {
+			return false
+		}
+	}
+	return true
+}
+
 func matMulVal(a, b *glslVal) *glslVal {
 	dim := func(v *glslVal) int {
 		switch v.typ {
@@ -1160,6 +1170,37 @@ func matMulVal(a, b *glslVal) *glslVal {
 		return len(v.c)
 	}
 	am, bm := strings.HasPrefix(a.typ, "mat"), strings.HasPrefix(b.typ, "mat")
+	if allConst(a) && allConst(b) {
+		// plain numbers (a vertex shader's usual case): no symbolic terms
+		f := func(v *glslVal, i int) float32 { return v.c[i].w[0] }
+		cst := func(out *glslVal, i int, x float32) { out.c[i] = symConst(x) }
+		switch {
+		case am && bm:
+			d := dim(a)
+			out := newVal(a.typ)
+			for col := 0; col < d; col++ {
+				for row := 0; row < d; row++ {
+					var x float32
+					for k := 0; k < d; k++ {
+						x += f(a, k*d+row) * f(b, col*d+k)
+					}
+					cst(out, col*d+row, x)
+				}
+			}
+			return out
+		case am:
+			d := dim(a)
+			out := newVal(vecType(d))
+			for row := 0; row < d; row++ {
+				var x float32
+				for k := 0; k < d && k < len(b.c); k++ {
+					x += f(a, k*d+row) * f(b, k)
+				}
+				cst(out, row, x)
+			}
+			return out
+		}
+	}
 	switch {
 	case am && bm:
 		d := dim(a)
