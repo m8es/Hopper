@@ -25,9 +25,9 @@ type drawUnit struct {
 }
 
 type drawState struct {
-	q      *rasterQueue // where its triangles go (nil: drawn at once)
-	premul bool // the colour channels are multiplied by alpha (fragProg.premul)
-	overOne   bool // colours may go over 1 (a shader's): GL ES 1 clamps them
+	q         *rasterQueue // where its triangles go (nil: drawn at once)
+	premul    bool         // the colour channels are multiplied by alpha (fragProg.premul)
+	overOne   bool         // colours may go over 1 (a shader's): GL ES 1 clamps them
 	col       *glSurface
 	dep       []float32
 	units     []drawUnit
