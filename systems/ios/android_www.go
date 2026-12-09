@@ -77,7 +77,8 @@ func init() {
 	req := func(c *jcall) *wwwReq { r, _ := c.this.val.(*wwwReq); return r }
 	jm[w+".<init>(ILjava/lang/String;[BLjava/util/Map;)V"] = func(c *jcall) uint64 {
 		c.this.val = &wwwReq{id: c.Int(0), url: c.Str(1)}
-		return 0
+		// Unity's Java WWW starts its thread from the constructor
+		return javaMethods[w+".start()V"](c)
 	}
 	jm[w+".start()V"] = func(c *jcall) uint64 {
 		r := req(c)

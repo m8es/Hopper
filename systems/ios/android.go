@@ -404,6 +404,41 @@ func (m *Machine) linuxSyscall(c *arm.CPU) {
 	}
 }
 
+// AndroidStart starts a Unity app as Android's Java side does: the
+// libraries' constructors and JNI_OnLoad, Unity's NativeLoader and
+// UnityPlayer.initJni, its Java helpers (WWW), the game's data file, and a
+// window to draw in. Then AndroidStep runs it frame by frame.
+func (m *Machine) AndroidStart() error {
+	m.RunInitialisers()
+	for _, l := range m.libs {
+		if f, ok := l.Exports["JNI_OnLoad"]; ok && m.Halt == "" {
+			m.Call(f, m.jni.vm, 0)
+			break // libmain's loads Unity's own
+		}
+	}
+	up := func(k string, args ...uint32) {
+		if m.Halt == "" {
+			m.CallNative("com/unity3d/player/UnityPlayer."+k, 0, args...)
+		}
+	}
+	if m.Halt == "" {
+		m.CallNative("com/unity3d/player/NativeLoader.load(Ljava/lang/String;)Z", 0, m.jni.newString(m.Android.libDir()))
+	}
+	up("initJni(Landroid/content/Context;)V", m.Activity())
+	// Unity's Java player hands over the classes its WWW and web requests
+	// run on; without them a download never starts
+	up("nativeInitWWW(Ljava/lang/Class;)V", m.jni.class("com/unity3d/player/WWW"))
+	up("nativeInitWebRequest(Ljava/lang/Class;)V", m.jni.class("com/unity3d/player/UnityWebRequest"))
+	up("nativeFile(Ljava/lang/String;)V", m.jni.newString(m.Android.apkPath()))
+	up("nativeRecreateGfxState(ILandroid/view/Surface;)V", 0, m.jni.ref(&jobj{cls: "android/view/Surface"}))
+	up("nativeResume()V")
+	up("nativeFocusChanged(Z)V", 1)
+	if m.Halt != "" {
+		return errors.New(m.Halt)
+	}
+	return nil
+}
+
 // AndroidFrame runs one frame of the app: a sixtieth of a second passes,
 // the Choreographer's callbacks run, Unity renders, and the other threads
 // get their turn. It reports whether the app is still running.

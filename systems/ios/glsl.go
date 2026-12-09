@@ -12,6 +12,7 @@ package ios
 
 import (
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -191,7 +192,14 @@ var glslTypes = map[string]bool{"void": true, "float": true, "int": true, "bool"
 var glslQuals = map[string]bool{"attribute": true, "uniform": true, "varying": true, "const": true, "in": true, "out": true,
 	"inout": true, "highp": true, "mediump": true, "lowp": true, "invariant": true, "precise": true}
 
+// glslPrecision is a default-precision statement, which Hopper has no use
+// for. Unity on Android splices "precision highp float;" into fragment
+// shaders, at times in the middle of a word ("uniprecision highp
+// float;\nform"): taking it out wherever it is mends those.
+var glslPrecision = regexp.MustCompile(`precision\s+(lowp|mediump|highp)\s+(float|int|sampler2D|samplerCube)\s*;\n?`)
+
 func glslPreprocess(src string) string {
+	src = glslPrecision.ReplaceAllString(src, "")
 	// comments
 	var b strings.Builder
 	for i := 0; i < len(src); i++ {

@@ -484,7 +484,18 @@ func init() {
 	// threads with loopers and handlers: their work runs when the main
 	// thread next waits
 	jm["android/os/HandlerThread.<init>(Ljava/lang/String;)V"] = func(c *jcall) uint64 { return 0 }
-	jm["java/lang/Thread.start()V"] = func(c *jcall) uint64 { return 0 }
+	// a Thread subclass written here (Unity's WWW) does its own start
+	for _, name := range []string{"start()V", "isAlive()Z", "join()V", "interrupt()V"} {
+		name := name
+		jm["java/lang/Thread."+name] = func(c *jcall) uint64 {
+			if c.this != nil && c.this.cls != "java/lang/Thread" {
+				if f := javaMethods[c.this.cls+"."+name]; f != nil {
+					return f(c)
+				}
+			}
+			return 0
+		}
+	}
 	jm["android/os/HandlerThread.getLooper()Landroid/os/Looper;"] = func(c *jcall) uint64 { return c.New(&jobj{cls: "android/os/Looper"}) }
 	jm["android/os/HandlerThread.quit()Z"] = func(c *jcall) uint64 { return 1 }
 	jm["android/os/Looper.getMainLooper()Landroid/os/Looper;"] = func(c *jcall) uint64 { return c.New(&jobj{cls: "android/os/Looper"}) }

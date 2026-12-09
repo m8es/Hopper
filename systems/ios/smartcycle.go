@@ -52,10 +52,14 @@ func (m *Machine) AndroidSendMessage(obj, method, msg string) {
 		return
 	}
 	j := m.jni
-	b := append([]byte(msg), 0)
-	arr := j.ref(&jobj{cls: "[B", val: jarray{b[:len(msg)], 1}})
-	m.CallNative("com/unity3d/player/UnityPlayer.nativeUnitySendMessage(Ljava/lang/String;Ljava/lang/String;[B)V", 0,
-		j.newString(obj), j.newString(method), arr)
+	// Unity 5 takes the message as a String, later ones as bytes
+	const up = "com/unity3d/player/UnityPlayer.nativeUnitySendMessage(Ljava/lang/String;Ljava/lang/String;"
+	if _, ok := j.natives[up+"Ljava/lang/String;)V"]; ok {
+		m.CallNative(up+"Ljava/lang/String;)V", 0, j.newString(obj), j.newString(method), j.newString(msg))
+		return
+	}
+	arr := j.ref(&jobj{cls: "[B", val: jarray{[]byte(msg), 1}})
+	m.CallNative(up+"[B)V", 0, j.newString(obj), j.newString(method), arr)
 }
 
 // AndroidBike passes the bike's state to a Smart Cycle game: what changed

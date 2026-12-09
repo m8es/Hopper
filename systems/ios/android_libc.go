@@ -281,7 +281,6 @@ func registerAndroid(m *Machine) {
 	reg("_umask", func(m *Machine) { m.Ret(0o22) })
 	reg("_chmod", ret0)
 	reg("_flock", ret0)
-	reg("_fsync", ret0)
 	reg("_isatty", ret0)
 	reg("_setitimer", ret0)
 	reg("_sigsuspend", retM1)
@@ -602,7 +601,6 @@ func registerAndroid(m *Machine) {
 	reg("_mkstemp", retM1)
 	reg("_rmdir", m.importFn("_unlink"))
 	reg("_truncate", ret0)
-	reg("_ftruncate", ret0)
 	reg("_dup2", func(m *Machine) { m.Ret(m.Arg(1)) })
 
 	// ---- Android ----
@@ -805,6 +803,55 @@ func registerAndroid(m *Machine) {
 			m.CPU.R[1] = f
 			darwinOpen(m)
 		})
+	}
+
+	// bionic's off_t is 32 bits; the *64 forms take a 64-bit offset in an
+	// even register pair or on the stack
+	{
+		fn := func(name string) HostFunc { return m.imports[m.importIdx[name]].fn }
+		lseek64 := fn("_lseek") // Apple's: offset in r1:r2, whence r3
+		pread := fn("_pread")   // Apple's: offset in r3 and the stack
+		pwrite := fn("_pwrite")
+		reg("_lseek", func(m *Machine) {
+			off := int64(int32(m.Arg(1)))
+			c := m.CPU
+			fd, wh := c.R[0], c.R[2]
+			c.R[1], c.R[2], c.R[3] = uint32(off), uint32(uint64(off)>>32), wh
+			c.R[0] = fd
+			lseek64(m)
+		})
+		reg("_lseek64", func(m *Machine) {
+			// fd r0, offset r2:r3, whence on the stack
+			c := m.CPU
+			lo, hi, wh := c.R[2], c.R[3], m.Arg(4)
+			c.R[1], c.R[2], c.R[3] = lo, hi, wh
+			lseek64(m)
+		})
+		off32 := func(f HostFunc) HostFunc {
+			return func(m *Machine) {
+				// r3 is a 32-bit offset: make it the 64-bit one Apple's takes
+				off := int64(int32(m.Arg(3)))
+				save := m.r32(m.CPU.R[13])
+				m.w32(m.CPU.R[13], uint32(uint64(off)>>32))
+				f(m)
+				m.w32(m.CPU.R[13], save)
+			}
+		}
+		off64 := func(f HostFunc) HostFunc {
+			return func(m *Machine) {
+				// a 64-bit offset on the stack (8-aligned): r3 unused
+				sp := m.CPU.R[13]
+				lo, hi := m.r32(sp), m.r32(sp+4)
+				m.CPU.R[3] = lo
+				m.w32(sp, hi)
+				f(m)
+				m.w32(sp, lo)
+			}
+		}
+		reg("_pread", off32(pread))
+		reg("_pwrite", off32(pwrite))
+		reg("_pread64", off64(pread))
+		reg("_pwrite64", off64(pwrite))
 	}
 
 	registerZlib(m)

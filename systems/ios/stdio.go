@@ -512,6 +512,61 @@ func registerStdio(m *Machine) {
 		f.pos += n
 		m.Ret(uint32(n))
 	})
+	// writes go into the file's bytes, saved when it is closed
+	fdWrite := func(f *cFile, pos int, b []byte) {
+		if end := pos + len(b); end > len(f.data) {
+			f.data = append(f.data, make([]byte, end-len(f.data))...)
+		}
+		copy(f.data[pos:], b)
+	}
+	reg("_write", func(m *Machine) {
+		fd, p, n := m.Arg(0), m.Arg(1), m.Arg(2)
+		if fd == 1 || fd == 2 {
+			if m.Trace {
+				m.Log("ios: app wrote: %q", string(m.bytes(p, min(n, 512))))
+			}
+			m.Ret(n)
+			return
+		}
+		f := fdFile(fd)
+		if f == nil || f.write == "" {
+			m.Ret(0xffffffff)
+			return
+		}
+		fdWrite(f, f.pos, m.bytes(p, n))
+		f.pos += int(n)
+		m.Ret(n)
+	})
+	reg("_pwrite", func(m *Machine) {
+		f := fdFile(m.Arg(0))
+		off := int(int64(uint64(m.Arg(3)) | uint64(m.Arg(4))<<32))
+		if f == nil || f.write == "" || off < 0 {
+			m.Ret(0xffffffff)
+			return
+		}
+		fdWrite(f, off, m.bytes(m.Arg(1), m.Arg(2)))
+		m.Ret(m.Arg(2))
+	})
+	reg("_ftruncate", func(m *Machine) {
+		f := fdFile(m.Arg(0))
+		if f == nil || f.write == "" {
+			m.Ret(0xffffffff)
+			return
+		}
+		n := int(m.Arg(1))
+		if n < len(f.data) {
+			f.data = f.data[:n]
+		} else {
+			fdWrite(f, n, nil)
+		}
+		m.Ret(0)
+	})
+	reg("_fsync", func(m *Machine) {
+		if f := fdFile(m.Arg(0)); f != nil && f.write != "" {
+			os.WriteFile(f.write, f.data, 0o644)
+		}
+		m.Ret(0)
+	})
 	reg("_pread", func(m *Machine) {
 		f := fdFile(m.Arg(0))
 		// off_t is 64-bit: r3 and the first stack word (Apple's ABI splits it)
