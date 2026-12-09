@@ -1376,15 +1376,27 @@ func (c *CPU) neon2Misc(insn uint32) bool {
 		}
 	case 3:
 		switch {
-		case op&0xe == 8: // VRECPE
+		// op is bits 10:7: 1,0,F,0 VRECPE and 1,0,F,1 VRSQRTE (F: float)
+		case op&0xd == 8: // VRECPE
 			return each(func(x uint64) uint64 {
-				if op&1 == 0 {
-					return uint64(math.Float32bits(1 / float32(uint32(x))))
+				if op&2 == 0 { // unsigned 0.32 fixed point: 1/x in 1.31
+					if x < 0x80000000 {
+						return 0xffffffff
+					}
+					return min(uint64(1)<<63/x, 0xffffffff)
 				}
 				return u32f(1 / f32(x))
 			})
-		case op&0xe == 10: // VRSQRTE
-			return each(func(x uint64) uint64 { return u32f(float32(1 / math.Sqrt(float64(f32(x))))) })
+		case op&0xd == 9: // VRSQRTE
+			return each(func(x uint64) uint64 {
+				if op&2 == 0 { // unsigned 0.32 fixed point: 1/sqrt(x) in 1.31
+					if x < 0x40000000 {
+						return 0xffffffff
+					}
+					return min(uint64(float64(uint64(1)<<47)/math.Sqrt(float64(x))), 0xffffffff)
+				}
+				return u32f(float32(1 / math.Sqrt(float64(f32(x)))))
+			})
 		case op&0xc == 12: // VCVT between float and integer
 			toInt := op&2 != 0
 			uns := op&1 != 0

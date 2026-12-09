@@ -103,3 +103,26 @@ func TestNeonLoadStore(t *testing.T) {
 		t.Errorf("vshr: %x", c.D[2])
 	}
 }
+
+// VRECPE and VRSQRTE differ in bit 7; the float forms set bit 8.
+func TestNeonRecipEstimates(t *testing.T) {
+	c := runNeon(t, func(c *CPU) {
+		c.D[1] = uint64(math.Float32bits(4)) | uint64(math.Float32bits(-8))<<32
+		c.D[3] = uint64(math.Float32bits(4)) | uint64(math.Float32bits(16))<<32
+		c.D[5] = 0x80000000 | 0x40000000<<32
+	},
+		0xf3bb0501, // vrecpe.f32 d0, d1
+		0xf3bb2583, // vrsqrte.f32 d2, d3
+		0xf3bb4405, // vrecpe.u32 d4, d5
+	)
+	if f32(c.D[0]) != 0.25 || f32(c.D[0]>>32) != -0.125 {
+		t.Errorf("vrecpe.f32: %v %v", f32(c.D[0]), f32(c.D[0]>>32))
+	}
+	if f32(c.D[2]) != 0.5 || f32(c.D[2]>>32) != 0.25 {
+		t.Errorf("vrsqrte.f32: %v %v", f32(c.D[2]), f32(c.D[2]>>32))
+	}
+	if uint32(c.D[4]) != 0xffffffff || uint32(c.D[4]>>32) != 0xffffffff {
+		// 1/0.5 = 2 saturates the 1.31 result; under 0.5 gives all ones
+		t.Errorf("vrecpe.u32: %#x", c.D[4])
+	}
+}
