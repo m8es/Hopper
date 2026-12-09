@@ -93,6 +93,10 @@ type fragProg struct {
 	// alphaCut: drawn per vertex, but a pixel whose alpha comes out (all
 	// but) 0 is discarded, as the shader does
 	alphaCut bool
+	// premul: per vertex as texel × colour, whose colour channels are
+	// then multiplied by its alpha at each pixel (Unity's premultiplying
+	// sprite and UI shaders: c = tex × col; c.rgb *= c.a)
+	premul bool
 	// single: the shader reads one texture, once
 	single bool
 }
@@ -182,6 +186,9 @@ func registerGLES2(m *Machine, c func() *glCtx) {
 		if s := shaders[m.Arg(0)]; s != nil {
 			// GL ES 2 has one colour output: gl_FragData[0] is gl_FragColor
 			s.sh = parseGLSL(strings.ReplaceAll(s.src, "gl_FragData[0]", "gl_FragColor"))
+			if pixDebugSrc != nil {
+				pixDebugSrc[s.sh] = s.src
+			}
 			if s.sh.err != "" {
 				m.logOnce("gl: shader not understood: " + s.sh.err)
 			}
@@ -802,6 +809,50 @@ func fragAtVertexC(fc *glslProg, fr []float32, usesTex bool) (mul, add [4]float3
 	return
 }
 
+// fragPremulC reports whether a compiled fragment shader's colour is
+// texel × colour with its colour channels then multiplied by its alpha, and
+// that colour (straight, not premultiplied) at the frame's varyings.
+func fragPremulC(fc *glslProg, fr []float32) (col [4]float32, ok bool) {
+	o := fc.globals["gl_FragColor"].off
+	run := func(t [4]float32) ([4]float32, bool) {
+		fc.tex = func(unit int, coord []float32, out []float32) { copy(out, t[:]) }
+		clear(fr[o : o+4])
+		var r [4]float32
+		if !fc.Run(fr) {
+			return r, false
+		}
+		copy(r[:], fr[o:o+4])
+		return r, true
+	}
+	one, ok := run([4]float32{1, 1, 1, 1})
+	if !ok {
+		return col, false
+	}
+	col[3] = one[3]
+	if col[3] != 0 {
+		for j := 0; j < 3; j++ {
+			col[j] = one[j] / col[3]
+		}
+	}
+	for _, t := range [][4]float32{{0.5, 0.25, 0.75, 0.6}, {0.2, 0.9, 0.4, 0.3}} {
+		r, ok := run(t)
+		if !ok {
+			return col, false
+		}
+		a := t[3] * col[3]
+		for j := 0; j < 4; j++ {
+			want := a
+			if j < 3 {
+				want = t[j] * col[j] * a
+			}
+			if d := r[j] - want; d > 1e-3 || d < -1e-3 {
+				return col, false
+			}
+		}
+	}
+	return col, true
+}
+
 // fragLinearC reports whether a compiled fragment shader's colour is a
 // texel × colour sum at the frame's varyings: with every texel at ½ it is
 // halfway between its values at 0 and 1.
@@ -1114,7 +1165,12 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 			for _, f := range fcVary {
 				copy(pfr[f[0]:f[0]+f[2]], p.vfr[f[1]:f[1]+f[2]])
 			}
-			v.col, v.add = fragAtVertexC(p.fc, pfr, fp.usesTex)
+			if fp.premul {
+				v.col, _ = fragPremulC(p.fc, pfr)
+				v.add = [4]float32{}
+			} else {
+				v.col, v.add = fragAtVertexC(p.fc, pfr, fp.usesTex)
+			}
 		case fp.perVert:
 			v.col, v.add = m.fragAtVertex(p, fp, vr)
 		case fp.modulate || fp.plain:
@@ -1140,10 +1196,15 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 			copy(pfr[f[0]:f[0]+f[2]], p.vfr[f[1]:f[1]+f[2]])
 		}
 		if !fragLinearC(p.fc, pfr, fp.alphaCut) {
-			fp.perVert, fp.perPixel = false, true
+			if _, ok := fragPremulC(p.fc, pfr); ok && !fp.alphaCut && fp.single {
+				fp.premul = true
+			} else {
+				fp.perVert, fp.perPixel = false, true
+			}
 		}
 		have[idx[0]] = false
 	}
+	d.premul = fp.premul
 	if fp.perPixel {
 		if vc == nil || p.fc == nil {
 			return

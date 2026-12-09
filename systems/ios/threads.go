@@ -37,6 +37,8 @@ type gThread struct {
 	// until waitUntil
 	waitAddr  uint32
 	waitUntil float64
+	name      string // as the app named it
+	insns     uint64 // instructions it has run
 }
 
 type mutexState struct {
@@ -138,6 +140,7 @@ func (m *Machine) runSlice(t *gThread, budget int) {
 		}
 	}
 	// keep where it stands
+	t.insns += c.Insns - start
 	t.run = c.Save()
 	t.d, t.fpscr = c.D, c.FPSCR
 	m.yielded = false
@@ -416,6 +419,26 @@ func registerThreads(m *Machine) {
 		m.block(d)
 	})
 	reg("_sched_yield", sleepFor(0))
+	// prctl(PR_SET_NAME) names the caller (Unity's threads on Android)
+	if m.Android != nil || true {
+		reg("_prctl", func(m *Machine) {
+			if m.Arg(0) == 15 && m.curThread != nil && m.Arg(1) != 0 {
+				m.curThread.name = m.cstring(m.Arg(1))
+			}
+			m.Ret(0)
+		})
+	}
+	// Android's takes the thread; iOS's names the caller
+	reg("_pthread_setname_np", func(m *Machine) {
+		t, name := m.curThread, m.Arg(0)
+		if m.Android != nil {
+			t, name = threadByID(m.Arg(0)), m.Arg(1)
+		}
+		if t != nil && name != 0 {
+			t.name = m.cstring(name)
+		}
+		m.Ret(0)
+	})
 	reg("_pthread_yield_np", sleepFor(0))
 	reg("_thread_switch", sleepFor(0))
 	reg("_thread_policy_set", func(m *Machine) { m.Ret(0) })

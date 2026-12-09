@@ -1,6 +1,9 @@
 package ios
 
-import "sync"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 // Fragment shaders run at every pixel. Most shaders reduce to texel ×
 // colour terms (gles2.go) or are run at the corners (perVert); the rest —
@@ -11,6 +14,7 @@ import "sync"
 
 // pixProg is a fragment shader run per pixel for one draw.
 type pixProg struct {
+	sh   *glslShader
 	fc   *glslProg
 	fr   []float32
 	vary [][2]int // per varying: frame offset, components (packed in glVert.vary in this order)
@@ -30,7 +34,19 @@ type pixProg struct {
 	texel   [4]float32
 	memoOn  bool
 	mu      sync.Mutex
+	gen     uint32 // counts memo resets: workers' caches of older ones are stale
 }
+
+// memoCache is a worker's direct-mapped copy of entries of the memo.
+type memoCache [1 << 11]struct {
+	key, gen uint32
+	out      [4]float32
+}
+
+// memoGen numbers memos across programs (0: none), as the caches are shared
+var memoGen atomic.Uint32
+
+var memoCaches = sync.Pool{New: func() any { return new(memoCache) }}
 
 // unit is the texture on a unit, as the rasteriser samples it.
 func (pp *pixProg) unit(u int) *drawUnit {
@@ -47,9 +63,16 @@ func (pp *pixProg) unit(u int) *drawUnit {
 	return du
 }
 
+// pixDebug, when set (tests), counts the pixels each fragment shader is
+// run per pixel for; pixDebugSrc keeps their sources.
+var (
+	pixDebug    map[*glslShader]int
+	pixDebugSrc map[*glslShader]string
+)
+
 func newPixProg(g *glCtx, p *glProgram, fp *fragProg) *pixProg {
 	fc := p.fc
-	pp := &pixProg{fc: fc, fr: p.ffr, tex: map[int]*drawUnit{}, g: g, out: fc.globals["gl_FragColor"].off, tcAt: -1}
+	pp := &pixProg{sh: p.fsh, fc: fc, fr: p.ffr, tex: map[int]*drawUnit{}, g: g, out: fc.globals["gl_FragColor"].off, tcAt: -1}
 	for _, gv := range p.fsh.globals {
 		if gv.qual != "varying" {
 			continue
@@ -83,6 +106,9 @@ func newPixProg(g *glCtx, p *glProgram, fp *fragProg) *pixProg {
 func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, ey, ec [3]float32, tl [3]bool, inv float32, sz, iw [3]float32, persp bool) {
 	pp := d.pix
 	nv := pp.nv
+	if pixDebug != nil {
+		pixDebug[pp.sh] += (maxx - minx) * (maxy - miny) / 2
+	}
 	// varyings over w at each corner
 	planes := make([][3]float32, nv)
 	for i, v := range vs {
@@ -121,6 +147,7 @@ func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, e
 		}
 		if !same || pp.memo == nil {
 			pp.memo = map[uint32][4]float32{}
+			pp.gen = memoGen.Add(1)
 			pp.memoKey = append(pp.memoKey[:0], vs[0].vary...)
 		}
 		// the other varyings, once
@@ -132,8 +159,13 @@ func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, e
 			}
 		}
 	}
+	gen := pp.gen
 	rows := func(ya, yb int) {
-		local := map[uint32][4]float32{}
+		var local *memoCache
+		if flat {
+			local = memoCaches.Get().(*memoCache)
+			defer memoCaches.Put(local)
+		}
 		for y := ya; y < yb; y++ {
 			py := float32(y) + 0.5
 			px0 := float32(minx) + 0.5
@@ -165,7 +197,8 @@ func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, e
 					key := uint32(clamp8(texel[0]*255)) | uint32(clamp8(texel[1]*255))<<8 | uint32(clamp8(texel[2]*255))<<16 | uint32(clamp8(texel[3]*255))<<24
 					// each worker's own copy first; the shared memo, and the
 					// shader, one worker at a time
-					out, ok := local[key]
+					slot := &local[(key*2654435761)>>21]
+					out, ok := slot.out, slot.key == key && slot.gen == gen
 					if !ok {
 						pp.mu.Lock()
 						out, ok = pp.memo[key]
@@ -184,9 +217,7 @@ func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, e
 							}
 						}
 						pp.mu.Unlock()
-						if len(local) < 1<<14 {
-							local[key] = out
-						}
+						slot.key, slot.gen, slot.out = key, gen, out
 					}
 					if out[3] < 0 && out[0] < 0 {
 						continue

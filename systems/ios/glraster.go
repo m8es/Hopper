@@ -25,6 +25,7 @@ type drawUnit struct {
 }
 
 type drawState struct {
+	premul bool // the colour channels are multiplied by alpha (fragProg.premul)
 	overOne   bool // colours may go over 1 (a shader's): GL ES 1 clamps them
 	col       *glSurface
 	dep       []float32
@@ -587,6 +588,9 @@ func (d *drawState) fragment(dst []byte, f [4]float32) bool {
 		} else if f[k] > 1 {
 			f[k] = 1
 		}
+	}
+	if d.premul {
+		f[0], f[1], f[2] = f[0]*f[3], f[1]*f[3], f[2]*f[3]
 	}
 	if d.alphaTest && !depthPass(d.aFunc, f[3], d.aRef) {
 		// alpha functions share depth's enum values (NEVER..ALWAYS)

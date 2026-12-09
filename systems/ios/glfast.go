@@ -14,7 +14,7 @@ import (
 // pixel.
 
 func (d *drawState) fastOK() bool {
-	if d.cMask != [4]bool{true, true, true, true} || d.depthTest && d.dep == nil || d.stOn {
+	if d.cMask != [4]bool{true, true, true, true} || d.depthTest && d.dep == nil || d.stOn || d.premul {
 		return false
 	}
 	if d.alphaTest {
