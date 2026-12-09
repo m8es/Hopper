@@ -45,7 +45,8 @@ type glSurface struct {
 
 type glTex struct {
 	glSurface
-	format             uint32 // base format: ALPHA, LUMINANCE, ...
+	faces              *[6]*glTex // a cube map's faces (+X, -X, +Y, -Y, +Z, -Z)
+	format             uint32     // base format: ALPHA, LUMINANCE, ...
 	minF, magF         uint32
 	wrapS, wrapT       uint32
 	pendingCompression bool
@@ -106,6 +107,7 @@ type glCtx struct {
 	enabled    map[uint32]bool
 	texOn      [glUnits]bool // GL ES 1 uses the first two
 	texBound   [glUnits]uint32
+	texCube    [glUnits]uint32 // TEXTURE_CUBE_MAP bindings
 	env        [glUnits]texEnv
 	active     int
 	clientAct  int
@@ -257,6 +259,11 @@ func (c *glCtx) target(fbo uint32) (*glSurface, []float32) {
 }
 
 func init() { extraRegistrations = append(extraRegistrations, registerGL) }
+
+const (
+	glTEXTURE_CUBE_MAP = 0x8513
+	glCUBE_FACE0       = 0x8515 // TEXTURE_CUBE_MAP_POSITIVE_X; the others follow
+)
 
 func registerGL(m *Machine) {
 	o := m.objc
@@ -873,11 +880,38 @@ func registerGL(m *Machine) {
 		if id != 0 && g.share.tex[id] == nil {
 			g.share.tex[id] = &glTex{minF: 0x2702, magF: 0x2601, wrapS: 0x2901, wrapT: 0x2901}
 		}
+		if m.Arg(0) == glTEXTURE_CUBE_MAP {
+			g.texCube[g.active] = id
+			return
+		}
 		g.texBound[g.active] = id
 	})
 	curTex := func(g *glCtx) *glTex { return g.share.tex[g.texBound[g.active]] }
+	// texFor is the texture a call's target names: the bound 2D texture,
+	// the bound cube map (for its parameters), or a face of it (its image)
+	texFor := func(g *glCtx, target uint32) *glTex {
+		switch {
+		case target == glTEXTURE_CUBE_MAP:
+			return g.share.tex[g.texCube[g.active]]
+		case target >= glCUBE_FACE0 && target < glCUBE_FACE0+6:
+			t := g.share.tex[g.texCube[g.active]]
+			if t == nil {
+				return nil
+			}
+			if t.faces == nil {
+				t.faces = new([6]*glTex)
+			}
+			f := t.faces[target-glCUBE_FACE0]
+			if f == nil {
+				f = &glTex{minF: 0x2601, magF: 0x2601, wrapS: 0x812F, wrapT: 0x812F}
+				t.faces[target-glCUBE_FACE0] = f
+			}
+			return f
+		}
+		return curTex(g)
+	}
 	texParam := func(m *Machine, v uint32) {
-		t := curTex(c())
+		t := texFor(c(), m.Arg(0))
 		if t == nil {
 			return
 		}
@@ -937,7 +971,7 @@ func registerGL(m *Machine) {
 	reg("_glTexEnviv", func(m *Machine) { envSet(m, m.r32(m.Arg(2)), float32(m.r32(m.Arg(2)))) })
 	reg("_glTexImage2D", func(m *Machine) {
 		g := c()
-		t := curTex(g)
+		t := texFor(g, m.Arg(0))
 		if t == nil || m.Arg(1) != 0 {
 			return
 		}
@@ -951,7 +985,7 @@ func registerGL(m *Machine) {
 	})
 	reg("_glTexSubImage2D", func(m *Machine) {
 		g := c()
-		t := curTex(g)
+		t := texFor(g, m.Arg(0))
 		if t == nil || m.Arg(1) != 0 || m.Arg(8) == 0 {
 			return
 		}
@@ -963,7 +997,7 @@ func registerGL(m *Machine) {
 	})
 	reg("_glCompressedTexImage2D", func(m *Machine) {
 		g := c()
-		t := curTex(g)
+		t := texFor(g, m.Arg(0))
 		if t == nil || m.Arg(1) != 0 {
 			return
 		}

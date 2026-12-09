@@ -15,6 +15,7 @@ import (
 
 // pixProg is a fragment shader run per pixel for one draw.
 type pixProg struct {
+	cubes [glUnits]*glTex // cube maps bound at the draw, by unit
 	sh   *glslShader
 	fc   *glslProg
 	fr   []float32
@@ -105,6 +106,19 @@ func newPixProg(g *glCtx, p *glProgram, fp *fragProg) *pixProg {
 	pp.fr[fc.ctx] = float32(id)
 	fc.texFr = func(fr []float32, unit int, coord []float32, out []float32) {
 		pixRing[uint32(fr[fc.ctx])&(pixRingN-1)].lookup(unit, coord, out)
+	}
+	for u := 0; u < glUnits; u++ {
+		if t := g.share.tex[g.texCube[u]]; t != nil && t.faces != nil {
+			pp.cubes[u] = t
+		}
+	}
+	fc.cubeFr = func(fr []float32, unit int, coord []float32, out []float32) {
+		var t *glTex
+		if unit >= 0 && unit < glUnits {
+			t = pixRing[uint32(fr[fc.ctx])&(pixRingN-1)].cubes[unit]
+		}
+		c := sampleCube(t, coord[0], coord[1], coord[2])
+		copy(out, c[:])
 	}
 	pp.native = nativeFrag(pp, p.fsh)
 	return pp
@@ -303,4 +317,44 @@ func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, e
 	}
 	// rows write disjoint pixels: shared out between CPUs
 	d.emit(miny, maxy, (maxx-minx)*(maxy-miny), rows)
+}
+
+// sampleCube samples cube map t in direction (x, y, z), as GL picks the
+// face (the major axis) and the place on it; black where there is none.
+func sampleCube(t *glTex, x, y, z float32) [4]float32 {
+	if t == nil || t.faces == nil {
+		return [4]float32{0, 0, 0, 1}
+	}
+	ax, ay, az := abs32(x), abs32(y), abs32(z)
+	var face int
+	var sc, tc, ma float32
+	switch {
+	case ax >= ay && ax >= az:
+		ma = ax
+		if x >= 0 {
+			face, sc, tc = 0, -z, -y
+		} else {
+			face, sc, tc = 1, z, -y
+		}
+	case ay >= az:
+		ma = ay
+		if y >= 0 {
+			face, sc, tc = 2, x, z
+		} else {
+			face, sc, tc = 3, x, -z
+		}
+	default:
+		ma = az
+		if z >= 0 {
+			face, sc, tc = 4, x, -y
+		} else {
+			face, sc, tc = 5, -x, -y
+		}
+	}
+	f := t.faces[face]
+	if f == nil || ma == 0 || f.w == 0 || len(f.pix) < f.w*f.h*4 {
+		return [4]float32{0, 0, 0, 1}
+	}
+	u := drawUnit{t: f, near: t.magF == 0x2600}
+	return u.sample((sc/ma+1)/2, (tc/ma+1)/2)
 }

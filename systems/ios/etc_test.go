@@ -53,3 +53,22 @@ func TestETC2PlanarAndEAC(t *testing.T) {
 		}
 	}
 }
+
+// Each axis direction samples the middle of its own face.
+func TestSampleCube(t *testing.T) {
+	cube := &glTex{faces: new([6]*glTex)}
+	for f := 0; f < 6; f++ {
+		face := &glTex{glSurface: glSurface{w: 2, h: 2, pix: make([]byte, 16)}, wrapS: 0x812F, wrapT: 0x812F}
+		for k := 0; k < 4; k++ {
+			face.pix[k*4] = byte(f * 40)
+			face.pix[k*4+3] = 255
+		}
+		cube.faces[f] = face
+	}
+	for f, d := range [][3]float32{{1, 0.1, 0.2}, {-1, 0.1, 0.2}, {0.1, 1, 0.2}, {0.1, -1, 0.2}, {0.1, 0.2, 1}, {0.1, 0.2, -1}} {
+		c := sampleCube(cube, d[0], d[1], d[2])
+		if got := int(c[0]*255 + 0.5); got != f*40 {
+			t.Errorf("direction %v: face value %d, want %d", d, got, f*40)
+		}
+	}
+}

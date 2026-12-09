@@ -68,6 +68,8 @@ type glslProg struct {
 	// (a frame says whose textures it samples: draws of one program may
 	// be queued together, each with its own textures)
 	texFr func(fr []float32, unit int, coord []float32, out []float32)
+	// cubeFr does textureCube lookups (coord: a direction) the same way
+	cubeFr func(fr []float32, unit int, coord []float32, out []float32)
 	ctx   int
 	// disc is the frame slot set when the shader discarded (in the
 	// frame, so that frames can run on several goroutines at once)
@@ -955,7 +957,23 @@ func (c *glslComp) call(n *glslNode) cv {
 				}
 			}
 		})}
-	case "texture2D", "texture2DProj", "texture2DLod", "textureCube", "texture2DLodEXT", "texture2DProjLod":
+	case "textureCube", "textureCubeLod", "textureCubeLodEXT":
+		o := c.alloc(4)
+		p := c.p
+		if len(args) < 2 {
+			panic("glsl: texture lookup")
+		}
+		s, t := args[0], args[1]
+		return cv{typ: "vec4", n: 4, off: o, run: then(pre, func(fr []float32) {
+			var co [3]float32
+			copy(co[:], fr[t.off:t.off+min(t.n, 3)])
+			if p.cubeFr != nil && fr[p.ctx] != 0 {
+				p.cubeFr(fr, int(fr[s.off]), co[:], fr[o:o+4])
+				return
+			}
+			fr[o], fr[o+1], fr[o+2], fr[o+3] = 0, 0, 0, 1
+		})}
+	case "texture2D", "texture2DProj", "texture2DLod", "texture2DLodEXT", "texture2DProjLod":
 		o := c.alloc(4)
 		p := c.p
 		proj := strings.HasPrefix(name, "texture2DProj")
