@@ -1,0 +1,105 @@
+package ios
+
+// The Smart Cycle bike, as its games hear it. On a tablet, the bike's
+// Bluetooth reports go through Fisher-Price's Java bridge, which passes
+// each change to the game's ApiNativeBridgeListener object as a Unity
+// message: NotifyCharacteristicsChanged("[KEY:VALUE,KEY:VALUE,...]").
+// The game parses those pairs (keys and values below) and needs nothing
+// else, so Hopper sends the same messages from the player's controls.
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Bike is the bike's state.
+type Bike struct {
+	// Pedal is the pedalling speed (0 stopped; the bike reports about
+	// 0..30, negative backwards).
+	Pedal int
+	// Steer is the handlebar, -4 (full left) .. 4 (full right).
+	Steer int
+	// Joy is the joystick: one of "UP", "DOWN", "LEFT", "RIGHT",
+	// "UP_LEFT", "UP_RIGHT", "DOWN_LEFT", "DOWN_RIGHT", or "" for none.
+	Joy string
+	// Left and Right are the handlebar buttons, Nav the joystick's
+	// middle button.
+	Left, Right, Nav bool
+}
+
+var steerNames = [9]string{"STEER_LEFT", "STEER_LL_MID", "STEER_L_MID", "STEER_L_MID_CENTER", "STEER_CENTER",
+	"STEER_R_MID_CENTER", "STEER_R_MID", "STEER_RR_MID", "STEER_RIGHT"}
+
+// bikeState is what was last sent, and the distance pedalled.
+type bikeState struct {
+	sent      Bike
+	connected bool
+	distance  float64
+	lastPedal float64 // clock of the last pedal report
+}
+
+func tf(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
+// AndroidSendMessage is UnityPlayer.UnitySendMessage: a message to a
+// game object's method.
+func (m *Machine) AndroidSendMessage(obj, method, msg string) {
+	if m.jni == nil {
+		return
+	}
+	j := m.jni
+	b := append([]byte(msg), 0)
+	arr := j.ref(&jobj{cls: "[B", val: jarray{b[:len(msg)], 1}})
+	m.CallNative("com/unity3d/player/UnityPlayer.nativeUnitySendMessage(Ljava/lang/String;Ljava/lang/String;[B)V", 0,
+		j.newString(obj), j.newString(method), arr)
+}
+
+// AndroidBike passes the bike's state to a Smart Cycle game: what changed
+// at once, and the pedalling speed and distance a few times a second
+// while pedalling (as the bike does).
+func (m *Machine) AndroidBike(b Bike) {
+	s := &m.bike
+	if !s.connected {
+		s.connected = true
+		m.AndroidSendMessage("ApiNativeBridgeListener", "NotifyConnectionChanged", "[CONNECTED_STATUS:CONNECTED]")
+		s.sent = Bike{Pedal: -1 << 20} // everything differs
+	}
+	b.Steer = min(max(b.Steer, -4), 4)
+	now := m.clock()
+	var kv []string
+	if b.Steer != s.sent.Steer {
+		kv = append(kv, "WHEEL_DIRECTION:"+steerNames[b.Steer+4])
+	}
+	if b.Joy != s.sent.Joy {
+		j := b.Joy
+		if j == "" {
+			j = "NONE"
+		}
+		kv = append(kv, "JOYSTICK_DIRECTION:"+j)
+	}
+	if b.Left != s.sent.Left {
+		kv = append(kv, "HANDLEBAR_LEFT:"+tf(b.Left))
+	}
+	if b.Right != s.sent.Right {
+		kv = append(kv, "HANDLEBAR_RIGHT:"+tf(b.Right))
+	}
+	if b.Nav != s.sent.Nav {
+		kv = append(kv, "NAVIGATION:"+tf(b.Nav))
+	}
+	if b.Pedal != s.sent.Pedal || b.Pedal != 0 && now-s.lastPedal >= 0.25 {
+		if s.lastPedal > 0 && now > s.lastPedal {
+			s.distance += float64(abs(s.sent.Pedal)) * (now - s.lastPedal)
+		}
+		s.lastPedal = now
+		kv = append(kv, fmt.Sprintf("PEDAL_SPEED:%d", b.Pedal), fmt.Sprintf("PEDAL_DISTANCE:%d", int(s.distance)))
+	}
+	s.sent = b
+	if len(kv) == 0 {
+		return
+	}
+	m.AndroidSendMessage("ApiNativeBridgeListener", "NotifyCharacteristicsChanged", "["+strings.Join(kv, ",")+"]")
+}
