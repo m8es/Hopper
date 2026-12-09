@@ -510,6 +510,9 @@ func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl
 						a := (b0*col[4+k].v[0] + b1*col[4+k].v[1] + b2*col[4+k].v[2]) * w
 						out[k] = min(max(tex[k]*frag[k]+a, 0), 1)
 					}
+					if d.prog.alphaCut && out[3] < 0.002 {
+						continue // discarded
+					}
 				} else {
 					out = d.prog.eval(tex, frag)
 				}
@@ -668,6 +671,24 @@ func (u *drawUnit) sample(s, t float32) [4]float32 {
 	w, h := tx.w, tx.h
 	fx := s*float32(w) - 0.5
 	fy := t*float32(h) - 0.5
+	// the usual case: four texels inside the texture, no wrapping
+	if !u.near && fx >= 0 && fy >= 0 && fx < float32(w-1) && fy < float32(h-1) {
+		x0, y0 := int(fx), int(fy)
+		ax, ay := fx-float32(x0), fy-float32(y0)
+		o := (y0*w + x0) * 4
+		px := tx.pix[o : o+w*4+8]
+		r0, r1 := px[0:4:4], px[4:8:8]
+		q := w * 4
+		r2, r3 := px[q:q+4:q+4], px[q+4:q+8:q+8]
+		w0, w1, w2, w3 := (1-ax)*(1-ay), ax*(1-ay), (1-ax)*ay, ax*ay
+		const k = 1.0 / 255
+		return [4]float32{
+			(float32(r0[0])*w0 + float32(r1[0])*w1 + float32(r2[0])*w2 + float32(r3[0])*w3) * k,
+			(float32(r0[1])*w0 + float32(r1[1])*w1 + float32(r2[1])*w2 + float32(r3[1])*w3) * k,
+			(float32(r0[2])*w0 + float32(r1[2])*w1 + float32(r2[2])*w2 + float32(r3[2])*w3) * k,
+			(float32(r0[3])*w0 + float32(r1[3])*w1 + float32(r2[3])*w2 + float32(r3[3])*w3) * k,
+		}
+	}
 	wrap := func(i, n int, mode uint32) int {
 		switch mode {
 		case 0x812F: // clamp to edge

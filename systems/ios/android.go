@@ -570,8 +570,11 @@ func (m *Machine) AndroidStepFor(dt time.Duration) bool {
 	m.ticks += min(max(int64(dt.Seconds()*tickRate+0.5), tickRate/240), tickRate/15)
 	m.AndroidVsync()
 	m.runJavaQueue()
+	t0 := time.Now()
 	m.CallNative("com/unity3d/player/UnityPlayer.nativeRender()Z", 0)
 	m.runThreads(300000)
+	// what is left of the frame's time goes to the other threads
+	m.runThreadsFor(t0, dt*3/4)
 	m.mixFrame()
 	return m.Halt == ""
 }

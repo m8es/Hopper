@@ -11,6 +11,7 @@ package ios
 
 import (
 	"math"
+	"time"
 
 	"leapemu/core/arm"
 )
@@ -83,6 +84,30 @@ func (m *Machine) runThreads(budget int) {
 		}
 	}
 	m.threads = keep
+}
+
+// runThreadsFor gives the other threads turns until d of host time has
+// passed since start or none can run: a game loading on worker threads
+// (Unity's level loads) gets the time the main thread leaves over.
+func (m *Machine) runThreadsFor(start time.Time, d time.Duration) {
+	for m.Halt == "" && time.Since(start) < d {
+		now := m.clock()
+		ready := false
+		for _, t := range m.threads {
+			if !t.done && (t.wake <= now && (t.waitAddr == 0 || now >= t.waitUntil) || len(t.sigPending) > 0) {
+				ready = true
+				break
+			}
+		}
+		if !ready {
+			return
+		}
+		before := m.CPU.Insns
+		m.runThreads(300000)
+		if m.CPU.Insns == before {
+			return
+		}
+	}
 }
 
 // runSlice runs thread t until it blocks, ends, or spends the budget.

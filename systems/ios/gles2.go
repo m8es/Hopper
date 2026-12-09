@@ -90,6 +90,11 @@ type fragProg struct {
 	// (signed-distance text, two textures, discard)
 	perPixel bool
 	checked  bool // perVert's linearity has been checked
+	// alphaCut: drawn per vertex, but a pixel whose alpha comes out (all
+	// but) 0 is discarded, as the shader does
+	alphaCut bool
+	// single: the shader reads one texture, once
+	single bool
 }
 
 type texSrc struct{ unit, ch int }
@@ -693,11 +698,18 @@ func (m *Machine) fragFor(p *glProgram) *fragProg {
 		fp = reduceFrag(r, r.globals["gl_FragColor"].c)
 	}
 	switch {
+	case !fp.ok && r.sh.err == "" && p.fc != nil && p.vc != nil && fp.discard && !r.multiTex && len(r.texUnits) <= 1:
+		// a shader that discards: usually only where the texture is clear
+		// (Unity UI's alpha clip), which runs per vertex with that cut
+		// made per pixel; the check at its first vertex decides
+		fp = &fragProg{usesTex: r.usesTex, texFrom: r.texFrom, texUnit: r.texUnit, perVert: true, ok: true, alphaCut: true,
+			single: r.usesTex && r.texLookups == 1}
 	case !fp.ok && r.sh.err == "" && p.fc != nil && p.vc != nil && (r.multiTex || fp.discard || len(r.texUnits) > 1):
 		fp = &fragProg{usesTex: r.usesTex, texFrom: r.texFrom, texUnit: r.texUnit, perPixel: true, ok: true}
 	case !fp.ok && r.sh.err == "" && len(r.texUnits) <= 1 && !fp.discard:
 		// run per vertex instead
-		fp = &fragProg{usesTex: r.usesTex, texFrom: r.texFrom, texUnit: r.texUnit, perVert: true, ok: true, skip: r.multiTex}
+		fp = &fragProg{usesTex: r.usesTex, texFrom: r.texFrom, texUnit: r.texUnit, perVert: true, ok: true, skip: r.multiTex,
+			single: r.usesTex && r.texLookups == 1}
 	}
 	if !fp.ok {
 		m.logOnce("gl: a fragment shader does more than Hopper follows; it is drawn approximately")
@@ -767,22 +779,25 @@ func (m *Machine) fragAtVertex(p *glProgram, fp *fragProg, vr *glslRun) (mul, ad
 // fragAtVertexC is fragAtVertex for a compiled shader: run with every
 // texel 0 for the additive part, then with every texel 1 for the factor.
 func fragAtVertexC(fc *glslProg, fr []float32, usesTex bool) (mul, add [4]float32) {
-	probe := float32(0)
+	// texels of 1 and ½ (a shader that cuts where alpha is 0 discards at 0)
+	probe := float32(1)
 	fc.tex = func(unit int, coord []float32, out []float32) {
 		out[0], out[1], out[2], out[3] = probe, probe, probe, probe
 	}
 	o := fc.globals["gl_FragColor"].off
 	clear(fr[o : o+4])
 	fc.Run(fr)
-	copy(add[:], fr[o:o+4])
+	var one [4]float32
+	copy(one[:], fr[o:o+4])
 	if !usesTex {
-		return
+		return mul, one
 	}
-	probe = 1
+	probe = 0.5
 	clear(fr[o : o+4])
 	fc.Run(fr)
 	for j := 0; j < 4; j++ {
-		mul[j] = fr[o+j] - add[j]
+		mul[j] = 2 * (one[j] - fr[o+j])
+		add[j] = one[j] - mul[j]
 	}
 	return
 }
@@ -790,10 +805,22 @@ func fragAtVertexC(fc *glslProg, fr []float32, usesTex bool) (mul, add [4]float3
 // fragLinearC reports whether a compiled fragment shader's colour is a
 // texel × colour sum at the frame's varyings: with every texel at ½ it is
 // halfway between its values at 0 and 1.
-func fragLinearC(fc *glslProg, fr []float32) bool {
+//
+// With cut (a shader that discards), the probes are ¼, ⅝ and 1, and the
+// shader must discard at 0 and nowhere else: its discard is an alpha cut.
+func fragLinearC(fc *glslProg, fr []float32, cut bool) bool {
 	o := fc.globals["gl_FragColor"].off
 	var res [3][4]float32
-	for i, probe := range []float32{0, 0.5, 1} {
+	probes := []float32{0, 0.5, 1}
+	if cut {
+		probes = []float32{0.25, 0.625, 1}
+		fc.tex = func(unit int, coord []float32, out []float32) { out[0], out[1], out[2], out[3] = 0, 0, 0, 0 }
+		clear(fr[o : o+4])
+		if fc.Run(fr) {
+			return false // not discarded where the texture is clear
+		}
+	}
+	for i, probe := range probes {
 		fc.tex = func(unit int, coord []float32, out []float32) {
 			out[0], out[1], out[2], out[3] = probe, probe, probe, probe
 		}
@@ -803,8 +830,10 @@ func fragLinearC(fc *glslProg, fr []float32) bool {
 		}
 		copy(res[i][:], fr[o:o+4])
 	}
+	// the middle probe is a mix of the outer two
+	f := (probes[1] - probes[0]) / (probes[2] - probes[0])
 	for j := 0; j < 4; j++ {
-		if d := res[1][j] - (res[0][j]+res[2][j])/2; d > 1e-3 || d < -1e-3 {
+		if d := res[1][j] - (res[0][j] + f*(res[2][j]-res[0][j])); d > 1e-3 || d < -1e-3 {
 			return false
 		}
 	}
@@ -1110,7 +1139,7 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 		for _, f := range fcVary {
 			copy(pfr[f[0]:f[0]+f[2]], p.vfr[f[1]:f[1]+f[2]])
 		}
-		if !fragLinearC(p.fc, pfr) {
+		if !fragLinearC(p.fc, pfr, fp.alphaCut) {
 			fp.perVert, fp.perPixel = false, true
 		}
 		have[idx[0]] = false
@@ -1120,7 +1149,7 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 			return
 		}
 		p.fload(p.ffr)
-		d.pix = newPixProg(g, p)
+		d.pix = newPixProg(g, p, fp)
 		d.prog = nil
 		d.units = nil
 	}

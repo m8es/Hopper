@@ -726,12 +726,13 @@ type glslRun struct {
 	// several at the same coordinates (a YUV movie's three planes).
 	// isolate > 0 makes only lookup isolate-1 give the texture's value and
 	// the others zero; -1 makes them all zero.
-	texUnits []int
-	isolate  int
-	discard  bool
-	unsure   bool // something could not be followed exactly
-	multiTex bool // a second lookup at other coordinates
-	steps    int
+	texUnits   []int
+	isolate    int
+	discard    bool
+	unsure     bool // something could not be followed exactly
+	multiTex   bool // a second lookup at other coordinates
+	texLookups int  // the texture lookups the shader makes
+	steps      int
 }
 
 type glslReturn struct{ v *glslVal }
@@ -1356,6 +1357,7 @@ func (r *glslRun) builtin(name string, args []*glslVal) *glslVal {
 		if !r.frag {
 			return &glslVal{typ: "vec4", c: []sym{symConst(1), symConst(1), symConst(1), symConst(1)}}
 		}
+		r.texLookups++
 		if len(args) > 1 {
 			unit := 0
 			if len(args[0].c) > 0 {

@@ -1,5 +1,7 @@
 package ios
 
+import "sync"
+
 // Fragment shaders run at every pixel. Most shaders reduce to texel ×
 // colour terms (gles2.go) or are run at the corners (perVert); the rest —
 // signed-distance text (TextMeshPro), alpha cut-outs, two textures at
@@ -16,6 +18,18 @@ type pixProg struct {
 	out  int      // gl_FragColor's offset
 	tex  map[int]*drawUnit
 	g    *glCtx
+	// a shader with one texture lookup, at the varying whose floats start
+	// at tcAt in glVert.vary (-1: none), on unit texUnit: where its other
+	// varyings are the same at a triangle's corners, its colour depends
+	// only on the texel, so results are kept by texel (memo) and the
+	// shader runs once per distinct texel instead of once per pixel
+	tcAt    int
+	texUnit int
+	memo    map[uint32][4]float32
+	memoKey []float32 // the other varyings the memo is for
+	texel   [4]float32
+	memoOn  bool
+	mu      sync.Mutex
 }
 
 // unit is the texture on a unit, as the rasteriser samples it.
@@ -33,18 +47,26 @@ func (pp *pixProg) unit(u int) *drawUnit {
 	return du
 }
 
-func newPixProg(g *glCtx, p *glProgram) *pixProg {
+func newPixProg(g *glCtx, p *glProgram, fp *fragProg) *pixProg {
 	fc := p.fc
-	pp := &pixProg{fc: fc, fr: p.ffr, tex: map[int]*drawUnit{}, g: g, out: fc.globals["gl_FragColor"].off}
+	pp := &pixProg{fc: fc, fr: p.ffr, tex: map[int]*drawUnit{}, g: g, out: fc.globals["gl_FragColor"].off, tcAt: -1}
 	for _, gv := range p.fsh.globals {
 		if gv.qual != "varying" {
 			continue
 		}
 		n := glslSize(gv.typ)
+		if fp.single && gv.name == fp.texFrom && n == 2 {
+			pp.tcAt = pp.nv
+			pp.texUnit = fp.texUnit
+		}
 		pp.vary = append(pp.vary, [2]int{fc.globals[gv.name].off, n})
 		pp.nv += n
 	}
 	fc.tex = func(unit int, coord []float32, out []float32) {
+		if pp.memoOn {
+			copy(out, pp.texel[:])
+			return
+		}
 		du := pp.unit(unit)
 		if du == nil {
 			out[0], out[1], out[2], out[3] = 0, 0, 0, 1
@@ -75,50 +97,136 @@ func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, e
 	fr := pp.fr
 	cw := d.col.w
 	pix := d.col.pix
-	for y := miny; y < maxy; y++ {
-		py := float32(y) + 0.5
-		px0 := float32(minx) + 0.5
-		e0 := ex[0]*px0 + ey[0]*py + ec[0]
-		e1 := ex[1]*px0 + ey[1]*py + ec[1]
-		e2 := ex[2]*px0 + ey[2]*py + ec[2]
-		for x := minx; x < maxx; x, e0, e1, e2 = x+1, e0+ex[0], e1+ex[1], e2+ex[2] {
-			if e0 < 0 || e1 < 0 || e2 < 0 {
+	// the memo: when every varying but the texture coordinates is the
+	// same at the three corners
+	var du *drawUnit
+	flat := pp.tcAt >= 0
+	if flat {
+		for k := 0; k < nv && flat; k++ {
+			if k >= pp.tcAt && k < pp.tcAt+2 {
 				continue
 			}
-			if e0 == 0 && !tl[0] || e1 == 0 && !tl[1] || e2 == 0 && !tl[2] {
-				continue
-			}
-			b0, b1, b2 := e0*inv, e1*inv, e2*inv
-			z := sz[0] + b1*(sz[1]-sz[0]) + b2*(sz[2]-sz[0])
-			pi := y*cw + x
-			if !d.testDepthStencil(pi, z) {
-				continue
-			}
-			w := float32(1)
-			if persp {
-				w = 1 / (b0*iw[0] + b1*iw[1] + b2*iw[2])
-			}
-			k := 0
-			for _, v := range pp.vary {
-				for j := 0; j < v[1]; j++ {
-					pl := &planes[k]
-					fr[v[0]+j] = (b0*pl[0] + b1*pl[1] + b2*pl[2]) * w
-					k++
-				}
-			}
-			o := pp.out
-			fr[o], fr[o+1], fr[o+2], fr[o+3] = 0, 0, 0, 0
-			if !pp.fc.Run(fr) {
-				continue // discarded
-			}
-			out := [4]float32{fr[o], fr[o+1], fr[o+2], fr[o+3]}
-			if !d.fragment(pix[pi*4:pi*4+4], out) {
-				continue
-			}
-			if d.dep != nil && d.dMask && d.depthTest {
-				d.dep[pi] = z
-			}
-			d.stencilPassed(pi)
+			a, b, c := vs[0].vary[k], vs[1].vary[k], vs[2].vary[k]
+			flat = a == b && b == c
 		}
+		du = pp.unit(pp.texUnit)
+		flat = flat && du != nil
+	}
+	if flat {
+		same := len(pp.memoKey) == nv
+		for k := 0; k < nv && same; k++ {
+			if (k < pp.tcAt || k >= pp.tcAt+2) && pp.memoKey[k] != vs[0].vary[k] {
+				same = false
+			}
+		}
+		if !same || pp.memo == nil {
+			pp.memo = map[uint32][4]float32{}
+			pp.memoKey = append(pp.memoKey[:0], vs[0].vary...)
+		}
+		// the other varyings, once
+		k := 0
+		for _, v := range pp.vary {
+			for j := 0; j < v[1]; j++ {
+				fr[v[0]+j] = vs[0].vary[k]
+				k++
+			}
+		}
+	}
+	rows := func(ya, yb int) {
+		local := map[uint32][4]float32{}
+		for y := ya; y < yb; y++ {
+			py := float32(y) + 0.5
+			px0 := float32(minx) + 0.5
+			e0 := ex[0]*px0 + ey[0]*py + ec[0]
+			e1 := ex[1]*px0 + ey[1]*py + ec[1]
+			e2 := ex[2]*px0 + ey[2]*py + ec[2]
+			for x := minx; x < maxx; x, e0, e1, e2 = x+1, e0+ex[0], e1+ex[1], e2+ex[2] {
+				if e0 < 0 || e1 < 0 || e2 < 0 {
+					continue
+				}
+				if e0 == 0 && !tl[0] || e1 == 0 && !tl[1] || e2 == 0 && !tl[2] {
+					continue
+				}
+				b0, b1, b2 := e0*inv, e1*inv, e2*inv
+				z := sz[0] + b1*(sz[1]-sz[0]) + b2*(sz[2]-sz[0])
+				pi := y*cw + x
+				if !d.testDepthStencil(pi, z) {
+					continue
+				}
+				w := float32(1)
+				if persp {
+					w = 1 / (b0*iw[0] + b1*iw[1] + b2*iw[2])
+				}
+				o := pp.out
+				if flat {
+					s := (b0*planes[pp.tcAt][0] + b1*planes[pp.tcAt][1] + b2*planes[pp.tcAt][2]) * w
+					t := (b0*planes[pp.tcAt+1][0] + b1*planes[pp.tcAt+1][1] + b2*planes[pp.tcAt+1][2]) * w
+					texel := du.sample(s, t)
+					key := uint32(clamp8(texel[0]*255)) | uint32(clamp8(texel[1]*255))<<8 | uint32(clamp8(texel[2]*255))<<16 | uint32(clamp8(texel[3]*255))<<24
+					// each worker's own copy first; the shared memo, and the
+					// shader, one worker at a time
+					out, ok := local[key]
+					if !ok {
+						pp.mu.Lock()
+						out, ok = pp.memo[key]
+						if !ok {
+							pp.texel = texel
+							pp.memoOn = true
+							fr[o], fr[o+1], fr[o+2], fr[o+3] = 0, 0, 0, 0
+							if pp.fc.Run(fr) {
+								out = [4]float32{fr[o], fr[o+1], fr[o+2], fr[o+3]}
+							} else {
+								out = [4]float32{-1, -1, -1, -1} // discarded
+							}
+							pp.memoOn = false
+							if len(pp.memo) < 1<<16 {
+								pp.memo[key] = out
+							}
+						}
+						pp.mu.Unlock()
+						if len(local) < 1<<14 {
+							local[key] = out
+						}
+					}
+					if out[3] < 0 && out[0] < 0 {
+						continue
+					}
+					if !d.fragment(pix[pi*4:pi*4+4], out) {
+						continue
+					}
+					if d.dep != nil && d.dMask && d.depthTest {
+						d.dep[pi] = z
+					}
+					d.stencilPassed(pi)
+					continue
+				}
+				k := 0
+				for _, v := range pp.vary {
+					for j := 0; j < v[1]; j++ {
+						pl := &planes[k]
+						fr[v[0]+j] = (b0*pl[0] + b1*pl[1] + b2*pl[2]) * w
+						k++
+					}
+				}
+				fr[o], fr[o+1], fr[o+2], fr[o+3] = 0, 0, 0, 0
+				if !pp.fc.Run(fr) {
+					continue // discarded
+				}
+				out := [4]float32{fr[o], fr[o+1], fr[o+2], fr[o+3]}
+				if !d.fragment(pix[pi*4:pi*4+4], out) {
+					continue
+				}
+				if d.dep != nil && d.dMask && d.depthTest {
+					d.dep[pi] = z
+				}
+				d.stencilPassed(pi)
+			}
+		}
+	}
+	if flat {
+		// rows write disjoint pixels: shared out between CPUs
+		parallelRows(miny, maxy, (maxx-minx)*(maxy-miny), rows)
+	} else {
+		rows(miny, maxy)
 	}
 }
