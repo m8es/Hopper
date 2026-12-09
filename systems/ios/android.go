@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -153,6 +156,12 @@ func OpenAndroidApp(p string) (*AndroidApp, error) {
 	a.apk, err = zip.NewReader(bytes.NewReader(a.apkData), int64(len(a.apkData)))
 	if err != nil {
 		return nil, fmt.Errorf("the app inside %s is damaged (%v)", path.Base(p), err)
+	}
+	if unityReadsStored(a.apk) {
+		if st, err := storeUnityData(a.apk); err == nil {
+			a.apkData = st
+			a.apk, _ = zip.NewReader(bytes.NewReader(st), int64(len(st)))
+		}
 	}
 	if a.Package == "" {
 		a.Package = strings.TrimSuffix(path.Base(p), path.Ext(p))
@@ -636,4 +645,84 @@ func mergeZips(parts ...[]byte) ([]byte, error) {
 	binary.LittleEndian.PutUint32(e[16:], off)
 	out.Write(e[:])
 	return out.Bytes(), nil
+}
+
+// unityVersion is the Unity version libunity.so names (as "5.6.1p1 (hash)").
+var unityVersion = regexp.MustCompile(`\b(\d+)\.(\d+)\.\d+[abfp]\d+ \([0-9a-f]{12}\)`)
+
+// unityReadsStored reports whether the game's Unity (5.6 and later) reads
+// its data files straight from the .apk, which it can only do for files
+// stored uncompressed: as Android packages them, but not as some
+// repackaged downloads (.xapk) do.
+func unityReadsStored(z *zip.Reader) bool {
+	for _, f := range z.File {
+		if !strings.HasSuffix(f.Name, "/libunity.so") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return false
+		}
+		b, _ := io.ReadAll(rc)
+		rc.Close()
+		v := unityVersion.FindSubmatch(b)
+		if v == nil {
+			return false
+		}
+		major, _ := strconv.Atoi(string(v[1]))
+		minor, _ := strconv.Atoi(string(v[2]))
+		return major > 5 || major == 5 && minor >= 6
+	}
+	return false
+}
+
+// storeUnityData rewrites an archive with the files under assets/ stored
+// uncompressed (each one's data at a 16-byte boundary), the rest as they
+// are.
+func storeUnityData(z *zip.Reader) ([]byte, error) {
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	for _, f := range z.File {
+		if !strings.HasPrefix(f.Name, "assets/") || f.Method == zip.Store {
+			if err := w.Copy(f); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		w.Flush()
+		h := f.FileHeader
+		h.Method = zip.Store
+		h.Flags &^= 0x8 // no data descriptor
+		// pad the extra field so that the data starts on 16 bytes
+		at := buf.Len() + 30 + len(h.Name)
+		h.Extra = nil
+		{
+			pad := (16 - (at+4)%16) % 16
+			h.Extra = make([]byte, 4+pad)
+			binary.LittleEndian.PutUint16(h.Extra, 0xd935) // Android's zipalign id
+			binary.LittleEndian.PutUint16(h.Extra[2:], uint16(pad))
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			return nil, err
+		}
+		h.CRC32 = crc32.ChecksumIEEE(data)
+		h.CompressedSize64, h.UncompressedSize64 = uint64(len(data)), uint64(len(data))
+		dst, err := w.CreateRaw(&h)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := dst.Write(data); err != nil {
+			return nil, err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
