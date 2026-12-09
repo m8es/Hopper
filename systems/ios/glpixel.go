@@ -1,6 +1,7 @@
 package ios
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -72,7 +73,9 @@ var (
 
 func newPixProg(g *glCtx, p *glProgram, fp *fragProg) *pixProg {
 	fc := p.fc
-	pp := &pixProg{sh: p.fsh, fc: fc, fr: p.ffr, tex: map[int]*drawUnit{}, g: g, out: fc.globals["gl_FragColor"].off, tcAt: -1}
+	// its own copy of the uniforms: the program's frame is loaded again
+	// for the next draw while this one's triangles may still be queued
+	pp := &pixProg{sh: p.fsh, fc: fc, fr: slices.Clone(p.ffr), tex: map[int]*drawUnit{}, g: g, out: fc.globals["gl_FragColor"].off, tcAt: -1}
 	for _, gv := range p.fsh.globals {
 		if gv.qual != "varying" {
 			continue
@@ -85,12 +88,19 @@ func newPixProg(g *glCtx, p *glProgram, fp *fragProg) *pixProg {
 		pp.vary = append(pp.vary, [2]int{fc.globals[gv.name].off, n})
 		pp.nv += n
 	}
+	// every unit's texture now, so that workers only read the map
+	for u := 0; u < glUnits; u++ {
+		pp.unit(u)
+	}
 	fc.tex = func(unit int, coord []float32, out []float32) {
 		if pp.memoOn {
 			copy(out, pp.texel[:])
 			return
 		}
-		du := pp.unit(unit)
+		var du *drawUnit
+		if unit >= 0 && unit < glUnits {
+			du = pp.tex[unit]
+		}
 		if du == nil {
 			out[0], out[1], out[2], out[3] = 0, 0, 0, 1
 			return
@@ -150,7 +160,8 @@ func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, e
 			pp.gen = memoGen.Add(1)
 			pp.memoKey = append(pp.memoKey[:0], vs[0].vary...)
 		}
-		// the other varyings, once
+		// the other varyings, once, in this triangle's own frame
+		fr = slices.Clone(fr)
 		k := 0
 		for _, v := range pp.vary {
 			for j := 0; j < v[1]; j++ {
@@ -159,8 +170,10 @@ func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, e
 			}
 		}
 	}
+	memo := pp.memo
 	gen := pp.gen
 	rows := func(ya, yb int) {
+		fr := append([]float32(nil), fr...) // each worker its own frame
 		var local *memoCache
 		if flat {
 			local = memoCaches.Get().(*memoCache)
@@ -201,7 +214,7 @@ func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, e
 					out, ok := slot.out, slot.key == key && slot.gen == gen
 					if !ok {
 						pp.mu.Lock()
-						out, ok = pp.memo[key]
+						out, ok = memo[key]
 						if !ok {
 							pp.texel = texel
 							pp.memoOn = true
@@ -212,8 +225,8 @@ func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, e
 								out = [4]float32{-1, -1, -1, -1} // discarded
 							}
 							pp.memoOn = false
-							if len(pp.memo) < 1<<16 {
-								pp.memo[key] = out
+							if len(memo) < 1<<16 {
+								memo[key] = out
 							}
 						}
 						pp.mu.Unlock()
@@ -254,10 +267,6 @@ func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, e
 			}
 		}
 	}
-	if flat {
-		// rows write disjoint pixels: shared out between CPUs
-		parallelRows(miny, maxy, (maxx-minx)*(maxy-miny), rows)
-	} else {
-		rows(miny, maxy)
-	}
+	// rows write disjoint pixels: shared out between CPUs
+	d.emit(miny, maxy, (maxx-minx)*(maxy-miny), rows)
 }

@@ -260,6 +260,7 @@ func init() { extraRegistrations = append(extraRegistrations, registerGL) }
 
 func registerGL(m *Machine) {
 	o := m.objc
+	m.rq = &rasterQueue{}
 	reg := m.Register
 	var cur *glCtx
 	c := func() *glCtx {
@@ -346,6 +347,7 @@ func registerGL(m *Machine) {
 		m.Ret(1)
 	}
 	ctxCls.inst["presentRenderbuffer:"] = func(m *Machine, self, sel uint32) {
+		m.rq.flush()
 		g := ctxOf(self)
 		if g == nil {
 			m.Ret(0)

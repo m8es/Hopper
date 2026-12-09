@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"runtime"
+	"strings"
 	"sync"
 )
 
@@ -353,6 +354,132 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 		}
 	}
 	parallelRows(miny, maxy, (maxx-minx)*(maxy-miny), rows)
+}
+
+// A frame's triangles are not drawn as each draw call comes but queued
+// (rasterQueue), and the queue is drawn when the app next does anything
+// but draw and set state: every CPU then takes its share of bands of
+// rows through all the queued triangles in order, so small triangles
+// (most of a 3D scene) are shared out too, and each pixel still sees its
+// triangles in the order they were drawn. A job keeps everything it needs
+// (its draw's state, vertices and shader frame); only textures and the
+// pixels themselves are read when it runs, and anything that changes
+// those empties the queue first (wrapGLFlush).
+type rasterQueue struct {
+	jobs []rasterJob
+	area int
+}
+
+type rasterJob struct {
+	y0, y1 int
+	rows   func(a, b int)
+}
+
+// emit draws rows [y0, y1) of a triangle with rows, now or queued.
+func (d *drawState) emit(y0, y1, area int, rows func(a, b int)) {
+	q := d.q
+	if q == nil || noRasterQueue {
+		parallelRows(y0, y1, area, rows)
+		return
+	}
+	q.jobs = append(q.jobs, rasterJob{y0, y1, rows})
+	q.area += area
+	if len(q.jobs) >= 1<<13 {
+		q.flush()
+	}
+}
+
+// glNoFlush are the GL calls that leave the queued triangles waiting:
+// draws, and state that a queued triangle has already taken what it needs
+// from. Every other GL or EGL call (a clear, a texture upload, reading
+// pixels, a framebuffer change, a swap) draws the queue first.
+var glNoFlush = map[string]bool{}
+
+func init() {
+	for _, n := range strings.Fields(`DrawArrays DrawElements
+		Uniform1f Uniform2f Uniform3f Uniform4f Uniform1i Uniform2i Uniform3i Uniform4i
+		Uniform1fv Uniform2fv Uniform3fv Uniform4fv Uniform1iv Uniform2iv Uniform3iv Uniform4iv
+		UniformMatrix2fv UniformMatrix3fv UniformMatrix4fv
+		UseProgram BindBuffer BufferData BufferSubData VertexAttribPointer
+		EnableVertexAttribArray DisableVertexAttribArray VertexAttrib1f VertexAttrib2f
+		VertexAttrib3f VertexAttrib4f VertexAttrib4fv BindVertexArray BindVertexArrayOES
+		BindTexture ActiveTexture Enable Disable BlendFunc BlendFuncSeparate
+		BlendEquation BlendEquationSeparate BlendColor DepthFunc DepthMask DepthRangef
+		ColorMask CullFace FrontFace Viewport Scissor PolygonOffset LineWidth
+		StencilFunc StencilFuncSeparate StencilOp StencilOpSeparate StencilMask StencilMaskSeparate
+		GetError GetUniformLocation GetAttribLocation IsEnabled GetIntegerv GetFloatv GetBooleanv
+		MatrixMode LoadIdentity PushMatrix PopMatrix Translatef Rotatef Scalef MultMatrixf
+		LoadMatrixf Orthof Frustumf Color4f Color4ub VertexPointer TexCoordPointer ColorPointer
+		NormalPointer EnableClientState DisableClientState ClientActiveTexture TexEnvi TexEnvf
+		TexEnvfv TexEnviv AlphaFunc ShadeModel PointSize Hint PixelStorei`) {
+		glNoFlush["_gl"+n] = true
+	}
+}
+
+// wrapGLFlush makes every GL and EGL call not in glNoFlush draw the queue
+// first, those registered from now on too (Register).
+func wrapGLFlush(m *Machine) {
+	m.glWrap = true
+	for i := range m.imports {
+		im := &m.imports[i]
+		im.fn = glFlushFirst(im.name, im.fn)
+	}
+}
+
+// glFlushFirst is fn drawing the queue first, when name is such a call.
+func glFlushFirst(name string, fn HostFunc) HostFunc {
+	if fn == nil || !strings.HasPrefix(name, "_gl") && !strings.HasPrefix(name, "_egl") ||
+		glNoFlush[name] || glNoFlush[strings.TrimSuffix(name, "OES")] {
+		return fn
+	}
+	return func(m *Machine) {
+		if m.rq != nil && len(m.rq.jobs) > 0 {
+			m.rq.flush()
+		}
+		fn(m)
+	}
+}
+
+// noRasterQueue draws each triangle as it comes (tests compare).
+var noRasterQueue bool
+
+// rasterBand is the height of the bands of rows the CPUs take in turn.
+const rasterBand = 16
+
+// flush draws the queued triangles.
+func (q *rasterQueue) flush() {
+	if q == nil || len(q.jobs) == 0 {
+		return
+	}
+	jobs := q.jobs
+	defer func() {
+		clear(jobs)
+		q.jobs, q.area = jobs[:0], 0
+	}()
+	n := min(runtime.NumCPU(), 8)
+	if n < 2 || q.area < 1<<14 {
+		for _, j := range jobs {
+			j.rows(j.y0, j.y1)
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < n; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for _, j := range jobs {
+				for c := j.y0 / rasterBand; c*rasterBand < j.y1; c++ {
+					if c%n != w {
+						continue
+					}
+					a, b := max(j.y0, c*rasterBand), min(j.y1, (c+1)*rasterBand)
+					j.rows(a, b)
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
 }
 
 // div255 divides a product of two bytes by 255, rounded.

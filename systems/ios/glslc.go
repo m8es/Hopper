@@ -64,8 +64,9 @@ type glslProg struct {
 	init    func(fr []float32)
 	// tex samples a texture for a lookup: unit, coordinates, result (4)
 	tex func(unit int, coord []float32, out []float32)
-	// discarded is set when the shader discarded
-	discarded bool
+	// disc is the frame slot set when the shader discarded (in the
+	// frame, so that frames can run on several goroutines at once)
+	disc int
 }
 
 type glslComp struct {
@@ -118,6 +119,7 @@ func compileGLSL(sh *glslShader, frag bool) (p *glslProg) {
 	}()
 	p = &glslProg{globals: map[string]cVar{}}
 	c := &glslComp{sh: sh, p: p, funcs: map[string]*cFunc{}}
+	p.disc = c.alloc(1)
 	for _, g := range sh.globals {
 		n := max(g.arr, 1)
 		p.globals[g.name] = cVar{typ: g.typ, off: c.alloc(glslSize(g.typ) * n), arr: g.arr}
@@ -154,7 +156,7 @@ func compileGLSL(sh *glslShader, frag bool) (p *glslProg) {
 	}
 	m := c.function("main")
 	p.main = func(fr []float32) int {
-		p.discarded = false
+		fr[p.disc] = 0
 		return m.body(fr)
 	}
 	return p
@@ -188,7 +190,7 @@ func (p *glslProg) NewFrame() []float32 {
 func (p *glslProg) Run(fr []float32) bool {
 	p.init(fr)
 	p.main(fr)
-	return !p.discarded
+	return fr[p.disc] == 0
 }
 
 // uniformLoader copies a program's uniform values into a frame.
@@ -373,7 +375,7 @@ func (c *glslComp) stmt(n *glslNode) func(fr []float32) int {
 		}
 	case "discard":
 		p := c.p
-		return func(fr []float32) int { p.discarded = true; return cDiscard }
+		return func(fr []float32) int { fr[p.disc] = 1; return cDiscard }
 	case "brk":
 		return func(fr []float32) int { return cBreak }
 	case "cont":

@@ -980,6 +980,9 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 		return
 	}
 	d := g.drawSetup2(fp)
+	if d != nil {
+		d.q = m.rq
+	}
 	if gl2Debug != nil {
 		gl2Debug(g, fp, d, len(idx))
 	}

@@ -25,6 +25,7 @@ type drawUnit struct {
 }
 
 type drawState struct {
+	q      *rasterQueue // where its triangles go (nil: drawn at once)
 	premul bool // the colour channels are multiplied by alpha (fragProg.premul)
 	overOne   bool // colours may go over 1 (a shader's): GL ES 1 clamps them
 	col       *glSurface
@@ -198,6 +199,7 @@ func (m *Machine) glDraw(g *glCtx, mode uint32, idx []int) {
 	if d == nil {
 		return
 	}
+	d.q = m.rq
 	mvp := matMul(&g.proj[len(g.proj)-1], &g.mv[len(g.mv)-1])
 	maxI := 0
 	for _, i := range idx {
@@ -447,7 +449,7 @@ func (d *drawState) raster(a, b, c glVert) {
 		return
 	}
 	// rows write disjoint pixels, so they can be shared out between CPUs
-	parallelRows(miny, maxy, (maxx-minx)*(maxy-miny), func(ya, yb int) {
+	d.emit(miny, maxy, (maxx-minx)*(maxy-miny), func(ya, yb int) {
 		d.rasterRows(ya, yb, minx, maxx, ex, ey, ec, tl, inv, sz, iw, persp, flatZ, flatCol, &col, &tcs)
 	})
 }
@@ -546,17 +548,22 @@ func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl
 func (d *drawState) rect(x0, y0, x1, y1, z float32, col [4]float32) {
 	ix0, iy0 := max(int(x0+0.5), d.x0), max(int(y0+0.5), d.y0)
 	ix1, iy1 := min(int(x1+0.5), d.x1), min(int(y1+0.5), d.y1)
-	for y := iy0; y < iy1; y++ {
-		for x := ix0; x < ix1; x++ {
-			pi := y*d.col.w + x
-			if !d.testDepthStencil(pi, z) {
-				continue
-			}
-			if d.fragment(d.col.pix[pi*4:pi*4+4], col) {
-				d.stencilPassed(pi)
+	if ix0 >= ix1 || iy0 >= iy1 {
+		return
+	}
+	d.emit(iy0, iy1, (ix1-ix0)*(iy1-iy0), func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			for x := ix0; x < ix1; x++ {
+				pi := y*d.col.w + x
+				if !d.testDepthStencil(pi, z) {
+					continue
+				}
+				if d.fragment(d.col.pix[pi*4:pi*4+4], col) {
+					d.stencilPassed(pi)
+				}
 			}
 		}
-	}
+	})
 }
 
 func depthPass(f uint32, z, cur float32) bool {
@@ -847,6 +854,7 @@ func (m *Machine) glDrawTex(g *glCtx, x, y, z, w, h float32) {
 	if d == nil || w <= 0 || h <= 0 {
 		return
 	}
+	m.rq.flush() // drawn at once, after what is queued
 	crops := make([][4]float32, len(d.units))
 	for i, u := range d.units {
 		cr, ok := m.glCrop(u.t)

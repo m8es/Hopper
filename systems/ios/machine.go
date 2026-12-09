@@ -59,7 +59,9 @@ type Machine struct {
 	libs           []*ELFLib   // its libraries
 	jni            *jniState   // its Java (jni.go)
 	glSetCurrent   func(g *glCtx)
-	egl            *eglState // Android's EGL (egl.go)
+	rq             *rasterQueue // triangles waiting to be drawn (glfast.go)
+	glWrap         bool         // GL calls registered from now on draw the queue first
+	egl            *eglState    // Android's EGL (egl.go)
 	sigActs        map[uint32]sigAction
 	javaQueue      []func() // Java work posted to other threads (android_java.go)
 	inJavaQueue    bool
@@ -209,6 +211,9 @@ func (m *Machine) stop(why string) {
 // Register implements an imported function by name (with its leading
 // underscore, as the executable names it).
 func (m *Machine) Register(name string, fn HostFunc) {
+	if m.glWrap {
+		fn = glFlushFirst(name, fn)
+	}
 	if i, ok := m.importIdx[name]; ok {
 		m.imports[i].fn = fn
 		return

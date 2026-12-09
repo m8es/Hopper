@@ -25,6 +25,7 @@ func registerAll(m *Machine) {
 		f(m)
 	}
 	registerThreads(m) // last: replaces the single-thread stand-ins
+	wrapGLFlush(m)
 }
 
 // extraRegistrations lets other files add libraries.

@@ -578,6 +578,7 @@ func (m *Machine) AndroidStepFor(dt time.Duration) bool {
 	// worker thread would otherwise get a sliver a frame: on a phone it
 	// has a core of its own)
 	m.runThreadsFor(t0, max(dt*3/4, time.Since(t0)*2))
+	m.rq.flush()
 	m.mixFrame()
 	return m.Halt == ""
 }
