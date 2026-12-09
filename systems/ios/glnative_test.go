@@ -54,3 +54,14 @@ func TestNativeFrag(t *testing.T) {
 		}
 	}
 }
+
+func TestHalfToFloat(t *testing.T) {
+	for _, c := range []struct {
+		h uint16
+		f float32
+	}{{0x3c00, 1}, {0xc000, -2}, {0x3555, 0.33325195}, {0x7bff, 65504}, {0x0001, 5.9604645e-08}, {0x8000, 0}, {0x0400, 6.1035156e-05}} {
+		if got := halfToFloat(c.h); got != c.f {
+			t.Errorf("half %#x: %v, want %v", c.h, got, c.f)
+		}
+	}
+}

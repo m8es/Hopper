@@ -1226,6 +1226,9 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 		if fp.skip {
 			return
 		}
+		if glDebug != nil {
+			glDebug(g, &va, &vb, &vc, d)
+		}
 		d.clipTriangle(va, vb, vc)
 	}
 	n := len(idx)

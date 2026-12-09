@@ -127,6 +127,33 @@ func simpleEnv(e texEnv) texEnv {
 }
 
 // fetch reads component k of element i of an array.
+// GL ES 3's and OES_vertex_half_float's 16-bit floats (Unity's compressed
+// vertex channels).
+const (
+	glHALF_FLOAT     = 0x140B
+	glHALF_FLOAT_OES = 0x8D61
+)
+
+// halfToFloat widens an IEEE 754 half.
+func halfToFloat(h uint16) float32 {
+	sign := uint32(h>>15) << 31
+	exp := uint32(h>>10) & 0x1f
+	man := uint32(h) & 0x3ff
+	switch {
+	case exp == 0 && man == 0:
+		return math.Float32frombits(sign)
+	case exp == 0: // subnormal: man × 2^-24
+		v := float32(man) / (1 << 24)
+		if sign != 0 {
+			v = -v
+		}
+		return v
+	case exp == 31:
+		return math.Float32frombits(sign | 0x7f800000 | man<<13)
+	}
+	return math.Float32frombits(sign | (exp+112)<<23 | man<<13)
+}
+
 func (m *Machine) fetch(g *glCtx, p *glPointer, i, k int, norm bool) float32 {
 	base := p.ptr
 	if p.buffer != 0 {
@@ -138,7 +165,7 @@ func (m *Machine) fetch(g *glCtx, p *glPointer, i, k int, norm bool) float32 {
 	switch p.typ {
 	case glFLOAT, glFIXED:
 		sz = 4
-	case glSHORT, glUNSIGNED_SHORT:
+	case glSHORT, glUNSIGNED_SHORT, glHALF_FLOAT, glHALF_FLOAT_OES:
 		sz = 2
 	default:
 		sz = 1
@@ -153,6 +180,8 @@ func (m *Machine) fetch(g *glCtx, p *glPointer, i, k int, norm bool) float32 {
 		return m.f32at(a)
 	case glFIXED:
 		return float32(int32(m.r32(a))) / 65536
+	case glHALF_FLOAT, glHALF_FLOAT_OES:
+		return halfToFloat(m.r16(a))
 	case glSHORT:
 		v := float32(int16(m.r16(a)))
 		if norm {
