@@ -451,7 +451,11 @@ func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl
 			b0, b1, b2 := e0*inv, e1*inv, e2*inv
 			z := sz[0]
 			if !flatZ {
-				z = b0*sz[0] + b1*sz[1] + b2*sz[2]
+				// from vertex 0: the weights' sum is 1 only to about
+				// 1e-5 (the edge functions are differences of large
+				// products), and a perspective scene's depths differ by
+				// less than that
+				z = sz[0] + b1*(sz[1]-sz[0]) + b2*(sz[2]-sz[0])
 			}
 			pi := y*cw + x
 			if d.depthTest && !depthPass(d.dFunc, z, d.dep[pi]) {

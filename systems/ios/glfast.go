@@ -272,7 +272,7 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 					if flatZ {
 						z = sz[0]
 					} else {
-						z = e0*inv*sz[0] + e1*inv*sz[1] + e2*inv*sz[2]
+						z = sz[0] + e1*inv*(sz[1]-sz[0]) + e2*inv*(sz[2]-sz[0])
 					}
 					if !depthPass(dFunc, z, dep[row+x]) {
 						continue

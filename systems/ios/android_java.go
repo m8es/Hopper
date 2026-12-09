@@ -15,11 +15,14 @@ import (
 // as Unity's player needs them: the activity (a Context), files and
 // folders, the display, preferences, Build and Locale.
 
-// The emulated tablet's screen (landscape), like a 7-inch tablet of 2015.
+// The emulated tablet's screen (landscape), like a 7-inch tablet of 2015
+// at a lower resolution: every pixel is drawn in software, and 960×600
+// takes about half the time of 1280×800 while still looking sharp once
+// scaled up.
 const (
-	androidW   = 1280
-	androidH   = 800
-	androidDPI = 213
+	androidW   = 960
+	androidH   = 600
+	androidDPI = 160
 )
 
 // javaStatics are static fields' values: numbers, or strings.
