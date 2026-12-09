@@ -2,7 +2,7 @@ package ios
 
 // The Smart Cycle bike, as its games hear it. On a tablet, the bike's
 // Bluetooth reports go through Fisher-Price's Java bridge, which passes
-// each change to the game's ApiNativeBridgeListener object as a Unity
+// each change to the game's hardware object as a Unity
 // message: NotifyCharacteristicsChanged("[KEY:VALUE,KEY:VALUE,...]").
 // The game parses those pairs (keys and values below) and needs nothing
 // else, so Hopper sends the same messages from the player's controls.
@@ -38,16 +38,25 @@ type bikeState struct {
 	lastPedal float64 // clock of the last pedal report
 }
 
+// smartCycleObject is the game object the bridge's messages go to (the
+// game's hardware script, instantiated from a prefab).
+const smartCycleObject = "ApiHardwareObject(Clone)"
+
 func init() {
 	ub := "com/fisherprice/smartcycle/unitybridge/UnityBridge"
 	// The game asks for Bluetooth when it wants the bike: the bridge then
 	// reports the bike as connected, as a paired bike does in a moment.
 	connect := func(c *jcall) uint64 {
 		m := c.m
+		// the game acts on a change of state while it searches: connecting,
+		// then connected a frame later
 		m.javaLater(func() {
-			m.AndroidSendMessage("ApiNativeBridgeListener", "NotifyConnectionChanged", "[CONNECTED_STATUS:CONNECTED]")
-			m.bike.connected = true
-			m.bike.sent = Bike{Pedal: -1 << 20} // send every control again
+			m.AndroidSendMessage(smartCycleObject, "NotifyConnectionChanged", "[CONNECTED_STATUS:CONNECTING]")
+			m.javaLater(func() {
+				m.AndroidSendMessage(smartCycleObject, "NotifyConnectionChanged", "[CONNECTED_STATUS:CONNECTED]")
+				m.bike.connected = true
+				m.bike.sent = Bike{Pedal: -1 << 20} // send every control again
+			})
 		})
 		return 0
 	}
@@ -90,7 +99,7 @@ func (m *Machine) AndroidBike(b Bike) {
 	s := &m.bike
 	if !s.connected {
 		s.connected = true
-		m.AndroidSendMessage("ApiNativeBridgeListener", "NotifyConnectionChanged", "[CONNECTED_STATUS:CONNECTED]")
+		m.AndroidSendMessage(smartCycleObject, "NotifyConnectionChanged", "[CONNECTED_STATUS:CONNECTED]")
 		s.sent = Bike{Pedal: -1 << 20} // everything differs
 	}
 	b.Steer = min(max(b.Steer, -4), 4)
@@ -126,5 +135,5 @@ func (m *Machine) AndroidBike(b Bike) {
 	if len(kv) == 0 {
 		return
 	}
-	m.AndroidSendMessage("ApiNativeBridgeListener", "NotifyCharacteristicsChanged", "["+strings.Join(kv, ",")+"]")
+	m.AndroidSendMessage(smartCycleObject, "NotifyCharacteristicsChanged", "["+strings.Join(kv, ",")+"]")
 }
