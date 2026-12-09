@@ -16,14 +16,14 @@ import (
 // pixProg is a fragment shader run per pixel for one draw.
 type pixProg struct {
 	cubes [glUnits]*glTex // cube maps bound at the draw, by unit
-	sh   *glslShader
-	fc   *glslProg
-	fr   []float32
-	vary [][2]int // per varying: frame offset, components (packed in glVert.vary in this order)
-	nv   int      // floats in glVert.vary
-	out  int      // gl_FragColor's offset
-	tex  map[int]*drawUnit
-	g    *glCtx
+	sh    *glslShader
+	fc    *glslProg
+	fr    []float32
+	vary  [][2]int // per varying: frame offset, components (packed in glVert.vary in this order)
+	nv    int      // floats in glVert.vary
+	out   int      // gl_FragColor's offset
+	tex   map[int]*drawUnit
+	g     *glCtx
 	// a shader with one texture lookup, at the varying whose floats start
 	// at tcAt in glVert.vary (-1: none), on unit texUnit: where its other
 	// varyings are the same at a triangle's corners, its colour depends

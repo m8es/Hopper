@@ -70,7 +70,7 @@ type glslProg struct {
 	texFr func(fr []float32, unit int, coord []float32, out []float32)
 	// cubeFr does textureCube lookups (coord: a direction) the same way
 	cubeFr func(fr []float32, unit int, coord []float32, out []float32)
-	ctx   int
+	ctx    int
 	// disc is the frame slot set when the shader discarded (in the
 	// frame, so that frames can run on several goroutines at once)
 	disc int
