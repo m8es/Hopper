@@ -976,6 +976,13 @@ func registerGL(m *Machine) {
 				t.format = 0x1907
 			}
 		default:
+			if pix, ok := decodeETC(m.bytes(data, size), w, h, fmt); ok {
+				t.pix = pix
+				if fmt == 0x8D64 || fmt == 0x9274 || fmt == 0x9275 {
+					t.format = 0x1907
+				}
+				break
+			}
 			t.pix = make([]byte, w*h*4)
 			m.logOnce(fmtSprintf("gl: unsupported compressed texture format %#x", fmt))
 		}
