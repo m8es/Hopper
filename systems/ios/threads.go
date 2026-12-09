@@ -460,6 +460,7 @@ func registerThreads(m *Machine) {
 					m.Ret(16) // EBUSY
 					return
 				}
+				m.Log("threads: thread %#x takes mutex %#x from %#x after waiting", me, p, s.owner)
 				break // give up waiting rather than hang
 			}
 			if m.curThread != nil {
@@ -467,6 +468,7 @@ func registerThreads(m *Machine) {
 					s.waiting = true
 					return
 				}
+				m.Log("threads: thread %#x takes mutex %#x from %#x inside a host callback", me, p, s.owner)
 				break // inside a host callback: it can't wait, so it takes the lock
 			}
 			// the main thread is blocked: time passes, so an owner that

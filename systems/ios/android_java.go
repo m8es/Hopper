@@ -143,7 +143,7 @@ func init() {
 	for _, n := range []string{"setTitle", "setMessage"} {
 		n := n
 		jm[ad+"."+n+"(Ljava/lang/CharSequence;)L"+ad+";"] = func(c *jcall) uint64 {
-			c.m.Log("android: dialog %s: %s", n[3:], c.Str(0))
+			c.m.Log("android: dialog %s: %s (lr %#x)", n[3:], c.Str(0), c.m.CPU.R[14])
 			return self(c)
 		}
 	}
