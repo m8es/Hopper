@@ -180,6 +180,7 @@ type glslGlobal struct {
 }
 
 type glslShader struct {
+	src     string // as given (fast paths recognise some shaders by it)
 	globals []glslGlobal
 	funcs   map[string]*glslFunc
 	err     string

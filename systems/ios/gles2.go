@@ -186,6 +186,7 @@ func registerGLES2(m *Machine, c func() *glCtx) {
 		if s := shaders[m.Arg(0)]; s != nil {
 			// GL ES 2 has one colour output: gl_FragData[0] is gl_FragColor
 			s.sh = parseGLSL(strings.ReplaceAll(s.src, "gl_FragData[0]", "gl_FragColor"))
+			s.sh.src = s.src
 			if pixDebugSrc != nil {
 				pixDebugSrc[s.sh] = s.src
 			}

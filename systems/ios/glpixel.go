@@ -28,6 +28,9 @@ type pixProg struct {
 	// varyings are the same at a triangle's corners, its colour depends
 	// only on the texel, so results are kept by texel (memo) and the
 	// shader runs once per distinct texel instead of once per pixel
+	// native: the shader done in Go (a known shader, glnative.go); it
+	// writes gl_FragColor into the frame and reports false for a discard
+	native func(fr []float32) bool
 	tcAt    int
 	texUnit int
 	memo    map[uint32][4]float32
@@ -108,7 +111,16 @@ func newPixProg(g *glCtx, p *glProgram, fp *fragProg) *pixProg {
 		c := du.sample(coord[0], coord[1])
 		copy(out, c[:])
 	}
+	pp.native = nativeFrag(pp, p.fsh)
 	return pp
+}
+
+// run runs the shader on a frame.
+func (pp *pixProg) run(fr []float32) bool {
+	if pp.native != nil {
+		return pp.native(fr)
+	}
+	return pp.fc.Run(fr)
 }
 
 // rasterPixel draws a triangle (window coordinates already worked out by
@@ -253,7 +265,7 @@ func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, e
 					}
 				}
 				fr[o], fr[o+1], fr[o+2], fr[o+3] = 0, 0, 0, 0
-				if !pp.fc.Run(fr) {
+				if !pp.run(fr) {
 					continue // discarded
 				}
 				out := [4]float32{fr[o], fr[o+1], fr[o+2], fr[o+3]}
