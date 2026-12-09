@@ -793,7 +793,9 @@ func fragLinearC(fc *glslProg, fr []float32) bool {
 	o := fc.globals["gl_FragColor"].off
 	var res [3][4]float32
 	for i, probe := range []float32{0, 0.5, 1} {
-		fc.tex = func(unit int, coord []float32, out []float32) { out[0], out[1], out[2], out[3] = probe, probe, probe, probe }
+		fc.tex = func(unit int, coord []float32, out []float32) {
+			out[0], out[1], out[2], out[3] = probe, probe, probe, probe
+		}
 		clear(fr[o : o+4])
 		if !fc.Run(fr) {
 			return false
