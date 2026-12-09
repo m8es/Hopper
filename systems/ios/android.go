@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -105,6 +106,35 @@ func OpenAndroidApp(p string) (*AndroidApp, error) {
 			a.Package = strings.TrimSuffix(path.Base(apkFile.Name), ".apk")
 		}
 	}
+	if pkg, ver, code := manifestInfoOf(a.apkData); pkg != "" {
+		if a.Package == "" || a.Package == strings.TrimSuffix(path.Base(p), path.Ext(p)) {
+			a.Package = pkg
+		}
+		if a.Version == "" {
+			a.Version = ver
+		}
+		if a.VersionCode == 0 {
+			a.VersionCode = code
+		}
+	}
+	if len(a.obbs) == 0 && a.Package != "" {
+		// a plain .apk: its OBB (the game's files) may sit beside it
+		for _, o := range siblingOBBs(p, a.Package) {
+			b, err := os.ReadFile(o)
+			if err != nil {
+				return nil, err
+			}
+			name := path.Base(filepath.ToSlash(o))
+			if !strings.HasPrefix(name, "main.") && !strings.HasPrefix(name, "patch.") {
+				code := a.VersionCode
+				if code == 0 {
+					code = 1
+				}
+				name = "main." + itoa32(uint32(code)) + "." + a.Package + ".obb"
+			}
+			a.obbs["/sdcard/Android/obb/"+a.Package+"/"+name] = b
+		}
+	}
 	if len(a.obbs) > 0 {
 		// Unity finds a split game's files in its .apk: give it one that
 		// holds the OBBs' files too
@@ -130,6 +160,54 @@ func OpenAndroidApp(p string) (*AndroidApp, error) {
 }
 
 func (a *AndroidApp) Close() error { return a.f.Close() }
+
+// manifestInfoOf reads the package and version from an .apk's manifest.
+func manifestInfoOf(apk []byte) (string, string, int) {
+	z, err := zip.NewReader(bytes.NewReader(apk), int64(len(apk)))
+	if err != nil {
+		return "", "", 0
+	}
+	f, err := z.Open("AndroidManifest.xml")
+	if err != nil {
+		return "", "", 0
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return "", "", 0
+	}
+	return manifestInfo(b)
+}
+
+// siblingOBBs finds the OBB files next to an .apk that belong to package
+// pkg: named for it (main.<version>.<package>.obb, or with the package's
+// dots as underscores, as download sites rename them), or sharing the
+// .apk's own name.
+func siblingOBBs(apkPath, pkg string) []string {
+	dir := filepath.Dir(apkPath)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(apkPath), filepath.Ext(apkPath)))
+	keys := []string{strings.ToLower(pkg), strings.ToLower(strings.ReplaceAll(pkg, ".", "_"))}
+	var out []string
+	for _, e := range ents {
+		n := strings.ToLower(e.Name())
+		if e.IsDir() || !strings.HasSuffix(n, ".obb") {
+			continue
+		}
+		stem := strings.TrimSuffix(n, ".obb")
+		ok := stem == base
+		for _, k := range keys {
+			ok = ok || strings.Contains(n, k)
+		}
+		if ok {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+	return out
+}
 
 // ReadFile reads a file from the .apk.
 func (a *AndroidApp) ReadFile(name string) ([]byte, error) {
