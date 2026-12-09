@@ -139,11 +139,10 @@ func registerAssets(m *Machine) {
 			m.Ret(^uint32(0))
 			return
 		}
-		m.nextFile++
-		m.files[m.nextFile] = &cFile{data: m.Android.apkData}
+		id := m.fileID(&cFile{data: m.Android.apkData})
 		m.w32(m.Arg(1), uint32(a.off))
 		m.w32(m.Arg(2), uint32(len(a.data)))
-		m.Ret(m.nextFile + 2) // descriptors are file ids + 2
+		m.Ret(id + 2) // descriptors are file ids + 2
 	})
 	reg("_AAssetManager_openDir", func(m *Machine) {
 		dir := strings.Trim(path.Clean("assets/"+m.cstring(m.Arg(1))), "/") + "/"

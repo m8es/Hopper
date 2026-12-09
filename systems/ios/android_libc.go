@@ -27,9 +27,7 @@ func registerAndroid(m *Machine) {
 	// stdin, stdout and stderr: three 84-byte FILEs in a row (__sF)
 	sF := m.malloc(3 * 84)
 	for i, std := range []int{0, 1, 2} {
-		m.nextFile++
-		m.files[m.nextFile] = &cFile{std: std}
-		m.w32(sF+uint32(i)*84, m.nextFile)
+		m.w32(sF+uint32(i)*84, m.fileID(&cFile{std: std}))
 	}
 	androidData["__sF"] = func(m *Machine) uint32 { return sF }
 	guard := m.malloc(4)
@@ -181,7 +179,7 @@ func registerAndroid(m *Machine) {
 	reg("_madvise", ret0)
 	// sysconf with bionic's numbering
 	reg("_sysconf", func(m *Machine) {
-		v, ok := map[uint32]uint32{0x06: 100, 0x07: 1024, 0x27: 4096, 0x28: 4096, 0x60: 2, 0x61: 2,
+		v, ok := map[uint32]uint32{0x06: 100, 0x07: 1024, 0x27: 4096, 0x28: 4096, 0x0b: 1024, 0x60: 2, 0x61: 2,
 			0x62: 1856000 / 4, 0x63: 600000 / 4, 0x00: 0x20000, 0x01: 256, 0x02: 100, 0x03: 0x40000}[m.Arg(0)]
 		if !ok {
 			m.w32(m.errnoP, 22)
@@ -575,13 +573,9 @@ func registerAndroid(m *Machine) {
 	reg("_epoll_ctl", ret0)
 	reg("_epoll_wait", func(m *Machine) { m.Ret(0); m.block(float64(int32(m.Arg(3))) / 1000) })
 	reg("_pipe", func(m *Machine) {
-		m.nextFile++
-		a := m.nextFile
-		m.files[a] = &cFile{}
-		m.nextFile++
-		m.files[m.nextFile] = &cFile{}
-		m.w32(m.Arg(0), a)
-		m.w32(m.Arg(0)+4, m.nextFile)
+		// descriptors are file ids + 2
+		m.w32(m.Arg(0), m.fileID(&cFile{})+2)
+		m.w32(m.Arg(0)+4, m.fileID(&cFile{})+2)
 		m.Ret(0)
 	})
 	reg("_poll", func(m *Machine) { m.Ret(0) })

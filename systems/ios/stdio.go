@@ -17,13 +17,23 @@ func (m *Machine) fileOf(p uint32) *cFile {
 	return m.files[m.r32(p)]
 }
 
+// fileID files f under the lowest free id, as a descriptor is the lowest
+// one free: a program that opens and closes many files keeps small
+// descriptors (Mono refuses one past the table size it was told).
+func (m *Machine) fileID(f *cFile) uint32 {
+	id := uint32(1)
+	for m.files[id] != nil {
+		id++
+	}
+	m.files[id] = f
+	return id
+}
+
 func registerStdio(m *Machine) {
 	o := m.objc
 	m.files = map[uint32]*cFile{}
 	newFile := func(f *cFile) uint32 {
-		m.nextFile++
-		id := m.nextFile
-		m.files[id] = f
+		id := m.fileID(f)
 		p := m.malloc(88) // sizeof(FILE)
 		m.w32(p, id)
 		return p
@@ -290,8 +300,7 @@ func registerStdio(m *Machine) {
 		return func(m *Machine) { setErrno(m, e); m.Ret(0xffffffff) }
 	}
 	reg("_socket", func(m *Machine) {
-		newFile(&cFile{udp: m.Arg(1) == 2}) // SOCK_DGRAM
-		m.Ret(m.nextFile + 2)
+		m.Ret(m.fileID(&cFile{udp: m.Arg(1) == 2}) + 2) // SOCK_DGRAM
 	})
 	// connecting a datagram socket sends nothing (Unity's GetLocalIP does it
 	// to learn the local address); a stream socket reaches nobody
@@ -492,8 +501,7 @@ func registerStdio(m *Machine) {
 			}
 			f.data = b
 		}
-		newFile(f)
-		m.Ret(m.nextFile + 2)
+		m.Ret(m.fileID(f) + 2)
 	})
 	fdFile := func(fd uint32) *cFile {
 		if fd < 3 {
