@@ -1569,6 +1569,60 @@ func (r *glslRun) builtin(name string, args []*glslVal) *glslVal {
 			out.c[i] = symConst(float32(v - d*math.Floor(v/d)))
 		}
 		return out
+	case "lessThan", "lessThanEqual", "greaterThan", "greaterThanEqual", "equal", "notEqual":
+		if len(a) < 2 {
+			break
+		}
+		for i := range out.c {
+			x, y := get(a[0], i), get(a[1], i)
+			if !x.isConst() || !y.isConst() {
+				r.unsure = true
+				out.c[i] = symConst(1)
+				continue
+			}
+			var b bool
+			switch name {
+			case "lessThan":
+				b = x.val() < y.val()
+			case "lessThanEqual":
+				b = x.val() <= y.val()
+			case "greaterThan":
+				b = x.val() > y.val()
+			case "greaterThanEqual":
+				b = x.val() >= y.val()
+			case "equal":
+				b = x.val() == y.val()
+			default:
+				b = x.val() != y.val()
+			}
+			out.c[i] = symConst(map[bool]float32{true: 1, false: 0}[b])
+		}
+		out.typ = "b" + vecType(n)
+		return out
+	case "any", "all":
+		res := name == "all"
+		for _, x := range a[0].c {
+			if !x.isConst() {
+				r.unsure = true
+				continue
+			}
+			if (x.val() != 0) != res {
+				res = !res
+				break
+			}
+		}
+		return &glslVal{typ: "bool", c: []sym{symConst(map[bool]float32{true: 1, false: 0}[res])}}
+	case "not":
+		for i := range out.c {
+			x := get(a[0], i)
+			if !x.isConst() {
+				r.unsure = true
+				out.c[i] = x
+				continue
+			}
+			out.c[i] = symConst(map[bool]float32{true: 0, false: 1}[x.val() != 0])
+		}
+		return out
 	case "step":
 		for i := range out.c {
 			e, x := get(a[0], i), get(a[1], i)

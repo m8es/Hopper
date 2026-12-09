@@ -48,6 +48,9 @@ type drawState struct {
 	vp        [4]float32
 	prog      *fragProg // an ES 2 fragment shader, when not plain texturing
 	pix       *pixProg  // or one run at every pixel
+	stOn      bool      // stencil test (glstencil.go)
+	sten      []uint8
+	st        stencilState
 }
 
 func (g *glCtx) drawSetup() *drawState {
@@ -61,6 +64,11 @@ func (g *glCtx) drawSetup() *drawState {
 		cull: g.enabled[glCULL_FACE], ccwFront: g.frontFace != 0x0900}
 	if d.depthTest || g.depthMask {
 		d.dep = dep
+	}
+	if g.enabled[glSTENCIL_TEST] {
+		if sten := g.stencilOf(g.drawFBO); sten != nil {
+			d.stOn, d.sten, d.st = true, sten, g.st
+		}
 	}
 	switch g.cullFace {
 	case 0x0404:
@@ -473,7 +481,7 @@ func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl
 				z = sz[0] + b1*(sz[1]-sz[0]) + b2*(sz[2]-sz[0])
 			}
 			pi := y*cw + x
-			if d.depthTest && !depthPass(d.dFunc, z, d.dep[pi]) {
+			if !d.testDepthStencil(pi, z) {
 				continue
 			}
 			w := float32(1)
@@ -511,6 +519,7 @@ func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl
 				if d.dep != nil && d.dMask && d.depthTest {
 					d.dep[pi] = z
 				}
+				d.stencilPassed(pi)
 				continue
 			}
 			for u := 0; u < nu; u++ {
@@ -524,6 +533,7 @@ func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl
 			if d.dep != nil && d.dMask && d.depthTest {
 				d.dep[pi] = z
 			}
+			d.stencilPassed(pi)
 		}
 	}
 }
@@ -535,10 +545,12 @@ func (d *drawState) rect(x0, y0, x1, y1, z float32, col [4]float32) {
 	for y := iy0; y < iy1; y++ {
 		for x := ix0; x < ix1; x++ {
 			pi := y*d.col.w + x
-			if d.depthTest && !depthPass(d.dFunc, z, d.dep[pi]) {
+			if !d.testDepthStencil(pi, z) {
 				continue
 			}
-			d.fragment(d.col.pix[pi*4:pi*4+4], col)
+			if d.fragment(d.col.pix[pi*4:pi*4+4], col) {
+				d.stencilPassed(pi)
+			}
 		}
 	}
 }

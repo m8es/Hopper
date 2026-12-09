@@ -101,6 +101,9 @@ func (c *glslComp) lookup(name string) (cVar, bool) {
 	return v, ok
 }
 
+// glslCompileErr is why the last shader wasn't compiled.
+var glslCompileErr string
+
 // compileGLSL compiles a parsed shader; nil when it uses something the
 // compiled form doesn't follow.
 func compileGLSL(sh *glslShader, frag bool) (p *glslProg) {
@@ -109,6 +112,7 @@ func compileGLSL(sh *glslShader, frag bool) (p *glslProg) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
+			glslCompileErr = toString(r)
 			p = nil
 		}
 	}()
@@ -123,6 +127,7 @@ func compileGLSL(sh *glslShader, frag bool) (p *glslProg) {
 		p.globals["gl_FragCoord"] = cVar{typ: "vec4", off: c.alloc(4)}
 		p.globals["gl_FrontFacing"] = cVar{typ: "bool", off: c.konst(1)}
 		p.globals["gl_PointCoord"] = cVar{typ: "vec2", off: c.alloc(2)}
+		p.globals["gl_FragDepthEXT"] = cVar{typ: "float", off: c.alloc(1)} // written, not used
 	} else {
 		p.globals["gl_Position"] = cVar{typ: "vec4", off: c.alloc(4)}
 		p.globals["gl_PointSize"] = cVar{typ: "float", off: c.alloc(1)}
@@ -989,6 +994,51 @@ func (c *glslComp) call(n *glslNode) cv {
 				s = float32(math.Sqrt(float64(s)))
 			}
 			fr[o] = s
+		})}
+	case "lessThan", "lessThanEqual", "greaterThan", "greaterThanEqual", "equal", "notEqual":
+		a, b := args[0], args[1]
+		o := c.alloc(a.n)
+		var f func(x, y float32) bool
+		switch name {
+		case "lessThan":
+			f = func(x, y float32) bool { return x < y }
+		case "lessThanEqual":
+			f = func(x, y float32) bool { return x <= y }
+		case "greaterThan":
+			f = func(x, y float32) bool { return x > y }
+		case "greaterThanEqual":
+			f = func(x, y float32) bool { return x >= y }
+		case "equal":
+			f = func(x, y float32) bool { return x == y }
+		default:
+			f = func(x, y float32) bool { return x != y }
+		}
+		return cv{typ: "b" + vecType(a.n), n: a.n, off: o, run: then(pre, func(fr []float32) {
+			for i := 0; i < a.n; i++ {
+				fr[o+i] = b2f(f(fr[a.off+i], fr[b.off+i]))
+			}
+		})}
+	case "any", "all", "not":
+		a := args[0]
+		if name == "not" {
+			o := c.alloc(a.n)
+			return cv{typ: a.typ, n: a.n, off: o, run: then(pre, func(fr []float32) {
+				for i := 0; i < a.n; i++ {
+					fr[o+i] = b2f(fr[a.off+i] == 0)
+				}
+			})}
+		}
+		o := c.alloc(1)
+		all := name == "all"
+		return cv{typ: "bool", n: 1, off: o, run: then(pre, func(fr []float32) {
+			r := all
+			for i := 0; i < a.n; i++ {
+				if (fr[a.off+i] != 0) != all {
+					r = !all
+					break
+				}
+			}
+			fr[o] = b2f(r)
 		})}
 	case "cross":
 		o := c.alloc(3)

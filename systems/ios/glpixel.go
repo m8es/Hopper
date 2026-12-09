@@ -91,7 +91,7 @@ func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, e
 			b0, b1, b2 := e0*inv, e1*inv, e2*inv
 			z := sz[0] + b1*(sz[1]-sz[0]) + b2*(sz[2]-sz[0])
 			pi := y*cw + x
-			if d.depthTest && !depthPass(d.dFunc, z, d.dep[pi]) {
+			if !d.testDepthStencil(pi, z) {
 				continue
 			}
 			w := float32(1)
@@ -118,6 +118,7 @@ func (d *drawState) rasterPixel(vs [3]*glVert, minx, miny, maxx, maxy int, ex, e
 			if d.dep != nil && d.dMask && d.depthTest {
 				d.dep[pi] = z
 			}
+			d.stencilPassed(pi)
 		}
 	}
 }

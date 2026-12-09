@@ -54,6 +54,7 @@ type glTex struct {
 type glRB struct {
 	glSurface
 	depth []float32
+	sten  []uint8 // stencil, for a format that has it
 	isDep bool
 	layer uint32 // the CAEAGLLayer it was given by renderbufferStorage:fromDrawable:
 }
@@ -65,6 +66,7 @@ type glBuf struct {
 type glFBO struct {
 	color, depth uint32 // renderbuffer names
 	colorTex     uint32 // or a texture
+	stencil      uint32 // the stencil's renderbuffer, when not the depth one
 }
 
 type glShare struct {
@@ -132,6 +134,7 @@ type glCtx struct {
 	alphaRef   float32
 	depthFunc  uint32
 	depthMask  bool
+	st         stencilState
 	colorMask  [4]bool
 	cullFace   uint32
 	frontFace  uint32
@@ -191,7 +194,7 @@ func newGLCtx(obj, api uint32, share *glShare) *glCtx {
 	c := &glCtx{obj: obj, api: api, share: share, enabled: map[uint32]bool{0x0BD0: true}, arrays: map[uint32]bool{},
 		fbos: map[uint32]*glFBO{}, clearDepth: 1, color: [4]float32{1, 1, 1, 1}, blendSrc: 1, blendDst: 0, blendSrcA: 1, blendDstA: 0,
 		alphaFunc: 0x0207, depthFunc: 0x0201, depthMask: true, colorMask: [4]bool{true, true, true, true}, cullFace: 0x0405,
-		frontFace: 0x0901, matMode: glMODELVIEW, unpack: 4, pack: 4, pointSize: 1}
+		frontFace: 0x0901, matMode: glMODELVIEW, unpack: 4, pack: 4, pointSize: 1, st: defaultStencil()}
 	c.mv = [][16]float32{ident16()}
 	c.proj = [][16]float32{ident16()}
 	for i := range c.texMat {
@@ -436,7 +439,6 @@ func registerGL(m *Machine) {
 		c().clearCol = [4]float32{m.ArgF(0), m.ArgF(1), m.ArgF(2), m.ArgF(3)}
 	})
 	reg("_glClearDepthf", func(m *Machine) { c().clearDepth = m.ArgF(0) })
-	reg("_glClearStencil", func(m *Machine) {})
 	reg("_glViewport", func(m *Machine) {
 		c().viewport = [4]int32{int32(m.Arg(0)), int32(m.Arg(1)), int32(m.Arg(2)), int32(m.Arg(3))}
 	})
@@ -477,8 +479,7 @@ func registerGL(m *Machine) {
 	})
 	for _, n := range []string{"_glHint", "_glFinish", "_glFlush", "_glShadeModel", "_glLineWidth", "_glPolygonOffset",
 		"_glFogf", "_glFogfv", "_glFogx", "_glLightModelf", "_glLightModelfv", "_glLightf", "_glLightfv", "_glMaterialf",
-		"_glMaterialfv", "_glNormal3f", "_glStencilFunc", "_glStencilFuncSeparate", "_glStencilMask", "_glStencilOp",
-		"_glStencilOpSeparate", "_glDiscardFramebufferEXT", "_glBlendEquationSeparate", "_glBlendEquation", "_glBlendEquationOES",
+		"_glMaterialfv", "_glNormal3f", "_glDiscardFramebufferEXT", "_glBlendEquationSeparate", "_glBlendEquation", "_glBlendEquationOES",
 		"_glDepthRangef", "_glSampleCoverage", "_glLogicOp", "_glClipPlanef", "_glPointParameterf", "_glPointParameterfv",
 		"_glTexParameterfv", "_glTexParameteriv", "_glGetTexParameteriv", "_glPointSizePointerOES", "_glLightModelx", "_glFogxv"} {
 		reg(n, func(m *Machine) {})
@@ -1077,6 +1078,10 @@ func registerGL(m *Machine) {
 			rb.isDep = true
 			rb.depth = make([]float32, w*h)
 			rb.pix = nil
+			rb.sten = nil
+			if format == 0x88F0 || format == 0x8D48 {
+				rb.sten = make([]uint8, w*h)
+			}
 		default:
 			rb.isDep = false
 			rb.pix = make([]byte, w*h*4)
@@ -1129,6 +1134,10 @@ func registerGL(m *Machine) {
 			f.color, f.colorTex = m.Arg(3), 0
 		case glDEPTH_ATTACHMENT:
 			f.depth = m.Arg(3)
+		case 0x8D20: // STENCIL_ATTACHMENT
+			f.stencil = m.Arg(3)
+		case 0x821A: // DEPTH_STENCIL_ATTACHMENT
+			f.depth, f.stencil = m.Arg(3), m.Arg(3)
 		}
 	})
 	both("glFramebufferTexture2D", func(m *Machine) {
@@ -1206,6 +1215,15 @@ func registerGL(m *Machine) {
 							row[i+ch] = px[ch]
 						}
 					}
+				}
+			}
+		}
+		if sten := g.stencilOf(g.drawFBO); mask&0x0400 != 0 && sten != nil && g.st.writeMask&0xff != 0 {
+			wm := uint8(g.st.writeMask)
+			for y := y0; y < y1; y++ {
+				for x := x0; x < x1; x++ {
+					p := &sten[y*col.w+x]
+					*p = *p&^wm | g.st.clear&wm
 				}
 			}
 		}
@@ -1298,6 +1316,7 @@ func registerGL(m *Machine) {
 	m.glCrop = func(t *glTex) ([4]float32, bool) { r, ok := cropRects[t]; return r, ok }
 
 	registerGLES2(m, c)
+	registerStencil(m, c)
 }
 
 // unpackPixels converts app pixel data into RGBA rows.

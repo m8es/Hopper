@@ -184,7 +184,8 @@ func registerEGL(m *Machine) {
 		g.share.nextRB++
 		dep := g.share.nextRB
 		g.share.rb[col] = &glRB{glSurface: glSurface{w: e.surfW, h: e.surfH, pix: make([]byte, e.surfW*e.surfH*4)}}
-		g.share.rb[dep] = &glRB{glSurface: glSurface{w: e.surfW, h: e.surfH}, depth: make([]float32, e.surfW*e.surfH), isDep: true}
+		g.share.rb[dep] = &glRB{glSurface: glSurface{w: e.surfW, h: e.surfH}, depth: make([]float32, e.surfW*e.surfH),
+			sten: make([]uint8, e.surfW*e.surfH), isDep: true}
 		g.fbos[0] = &glFBO{color: col, depth: dep}
 		e.next++
 		h := 0x700 + e.next

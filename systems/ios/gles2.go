@@ -626,6 +626,7 @@ func (p *glProgram) globalsFor(sh *glslShader, frag bool) map[string]*glslVal {
 		gl["gl_FragCoord"] = newVal("vec4")
 		gl["gl_FrontFacing"] = &glslVal{typ: "bool", c: []sym{symConst(1)}}
 		gl["gl_PointCoord"] = newVal("vec2")
+		gl["gl_FragDepthEXT"] = newVal("float")
 	} else {
 		gl["gl_Position"] = newVal("vec4")
 		gl["gl_PointSize"] = &glslVal{typ: "float", c: []sym{symConst(1)}}
@@ -886,10 +887,16 @@ func (p *glProgram) combinedFrag(first *glslRun) *fragProg {
 func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 	p := m.glPrograms[g.prog]
 	if p == nil || !p.linked {
+		if p != nil {
+			m.logOnce("gl: drawing with a program that didn't link: " + p.log)
+		}
 		return
 	}
 	fp := m.fragFor(p)
 	if fp.discard && len(fp.terms[3]) == 0 && !fp.perPixel || fp.skip {
+		if gl2Debug != nil {
+			gl2Debug(g, fp, nil, -len(idx))
+		}
 		return
 	}
 	d := g.drawSetup2(fp)
