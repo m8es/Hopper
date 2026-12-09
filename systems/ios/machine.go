@@ -35,7 +35,7 @@ type HostFunc func(m *Machine)
 
 // Machine is a running app.
 type Machine struct {
-	bike bikeState // the Smart Cycle's bike (smartcycle.go)
+	bike           bikeState                              // the Smart Cycle's bike (smartcycle.go)
 	fontsByName    map[string]*ttf.Font                   // the app's own fonts (fonts.go)
 	mkFont         func(name uint32, size float32) uint32 // makes a UIFont (widgets.go)
 	mixr           *mixer                                 // sound output (mixer.go)
