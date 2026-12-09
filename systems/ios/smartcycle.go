@@ -88,6 +88,22 @@ func (m *Machine) AndroidSendMessage(obj, method, msg string) {
 		m.CallNative(up+"Ljava/lang/String;)V", 0, j.newString(obj), j.newString(method), j.newString(msg))
 		return
 	}
+	// some Unity versions register UnitySendMessage itself as the native
+	const plain = "com/unity3d/player/UnityPlayer.UnitySendMessage(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
+	if _, ok := j.natives[plain]; ok {
+		m.CallNative(plain, 0, j.newString(obj), j.newString(method), j.newString(msg))
+		return
+	}
+	if _, ok := j.natives[up+"[B)V"]; !ok {
+		var have []string
+		for k := range j.natives {
+			if strings.Contains(k, "SendMessage") {
+				have = append(have, k)
+			}
+		}
+		m.logOnce(fmt.Sprintf("android: no UnitySendMessage native for %s.%s (have %v)", obj, method, have))
+		return
+	}
 	arr := j.ref(&jobj{cls: "[B", val: jarray{[]byte(msg), 1}})
 	m.CallNative(up+"[B)V", 0, j.newString(obj), j.newString(method), arr)
 }
