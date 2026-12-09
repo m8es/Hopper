@@ -30,7 +30,7 @@ type pixProg struct {
 	// shader runs once per distinct texel instead of once per pixel
 	// native: the shader done in Go (a known shader, glnative.go); it
 	// writes gl_FragColor into the frame and reports false for a discard
-	native func(fr []float32) bool
+	native  func(fr []float32) bool
 	tcAt    int
 	texUnit int
 	memo    map[uint32][4]float32
