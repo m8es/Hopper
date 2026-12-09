@@ -90,6 +90,10 @@ func StartSmartCycle(path, storageDir string) (*Session, error) {
 		return nil, err
 	}
 	m.Lenient = true
+	// The games were made for tablets and for Fire TV; as a TV box their
+	// menus all work with a remote (the keyboard or a controller here),
+	// where on a tablet some need a finger on the button.
+	m.AndroidTV = true
 	c := &iosCore{m: m, droid: a, bike: &bikeKeys{}}
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: 960, nativeH: 600}
@@ -183,7 +187,8 @@ func (s *Session) IsSmartCycle() bool { return s.io != nil && s.io.droid != nil 
 // SmartCycleButton presses or releases one of the bike's controls:
 // "pedal", "back" (pedal backwards), "fast" (pedal hard), "steerleft",
 // "steerright", the joystick "up", "down", "left" and "right", "ok" (the
-// joystick's button), and the handlebar buttons "hleft" and "hright".
+// joystick's button, also the menus' Select), "cancel" (the menus' Back)
+// and the handlebar buttons "hleft" and "hright".
 func (s *Session) SmartCycleButton(name string, down bool) {
 	if !s.IsSmartCycle() {
 		return
@@ -191,6 +196,12 @@ func (s *Session) SmartCycleButton(name string, down bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := s.io.bike
+	// the menus' remote: the joystick is its D-pad, its button A, and
+	// "cancel" B (back)
+	if code := map[string]int{"up": 19, "down": 20, "left": 21, "right": 22, "ok": 96, "cancel": 97}[name]; code != 0 && s.io.m.Halt == "" {
+		m := s.io.m
+		s.guard(func() { m.AndroidKey(code, down, true) })
+	}
 	switch name {
 	case "pedal":
 		k.pedal = down

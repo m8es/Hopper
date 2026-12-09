@@ -1588,15 +1588,16 @@ func (a *App) vfKey(vk uint32, down bool) bool {
 
 // scKey passes the PC keyboard to a Smart Cycle game as the bike: Up
 // pedals (with Shift, hard), Down pedals backwards, Left and Right turn the
-// handlebar, W A S D are the joystick and Enter or Space its button, Z and X
-// the handlebar's buttons.
+// handlebar, W A S D are the joystick and Enter or Space its button (the
+// menus' Select), Backspace the menus' Back, Z and X the handlebar's
+// buttons.
 func (a *App) scKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsSmartCycle() || !a.PlayOpen {
 		return false
 	}
 	name := map[uint32]string{0x26: "pedal", 0x28: "back", 0x10: "fast", 0xA0: "fast", 0xA1: "fast",
 		0x25: "steerleft", 0x27: "steerright", 'W': "up", 'A': "left", 'S': "down", 'D': "right",
-		0x0d: "ok", 0x20: "ok", 'Z': "hleft", 'X': "hright"}[vk]
+		0x0d: "ok", 0x20: "ok", 'Z': "hleft", 'X': "hright", 0x08: "cancel"}[vk]
 	if name == "" {
 		return false
 	}
@@ -1608,7 +1609,7 @@ func (a *App) scKey(vk uint32, down bool) bool {
 // scPad gives the Smart Cycle control a controller action works: the pad
 // is the joystick, A its button, B pedals (X backwards, Y hard), the
 // bumpers the handlebar buttons.
-var scPad = map[string]string{"btn_a": "ok", "btn_b": "pedal", "shake": "back", "rotate": "fast",
+var scPad = map[string]string{"btn_a": "ok", "btn_b": "pedal", "btn_pause": "cancel", "shake": "back", "rotate": "fast",
 	"btn_l": "hleft", "btn_r": "hright", "volup": "", "voldown": ""}
 
 // teleKey passes the PC keyboard to a Telestory: Left and Right turn the

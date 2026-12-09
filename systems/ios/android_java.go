@@ -291,7 +291,12 @@ func init() {
 		return javaMethods["android/content/Context.getApplicationInfo()Landroid/content/pm/ApplicationInfo;"](c)
 	}
 	jm["android/content/pm/PackageManager.hasSystemFeature(Ljava/lang/String;)Z"] = func(c *jcall) uint64 {
-		return uint64(b2u(strings.Contains(c.Str(0), "touchscreen") || strings.Contains(c.Str(0), "bluetooth")))
+		f := c.Str(0)
+		if c.m.AndroidTV {
+			// a TV box: a remote instead of a touch screen
+			return uint64(b2u(strings.Contains(f, "leanback") || strings.Contains(f, "bluetooth")))
+		}
+		return uint64(b2u(strings.Contains(f, "touchscreen") || strings.Contains(f, "bluetooth")))
 	}
 	jm["android/content/pm/ApplicationInfo.loadLabel(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;"] = func(c *jcall) uint64 {
 		return c.Str2(c.m.Android.Name)
