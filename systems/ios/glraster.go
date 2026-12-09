@@ -13,6 +13,8 @@ type glVert struct {
 	// add is the additive colour of a fragment shader evaluated per vertex
 	// (fragProg.perVert): out = T ⊙ col + add
 	add [4]float32
+	// vary are the varyings of a shader run per pixel (glpixel.go)
+	vary []float32
 }
 
 // drawUnit is a texture unit's state, flattened for one draw call.
@@ -45,6 +47,7 @@ type drawState struct {
 	ccwFront  bool
 	vp        [4]float32
 	prog      *fragProg // an ES 2 fragment shader, when not plain texturing
+	pix       *pixProg  // or one run at every pixel
 }
 
 func (g *glCtx) drawSetup() *drawState {
@@ -328,6 +331,14 @@ func lerpVert(p, q *glVert, t float32) glVert {
 	for u := 0; u < 2; u++ {
 		v.tc[u] = [2]float32{l(p.tc[u][0], q.tc[u][0]), l(p.tc[u][1], q.tc[u][1])}
 	}
+	if p.vary != nil {
+		v.vary = make([]float32, len(p.vary))
+		for k := range v.vary {
+			if k < len(q.vary) {
+				v.vary[k] = l(p.vary[k], q.vary[k])
+			}
+		}
+	}
 	return v
 }
 
@@ -406,6 +417,10 @@ func (d *drawState) raster(a, b, c glVert) {
 	ec := [3]float32{sx[1]*sy[2] - sx[2]*sy[1], sx[2]*sy[0] - sx[0]*sy[2], sx[0]*sy[1] - sx[1]*sy[0]}
 	topLeft := func(i int) bool { return ex[i] > 0 || ex[i] == 0 && ey[i] < 0 }
 	tl := [3]bool{topLeft(0), topLeft(1), topLeft(2)}
+	if d.pix != nil {
+		d.rasterPixel(vs, minx, miny, maxx, maxy, ex, ey, ec, tl, inv, sz, iw, persp)
+		return
+	}
 	// flat color (common for textured quads)
 	flatCol := col[0].v[0] == col[0].v[1] && col[0].v[1] == col[0].v[2] && col[1].v[0] == col[1].v[1] && col[1].v[1] == col[1].v[2] &&
 		col[2].v[0] == col[2].v[1] && col[2].v[1] == col[2].v[2] && col[3].v[0] == col[3].v[1] && col[3].v[1] == col[3].v[2] && !persp

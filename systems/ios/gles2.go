@@ -85,6 +85,11 @@ type fragProg struct {
 	// T_j · col_j + add_j, interpolated across the triangle.
 	perVert bool
 	skip    bool // per-vertex runs found something they can't follow
+	// perPixel: run in compiled form at every pixel (glpixel.go): a shader
+	// that isn't a sum of texel × colour terms even at one point
+	// (signed-distance text, two textures, discard)
+	perPixel bool
+	checked  bool // perVert's linearity has been checked
 }
 
 type texSrc struct{ unit, ch int }
@@ -686,7 +691,10 @@ func (m *Machine) fragFor(p *glProgram) *fragProg {
 	} else {
 		fp = reduceFrag(r, r.globals["gl_FragColor"].c)
 	}
-	if !fp.ok && r.sh.err == "" && len(r.texUnits) <= 1 && !fp.discard {
+	switch {
+	case !fp.ok && r.sh.err == "" && p.fc != nil && p.vc != nil && (r.multiTex || fp.discard || len(r.texUnits) > 1):
+		fp = &fragProg{usesTex: r.usesTex, texFrom: r.texFrom, texUnit: r.texUnit, perPixel: true, ok: true}
+	case !fp.ok && r.sh.err == "" && len(r.texUnits) <= 1 && !fp.discard:
 		// run per vertex instead
 		fp = &fragProg{usesTex: r.usesTex, texFrom: r.texFrom, texUnit: r.texUnit, perVert: true, ok: true, skip: r.multiTex}
 	}
@@ -778,6 +786,28 @@ func fragAtVertexC(fc *glslProg, fr []float32, usesTex bool) (mul, add [4]float3
 	return
 }
 
+// fragLinearC reports whether a compiled fragment shader's colour is a
+// texel × colour sum at the frame's varyings: with every texel at ½ it is
+// halfway between its values at 0 and 1.
+func fragLinearC(fc *glslProg, fr []float32) bool {
+	o := fc.globals["gl_FragColor"].off
+	var res [3][4]float32
+	for i, probe := range []float32{0, 0.5, 1} {
+		fc.tex = func(unit int, coord []float32, out []float32) { out[0], out[1], out[2], out[3] = probe, probe, probe, probe }
+		clear(fr[o : o+4])
+		if !fc.Run(fr) {
+			return false
+		}
+		copy(res[i][:], fr[o:o+4])
+	}
+	for j := 0; j < 4; j++ {
+		if d := res[1][j] - (res[0][j]+res[2][j])/2; d > 1e-3 || d < -1e-3 {
+			return false
+		}
+	}
+	return true
+}
+
 // noCompiledGLSL turns the compiled shader form off (tests compare).
 var noCompiledGLSL bool
 
@@ -857,7 +887,7 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 		return
 	}
 	fp := m.fragFor(p)
-	if fp.discard && len(fp.terms[3]) == 0 || fp.skip {
+	if fp.discard && len(fp.terms[3]) == 0 && !fp.perPixel || fp.skip {
 		return
 	}
 	d := g.drawSetup2(fp)
@@ -1026,6 +1056,22 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 			}
 		}
 		switch {
+		case fp.perPixel:
+			v.vary = make([]float32, 0, 16)
+			for _, gv := range p.fsh.globals {
+				if gv.qual != "varying" {
+					continue
+				}
+				n := glslSize(gv.typ)
+				src, ok := vc.globals[gv.name]
+				for k := 0; k < n; k++ {
+					x := float32(0)
+					if ok && k < glslSize(src.typ) {
+						x = p.vfr[src.off+k]
+					}
+					v.vary = append(v.vary, x)
+				}
+			}
 		case fp.perVert && vc != nil && p.fc != nil:
 			for _, f := range fcVary {
 				copy(pfr[f[0]:f[0]+f[2]], p.vfr[f[1]:f[1]+f[2]])
@@ -1046,6 +1092,28 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 			}
 		}
 		return v
+	}
+	// a shader run per vertex must be a sum of texel × colour terms there;
+	// one that isn't (text drawn from a distance field) runs per pixel
+	if fp.perVert && !fp.checked && vc != nil && p.fc != nil && len(idx) > 0 && idx[0] >= 0 && idx[0] <= maxI {
+		fp.checked = true
+		vert(idx[0])
+		for _, f := range fcVary {
+			copy(pfr[f[0]:f[0]+f[2]], p.vfr[f[1]:f[1]+f[2]])
+		}
+		if !fragLinearC(p.fc, pfr) {
+			fp.perVert, fp.perPixel = false, true
+		}
+		have[idx[0]] = false
+	}
+	if fp.perPixel {
+		if vc == nil || p.fc == nil {
+			return
+		}
+		p.fload(p.ffr)
+		d.pix = newPixProg(g, p)
+		d.prog = nil
+		d.units = nil
 	}
 	tri := func(a, b, c int) {
 		if a > maxI || b > maxI || c > maxI || a < 0 || b < 0 || c < 0 {
