@@ -95,24 +95,46 @@ func newPixProg(g *glCtx, p *glProgram, fp *fragProg) *pixProg {
 	for u := 0; u < glUnits; u++ {
 		pp.unit(u)
 	}
-	fc.tex = func(unit int, coord []float32, out []float32) {
-		if pp.memoOn {
-			copy(out, pp.texel[:])
-			return
-		}
-		var du *drawUnit
-		if unit >= 0 && unit < glUnits {
-			du = pp.tex[unit]
-		}
-		if du == nil {
-			out[0], out[1], out[2], out[3] = 0, 0, 0, 1
-			return
-		}
-		c := du.sample(coord[0], coord[1])
-		copy(out, c[:])
+	// this draw's frame says it is this draw's: lookups find its textures
+	// even when the draw runs queued after later draws of the program
+	id := pixNext.Add(1) & (pixRingN - 1)
+	if id == 0 {
+		id = pixNext.Add(1) & (pixRingN - 1)
+	}
+	pixRing[id] = pp
+	pp.fr[fc.ctx] = float32(id)
+	fc.texFr = func(fr []float32, unit int, coord []float32, out []float32) {
+		pixRing[uint32(fr[fc.ctx])&(pixRingN-1)].lookup(unit, coord, out)
 	}
 	pp.native = nativeFrag(pp, p.fsh)
 	return pp
+}
+
+// pixRing holds the pixProgs of recent draws by id (a frame's ctx slot);
+// more than a queue holds at once (it is drawn at 8192 triangles).
+const pixRingN = 1 << 14
+
+var (
+	pixRing [pixRingN]*pixProg
+	pixNext atomic.Uint32
+)
+
+// lookup samples unit u's texture for the shader.
+func (pp *pixProg) lookup(unit int, coord []float32, out []float32) {
+	if pp.memoOn {
+		copy(out, pp.texel[:])
+		return
+	}
+	var du *drawUnit
+	if unit >= 0 && unit < glUnits {
+		du = pp.tex[unit]
+	}
+	if du == nil {
+		out[0], out[1], out[2], out[3] = 0, 0, 0, 1
+		return
+	}
+	c := du.sample(coord[0], coord[1])
+	copy(out, c[:])
 }
 
 // run runs the shader on a frame.
