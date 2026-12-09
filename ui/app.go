@@ -589,6 +589,18 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
+	case "smartcycle":
+		if cart == "" {
+			a.toast("Choose a game from the Smart Cycle list (put .xapk files, or .apk files with their .obb, in Cartridges\\SmartCycle)")
+			return
+		}
+		s, err := emu.StartSmartCycle(filepath.Join(a.cartDirOf(sys), cart), filepath.Join(a.Dir, "Storage", sys.Folder))
+		if err != nil {
+			a.fail("starting the game", "Smart Cycle: "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
 	case "ios":
 		if cart == "" {
 			a.toast("Choose an app from the iOS list (put .ipa files in Cartridges\\iOS)")

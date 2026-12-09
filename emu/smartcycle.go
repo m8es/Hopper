@@ -1,0 +1,242 @@
+package emu
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"leapemu/systems/ios"
+)
+
+// The Fisher-Price Think & Learn Smart Cycle (2015): an exercise bike for
+// children that drives Android tablet games over Bluetooth. Each game is
+// a Unity app (.apk with its .obb, or an .xapk holding both) in
+// Cartridges\SmartCycle; it runs on the iOS runner's machine (systems/ios
+// holds the Android side), and the bike is the keyboard or a controller.
+
+// SmartCycleGame describes a game file for the library.
+type SmartCycleGame struct {
+	Title, Version, Package string
+	Icon                    []byte // PNG
+	Playable                bool
+	Status                  string
+}
+
+// smartCycleTitles names the games by package (their own names are
+// resources the library doesn't read).
+var smartCycleTitles = map[string]string{
+	"com.fisherprice.smartcycletechcityGoogle":     "Smart Cycle Tech City",
+	"com.fisherprice.smartcyclespongebobGoogle":    "SpongeBob SquarePants",
+	"com.fisherprice.smartcyclehotwheelsGoogle":    "Hot Wheels",
+	"com.fisherprice.smartcyclebarbieGoogle":       "Barbie Dreamtopia",
+	"com.fisherprice.smartcycleblazeGoogle":        "Blaze and the Monster Machines",
+	"com.fisherprice.smartcyclebarbiedreamtopia":   "Barbie Dreamtopia",
+	"com.fisherprice.smartcycleblazeandthemonster": "Blaze and the Monster Machines",
+}
+
+// SmartCycleGameInfo reads a game file's name, version and icon.
+func SmartCycleGameInfo(path string) (SmartCycleGame, error) {
+	a, err := ios.OpenAndroidApp(path)
+	if err != nil {
+		return SmartCycleGame{}, err
+	}
+	defer a.Close()
+	g := SmartCycleGame{Title: a.Name, Version: a.Version, Package: a.Package, Playable: true, Status: "In progress"}
+	if t := smartCycleTitles[a.Package]; t != "" {
+		g.Title = t
+	} else if g.Title == a.Package {
+		g.Title = prettyPackage(a.Package)
+	}
+	g.Icon = a.Icon()
+	if !a.HasUnity() {
+		g.Playable, g.Status = false, "Not a Unity game"
+	}
+	return g, nil
+}
+
+// prettyPackage makes a readable name of a package name.
+func prettyPackage(p string) string {
+	n := p[strings.LastIndexByte(p, '.')+1:]
+	n = strings.TrimSuffix(strings.TrimSuffix(n, "Google"), "Amazon")
+	n = strings.TrimPrefix(n, "smartcycle")
+	if n == "" {
+		return p
+	}
+	return "Smart Cycle " + strings.ToUpper(n[:1]) + n[1:]
+}
+
+// StartSmartCycle starts a Smart Cycle game; storageDir holds what games
+// save, one folder per game.
+func StartSmartCycle(path, storageDir string) (*Session, error) {
+	a, err := ios.OpenAndroidApp(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not an Android game Hopper can read (%v)", filepath.Base(path), err)
+	}
+	if !a.HasUnity() {
+		a.Close()
+		return nil, errors.New("this app is not a Unity game; only the Smart Cycle's Unity games run")
+	}
+	dir := filepath.Join(storageDir, safeName(a.Package))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		a.Close()
+		return nil, err
+	}
+	m, err := ios.NewAndroidMachine(a, dir)
+	if err != nil {
+		a.Close()
+		return nil, err
+	}
+	m.Lenient = true
+	c := &iosCore{m: m, droid: a, bike: &bikeKeys{}}
+	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
+		frameCh: make(chan struct{}, 1), nativeW: 960, nativeH: 600}
+	s.io = c
+	s.cartName = filepath.Base(path)
+	go s.iosLoop()
+	return s, nil
+}
+
+// bikeKeys is the bike as the player holds it: which controls are down.
+type bikeKeys struct {
+	pedal, back, fast bool
+	steerL, steerR    bool
+	joy               [4]bool // up, right, down, left
+	left, right, nav  bool
+	speed, steer      float64 // eased towards what the keys ask
+	lastEase          time.Time
+}
+
+// state eases the pedalling and the handlebar towards the keys (a real
+// bike speeds up and turns over a moment) and gives the bike's state.
+func (k *bikeKeys) state(now time.Time) ios.Bike {
+	dt := 1.0 / 60
+	if !k.lastEase.IsZero() {
+		dt = min(now.Sub(k.lastEase).Seconds(), 0.1)
+	}
+	k.lastEase = now
+	target := 0.0
+	switch {
+	case k.pedal && k.fast:
+		target = 30
+	case k.pedal:
+		target = 16
+	case k.back:
+		target = -10
+	}
+	// about a second to reach speed, less to stop
+	rate := 25.0
+	if target == 0 {
+		rate = 40
+	}
+	k.speed = approach(k.speed, target, rate*dt)
+	steerT := 0.0
+	if k.steerL {
+		steerT -= 4
+	}
+	if k.steerR {
+		steerT += 4
+	}
+	k.steer = approach(k.steer, steerT, 16*dt)
+	b := ios.Bike{Pedal: int(k.speed), Steer: int(k.steer + 0.5*sign(k.steer)), Left: k.left, Right: k.right, Nav: k.nav}
+	up, rt, dn, lf := k.joy[0], k.joy[1], k.joy[2], k.joy[3]
+	switch {
+	case up && lf:
+		b.Joy = "UP_LEFT"
+	case up && rt:
+		b.Joy = "UP_RIGHT"
+	case dn && lf:
+		b.Joy = "DOWN_LEFT"
+	case dn && rt:
+		b.Joy = "DOWN_RIGHT"
+	case up:
+		b.Joy = "UP"
+	case dn:
+		b.Joy = "DOWN"
+	case lf:
+		b.Joy = "LEFT"
+	case rt:
+		b.Joy = "RIGHT"
+	}
+	return b
+}
+
+func approach(v, t, d float64) float64 {
+	if v < t {
+		return min(v+d, t)
+	}
+	return max(v-d, t)
+}
+
+func sign(v float64) float64 {
+	if v < 0 {
+		return -1
+	}
+	return 1
+}
+
+// IsSmartCycle reports whether this session is running a Smart Cycle game.
+func (s *Session) IsSmartCycle() bool { return s.io != nil && s.io.droid != nil }
+
+// SmartCycleButton presses or releases one of the bike's controls:
+// "pedal", "back" (pedal backwards), "fast" (pedal hard), "steerleft",
+// "steerright", the joystick "up", "down", "left" and "right", "ok" (the
+// joystick's button), and the handlebar buttons "hleft" and "hright".
+func (s *Session) SmartCycleButton(name string, down bool) {
+	if !s.IsSmartCycle() {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := s.io.bike
+	switch name {
+	case "pedal":
+		k.pedal = down
+	case "back":
+		k.back = down
+	case "fast":
+		k.fast = down
+	case "steerleft":
+		k.steerL = down
+	case "steerright":
+		k.steerR = down
+	case "up":
+		k.joy[0] = down
+	case "right":
+		k.joy[1] = down
+	case "down":
+		k.joy[2] = down
+	case "left":
+		k.joy[3] = down
+	case "ok":
+		k.nav = down
+	case "hleft":
+		k.left = down
+	case "hright":
+		k.right = down
+	}
+}
+
+// SmartCycleSpeed is how fast the bike is being pedalled (for the play
+// bar's display).
+func (s *Session) SmartCycleSpeed() int {
+	if !s.IsSmartCycle() {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return int(s.io.bike.speed)
+}
+
+// SmartCycleSaveDir is the folder that holds a game's saves under the
+// Smart Cycle storage folder, or "" when the game can't be read.
+func SmartCycleSaveDir(storageDir, gamePath string) string {
+	a, err := ios.OpenAndroidApp(gamePath)
+	if err != nil {
+		return ""
+	}
+	defer a.Close()
+	return filepath.Join(storageDir, safeName(a.Package))
+}

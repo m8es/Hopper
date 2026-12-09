@@ -38,6 +38,27 @@ type bikeState struct {
 	lastPedal float64 // clock of the last pedal report
 }
 
+func init() {
+	ub := "com/fisherprice/smartcycle/unitybridge/UnityBridge"
+	// The game asks for Bluetooth when it wants the bike: the bridge then
+	// reports the bike as connected, as a paired bike does in a moment.
+	connect := func(c *jcall) uint64 {
+		m := c.m
+		m.javaLater(func() {
+			m.AndroidSendMessage("ApiNativeBridgeListener", "NotifyConnectionChanged", "[CONNECTED_STATUS:CONNECTED]")
+			m.bike.connected = true
+			m.bike.sent = Bike{Pedal: -1 << 20} // send every control again
+		})
+		return 0
+	}
+	javaMethods[ub+".enableBluetooth()V"] = connect
+	javaMethods[ub+".setSleepTime(I)V"] = func(c *jcall) uint64 { return 0 }
+	for _, k := range []string{"sendAllLedsCommand(ZZZZ)V", "sendFlashingCommand(IZZZZ)V", "sendJoystickLedCommand(Z)V",
+		"sendLeftHandlebarLedCommand(Z)V", "sendNavigationLedCommand(Z)V", "sendRightHandlebarLedCommand(Z)V"} {
+		javaMethods[ub+"."+k] = func(c *jcall) uint64 { return 0 } // the bike's lights
+	}
+}
+
 func tf(b bool) string {
 	if b {
 		return "true"

@@ -38,6 +38,7 @@ type AndroidApp struct {
 	obbs        map[string][]byte // guest path -> OBB bytes
 	dirs        map[string]bool   // folders inside the .apk
 	f           *os.File
+	icon        []byte
 }
 
 // OpenAndroidApp opens an .apk or .xapk.
@@ -57,6 +58,7 @@ func OpenAndroidApp(p string) (*AndroidApp, error) {
 		return nil, fmt.Errorf("%s is not an Android app (%v)", path.Base(p), err)
 	}
 	a := &AndroidApp{Path: p, f: f, obbs: map[string][]byte{}}
+	var xapkIcon []byte
 	read := func(zf *zip.File) ([]byte, error) {
 		r, err := zf.Open()
 		if err != nil {
@@ -76,6 +78,8 @@ func OpenAndroidApp(p string) (*AndroidApp, error) {
 			}
 		case strings.HasSuffix(zf.Name, ".apk") && apkFile == nil && a.apkData == nil:
 			apkFile = zf
+		case zf.Name == "icon.png":
+			xapkIcon, _ = read(zf)
 		case zf.Name == "manifest.json":
 			var man struct {
 				Package string `json:"package_name"`
@@ -156,10 +160,45 @@ func OpenAndroidApp(p string) (*AndroidApp, error) {
 	if a.Name == "" {
 		a.Name = a.Package
 	}
+	a.icon = xapkIcon
 	return a, nil
 }
 
 func (a *AndroidApp) Close() error { return a.f.Close() }
+
+// HasUnity reports whether the app is a Unity game for 32-bit ARM.
+func (a *AndroidApp) HasUnity() bool {
+	_, err := a.apk.Open("lib/armeabi-v7a/libunity.so")
+	return err == nil
+}
+
+// Icon is the app's launcher icon (PNG), the biggest one there is.
+func (a *AndroidApp) Icon() []byte {
+	if a.icon != nil {
+		return a.icon
+	}
+	var best *zip.File
+	for _, f := range a.apk.File {
+		n := strings.ToLower(f.Name)
+		if !strings.HasPrefix(n, "res/") || !strings.HasSuffix(n, ".png") {
+			continue
+		}
+		b := path.Base(n)
+		if b != "app_icon.png" && b != "ic_launcher.png" {
+			continue
+		}
+		if best == nil || f.UncompressedSize64 > best.UncompressedSize64 {
+			best = f
+		}
+	}
+	if best != nil {
+		if r, err := best.Open(); err == nil {
+			a.icon, _ = io.ReadAll(r)
+			r.Close()
+		}
+	}
+	return a.icon
+}
 
 // manifestInfoOf reads the package and version from an .apk's manifest.
 func manifestInfoOf(apk []byte) (string, string, int) {
@@ -520,11 +559,15 @@ func (m *Machine) AndroidStart() error {
 // AndroidFrame runs one frame of the app: a sixtieth of a second passes,
 // the Choreographer's callbacks run, Unity renders, and the other threads
 // get their turn. It reports whether the app is still running.
-func (m *Machine) AndroidStep() bool {
+func (m *Machine) AndroidStep() bool { return m.AndroidStepFor(time.Second / 60) }
+
+// AndroidStepFor runs a frame that stands for dt of the app's time (held
+// between 1/240 and 1/15 s), as RunFrameFor does for iOS apps.
+func (m *Machine) AndroidStepFor(dt time.Duration) bool {
 	if m.Halt != "" {
 		return false
 	}
-	m.ticks += tickRate / 60
+	m.ticks += min(max(int64(dt.Seconds()*tickRate+0.5), tickRate/240), tickRate/15)
 	m.AndroidVsync()
 	m.runJavaQueue()
 	m.CallNative("com/unity3d/player/UnityPlayer.nativeRender()Z", 0)

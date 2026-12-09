@@ -160,6 +160,15 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.title = emu.DidjCartTitle(p)
+			} else if sys.ID == "smartcycle" {
+				if ext != ".apk" && ext != ".xapk" {
+					continue
+				}
+				info, err := emu.SmartCycleGameInfo(p)
+				if err != nil {
+					continue
+				}
+				g.title, g.version, g.readable, g.status, icon = info.Title, info.Version, info.Playable, info.Status, info.Icon
 			} else if sys.ID == "ios" {
 				if ext != ".ipa" {
 					continue
@@ -913,6 +922,9 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		if g.sys.ID == "ios" {
 			badge = "App"
 		}
+		if g.sys.ID == "smartcycle" {
+			badge = "Game"
+		}
 		if !playable || a.sysTab == "" {
 			// in All games, which console the card starts (consoles that
 			// share a cartridge folder list the same file each)
@@ -924,7 +936,7 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		c.Text(a.F.Small, ax+a.px(10), by+a.px(8)+(a.px(24)-a.F.Small.Height())/2, badge, cInk)
 		meta := ""
 		switch {
-		case g.sys.ID == "ios" && playable:
+		case (g.sys.ID == "ios" || g.sys.ID == "smartcycle") && playable:
 			meta = g.status
 		case !playable:
 			meta = "not playable yet"
@@ -1090,7 +1102,7 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = ok, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
-	case "ios", "leappad1", "plugnplay", "telestory", "smartv":
+	case "ios", "smartcycle", "leappad1", "plugnplay", "telestory", "smartv":
 		return true // no firmware: Hopper supplies iOS itself; LeapPad books carry their own
 	case "vsmile", "vsmilemotion":
 		_, err := emu.FindVSmileBIOS(filepath.Join(a.Dir, "Firmware", sys.Folder))
