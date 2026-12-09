@@ -838,3 +838,184 @@ func init() {
 	jm["android/media/AudioManager.requestAudioFocus(Landroid/media/AudioManager$OnAudioFocusChangeListener;II)I"] = func(c *jcall) uint64 { return 1 }
 	javaSupers["android/app/NativeActivity"] = "android/app/Activity"
 }
+
+// keyPress is a KeyEvent: a key or a game controller's button.
+type keyPress struct {
+	action int32 // 0 down, 1 up
+	code   int32 // KEYCODE_*
+	source int32
+	time   int64 // ms
+}
+
+// AndroidKey passes a key or controller button (an Android KEYCODE_*) to
+// the app, as a game controller's when pad is set.
+func (m *Machine) AndroidKey(code int, down, pad bool) {
+	k := &keyPress{code: int32(code), time: int64(m.clock() * 1000), source: 0x101} // keyboard
+	if code >= 19 && code <= 23 {
+		k.source = 0x201 // the D-pad (a TV remote's)
+	}
+	if pad {
+		k.source = 0x401 // gamepad
+	}
+	if !down {
+		k.action = 1
+	}
+	ev := m.jni.ref(&jobj{cls: "android/view/KeyEvent", val: k})
+	m.CallNative("com/unity3d/player/UnityPlayer.nativeInjectEvent(Landroid/view/InputEvent;)Z", 0, ev)
+}
+
+func init() {
+	javaSupers["android/view/KeyEvent"] = "android/view/InputEvent"
+	jm := javaMethods
+	ke := "android/view/KeyEvent"
+	kp := func(c *jcall) *keyPress { v, _ := c.this.val.(*keyPress); return v }
+	get := func(f func(k *keyPress) uint64) func(c *jcall) uint64 {
+		return func(c *jcall) uint64 {
+			if k := kp(c); k != nil {
+				return f(k)
+			}
+			return 0
+		}
+	}
+	jm[ke+".getKeyCode()I"] = get(func(k *keyPress) uint64 { return uint64(k.code) })
+	jm[ke+".getAction()I"] = get(func(k *keyPress) uint64 { return uint64(k.action) })
+	jm[ke+".getSource()I"] = get(func(k *keyPress) uint64 { return uint64(k.source) })
+	jm[ke+".getDeviceId()I"] = get(func(k *keyPress) uint64 { return 2 })
+	jm[ke+".getEventTime()J"] = get(func(k *keyPress) uint64 { return uint64(k.time) })
+	jm[ke+".getDownTime()J"] = jm[ke+".getEventTime()J"]
+	jm[ke+".getRepeatCount()I"] = func(c *jcall) uint64 { return 0 }
+	jm[ke+".getMetaState()I"] = func(c *jcall) uint64 { return 0 }
+	jm[ke+".getFlags()I"] = func(c *jcall) uint64 { return 0 }
+	jm[ke+".getScanCode()I"] = func(c *jcall) uint64 { return 0 }
+	jm[ke+".getUnicodeChar()I"] = func(c *jcall) uint64 { return 0 }
+	jm[ke+".getUnicodeChar(I)I"] = func(c *jcall) uint64 { return 0 }
+	jm[ke+".isSystem()Z"] = func(c *jcall) uint64 { return 0 }
+	jm[ke+".getCharacters()Ljava/lang/String;"] = func(c *jcall) uint64 { return 0 }
+}
+
+// The input devices Android lists: one game controller (device 2), so a
+// game sees a controller's buttons and sticks.
+func init() {
+	jm := javaMethods
+	id := "android/view/InputDevice"
+	jm[id+".getDeviceIds()[I"] = func(c *jcall) uint64 {
+		return c.New(&jobj{cls: "[I", val: jarray{[]byte{2, 0, 0, 0}, 4}})
+	}
+	jm[id+".getDevice(I)Landroid/view/InputDevice;"] = func(c *jcall) uint64 {
+		if c.Int(0) != 2 {
+			return 0
+		}
+		return c.New(&jobj{cls: id})
+	}
+	jm[id+".getId()I"] = func(c *jcall) uint64 { return 2 }
+	jm[id+".getName()Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("Hopper Controller") }
+	jm[id+".getDescriptor()Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("hopper-controller-1") }
+	jm[id+".getSources()I"] = func(c *jcall) uint64 { return 0x401 | 0x1000010 } // gamepad, joystick
+	jm[id+".getVendorId()I"] = func(c *jcall) uint64 { return 0x045e }
+	jm[id+".getProductId()I"] = func(c *jcall) uint64 { return 0x02e0 }
+	jm[id+".isVirtual()Z"] = func(c *jcall) uint64 { return 0 }
+	jm[id+".isExternal()Z"] = func(c *jcall) uint64 { return 1 }
+	jm[id+".getKeyboardType()I"] = func(c *jcall) uint64 { return 1 } // non-alphabetic
+	jm[id+".supportsSource(I)Z"] = func(c *jcall) uint64 { return b2u64(c.Int(0)&(0x401|0x1000010) == c.Int(0)) }
+	// the sticks (X, Y, Z, RZ), the D-pad hat (HAT_X, HAT_Y) and the
+	// triggers (LTRIGGER, RTRIGGER)
+	mr := "android/view/InputDevice$MotionRange"
+	axes := []int32{0, 1, 11, 14, 15, 16, 17, 18}
+	rng := func(c *jcall, axis int32) uint64 {
+		for _, a := range axes {
+			if a == axis {
+				return c.New(&jobj{cls: mr, val: axis})
+			}
+		}
+		return 0
+	}
+	jm[id+".getMotionRange(I)Landroid/view/InputDevice$MotionRange;"] = func(c *jcall) uint64 { return rng(c, c.Int(0)) }
+	jm[id+".getMotionRange(II)Landroid/view/InputDevice$MotionRange;"] = func(c *jcall) uint64 { return rng(c, c.Int(0)) }
+	jm[id+".getMotionRanges()Ljava/util/List;"] = func(c *jcall) uint64 {
+		var l []uint32
+		for _, a := range axes {
+			l = append(l, c.m.jni.ref(&jobj{cls: mr, val: a}))
+		}
+		return c.New(&jobj{cls: "java/util/ArrayList", val: l})
+	}
+	ax := func(c *jcall) int32 { v, _ := c.this.val.(int32); return v }
+	f32 := func(f float32) uint64 { return uint64(math.Float32bits(f)) }
+	jm[mr+".getAxis()I"] = func(c *jcall) uint64 { return uint64(ax(c)) }
+	jm[mr+".getSource()I"] = func(c *jcall) uint64 { return 0x1000010 }
+	jm[mr+".getMin()F"] = func(c *jcall) uint64 {
+		if a := ax(c); a == 17 || a == 18 {
+			return f32(0)
+		}
+		return f32(-1)
+	}
+	jm[mr+".getMax()F"] = func(c *jcall) uint64 { return f32(1) }
+	jm[mr+".getRange()F"] = func(c *jcall) uint64 {
+		if a := ax(c); a == 17 || a == 18 {
+			return f32(1)
+		}
+		return f32(2)
+	}
+	jm[mr+".getFlat()F"] = func(c *jcall) uint64 { return f32(0.05) }
+	jm[mr+".getFuzz()F"] = func(c *jcall) uint64 { return f32(0) }
+	jm[mr+".getResolution()F"] = func(c *jcall) uint64 { return f32(0) }
+}
+
+func b2u64(b bool) uint64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func init() {
+	kc := "android/view/KeyCharacterMap"
+	javaMethods[kc+".load(I)Landroid/view/KeyCharacterMap;"] = func(c *jcall) uint64 { return c.New(&jobj{cls: kc}) }
+	javaMethods[kc+".get(II)I"] = func(c *jcall) uint64 { return 0 } // no character for a controller's buttons
+	javaMethods[kc+".getKeyboardType()I"] = func(c *jcall) uint64 { return 1 }
+}
+
+// java.util.List: an ArrayList of object handles ([]uint32).
+func init() {
+	jm := javaMethods
+	list := func(c *jcall) []uint32 { v, _ := c.this.val.([]uint32); return v }
+	for _, k := range []string{"java/util/List", "java/util/ArrayList", "java/util/Collection"} {
+		jm[k+".size()I"] = func(c *jcall) uint64 { return uint64(len(list(c))) }
+		jm[k+".isEmpty()Z"] = func(c *jcall) uint64 { return b2u64(len(list(c)) == 0) }
+		jm[k+".get(I)Ljava/lang/Object;"] = func(c *jcall) uint64 {
+			l := list(c)
+			if i := int(c.Int(0)); i >= 0 && i < len(l) {
+				return uint64(l[i])
+			}
+			return 0
+		}
+	}
+	javaSupers["java/util/ArrayList"] = "java/util/List"
+}
+
+type jiter struct {
+	items []uint32
+	i     int
+}
+
+func init() {
+	jm := javaMethods
+	for _, k := range []string{"java/util/List", "java/util/ArrayList", "java/util/Collection"} {
+		jm[k+".iterator()Ljava/util/Iterator;"] = func(c *jcall) uint64 {
+			l, _ := c.this.val.([]uint32)
+			return c.New(&jobj{cls: "java/util/Iterator", val: &jiter{items: l}})
+		}
+	}
+	it := func(c *jcall) *jiter { v, _ := c.this.val.(*jiter); return v }
+	jm["java/util/Iterator.hasNext()Z"] = func(c *jcall) uint64 {
+		v := it(c)
+		return b2u64(v != nil && v.i < len(v.items))
+	}
+	jm["java/util/Iterator.next()Ljava/lang/Object;"] = func(c *jcall) uint64 {
+		v := it(c)
+		if v == nil || v.i >= len(v.items) {
+			return 0
+		}
+		v.i++
+		return uint64(v.items[v.i-1])
+	}
+}

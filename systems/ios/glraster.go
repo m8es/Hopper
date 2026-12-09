@@ -590,6 +590,28 @@ func (d *drawState) fragment(dst []byte, f [4]float32) bool {
 		return false
 	}
 	if d.blend {
+		// the usual modes (alpha and premultiplied alpha, with every
+		// channel written), worked directly
+		if d.cMask == [4]bool{true, true, true, true} && d.bd == 0x0303 && d.bda == 0x0303 &&
+			(d.bs == 0x0302 || d.bs == 1) && (d.bsa == 0x0302 || d.bsa == 1) {
+			a := f[3]
+			if a <= 0 && d.bs == 0x0302 && d.bsa == 0x0302 {
+				return true // nothing to add
+			}
+			inv := 1 - a
+			sc, sa := float32(1), float32(1)
+			if d.bs == 0x0302 {
+				sc = a
+			}
+			if d.bsa == 0x0302 {
+				sa = a
+			}
+			dst[0] = clamp8((f[0]*sc + float32(dst[0])/255*inv) * 255)
+			dst[1] = clamp8((f[1]*sc + float32(dst[1])/255*inv) * 255)
+			dst[2] = clamp8((f[2]*sc + float32(dst[2])/255*inv) * 255)
+			dst[3] = clamp8((f[3]*sa + float32(dst[3])/255*inv) * 255)
+			return true
+		}
 		dc := [4]float32{float32(dst[0]) / 255, float32(dst[1]) / 255, float32(dst[2]) / 255, float32(dst[3]) / 255}
 		var out [4]float32
 		for k := 0; k < 4; k++ {
