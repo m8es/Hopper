@@ -50,6 +50,7 @@ type jit struct {
 	// another page (getter); inlined: those pages, for the block in hand
 	deps    map[uint32][]uint32
 	inlined []uint32
+	xbails  []jitXBail // leaf's instructions' ways out to the interpreter
 	ram     []byte
 	mem     []byte
 	used    int
@@ -463,26 +464,85 @@ func (j *jit) call(target, back uint32, count int) {
 	j.cold(func() { j.linkMe(back, site2) }, unl2)
 }
 
-// getter does a call to a function that is only "ldr rd, [rn, #n]; bx lr"
-// in place: the load, and straight on (LR is set already). C++ is full of
-// such functions, and a call and return cost several times the load. The
-// block then also hangs on the callee's page (deps). Not under the
-// checker, which follows the interpreter an instruction at a time.
-func (j *jit) getter(target uint32, k int) bool {
-	if j.verify != nil || j.ram == nil || target&3 != 0 || target+8 > j.lim || target+8 > uint32(len(j.ram)) {
+// leaf does a call to a short function with no calls or jumps of its own
+// in place: its instructions, and straight on (LR is set already). C++
+// is full of such functions (a field read, a few stores), and a call and
+// return cost as much as they do. Each instruction can still hand over
+// to the interpreter where it stands (xbails). The block then also hangs
+// on the callee's page (deps). Not under the checker, which follows the
+// interpreter an instruction at a time.
+func (j *jit) leaf(target uint32, k int) bool {
+	const most = 8
+	if j.verify != nil || j.ram == nil || target&3 != 0 || target+4*(most+1) > j.lim || target+4*(most+1) > uint32(len(j.ram)) || (target+4*most)>>12 != target>>12 {
 		return false
 	}
-	w := binary.LittleEndian.Uint32(j.ram[target:])
-	if w&0xfff00000 != 0xe5900000 || w>>16&15 >= 13 || w>>12&15 >= 13 || binary.LittleEndian.Uint32(j.ram[target+4:]) != 0xe12fff1e {
+	n := 0
+	for ; ; n++ {
+		w := binary.LittleEndian.Uint32(j.ram[target+4*uint32(n):])
+		if w == 0xe12fff1e { // bx lr
+			break
+		}
+		if n == most || !leafInsn(w) {
+			return false
+		}
+	}
+	if n == 0 {
 		return false
 	}
-	nbuf, nfix, ncbuf, ncfix, ncabs := len(j.buf), len(j.fix), len(j.cbuf), len(j.cfix), len(j.cabs)
-	if ok, end := j.insn(w, target, k); !ok || end {
-		j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:nbuf], j.fix[:nfix], j.cbuf[:ncbuf], j.cfix[:ncfix], j.cabs[:ncabs]
-		return false
+	nbuf, nfix, ncbuf, ncfix, ncabs, nx := len(j.buf), len(j.fix), len(j.cbuf), len(j.cfix), len(j.cabs), len(j.xbails)
+	for i := 0; i < n; i++ {
+		at := target + 4*uint32(i)
+		kk := jitLeafK + len(j.xbails)
+		j.xbails = append(j.xbails, jitXBail{kk, at, k + 1})
+		if ok, end := j.insn(binary.LittleEndian.Uint32(j.ram[at:]), at, kk); !ok || end {
+			j.buf, j.fix, j.cbuf, j.cfix, j.cabs, j.xbails = j.buf[:nbuf], j.fix[:nfix], j.cbuf[:ncbuf], j.cfix[:ncfix], j.cabs[:ncabs], j.xbails[:nx]
+			return false
+		}
 	}
+	j.vcmpAt = -2
 	j.inlined = append(j.inlined, target>>12)
 	return true
+}
+
+// jitLeafK and up number the instructions leaf writes, in place of their
+// place in the block (which is what tells a bail exit where to resume).
+const jitLeafK = 1000
+
+type jitXBail struct {
+	k     int
+	pc    uint32
+	count int
+}
+
+// leafInsn: may leaf take this instruction? Nothing that jumps, calls,
+// writes the PC or traps.
+func leafInsn(w uint32) bool {
+	if w>>28 != 0xe {
+		return false // (conditional ones would be fine; kept simple)
+	}
+	rd := w >> 12 & 15
+	if rd == 14 && w>>25&7 != 4 {
+		return false // (LR is where it returns to)
+	}
+	switch w >> 25 & 7 {
+	case 0, 1:
+		if w&0x0ff000d0 == 0x01200010 || w&0x0fb00000 == 0x03200000 || w&0x0f900ff0 == 0x01000000 {
+			return false // BX, BLX, MSR, MRS
+		}
+		if w&0x0e000090 == 0x00000090 && w&0x60 == 0 {
+			// multiplies and the exclusive loads and stores
+			return w&0x0f000000 == 0 && w>>16&15 != 15 && rd != 15
+		}
+		return rd != 15
+	case 2, 3:
+		return rd != 15 && !(w>>25&7 == 3 && w&0x10 != 0)
+	case 4:
+		return w&0xc000 == 0 && w&(1<<22) == 0
+	case 6, 7:
+		cp := w >> 8 & 15
+		return (cp == 10 || cp == 11) && w&0x0f000000 != 0x0f000000
+	}
+	return false
 }
 
 // exitBack (seldom-run code) leaves the block before instruction k, for
@@ -928,7 +988,7 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 			j.b(0xC7, 0x83)
 			j.m(rOff(14))
 			j.d32(pc + 4)
-			if j.getter(pc+8+off, k) {
+			if j.leaf(pc+8+off, k) {
 				return true, false
 			}
 			j.call(pc+8+off, pc+4, k+1)
@@ -1541,7 +1601,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	}
 	j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:0], j.fix[:0], j.cbuf[:0], j.cfix[:0], j.cabs[:0]
 	j.vcmpAt = -2
-	j.inlined, j.ram = j.inlined[:0], c.Ram
+	j.inlined, j.ram, j.xbails = j.inlined[:0], c.Ram, j.xbails[:0]
 	var starts [jitMaxLen + 1]int
 	var bails []int // instruction numbers with a bail exit
 	n := 0
@@ -1592,6 +1652,10 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	for _, k := range bails {
 		bailAt[k] = len(j.cbuf)
 		j.cold(func() { j.exitBack(pc+4*uint32(k), k) })
+	}
+	for _, x := range j.xbails {
+		bailAt[x.k] = len(j.cbuf)
+		j.cold(func() { j.exitBack(x.pc, x.count) })
 	}
 	if j.used+len(j.buf) > j.coldAt-len(j.cbuf) {
 		// the arena is full: start again

@@ -495,3 +495,58 @@ func TestJITTinyFloatConversions(t *testing.T) {
 		}
 	}
 }
+
+// A short function with stores and floats, called in a loop: done in
+// place in linked code, it must leave what the interpreter leaves.
+func TestJITLeaf(t *testing.T) {
+	prog := []uint32{
+		0xe3a05064, // 1000 mov r5, #100
+		0xe3a00a05, // 1004 mov r0, #0x5000
+		0xe3a0da06, // 1008 mov sp, #0x6000
+		0xe2851007, // 100c add r1, r5, #7
+		0xe0812005, // 1010 add r2, r1, r5
+		0xe0823001, // 1014 add r3, r2, r1
+		0xeb0007f9, // 1018 bl 3000
+		0xe0800105, // 101c add r0, r0, r5, lsl #2
+		0xe5904000, // 1020 ldr r4, [r0]
+		0xe0866004, // 1024 add r6, r6, r4
+		0xe2555001, // 1028 subs r5, r5, #1
+		0x1afffff4, // 102c bne 1004
+		0xeafffffe, // 1030 b .
+	}
+	leaf := []uint32{
+		0xed9d0a00, // 3000 vldr s0, [sp]
+		0xed800a03, // 3004 vstr s0, [r0, #12]
+		0xe880000e, // 3008 stm r0, {r1, r2, r3}
+		0xe2800004, // 300c add r0, r0, #4
+		0xe12fff1e, // 3010 bx lr
+	}
+	run := func(jit bool) *CPU {
+		ram := make([]byte, 2<<20)
+		c := New(ram, 0, nil)
+		c.Reset()
+		c.SetCPSR(ModeUSR, 0x1f)
+		c.CPACR = 0xf << 20
+		c.FPEXC = 1 << 30
+		for i, w := range prog {
+			binary.LittleEndian.PutUint32(ram[0x1000+4*i:], w)
+		}
+		for i, w := range leaf {
+			binary.LittleEndian.PutUint32(ram[0x3000+4*i:], w)
+		}
+		binary.LittleEndian.PutUint32(ram[0x6000:], 0x40490fdb)
+		if jit && !c.EnableJIT() {
+			t.Skip("no translator here")
+		}
+		c.Enter(0x1000)
+		c.Run(20000)
+		return c
+	}
+	a, b := run(true), run(false)
+	if a.R[6] != b.R[6] || a.R[0] != b.R[0] || a.R[14] != b.R[14] || string(a.Ram[0x5000:0x5400]) != string(b.Ram[0x5000:0x5400]) {
+		t.Errorf("translated r6 %#x r0 %#x lr %#x, interpreted r6 %#x r0 %#x lr %#x (or the stores differ)", a.R[6], a.R[0], a.R[14], b.R[6], b.R[0], b.R[14])
+	}
+	if b.R[6] == 0 {
+		t.Error("the program summed nothing")
+	}
+}
