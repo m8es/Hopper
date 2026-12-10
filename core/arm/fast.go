@@ -54,6 +54,7 @@ func (c *CPU) runARM(n int) int {
 			// translated code first; what it can't run comes back here
 			if k := c.jit.run(c, n-i); k > 0 {
 				i += k
+				c.jitTries = 6
 				continue
 			}
 		}
@@ -109,9 +110,15 @@ func (c *CPU) runARM(n int) int {
 			}
 			// Anything that needs the outer loop's attention: WFI, an
 			// interrupt line raised by a device write, a changed mapping.
-			// (with the translator, one instruction at a time: what
-			// follows the one it couldn't take may be translated)
-			if c.Halted || c.IRQLine || c.FIQLine || c.xTag != tag || c.jit != nil {
+			if c.Halted || c.IRQLine || c.FIQLine || c.xTag != tag {
+				break
+			}
+			// Just out of translated code, one instruction at a time for
+			// a few: what follows the one it couldn't take may be
+			// translated. (Not always: code that runs once, as when a
+			// level loads, would pay for the look-up at every step.)
+			if c.jitTries > 0 {
+				c.jitTries--
 				break
 			}
 		}

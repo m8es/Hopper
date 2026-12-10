@@ -108,6 +108,7 @@ type CPU struct {
 	jit        *jit         // the translator, when on (jit_amd64.go)
 	journal    []journalEnt // stores noted while journalOn (the translator's checker)
 	journalOn  bool
+	jitTries   int // instructions the interpreter still takes singly (fast.go)
 	Trace      func(c *CPU, pc uint32, insn uint32, thumb bool)
 	OnUndef    func(c *CPU, pc uint32, insn uint32) bool // return true if handled
 	Log        func(format string, a ...interface{})
