@@ -25,7 +25,7 @@ var stateCodec = &snap.Codec{
 		"apu.Out":       true,
 	},
 	SkipTypes: map[string]bool{"w55va91.Machine": true},
-	Transient: map[string]bool{"apu.spare": true},
+	Transient: map[string]bool{"CPU.cpuExtra": true, "apu.spare": true},
 }
 
 const (

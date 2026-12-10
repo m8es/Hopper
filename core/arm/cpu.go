@@ -102,6 +102,20 @@ type CPU struct {
 
 	Insns uint64
 
+	Trace   func(c *CPU, pc uint32, insn uint32, thumb bool)
+	OnUndef func(c *CPU, pc uint32, insn uint32) bool // return true if handled
+	Log     func(format string, a ...interface{})
+	itAdv   bool
+
+	// what save states don't hold comes last and in one piece, so that
+	// the consoles' saved layouts stay what they were (their state.go
+	// files name "CPU.cpuExtra" as transient)
+	cpuExtra
+}
+
+// cpuExtra is the measuring and translating side of a CPU: nothing of it
+// belongs in a save state.
+type cpuExtra struct {
 	// UncondHist, when set (measuring), counts the unconditional-space
 	// instructions run (NEON mostly), by pattern
 	UncondHist map[uint32]int
@@ -115,10 +129,6 @@ type CPU struct {
 	journal   []journalEnt // stores noted while journalOn (the translator's checker)
 	journalOn bool
 	jitTries  int // instructions the interpreter still takes singly (fast.go)
-	Trace     func(c *CPU, pc uint32, insn uint32, thumb bool)
-	OnUndef   func(c *CPU, pc uint32, insn uint32) bool // return true if handled
-	Log       func(format string, a ...interface{})
-	itAdv     bool
 }
 
 func New(ram []byte, ramBase uint32, bus Bus) *CPU {

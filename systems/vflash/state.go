@@ -13,6 +13,7 @@ import (
 // Save states hold the whole console except the boot ROM and the disc.
 
 var stateCodec = &snap.Codec{
+	Transient: map[string]bool{"CPU.cpuExtra": true},
 	Skip: map[string]bool{
 		"Machine.ram": true, "Machine.rom": true, "Machine.disc": true,
 		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.V5": true, "CPU.V6": true, "CPU.BE": true,

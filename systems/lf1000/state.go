@@ -24,7 +24,7 @@ var stateCodec = &snap.Codec{
 		"GL.vs": true, "GL.fronts": true, "GL.NoFastPath": true,
 	},
 	SkipTypes: map[string]bool{"lf1000.Machine": true},
-	Transient: map[string]bool{"GL.scratch": true, "GL.nrm": true, "Machine.MachID": true, "Machine.ECart": true, "Machine.i2c": true},
+	Transient: map[string]bool{"CPU.cpuExtra": true, "GL.scratch": true, "GL.nrm": true, "Machine.MachID": true, "Machine.ECart": true, "Machine.i2c": true},
 }
 
 const stateMagic = "HOPDIDJ1"
