@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.33.27 (not released yet)
+## 0.33.27 (10 December 2026)
 - Smart Cycle: the player's kart and its driver are drawn again in the races of Tech City,
   SpongeBob and Barbie Dreamtopia, and so is much of the scenery beside the track (trees,
   houses, fences, other figures). In 0.33.25 and 0.33.26 only the kart's shadow was there. A
