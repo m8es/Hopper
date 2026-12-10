@@ -56,6 +56,8 @@ type jit struct {
 	// of the block in hand
 	ics    map[uintptr]bool
 	icOffs []int
+	icCold []int    // the second ones, in the seldom-run code
+	ccabs  [][2]int // addresses within the seldom-run code, to be written into it
 	ram    []byte
 	mem    []byte
 	used   int
@@ -612,7 +614,22 @@ func (j *jit) exitInterwork(count int, ret bool) {
 		j.cabs = append(j.cabs, [2]int{len(j.buf), site})
 		j.buf = append(j.buf, 0, 0, 0, 0, 0, 0, 0, 0)
 		j.leave()
-		// (...and, once it has, a miss comes here: wherever that is)
+		// (...and, once it has, a miss comes here: to a second such
+		// jump, for the place it went the second time. It is laid out as
+		// the first is, so jit.run sets it the same way; unset, its jump
+		// falls through to its own request.)
+		j.b(0x81, 0xFA) // cmp edx, the second place (none yet)
+		j.d32(0xffffffff)
+		j.b(0x0F, 0x85, 5, 0, 0, 0) // jne: past the jump
+		j.b(0xE9)
+		site2 := len(j.buf)
+		j.d32(0)
+		j.icCold = append(j.icCold, site2)
+		j.b(0x49, 0xBA) // mov r10, where that jump's target is written
+		j.ccabs = append(j.ccabs, [2]int{len(j.buf), site2})
+		j.buf = append(j.buf, 0, 0, 0, 0, 0, 0, 0, 0)
+		j.leave()
+		// (a miss of both: wherever that is)
 		j.b(0x45, 0x31, 0xD2) // xor r10d, r10d
 		j.leave()
 	}, miss, unl)
@@ -1650,7 +1667,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:0], j.fix[:0], j.cbuf[:0], j.cfix[:0], j.cabs[:0]
 	j.vcmpAt = -2
 	j.inlined, j.ram, j.xbails = j.inlined[:0], c.Ram, j.xbails[:0]
-	j.icOffs = j.icOffs[:0]
+	j.icOffs, j.icCold, j.ccabs = j.icOffs[:0], j.icCold[:0], j.ccabs[:0]
 	var starts [jitMaxLen + 1]int
 	var bails []int // instruction numbers with a bail exit
 	n := 0
@@ -1666,10 +1683,12 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 			j.countOf = append(j.countOf, pc)
 		}
 		nfix, ncbuf, ncfix, ncabs := len(j.fix), len(j.cbuf), len(j.cfix), len(j.cabs)
+		nic, nicc, nccabs := len(j.icOffs), len(j.icCold), len(j.ccabs)
 		ok, end := j.insn(insn, a, n)
 		if !ok {
 			// take back what was written of it; the block stops here
 			j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:starts[n]], j.fix[:nfix], j.cbuf[:ncbuf], j.cfix[:ncfix], j.cabs[:ncabs]
+			j.icOffs, j.icCold, j.ccabs = j.icOffs[:nic], j.icCold[:nicc], j.ccabs[:nccabs]
 			if j.Bailed != nil {
 				j.Bailed[insn&0x0ff000f0]++
 			}
@@ -1737,6 +1756,10 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	for _, a := range j.cabs { // the addresses of this block's own jumps
 		binary.LittleEndian.PutUint64(j.cbuf[a[0]:], uint64(base)+uint64(a[1]))
 	}
+	cbase := uintptr(unsafe.Pointer(&j.mem[cold]))
+	for _, a := range j.ccabs {
+		binary.LittleEndian.PutUint64(j.cbuf[a[0]:], uint64(cbase)+uint64(a[1]))
+	}
 	copy(j.mem[hot:], j.buf)
 	copy(j.mem[cold:], j.cbuf)
 	j.used += (len(j.buf) + 15) &^ 15
@@ -1746,6 +1769,9 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 			j.ics = map[uintptr]bool{}
 		}
 		j.ics[base+uintptr(off)] = true
+	}
+	for _, off := range j.icCold {
+		j.ics[cbase+uintptr(off)] = true
 	}
 	for _, p := range j.inlined {
 		if j.deps == nil {
