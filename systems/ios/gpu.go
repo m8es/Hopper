@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/pprof"
+	"sort"
 	"strings"
 	"time"
 	"unsafe"
@@ -230,6 +231,23 @@ func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 		wall := time.Since(s.stAt)
 		s.log("gpu: 300 frames in %.1fs (%.0f a second): per frame %.1f ms, the game's frame %.1f (the card's calls %.1f in %d calls, picture back %.1f), threads %.1f; %dM instructions; translator: "+m.CPU.JITStats(),
 			wall.Seconds(), 300/wall.Seconds(), ms(s.stAll), ms(s.stMain), ms(s.glTime), s.glCalls/300, ms(s.readTime), ms(s.stAll-s.stMain), (m.CPU.Insns-s.stInsns)/300/1e6)
+		if GPUProfile != "" {
+			// measuring builds: the instructions the translator most
+			// often had to leave to the interpreter in these frames
+			if h := m.CPU.NoneHist; len(h) > 0 {
+				ws := make([]uint32, 0, len(h))
+				for w := range h {
+					ws = append(ws, w)
+				}
+				sort.Slice(ws, func(i, j int) bool { return h[ws[i]] > h[ws[j]] || h[ws[i]] == h[ws[j]] && ws[i] < ws[j] })
+				line := "gpu: not translated:"
+				for _, w := range ws[:min(48, len(ws))] {
+					line += fmt.Sprintf(" %08x*%d", w, h[w]/300)
+				}
+				s.log("%s", line)
+			}
+			m.CPU.NoneHist = map[uint32]int{}
+		}
 	}
 	// GPUProfile: a CPU profile of 600 frames in every 1200
 	if GPUProfile != "" {

@@ -4,6 +4,7 @@ package arm
 
 import (
 	"encoding/binary"
+	"math"
 	"testing"
 )
 
@@ -89,4 +90,122 @@ func testJITLoop(t *testing.T, check bool) {
 		t.Errorf("linked: registers %x, want %x", c.R, ref.R)
 	}
 	t.Log(c.JITStats())
+}
+
+// TestJITForms runs single instructions in a loop, translated and checked
+// against the interpreter, and makes sure the translator took each one.
+func TestJITForms(t *testing.T) {
+	forms := []uint32{
+		0xe6ef0071, // uxtb r0, r1
+		0xe6ef0c71, // uxtb r0, r1, ror #24
+		0xe6e20471, // uxtab r0, r2, r1, ror #8
+		0xe6f20071, // uxtah r0, r2, r1
+		0xe6a20871, // sxtab r0, r2, r1, ror #16
+		0xe6b20071, // sxtah r0, r2, r1
+		0xe6bf0f31, // rev r0, r1
+		0xe6bf0fb1, // rev16 r0, r1
+		0xe6e80011, // usat r0, #8, r1
+		0xe6e80251, // usat r0, #8, r1, asr #4
+		0xe6ef0113, // usat r0, #15, r3, lsl #2
+		0xe6a70011, // ssat r0, #8, r1
+		0xe6af0353, // ssat r0, #16, r3, asr #6
+		0xe1002183, // smlabb r0, r3, r1, r2
+		0xe10021e3, // smlatt r0, r3, r1, r2
+		0xe10021c3, // smlabt
+		0xe1600183, // smulbb r0, r3, r1
+		0xe16001a3, // smultb
+		0xe12001a3, // smulwb r0, r3, r1
+		0xe12001e3, // smulwt
+		0xe1202183, // smlawb r0, r3, r1, r2
+		0xe1402183, // smlalbb r2, r0, r3, r1
+		0xe1b84f9f, // ldrexd r4, r5, [r8]
+		0xe1a80f94, // strexd r0, r4, r5, [r8]
+		0xe320f000, // nop
+		0xf57ff01f, // clrex
+		0xe1110612, // tst r1, r2, lsl r6
+		0xe1b00612, // movs r0, r2, lsl r6
+		0xe0110612, // ands r0, r1, r2, lsl r6
+		0xee211b90, // vmov.32 d17[1], r1
+		0xee310b90, // vmov.32 r0, d17[1]
+		0xee011b10, // vmov.32 d1[0], r1
+		0xee110b10, // vmov.32 r0, d1[0]
+		0xeea01b90, // vdup.32 q8, r1
+		0xee821b30, // vdup.16 d2, r1
+		0xeee21b10, // vdup.8 q1, r1
+		0xf4a80c8f, // vld1.32 {d0[]}, [r8]
+		0xf4a82c6f, // vld1.16 {d2[], d3[]}, [r8]
+		0xf4a84c0d, // vld1.8 {d4[]}, [r8]!
+		0xf4a8088f, // vld1.32 {d0[1]}, [r8]
+		0xf4a8048f, // vld1.16 {d0[2]}, [r8]
+		0xf4a800af, // vld1.8 {d0[5]}, [r8]
+		0xf4a80809, // vld1.32 {d0[0]}, [r8], r9
+		0xf488188f, // vst1.32 {d1[1]}, [r8]
+		0xf488248f, // vst1.16 {d2[2]}, [r8]
+		0xf48830af, // vst1.8 {d3[5]}, [r8]
+		0xf488180d, // vst1.32 {d1[0]}, [r8]!
+		0xf2b20844, // vext.8 q0, q1, q2, #8
+		0xf2b20c44, // #12
+		0xf2b20444, // #4
+		0xf2b20044, // #0
+		0xf2b10402, // vext.8 d0, d1, d2, #4
+		0xf2b10002, // #0
+		0xf3b40c42, // vdup.32 q0, d2[0]
+		0xf3bc0c42, // vdup.32 q0, d2[1]
+		0xf3b60c02, // vdup.16 d0, d2[1]
+		0xf3b70c42, // vdup.8 q0, d2[3]
+		0xf2800050, // vmov.i32 q0, #0
+		0xf2870f50, // vmov.f32 q0, #1.0
+		0xf3870e5f, // vmov.i8 q0, #0xff
+		0xf2800650, // vmov.i32 q0, #0 shifted
+		0xf3800e30, // vmov.i64 d0, a mask
+		0xf2800070, // vmvn.i32 q0, #0
+		0xf2800151, // vorr.i32 q0, #1
+		0xf2800171, // vbic.i32 q0, #1
+		0xf3120154, // vbsl q0, q1, q2
+		0xf3220154, // vbit
+		0xf3320154, // vbif
+		0xf3110112, // vbsl d0, d1, d2
+		0xf2020e44, // vceq.f32 q0, q1, q2
+		0xf3020e44, // vcge.f32
+		0xf3220e44, // vcgt.f32
+		0xf3010e02, // vcge.f32 d0, d1, d2
+		0xf2020f44, // vmax.f32 q0, q1, q2
+		0xf2220f44, // vmin.f32
+		0xf2210f02, // vmin.f32 d0, d1, d2
+		0xf2020f54, // vrecps.f32 q0, q1, q2
+		0xf2220f54, // vrsqrts.f32
+	}
+	for _, f := range forms {
+		seed := uint32(0x9e3779b9)
+		c := jitProgram(t, true, 3000, func(c *CPU) {
+			for i := 0; i < 8; i++ {
+				seed = seed*1664525 + 1013904223
+				c.R[i] = seed
+			}
+			c.R[8], c.R[9] = 0x8000, 4
+			c.CPACR, c.FPEXC = 0xf00000, 1<<30
+			vals := []float32{0, 1, -1, 2.5, 1e-40, -3e-39, 7e20, -1e30, 0.33, 123456, float32(math.Inf(1)), 42, -0.5, 1e-20, 3, -7}
+			for i := range c.D {
+				seed = seed*1664525 + 1013904223
+				lo := math.Float32bits(vals[seed>>8&15])
+				hi := math.Float32bits(vals[seed>>16&15])
+				c.D[i] = uint64(hi)<<32 | uint64(lo)
+				binary.LittleEndian.PutUint64(c.Ram[0x8000+8*i:], c.D[i]^1<<63)
+			}
+		},
+			f,
+			0xf2222d48, // vsub.f32 q1, q1, q4
+			0xf3044d5a, // vmul.f32 q2, q2, q5
+			0xe2855007, // add r5, r5, #7
+			0xe205603f, // and r6, r5, #63
+			0xe0811003, // add r1, r1, r3
+			0xe0833160, // add r3, r3, r0, ror #2
+			0xe2233a55, // eor r3, r3, #0x55000
+			0xe0222001, // eor r2, r2, r1
+			0xeafffff5, // b back
+		)
+		if n := c.jit.Bailed[f&0x0ff000f0]; n != 0 || len(c.jit.Bailed) != 0 {
+			t.Errorf("%08x was not translated (%v)", f, c.jit.Bailed)
+		}
+	}
 }

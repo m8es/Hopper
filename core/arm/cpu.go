@@ -108,14 +108,17 @@ type CPU struct {
 	// InterpHist, when set (measuring), counts by pattern every instruction
 	// the fast interpreter runs: with the translator on, what it didn't take.
 	InterpHist map[uint32]int
-	jit        *jit         // the translator, when on (jit_amd64.go)
-	journal    []journalEnt // stores noted while journalOn (the translator's checker)
-	journalOn  bool
-	jitTries   int // instructions the interpreter still takes singly (fast.go)
-	Trace      func(c *CPU, pc uint32, insn uint32, thumb bool)
-	OnUndef    func(c *CPU, pc uint32, insn uint32) bool // return true if handled
-	Log        func(format string, a ...interface{})
-	itAdv      bool
+	// NoneHist, when set (measuring), counts the instructions the
+	// translator was asked to begin a block with and couldn't take.
+	NoneHist  map[uint32]int
+	jit       *jit         // the translator, when on (jit_amd64.go)
+	journal   []journalEnt // stores noted while journalOn (the translator's checker)
+	journalOn bool
+	jitTries  int // instructions the interpreter still takes singly (fast.go)
+	Trace     func(c *CPU, pc uint32, insn uint32, thumb bool)
+	OnUndef   func(c *CPU, pc uint32, insn uint32) bool // return true if handled
+	Log       func(format string, a ...interface{})
+	itAdv     bool
 }
 
 func New(ram []byte, ramBase uint32, bus Bus) *CPU {
