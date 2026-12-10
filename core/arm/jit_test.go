@@ -215,6 +215,32 @@ func TestJITForms(t *testing.T) {
 		0xf3a00a12, // vmovl.u32
 		0xf2880a12, // vmovl.s8
 		0xf2900a12, // vmovl.s16
+		0xe1be2f9f, // ldrexd r2, r3, [lr]
+		0xe1c820d8, // ldrd r2, r3, [r8, #8]
+		0xe14820d4, // ldrd r2, r3, [r8, #-4]
+		0xe18820d9, // ldrd r2, r3, [r8, r9]
+		0xe1c820f8, // strd r2, r3, [r8, #8]
+		0xe6810812, // pkhbt r0, r1, r2, lsl #16
+		0xe6810452, // pkhtb r0, r1, r2, asr #8
+		0xe6810052, // pkhtb r0, r1, r2, asr #32
+		0xe750f211, // smmul r0, r1, r2
+		0xe750f231, // smmulr r0, r1, r2
+		0xe7503211, // smmla r0, r1, r2, r3
+		0xf3020d04, // vpadd.f32 d0, d2, d4
+		0xf3220d44, // vabd.f32 q0, q1, q2
+		0xf3b005c2, // vmvn q0, q1
+		0xf3b903c2, // vneg.s32 q0, q1
+		0xf3b10381, // vneg.s8 d0, d1
+		0xf3b90442, // vcgt.f32 q0, q1, #0
+		0xf3b904c2, // vcge
+		0xf3b90542, // vceq
+		0xf3b905c2, // vcle
+		0xf3b90642, // vclt
+		0xf3b90501, // vceq.f32 d0, d1, #0
+		0xf3bb0642, // vcvt.f32.s32 q0, q1
+		0xf3bb0742, // vcvt.s32.f32 q0, q1
+		0xf3bb0701, // vcvt.s32.f32 d0, d1
+		0xf3ba0081, // vtrn.32 d0, d1
 	}
 	for _, f := range forms {
 		seed := uint32(0x9e3779b9)
@@ -223,7 +249,7 @@ func TestJITForms(t *testing.T) {
 				seed = seed*1664525 + 1013904223
 				c.R[i] = seed
 			}
-			c.R[8], c.R[9] = 0x8000, 4
+			c.R[8], c.R[9], c.R[14] = 0x8000, 4, 0x8100
 			c.CPACR, c.FPEXC = 0xf00000, 1<<30
 			vals := []float32{0, 1, -1, 2.5, 1e-40, -3e-39, 7e20, -1e30, 0.33, 123456, float32(math.Inf(1)), 42, -0.5, 1e-20, 3, -7}
 			for i := range c.D {

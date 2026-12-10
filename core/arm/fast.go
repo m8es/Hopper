@@ -199,3 +199,46 @@ func (c *CPU) runThumb(n int) int {
 	}
 	return i
 }
+
+// oneARM runs the one ARM instruction at R15 the interpreter's way, for
+// the translator when a block stops at an instruction it couldn't take;
+// false when it must be left to runARM (the page isn't the mapped one,
+// or something is waiting for the outer loop).
+func (c *CPU) oneARM() bool {
+	pc := c.R[15]
+	if c.T || pc&3 != 0 || pc>>12 != c.xTag || c.Halted || c.IRQLine || c.FIQLine {
+		return false
+	}
+	insn := binary.LittleEndian.Uint32(c.Ram[c.xOff+pc&0xffc:])
+	c.R[15] = pc + 8
+	if c.InterpHist != nil {
+		if insn>>28 == 0xf {
+			c.InterpHist[insn&0xffb00f50]++
+		} else {
+			c.InterpHist[insn&0x0ff00ff0]++
+		}
+	}
+	if c.NoneHist != nil {
+		c.NoneHist[insn]++
+	}
+	if cond := insn >> 28; cond != 0xe {
+		if cond == 0xf {
+			c.execARMUncond(insn)
+			goto done
+		}
+		f := b2u(c.N)<<3 | b2u(c.Z)<<2 | b2u(c.C)<<1 | b2u(c.V)
+		if condLUT[cond]>>f&1 == 0 {
+			c.R[15] = pc + 4
+			return true
+		}
+	}
+	armFast[insn>>16&0xff0|insn>>4&0xf](c, insn)
+done:
+	if c.branch {
+		c.branch = false
+	} else {
+		c.R[15] = pc + 4
+	}
+	return true
+}
+

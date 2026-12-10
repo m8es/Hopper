@@ -100,6 +100,7 @@ func (c *CPU) EnableJIT() bool {
 		binary.LittleEndian.PutUint32(mem[48+4*i:], 0x40400000) // 3
 		binary.LittleEndian.PutUint32(mem[64+4*i:], 0x3f000000) // 0.5
 		binary.LittleEndian.PutUint32(mem[80+4*i:], 0x7fffffff) // all but the sign
+		binary.LittleEndian.PutUint32(mem[96+4*i:], 0x4f000000) // 2 to the 31st
 	}
 	c.jit = &jit{mem: mem, used: jitConsts, lim: uint32(len(c.Ram) - 8), tab: make([]jitEnt, 1<<jitTabBits), pages: map[uint32]bool{}}
 	return true
@@ -203,8 +204,19 @@ func (j *jit) run(c *CPU, budget int) int {
 		}
 		total += n
 		j.stats.ran += n
-		if site == 1 { // the interpreter's turn
-			break
+		if site == 1 {
+			// the interpreter's turn, for the one instruction the block
+			// stopped at: here and now when it can be, and then on
+			if total >= budget || !c.oneARM() {
+				break
+			}
+			j.stats.none++
+			total++
+			site = 0
+			if c.T || c.Halted || c.IRQLine || c.FIQLine {
+				break
+			}
+			continue
 		}
 		if n == 0 || c.T || total >= budget {
 			break
@@ -775,7 +787,44 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 				return j.loadStore(insn, pc, k, 3)
 			}
 		}
-		return false, false
+		// LDRD, STRD (bit 5) at an offset, without writeback
+		rn, rt, rm := insn>>16&15, insn>>12&15, insn&15
+		imm := insn&(1<<22) != 0
+		if insn&(1<<24) == 0 || insn&(1<<21) != 0 || rt >= 14 || rt&1 != 0 || !imm && rm == 15 {
+			return false, false
+		}
+		up := insn&(1<<23) != 0
+		j.load(0, rn, pc)
+		switch {
+		case imm:
+			if off := insn>>4&0xf0 | insn&15; off != 0 {
+				if up {
+					j.b(0x05)
+				} else {
+					j.b(0x2D)
+				}
+				j.d32(off)
+			}
+		case up:
+			j.b(0x03, 0x83)
+			j.d32(rOff(rm))
+		default:
+			j.b(0x2B, 0x83)
+			j.d32(rOff(rm))
+		}
+		j.boundsCheck(k)
+		if insn&0x20 == 0 {
+			j.b(0x8B, 0x14, 0x06)    // mov edx, [rsi+rax]
+			j.b(0x8B, 0x4C, 0x06, 4) // mov ecx, [rsi+rax+4]
+			j.store(2, rt)
+			j.store(1, rt+1)
+		} else {
+			j.load(2, rt, pc)
+			j.b(0x89, 0x14, 0x06)
+			j.load(2, rt+1, pc)
+			j.b(0x89, 0x54, 0x06, 4)
+		}
+		return true, false
 	}
 	if insn&0x0ff00fff == 0x01900f9f { // LDREX
 		rn, rt := insn>>16&15, insn>>12&15
@@ -819,7 +868,7 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 	}
 	if insn&0x0ff00fff == 0x01b00f9f { // LDREXD
 		rn, rt := insn>>16&15, insn>>12&15
-		if rn >= 14 || rt >= 14 {
+		if rn == 15 || rt >= 14 {
 			return false, false
 		}
 		j.load(0, rn, pc)
@@ -1003,10 +1052,51 @@ func (j *jit) misc(insn, pc uint32, k int) (ok, end bool) {
 // media translates the extends and the bit-field extracts.
 func (j *jit) media(insn, pc uint32, k int) (ok, end bool) {
 	rd, rm := insn>>12&15, insn&15
+	if insn&0x0ff000d0 == 0x07500010 { // SMMUL, SMMLA: the top half of a product
+		rd, ra, rm, rn := insn>>16&15, insn>>12&15, insn>>8&15, insn&15
+		if rd == 15 || rm == 15 || rn == 15 {
+			return false, false
+		}
+		j.load(0, rn, pc)
+		j.load(1, rm, pc)
+		j.b(0xF7, 0xE9)     // imul ecx
+		if insn&0x20 != 0 { // rounded
+			j.b(0x05)
+			j.d32(0x80000000)
+			j.b(0x83, 0xD2, 0) // adc edx, 0
+		}
+		if ra != 15 {
+			j.b(0x03, 0x93) // add edx, [ra]
+			j.d32(rOff(ra))
+		}
+		j.store(2, rd)
+		return true, false
+	}
 	if rd == 15 || rm == 15 && insn&0x0fe00070 != 0x07c00010 {
 		return false, false
 	}
 	switch {
+	case insn&0x0ff00030 == 0x06800010: // PKHBT, PKHTB
+		j.load(1, rm, pc)
+		sh := insn >> 7 & 31
+		if insn&0x40 != 0 {
+			if sh == 0 {
+				sh = 31
+			}
+			j.b(0xC1, 0xF9, byte(sh)) // sar ecx
+		} else if sh != 0 {
+			j.b(0xC1, 0xE1, byte(sh))
+		}
+		keep := uint32(0xffff) // of rn
+		if insn&0x40 != 0 {
+			keep = 0xffff0000
+		}
+		j.load(0, insn>>16&15, pc)
+		j.b(0x25)
+		j.d32(keep)
+		j.b(0x81, 0xE1)
+		j.d32(^keep)
+		j.b(0x09, 0xC8)
 	case insn&0x0fa003f0 == 0x06a00070:
 		// SXTB, SXTH (bit 20), UXTB, UXTH (bit 22) of rm turned right by
 		// 0, 8, 16 or 24, and SXTAB and the rest that add rn to it
@@ -1862,6 +1952,64 @@ func (j *jit) neonMisc(insn uint32) bool {
 		return each(func() { imm64(0x7fffffff7fffffff); j.b(0x48, 0x21, 0xD0) })
 	case a == 1 && size == 2 && op == 15: // VNEG of floats
 		return each(func() { imm64(0x8000000080000000); j.b(0x48, 0x31, 0xD0) })
+	case a == 0 && op == 11: // VMVN
+		return each(func() { j.b(0x48, 0xF7, 0xD0) }) // not rax
+	case a == 1 && size != 3 && op == 7: // VNEG of integers
+		j.qLoad(0, q, m)
+		j.b(0x66, 0x0F, 0xEF, 0xC9)            // pxor xmm1, xmm1
+		j.b(0x66, 0x0F, 0xF8+byte(size), 0xC8) // psub xmm1, xmm0
+		j.qStore(1, q, d)
+		return true
+	case a == 1 && size == 2 && op >= 8 && op <= 12: // a float compared with 0
+		j.qLoad(0, q, m)
+		j.b(0x0F, 0x57, 0xC9) // xorps xmm1, xmm1
+		res := byte(0)
+		switch op {
+		case 8: // VCGT: 0 < x
+			j.b(0x0F, 0xC2, 0xC8, 1)
+			res = 1
+		case 9: // VCGE: 0 <= x
+			j.b(0x0F, 0xC2, 0xC8, 2)
+			res = 1
+		case 10: // VCEQ
+			j.b(0x0F, 0xC2, 0xC1, 0)
+		case 11: // VCLE: x <= 0
+			j.b(0x0F, 0xC2, 0xC1, 2)
+		case 12: // VCLT
+			j.b(0x0F, 0xC2, 0xC1, 1)
+		}
+		j.qStore(res, q, d)
+		return true
+	case a == 3 && size == 2 && b>>1 == 12: // VCVT of signed integers to floats
+		j.qLoad(0, q, m)
+		j.b(0x0F, 0x5B, 0xC0) // cvtdq2ps xmm0, xmm0
+		j.qStore(0, q, d)
+		return true
+	case a == 3 && size == 2 && b>>1 == 14:
+		// VCVT of floats to signed integers, towards zero: what is too
+		// big becomes the biggest, and what is no number 0
+		j.qLoad(0, q, m)
+		j.b(0xF3, 0x0F, 0x5B, 0xC8) // cvttps2dq xmm1, xmm0: 0x80000000 for those
+		j.b(0x48, 0xB8)
+		j.buf = binary.LittleEndian.AppendUint64(j.buf, uint64(uintptr(unsafe.Pointer(&j.mem[0]))))
+		j.b(0x0F, 0x28, 0xD0)        // movaps xmm2, xmm0
+		j.b(0x0F, 0xC2, 0x50, 96, 5) // cmpnltps xmm2, [rax+96]: 2 to the 31st or more
+		j.b(0x66, 0x0F, 0xEF, 0xCA)  // pxor xmm1, xmm2
+		j.b(0x0F, 0x28, 0xD0)        // movaps xmm2, xmm0
+		j.b(0x0F, 0xC2, 0xD0, 7)     // cmpordps xmm2, xmm0
+		j.b(0x66, 0x0F, 0xDB, 0xCA)  // pand xmm1, xmm2
+		j.qStore(1, q, d)
+		return true
+	case a == 2 && op == 1 && !q && size == 2 && d != m: // VTRN of two and two
+		j.b(0x8B, 0x83) // mov eax, [d's second]
+		j.d32(fpOff(true, d) + 4)
+		j.b(0x8B, 0x93) // mov edx, [m's first]
+		j.d32(fpOff(true, m))
+		j.b(0x89, 0x93)
+		j.d32(fpOff(true, d) + 4)
+		j.b(0x89, 0x83)
+		j.d32(fpOff(true, m))
+		return true
 	case a == 2 && op == 0: // VSWP
 		for r := uint32(0); r < regs; r++ {
 			j.b(0x48, 0x8B, 0x83) // mov rax, [d]
@@ -2108,6 +2256,27 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 			default:
 				j.b(0x0F, 0x58, 0xC1)
 			}
+			j.flushDenormals()
+			j.qStore(0, q, d)
+			return true
+		case opc == 13 && u && !bb && size&2 == 0 && !q: // VPADD .F32
+			j.qLoad(0, false, n)
+			j.qLoad(1, false, m)
+			j.b(0x66, 0x0F, 0x14, 0xC1) // unpcklpd xmm0, xmm1: n0 n1 m0 m1
+			j.b(0x0F, 0x28, 0xC8)       // movaps xmm1, xmm0
+			j.b(0x0F, 0xC6, 0xC0, 0x88) // shufps xmm0, xmm0: n0 m0
+			j.b(0x0F, 0xC6, 0xC9, 0xDD) // shufps xmm1, xmm1: n1 m1
+			j.b(0x0F, 0x58, 0xC1)       // addps xmm0, xmm1
+			j.flushDenormals()
+			j.qStore(0, false, d)
+			return true
+		case opc == 13 && u && !bb && size&2 != 0: // VABD .F32
+			j.qLoad(0, q, n)
+			j.qLoad(1, q, m)
+			j.b(0x0F, 0x5C, 0xC1) // subps xmm0, xmm1
+			j.b(0x48, 0xB8)
+			j.buf = binary.LittleEndian.AppendUint64(j.buf, uint64(uintptr(unsafe.Pointer(&j.mem[0]))))
+			j.b(0x0F, 0x54, 0x40, 80) // andps xmm0, [rax+80]
 			j.flushDenormals()
 			j.qStore(0, q, d)
 			return true
