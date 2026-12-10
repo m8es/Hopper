@@ -588,12 +588,18 @@ func (m *Machine) AndroidStepFor(dt time.Duration) bool {
 	m.runJavaQueue()
 	t0 := time.Now()
 	m.CallNative("com/unity3d/player/UnityPlayer.nativeRender()Z", 0)
+	tMain := time.Since(t0)
 	m.runThreads(300000)
 	// what is left of the frame's time goes to the other threads; when the
 	// frame took longer than that, as long again (a level loading on a
 	// worker thread would otherwise get a sliver a frame: on a phone it
 	// has a core of its own)
-	m.runThreadsFor(t0, max(dt*3/4, time.Since(t0)*2))
+	// (of a 60th of a second, not of dt: a slow frame's dt gave the
+	// threads three quarters of it again, and so a slower one after)
+	m.runThreadsFor(t0, max(min(dt, time.Second/60)*3/4, time.Since(t0)*2))
+	if s := m.gpu; s != nil {
+		s.stat(m, tMain, time.Since(t0))
+	}
 	if m.rq.rw == nil {
 		m.rq.flush()
 	} else { // with workers, the frame is shown when they have drawn it

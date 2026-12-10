@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"time"
 	"unsafe"
 )
 
@@ -42,6 +43,11 @@ type gpuState struct {
 	src       map[uint32]string // shaders' sources, for the log
 	log       func(string, ...any)
 	frameRead []byte
+	// timing, for the log
+	glTime, readTime, stMain, stAll time.Duration
+	glCalls, stN, stLogs            int
+	stAt                            time.Time
+	stInsns                         uint64
 }
 
 // gpuSpecs are the calls handed on as they are: name, a letter per
@@ -198,9 +204,32 @@ func (s *gpuState) call(name, sig string, args ...uintptr) uintptr {
 	if p == 0 {
 		return 0
 	}
+	t0 := time.Now()
 	r := s.h.Call(p, sig, args...)
+	s.glTime += time.Since(t0)
+	s.glCalls++
 	s.check(name, args)
 	return r
+}
+
+// stat adds a frame's times (the app's own frame call, and all of the
+// step with its threads) and logs the averages every 300 frames, for the
+// first hour or so.
+func (s *gpuState) stat(m *Machine, main, all time.Duration) {
+	s.stMain += main
+	s.stAll += all
+	if s.stN++; s.stN < 300 {
+		return
+	}
+	if s.stLogs++; s.stLogs <= 400 {
+		n := time.Duration(s.stN)
+		ms := func(d time.Duration) float64 { return float64(d/n) / 1e6 }
+		wall := time.Since(s.stAt)
+		s.log("gpu: 300 frames in %.1fs (%.0f a second): per frame %.1f ms, the game's frame %.1f (the card's calls %.1f in %d calls, picture back %.1f), threads %.1f; %dM instructions",
+			wall.Seconds(), 300/wall.Seconds(), ms(s.stAll), ms(s.stMain), ms(s.glTime), s.glCalls/300, ms(s.readTime), ms(s.stAll-s.stMain), (m.CPU.Insns-s.stInsns)/300/1e6)
+	}
+	s.stN, s.stMain, s.stAll, s.glTime, s.glCalls, s.readTime = 0, 0, 0, 0, 0, 0
+	s.stAt, s.stInsns = time.Now(), m.CPU.Insns
 }
 
 // check, when checking is on (GPUCheck), logs the first few GL errors
@@ -328,7 +357,10 @@ func (m *Machine) registerGPU() {
 					a[i] = uintptr(v)
 				}
 			}
+			t0 := time.Now()
 			r := s.h.Call(p, sig, a[:len(sig)]...)
+			s.glTime += time.Since(t0)
+			s.glCalls++
 			s.check(name, a[:len(sig)])
 			if ret {
 				m.Ret(uint32(r))
@@ -677,9 +709,11 @@ func (m *Machine) registerGPU() {
 			s.frameRead = make([]byte, n)
 		}
 		s.call("glBindFramebuffer", "ii", 0x8D40, uintptr(s.fbo))
+		tr := time.Now()
 		s.call("glPixelStorei", "ii", 0x0D05, 1)
 		s.call("glReadPixels", "iiiiiip", 0, 0, uintptr(s.w), uintptr(s.h0), 0x1908, 0x1401, uintptr(unsafe.Pointer(&s.frameRead[0])))
 		s.call("glPixelStorei", "ii", 0x0D05, 4)
+		s.readTime += time.Since(tr)
 		s.call("glBindFramebuffer", "ii", 0x8D40, bindFBO(s.drawFBO))
 		e.frameMu.Lock()
 		if len(e.frame) != n {
