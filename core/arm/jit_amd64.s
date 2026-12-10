@@ -1,22 +1,64 @@
 #include "textflag.h"
 
-// func jitCall(code uintptr, cpu unsafe.Pointer, ram unsafe.Pointer, lim uint32, budget uint32) (n uint32, site uintptr)
+// func jitCall(code uintptr, cpu, ram unsafe.Pointer, lim, budget uint32, pc15 *uint32, thumb *bool, tab unsafe.Pointer) (n uint32, site uintptr)
 //
-// Calls a translated block: BX = the CPU, SI = the start of RAM, DI = the
-// highest RAM offset a word may be read at, R9 = how many instructions may
-// run before coming back. Blocks use AX, CX, DX, R8-R10, X0-X2 and the
-// flags and nothing else. R8 counts the instructions run; R10 is left as
-// the place of the jump the last block ended with when another block can
-// be linked there (0 when not).
-TEXT ·jitCall(SB), NOSPLIT, $0-48
+// Runs translated blocks from code on: BX = the CPU, SI = the start of RAM,
+// DI = the highest RAM offset a word may be read at, R9 = how many
+// instructions may still run. Blocks use AX, CX, DX, R8-R10, X0-X2 and the
+// flags and nothing else. R8 counts the instructions run. A block leaves
+// R10 as: the place of its last jump when another block can be linked
+// there; 1 when the interpreter must take the next instruction; 0
+// otherwise, and then the next block is looked up here (tab is the block
+// table, four entries of 16 bytes to a set: nil to run one block only),
+// without going back to Go, while the budget lasts and the CPU stays in
+// ARM state.
+TEXT ·jitCall(SB), NOSPLIT, $0-72
 	MOVQ code+0(FP), AX
 	MOVQ cpu+8(FP), BX
 	MOVQ ram+16(FP), SI
 	MOVL lim+24(FP), DI
 	MOVL budget+28(FP), R9
+	MOVQ pc15+32(FP), R11
+	MOVQ thumb+40(FP), R12
+	MOVQ tab+48(FP), R13
 	XORL R8, R8
+again:
 	XORL R10, R10
 	CALL AX
-	MOVL R8, n+32(FP)
-	MOVQ R10, site+40(FP)
+	TESTQ R10, R10
+	JNE  out
+	TESTQ R13, R13
+	JEQ  out
+	TESTL R9, R9
+	JLE  out
+	CMPB (R12), $0
+	JNE  out
+	MOVL (R11), CX
+	MOVL CX, DX
+	SHRL $2, DX
+	MOVL CX, AX
+	SHRL $20, AX
+	XORL AX, DX
+	ANDL $0xFFFFC, DX
+	SHLQ $4, DX
+	ADDQ R13, DX
+	INCL CX
+	CMPL (DX), CX
+	JEQ  hit
+	ADDQ $16, DX
+	CMPL (DX), CX
+	JEQ  hit
+	ADDQ $16, DX
+	CMPL (DX), CX
+	JEQ  hit
+	ADDQ $16, DX
+	CMPL (DX), CX
+	JNE  out
+hit:
+	MOVQ 8(DX), AX
+	CMPQ AX, $1
+	JHI  again
+out:
+	MOVL R8, n+56(FP)
+	MOVQ R10, site+64(FP)
 	RET

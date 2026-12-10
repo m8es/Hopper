@@ -138,7 +138,7 @@ func (c *CPU) JITStats() string {
 	return fmt.Sprintf("%d blocks of %d instructions, %d kB of code, %d flushes", s.blocks, s.insns, c.jit.used>>10, s.flushes)
 }
 
-func jitCall(code uintptr, cpu unsafe.Pointer, ram unsafe.Pointer, lim uint32, budget uint32) (n uint32, site uintptr)
+func jitCall(code uintptr, cpu, ram unsafe.Pointer, lim, budget uint32, pc15 *uint32, thumb *bool, tab unsafe.Pointer) (n uint32, site uintptr)
 
 // run runs translated blocks from R15 on, for about budget instructions,
 // and returns how many ran: 0 when the code at R15 isn't translated (the
@@ -176,10 +176,13 @@ func (j *jit) run(c *CPU, budget int) int {
 				j.links = append(j.links, site)
 			}
 			var k uint32
-			k, site = jitCall(e.code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim, uint32(max(budget-total, 1)))
+			k, site = jitCall(e.code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim, uint32(max(budget-total, 1)), &c.R[15], &c.T, unsafe.Pointer(&j.tab[0]))
 			n = int(k)
 		}
 		total += n
+		if site == 1 { // the interpreter's turn
+			break
+		}
 		if n == 0 || c.T || total >= budget {
 			break
 		}
@@ -256,7 +259,7 @@ func (j *jit) exitBack(pc uint32, count int) {
 	j.d32(pc)
 	j.b(0x41, 0x81, 0xC0)
 	j.d32(uint32(count))
-	j.b(0x45, 0x31, 0xD2)
+	j.b(0x41, 0xBA, 1, 0, 0, 0) // mov r10d, 1: the interpreter's turn
 	j.b(0xC3)
 }
 
@@ -275,7 +278,9 @@ func (j *jit) exitInterwork(count int) {
 	j.d32(rOff(15))
 	j.b(0x41, 0x81, 0xC0) // add r8d, count
 	j.d32(uint32(count))
-	j.b(0x45, 0x31, 0xD2) // xor r10d, r10d
+	j.b(0x41, 0x81, 0xE9) // sub r9d, count
+	j.d32(uint32(count))
+	j.b(0x45, 0x31, 0xD2) // xor r10d, r10d: wherever that is
 	j.b(0xC3)
 }
 
@@ -1047,7 +1052,7 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 	}
 	c.R, c.N, c.Z, c.C, c.V, c.T = before.r, before.n, before.z, before.c, before.v, before.t
 	c.D, c.FPSCR, c.exclValid, c.exclAddr = before.d, before.fpscr, before.xv, before.xa
-	njk, _ := jitCall(code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim, 1<<20)
+	njk, _ := jitCall(code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim, 1<<20, &c.R[15], &c.T, nil)
 	nj := int(njk)
 	got := get()
 	if nj > ni {
