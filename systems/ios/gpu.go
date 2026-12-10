@@ -228,7 +228,7 @@ func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 		n := time.Duration(s.stN)
 		ms := func(d time.Duration) float64 { return float64(d/n) / 1e6 }
 		wall := time.Since(s.stAt)
-		s.log("gpu: 300 frames in %.1fs (%.0f a second): per frame %.1f ms, the game's frame %.1f (the card's calls %.1f in %d calls, picture back %.1f), threads %.1f; %dM instructions",
+		s.log("gpu: 300 frames in %.1fs (%.0f a second): per frame %.1f ms, the game's frame %.1f (the card's calls %.1f in %d calls, picture back %.1f), threads %.1f; %dM instructions; translator: "+m.CPU.JITStats(),
 			wall.Seconds(), 300/wall.Seconds(), ms(s.stAll), ms(s.stMain), ms(s.glTime), s.glCalls/300, ms(s.readTime), ms(s.stAll-s.stMain), (m.CPU.Insns-s.stInsns)/300/1e6)
 	}
 	// GPUProfile: a CPU profile of 900 frames, each time 3000 have gone by

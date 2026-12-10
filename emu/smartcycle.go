@@ -98,6 +98,11 @@ func StartSmartCycle(path, storageDir string) (*Session, error) {
 	// The games are drawn by the PC's graphics card when it can be used
 	// (HOPPER_GPU=0 keeps Hopper's own drawing); what came of it is
 	// written to hopper-gpu.log beside the program.
+	// The game's processor code is translated to the PC's own where the
+	// PC can (HOPPER_JIT=0 keeps the interpreter alone).
+	if os.Getenv("HOPPER_JIT") != "0" {
+		m.CPU.EnableJIT()
+	}
 	if os.Getenv("HOPPER_GPU") != "0" {
 		m.UseGPU = true
 		m.GPULog = gpuLogger()

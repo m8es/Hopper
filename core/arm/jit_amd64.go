@@ -70,6 +70,8 @@ var (
 	offC  = int32(unsafe.Offsetof(CPU{}.C))
 	offV  = int32(unsafe.Offsetof(CPU{}.V))
 	offT  = int32(unsafe.Offsetof(CPU{}.T))
+	offD  = int32(unsafe.Offsetof(CPU{}.D))
+	offFP = int32(unsafe.Offsetof(CPU{}.FPSCR))
 	jitOK = unsafe.Offsetof(CPU{}.V) == unsafe.Offsetof(CPU{}.C)+1
 )
 
@@ -135,9 +137,8 @@ func (j *jit) run(c *CPU, budget int) int {
 	total := 0
 	for {
 		pc := c.R[15]
-		e := &j.tab[jitIdx(pc)]
-		if e.tag != pc+1 {
-			*e = jitEnt{tag: pc + 1, hits: 1}
+		e := j.find(pc)
+		if e == nil {
 			break
 		}
 		if e.code == 0 {
@@ -145,7 +146,7 @@ func (j *jit) run(c *CPU, budget int) int {
 				break
 			}
 			code, n := j.compile(c, pc)
-			e.code, e.n = code, uint16(n)
+			e.tag, e.code, e.n = pc+1, code, uint16(n)
 		}
 		if e.code == jitNone {
 			break
@@ -309,7 +310,32 @@ func (j *jit) operand2(insn, pc uint32, carry bool) bool {
 		return true
 	}
 	if insn&0x10 != 0 {
-		return false // shifted by a register
+		// shifted by a register: by its low byte, and 32 or more shifts
+		// everything out (done as a 64-bit shift by at most 63)
+		rm, rs, typ := insn&15, insn>>8&15, insn>>5&3
+		if carry || insn&0x80 != 0 || rm == 15 || rs == 15 {
+			return false
+		}
+		j.load(1, rs, pc)
+		j.b(0x0F, 0xB6, 0xC9) // movzx ecx, cl
+		j.movImm(0, 63)
+		j.b(0x39, 0xC1)       // cmp ecx, eax
+		j.b(0x0F, 0x47, 0xC8) // cmova ecx, eax
+		j.load(2, rm, pc)
+		switch typ {
+		case 0:
+			j.b(0x48, 0xD3, 0xE2) // shl rdx, cl
+		case 1:
+			j.b(0x48, 0xD3, 0xEA) // shr rdx, cl
+		case 2:
+			j.b(0x48, 0x63, 0xD2) // movsxd rdx, edx
+			j.b(0x48, 0xD3, 0xFA) // sar rdx, cl
+		case 3:
+			j.load(1, rs, pc)
+			j.b(0xD3, 0xCA) // ror edx, cl
+		}
+		j.b(0x89, 0xD1) // mov ecx, edx
+		return true
 	}
 	return j.shifted(insn, pc, carry)
 }
@@ -366,6 +392,10 @@ func (j *jit) boundsCheck(k int) {
 func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 	cond := insn >> 28
 	if cond == 0xf {
+		// memory barriers and preload hints do nothing here
+		if insn&0xffffffc0 == 0xf57ff040 && insn&0x30 != 0x30 || insn&0xfd70f000 == 0xf550f000 || insn&0xfd70f010 == 0xf750f000 {
+			return true, false
+		}
 		return false, false
 	}
 	if cond != 0xe {
@@ -382,15 +412,16 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 		if op >= 8 && op <= 11 && !s {
 			return j.misc(insn, pc, k)
 		}
-		if rd == 15 && (op < 8 || op > 11) {
-			return false, false
+		toPC := rd == 15 && (op < 8 || op > 11)
+		if toPC && s {
+			return false, false // an exception return
 		}
 		logical := op == 0 || op == 1 || op == 8 || op == 9 || op >= 12
-		if op != 13 && op != 15 {
-			j.load(0, rn, pc)
-		}
 		if !j.operand2(insn, pc, s && logical) {
 			return false, false
+		}
+		if op != 13 && op != 15 {
+			j.load(0, rn, pc)
 		}
 		arith := byte(0) // 1: flags as an addition, 2: as a subtraction
 		switch op {
@@ -460,6 +491,11 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 				j.setcc(0x90, offV)
 			}
 		}
+		if toPC { // a jump, as BX makes it
+			j.b(0x89, 0xC2) // mov edx, eax
+			j.exitInterwork(k + 1)
+			return true, cond == 0xe
+		}
 		if op < 8 || op > 11 {
 			j.store(0, rd)
 		}
@@ -481,6 +517,10 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 		}
 		j.exit(pc+8+off, k+1)
 		return true, cond == 0xe
+	case 6, 7:
+		if cp := insn >> 8 & 15; (cp == 10 || cp == 11) && insn&0x0f000000 != 0x0f000000 {
+			return j.vfp(insn, pc, k)
+		}
 	}
 	return false, false
 }
@@ -724,7 +764,7 @@ func (j *jit) misc(insn, pc uint32, k int) (ok, end bool) {
 // media translates the extends and the bit-field extracts.
 func (j *jit) media(insn, pc uint32, k int) (ok, end bool) {
 	rd, rm := insn>>12&15, insn&15
-	if rd == 15 || rm == 15 {
+	if rd == 15 || rm == 15 && insn&0x0fe00070 != 0x07c00010 {
 		return false, false
 	}
 	switch {
@@ -757,6 +797,27 @@ func (j *jit) media(insn, pc uint32, k int) (ok, end bool) {
 			} else {
 				j.b(0xC1, 0xF8, byte(sh)) // sar
 			}
+		}
+	case insn&0x0fe00070 == 0x07c00010: // BFI, BFC (rm 15)
+		lsb, msb := insn>>7&31, insn>>16&31
+		if msb < lsb {
+			return false, false
+		}
+		mask := (uint32(1)<<(msb-lsb+1) - 1) << lsb
+		if msb-lsb == 31 {
+			mask = 0xffffffff
+		}
+		j.load(0, rd, pc)
+		j.b(0x25)
+		j.d32(^mask)
+		if rm != 15 {
+			j.load(1, rm, pc)
+			if lsb != 0 {
+				j.b(0xC1, 0xE1, byte(lsb))
+			}
+			j.b(0x81, 0xE1)
+			j.d32(mask)
+			j.b(0x09, 0xC8)
 		}
 	default:
 		return false, false
@@ -832,7 +893,6 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 			j.tab[i] = jitEnt{}
 		}
 		j.stats.flushes++
-		j.tab[jitIdx(pc)] = jitEnt{tag: pc + 1, hits: jitHot}
 	}
 	code := j.mem[j.used : j.used+len(j.buf)]
 	copy(code, j.buf)
@@ -851,8 +911,10 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		r          [16]uint32
 		n, z, c, v bool
 		t          bool
+		d          [32]uint64
+		fpscr      uint32
 	}
-	get := func() state { return state{c.R, c.N, c.Z, c.C, c.V, c.T} }
+	get := func() state { return state{c.R, c.N, c.Z, c.C, c.V, c.T, c.D, c.FPSCR} }
 	before := get()
 	c.journal = c.journal[:0]
 	c.journalOn = true
@@ -888,6 +950,7 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		copy(c.Ram[e.addr:], e.old[:e.n])
 	}
 	c.R, c.N, c.Z, c.C, c.V, c.T = before.r, before.n, before.z, before.c, before.v, before.t
+	c.D, c.FPSCR = before.d, before.fpscr
 	nj := int(jitCall(code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim))
 	got := get()
 	if nj > ni {
@@ -908,16 +971,31 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		got = get()
 	}
 	if got != want {
-		j.verify(fmt.Sprintf("block %#x (%d instructions): got r %x nzcv %v%v%v%v t %v, want r %x nzcv %v%v%v%v t %v; before r %x",
-			pc, ni, got.r, got.n, got.z, got.c, got.v, got.t, want.r, want.n, want.z, want.c, want.v, want.t, before.r))
+		code := ""
+		for k := 0; k < blockLen; k++ {
+			code += fmt.Sprintf(" %08x", binary.LittleEndian.Uint32(c.Ram[pc+4*uint32(k):]))
+		}
+		j.verify("code at " + fmt.Sprintf("%#x:", pc) + code)
+		j.verify(fmt.Sprintf("block %#x (%d instructions): got r %x nzcv %v%v%v%v t %v fpscr %x, want r %x nzcv %v%v%v%v t %v fpscr %x; before r %x",
+			pc, ni, got.r, got.n, got.z, got.c, got.v, got.t, got.fpscr, want.r, want.n, want.z, want.c, want.v, want.t, want.fpscr, before.r))
+		for i := range got.d {
+			if got.d[i] != want.d[i] {
+				j.verify(fmt.Sprintf("  d%d: got %016x, want %016x, before %016x", i, got.d[i], want.d[i], before.d[i]))
+			}
+		}
 	}
 	for _, w := range ws {
 		if string(c.Ram[w.addr:w.addr+uint32(len(w.new))]) != string(w.new) {
-			j.verify(fmt.Sprintf("block %#x: memory at %#x is % x, want % x", pc, w.addr, c.Ram[w.addr:w.addr+uint32(len(w.new))], w.new))
+			code := ""
+			for k := 0; k < blockLen; k++ {
+				code += fmt.Sprintf(" %08x", binary.LittleEndian.Uint32(c.Ram[pc+4*uint32(k):]))
+			}
+			j.verify(fmt.Sprintf("block %#x: memory at %#x is % x, want % x; code%s", pc, w.addr, c.Ram[w.addr:w.addr+uint32(len(w.new))], w.new, code))
 			copy(c.Ram[w.addr:], w.new)
 		}
 	}
 	c.R, c.N, c.Z, c.C, c.V, c.T = want.r, want.n, want.z, want.c, want.v, want.t
+	c.D, c.FPSCR = want.d, want.fpscr
 	return ni
 }
 
@@ -938,5 +1016,410 @@ func (c *CPU) JITBailed() map[uint32]int {
 	return c.jit.Bailed
 }
 
-// jitIdx is where a block's entry is kept.
-func jitIdx(pc uint32) uint32 { return (pc>>2 ^ pc>>22) & (1<<jitTabBits - 1) }
+// jitIdx is where a block's entry is kept: the first of the four places
+// it may be in.
+func jitIdx(pc uint32) uint32 { return (pc>>2 ^ pc>>20) & (1<<jitTabBits - 1) &^ 3 }
+
+// find gives the entry of the block at pc; nil when it had none (it has
+// one now, in the place of an entry that had no code if there was one).
+func (j *jit) find(pc uint32) *jitEnt {
+	b := j.tab[jitIdx(pc):][:4]
+	for i := range b {
+		if b[i].tag == pc+1 {
+			return &b[i]
+		}
+	}
+	v := int(pc>>4) & 3
+	for i := range b {
+		if b[i].code <= jitNone && (b[i].tag == 0 || b[i].hits < jitHot) {
+			v = i
+			break
+		}
+	}
+	b[v] = jitEnt{tag: pc + 1, hits: 1}
+	return nil
+}
+
+// ---- VFP, with the PC's SSE ----
+
+// fpOff is where a VFP register is kept: single n, or double n.
+func fpOff(dbl bool, n uint32) uint32 {
+	if dbl {
+		return uint32(offD) + 8*n
+	}
+	return uint32(offD) + 4*n
+}
+
+func fpPrefix(dbl bool) byte {
+	if dbl {
+		return 0xF2
+	}
+	return 0xF3
+}
+
+// fpLoad and fpStore move a VFP register to or from XMM x.
+func (j *jit) fpLoad(x byte, dbl bool, n uint32) {
+	j.b(fpPrefix(dbl), 0x0F, 0x10, 0x83|x<<3)
+	j.d32(fpOff(dbl, n))
+}
+
+func (j *jit) fpStore(x byte, dbl bool, n uint32) {
+	j.b(fpPrefix(dbl), 0x0F, 0x11, 0x83|x<<3)
+	j.d32(fpOff(dbl, n))
+}
+
+// fpOp: dst = dst op src (0x58 add, 0x59 mul, 0x5C sub, 0x5E div, 0x51 sqrt).
+func (j *jit) fpOp(op byte, dbl bool, dst, src byte) {
+	j.b(fpPrefix(dbl), 0x0F, op, 0xC0|dst<<3|src)
+}
+
+func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
+	dbl := insn&0x100 != 0
+	vd, vn, vm := insn>>12&15, insn>>16&15, insn&15
+	D, N, M := insn>>22&1, insn>>7&1, insn>>5&1
+	var d, n, m uint32
+	if dbl {
+		d, n, m = D<<4|vd, N<<4|vn, M<<4|vm
+	} else {
+		d, n, m = vd<<1|D, vn<<1|N, vm<<1|M
+	}
+	rn := vn // the base register of the memory forms
+	if insn&0x0f000000 != 0x0e000000 {
+		// ---- loads and stores ----
+		imm8 := insn & 0xff
+		p, u, w, l := insn&(1<<24) != 0, insn&(1<<23) != 0, insn&(1<<21) != 0, insn&(1<<20) != 0
+		switch {
+		case insn&0x0fe00fd0 == 0x0c400b10: // VMOV between two registers and a double
+			rt, rt2 := vd, vn
+			dm := M<<4 | vm
+			if rt == 15 || rt2 == 15 {
+				return false, false
+			}
+			if l {
+				j.b(0x8B, 0x83)
+				j.d32(fpOff(true, dm))
+				j.b(0x8B, 0x93)
+				j.d32(fpOff(true, dm) + 4)
+				j.store(0, rt)
+				j.store(2, rt2)
+			} else {
+				j.load(0, rt, pc)
+				j.load(2, rt2, pc)
+				j.b(0x89, 0x83)
+				j.d32(fpOff(true, dm))
+				j.b(0x89, 0x93)
+				j.d32(fpOff(true, dm) + 4)
+			}
+			return true, false
+		case p && !w: // VLDR, VSTR
+			j.load(0, rn, pc)
+			if imm8 != 0 {
+				if u {
+					j.b(0x05)
+					j.d32(imm8 * 4)
+				} else {
+					j.b(0x2D) // sub eax, imm32
+					j.d32(imm8 * 4)
+				}
+			}
+			j.boundsCheck(k)
+			rex := []byte{}
+			if dbl {
+				rex = []byte{0x48}
+			}
+			if l {
+				j.b(rex...)
+				j.b(0x8B, 0x14, 0x06) // mov (r/e)dx, [rsi+rax]
+				j.b(rex...)
+				j.b(0x89, 0x93) // mov [reg], (r/e)dx
+				j.d32(fpOff(dbl, d))
+			} else {
+				j.b(rex...)
+				j.b(0x8B, 0x93)
+				j.d32(fpOff(dbl, d))
+				j.b(rex...)
+				j.b(0x89, 0x14, 0x06)
+			}
+			return true, false
+		case !p && u || p && !u && w: // VLDM, VSTM (VPOP, VPUSH)
+			words := imm8
+			regs := words
+			if dbl {
+				if words&1 != 0 {
+					return false, false
+				}
+				regs = words / 2
+			}
+			if rn == 15 || regs == 0 || dbl && d+regs > 32 || !dbl && d+regs > 64 {
+				return false, false
+			}
+			j.load(0, rn, pc)
+			if p {
+				j.b(0x2D)
+				j.d32(words * 4)
+			}
+			j.b(0x89, 0xC2) // mov edx, eax
+			j.b(0x81, 0xC2) // add edx, 4*words - 4
+			j.d32(4*words - 4)
+			j.jcc(0x82, -1-k)
+			j.b(0x39, 0xFA) // cmp edx, edi
+			j.jcc(0x87, -1-k)
+			if w {
+				if p {
+					j.store(0, rn)
+				} else {
+					j.b(0x8D, 0x90) // lea edx, [rax+4*words]
+					j.d32(words * 4)
+					j.store(2, rn)
+				}
+			}
+			for i := uint32(0); i < regs; i++ {
+				if dbl {
+					if l {
+						j.b(0x48, 0x8B, 0x94, 0x06)
+						j.d32(8 * i)
+						j.b(0x48, 0x89, 0x93)
+						j.d32(fpOff(true, d+i))
+					} else {
+						j.b(0x48, 0x8B, 0x93)
+						j.d32(fpOff(true, d+i))
+						j.b(0x48, 0x89, 0x94, 0x06)
+						j.d32(8 * i)
+					}
+				} else {
+					if l {
+						j.b(0x8B, 0x94, 0x06)
+						j.d32(4 * i)
+						j.b(0x89, 0x93)
+						j.d32(fpOff(false, d+i))
+					} else {
+						j.b(0x8B, 0x93)
+						j.d32(fpOff(false, d+i))
+						j.b(0x89, 0x94, 0x06)
+						j.d32(4 * i)
+					}
+				}
+			}
+			return true, false
+		}
+		return false, false
+	}
+	if insn&0x10 != 0 {
+		// ---- moves to and from the core registers ----
+		rt := vd
+		switch {
+		case insn&0x0fe00f7f == 0x0e000a10 && rt != 15: // VMOV Sn <-> Rt
+			sn := vn<<1 | N
+			if insn&(1<<20) != 0 {
+				j.b(0x8B, 0x83)
+				j.d32(fpOff(false, sn))
+				j.store(0, rt)
+			} else {
+				j.load(0, rt, pc)
+				j.b(0x89, 0x83)
+				j.d32(fpOff(false, sn))
+			}
+			return true, false
+		case insn&0x0fff0fff == 0x0ef10a10: // VMRS
+			j.b(0x8B, 0x83)
+			j.d32(uint32(offFP))
+			if rt != 15 {
+				j.store(0, rt)
+				return true, false
+			}
+			for i, off := range []int32{offV, offC, offZ, offN} { // bits 28..31
+				j.b(0x0F, 0xBA, 0xE0, byte(28+i)) // bt eax, n
+				j.setcc(0x92, off)
+			}
+			return true, false
+		}
+		return false, false
+	}
+	// ---- arithmetic ----
+	op := insn>>20&8 | insn>>20&3
+	s := insn&0x40 != 0
+	negate := func() { // flip the sign of the result register
+		j.b(0x81, 0xB3)
+		if dbl {
+			j.d32(fpOff(true, d) + 4)
+		} else {
+			j.d32(fpOff(false, d))
+		}
+		j.d32(0x80000000)
+	}
+	switch op {
+	case 0: // VMLA, VMLS
+		j.fpLoad(0, dbl, n)
+		j.fpLoad(1, dbl, m)
+		j.fpOp(0x59, dbl, 0, 1)
+		j.fpLoad(2, dbl, d)
+		if s {
+			j.fpOp(0x5C, dbl, 2, 0)
+		} else {
+			j.fpOp(0x58, dbl, 2, 0)
+		}
+		j.fpStore(2, dbl, d)
+		return true, false
+	case 2: // VMUL, VNMUL
+		j.fpLoad(0, dbl, n)
+		j.fpLoad(1, dbl, m)
+		j.fpOp(0x59, dbl, 0, 1)
+		j.fpStore(0, dbl, d)
+		if s {
+			negate()
+		}
+		return true, false
+	case 3: // VADD, VSUB
+		j.fpLoad(0, dbl, n)
+		j.fpLoad(1, dbl, m)
+		if s {
+			j.fpOp(0x5C, dbl, 0, 1)
+		} else {
+			j.fpOp(0x58, dbl, 0, 1)
+		}
+		j.fpStore(0, dbl, d)
+		return true, false
+	case 8: // VDIV
+		if s {
+			return false, false
+		}
+		j.fpLoad(0, dbl, n)
+		j.fpLoad(1, dbl, m)
+		j.fpOp(0x5E, dbl, 0, 1)
+		j.fpStore(0, dbl, d)
+		return true, false
+	case 11:
+		if !s { // VMOV immediate
+			imm := vn<<4 | vm
+			if dbl {
+				v := uint64(imm>>7)<<63 | uint64(^imm>>6&1)<<62 | uint64(imm&0x3f)<<48
+				if imm&0x40 != 0 {
+					v |= 0xff << 54
+				}
+				j.b(0xC7, 0x83)
+				j.d32(fpOff(true, d))
+				j.d32(uint32(v))
+				j.b(0xC7, 0x83)
+				j.d32(fpOff(true, d) + 4)
+				j.d32(uint32(v >> 32))
+			} else {
+				v := (imm>>7)<<31 | (^imm>>6&1)<<30 | (imm&0x3f)<<19
+				if imm&0x40 != 0 {
+					v |= 0x1f << 25
+				}
+				j.b(0xC7, 0x83)
+				j.d32(fpOff(false, d))
+				j.d32(v)
+			}
+			return true, false
+		}
+		switch opc2, o7 := vn, N; {
+		case opc2 == 0 && o7 == 0: // VMOV
+			j.fpLoad(0, dbl, m)
+			j.fpStore(0, dbl, d)
+			return true, false
+		case opc2 == 0 || opc2 == 1 && o7 == 0: // VABS, VNEG
+			j.fpLoad(0, dbl, m)
+			j.fpStore(0, dbl, d)
+			if opc2 == 1 {
+				negate()
+			} else {
+				j.b(0x81, 0xA3) // and dword [..], 0x7fffffff
+				if dbl {
+					j.d32(fpOff(true, d) + 4)
+				} else {
+					j.d32(fpOff(false, d))
+				}
+				j.d32(0x7fffffff)
+			}
+			return true, false
+		case opc2 == 1: // VSQRT
+			j.fpLoad(1, dbl, m)
+			j.fpOp(0x51, dbl, 0, 1)
+			j.fpStore(0, dbl, d)
+			return true, false
+		case opc2 == 4 || opc2 == 5: // VCMP, with zero
+			j.fpLoad(0, dbl, d)
+			if opc2 == 4 {
+				j.fpLoad(1, dbl, m)
+			} else {
+				j.b(0x0F, 0x57, 0xC9) // xorps xmm1, xmm1
+			}
+			if dbl {
+				j.b(0x66)
+			}
+			j.b(0x0F, 0x2E, 0xC1) // ucomis xmm0, xmm1
+			j.movImm(2, 3)        // unordered: C and V
+			j.b(0x7A, 19)         // jp done
+			j.movImm(2, 6)        // equal: Z and C
+			j.b(0x74, 12)         // je done
+			j.movImm(2, 8)        // less: N
+			j.b(0x72, 5)          // jb done
+			j.movImm(2, 2)        // greater: C
+			j.b(0x8B, 0x83)       // done: mov eax, [FPSCR]
+			j.d32(uint32(offFP))
+			j.b(0x25)
+			j.d32(0x0fffffff)
+			j.b(0xC1, 0xE2, 28) // shl edx, 28
+			j.b(0x09, 0xD0)     // or eax, edx
+			j.b(0x89, 0x83)
+			j.d32(uint32(offFP))
+			return true, false
+		case opc2 == 7 && o7 == 1: // VCVT between single and double
+			if dbl { // double to single
+				j.fpLoad(0, true, m)
+				j.b(0xF2, 0x0F, 0x5A, 0xC0) // cvtsd2ss xmm0, xmm0
+				j.fpStore(0, false, vd<<1|D)
+			} else {
+				j.fpLoad(0, false, m)
+				j.b(0xF3, 0x0F, 0x5A, 0xC0) // cvtss2sd
+				j.fpStore(0, true, D<<4|vd)
+			}
+			return true, false
+		case opc2 == 8: // VCVT from an integer in Sm
+			sm := vm<<1 | M
+			if o7 != 0 {
+				j.b(0x48, 0x63, 0x83) // movsxd rax, [Sm]
+			} else {
+				j.b(0x8B, 0x83) // mov eax, [Sm]
+			}
+			j.d32(fpOff(false, sm))
+			j.b(fpPrefix(dbl), 0x48, 0x0F, 0x2A, 0xC0) // cvtsi2s xmm0, rax
+			j.fpStore(0, dbl, d)
+			return true, false
+		case opc2 == 13 && o7 == 1: // VCVT to a signed integer, towards zero
+			j.fpLoad(0, dbl, m)
+			j.b(fpPrefix(dbl), 0x48, 0x0F, 0x2C, 0xC0) // cvtts2si rax, xmm0
+			// too big for 64 bits comes out as the lowest number: make
+			// that the 32-bit limit of the value's own sign
+			j.b(0x48, 0x83, 0xF8, 0x01) // cmp rax, 1 (overflows for the lowest only)
+			if dbl {
+				j.b(0x71, 17)                     // jno
+				j.b(0x66, 0x48, 0x0F, 0x7E, 0xC0) // movq rax, xmm0
+				j.b(0x48, 0xC1, 0xF8, 0x3F)       // sar rax, 63
+			} else {
+				j.b(0x71, 15)
+				j.b(0x66, 0x0F, 0x7E, 0xC0) // movd eax, xmm0
+				j.b(0xC1, 0xF8, 0x1F)       // sar eax, 31
+			}
+			j.b(0x35, 0xFF, 0xFF, 0xFF, 0x7F) // xor eax, 0x7fffffff
+			j.b(0x48, 0x63, 0xC0)             // movsxd rax, eax
+			j.movImm(2, 0x7fffffff)
+			j.b(0x48, 0x39, 0xD0)                         // cmp rax, rdx
+			j.b(0x48, 0x0F, 0x4F, 0xC2)                   // cmovg rax, rdx
+			j.b(0x48, 0xC7, 0xC2, 0x00, 0x00, 0x00, 0x80) // mov rdx, -2^31
+			j.b(0x48, 0x39, 0xD0)
+			j.b(0x48, 0x0F, 0x4C, 0xC2) // cmovl rax, rdx
+			if dbl {
+				j.b(0x66)
+			}
+			j.b(0x0F, 0x2E, 0xC0) // ucomis xmm0, xmm0
+			j.b(0x7B, 2)          // jnp +2
+			j.b(0x31, 0xC0)       // xor eax, eax (not a number gives 0)
+			j.b(0x89, 0x83)
+			j.d32(fpOff(false, vd<<1|D))
+			return true, false
+		}
+	}
+	return false, false
+}
