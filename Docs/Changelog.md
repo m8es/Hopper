@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.33.26 (10 December 2026)
+- Smart Cycle: voices no longer pop and crackle in Blaze and the Monster Machines. The game's
+  sound engine stores its left and right sound with one processor instruction that Hopper's ARM
+  processor got wrong (it paired the wrong registers), so every pair of sound samples was
+  written twice. The same instruction is put right for every console and app on that processor.
+  The engine's sound is also brought to Hopper's rate through a proper filter.
+- Smart Cycle: the Controls page lists the bike's keys and controller buttons: Up pedals (Shift
+  with it pedals hard), Down pedals backwards, Left and Right steer, W A S D are the joystick,
+  Enter or Space its button, Backspace is Back, Z and X are the handlebar buttons, and the mouse
+  touches the screen. Where a menu waits on a picture of the bike, press Z.
+- Smart Cycle: faster. Calls to the games' many one-line functions are done in place, and whole
+  128-bit values move in one piece: on the PC it was measured on, SpongeBob's race takes about
+  12 ms a picture (14 to 16 in 0.33.25) and Barbie Dreamtopia's about 17 (23), which brings
+  Barbie from 40 to 50 pictures a second to 55 to 57.
+- Known: in the races of Barbie Dreamtopia and SpongeBob the player's own character is not
+  drawn yet (only its shadow on the track). Blaze's truck is drawn.
+
 ## 0.33.25 (10 December 2026)
 - New console: the Smart Cycle (Fisher-Price's 2015 Think & Learn bike). Its games are Android
   tablet apps, and Hopper runs them itself: no firmware and no Android are needed. Put each

@@ -1597,14 +1597,17 @@ func (c *CPU) neonMem(insn uint32) bool {
 			}
 			total = nregs * 8
 		} else {
-			// interleaved structures; typ 3 is VLD2 over two pairs
+			// interleaved structures; typ 3 is VLD2 over two pairs: the
+			// structure's first member is in d and d+1, its second in
+			// d+2 and d+3 (two Q registers, as a stereo mixer keeps left
+			// and right)
 			groups := uint32(1)
 			if typ == 3 {
-				groups = 2
+				groups, inc = 2, 2
 			}
 			a := addr
 			for g := uint32(0); g < groups; g++ {
-				base := d + g*2
+				base := d + g
 				for i := uint32(0); i < per; i++ {
 					for e := uint32(0); e < ilv; e++ {
 						reg := base + e*inc

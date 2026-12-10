@@ -1,6 +1,9 @@
 package ios
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"math"
+)
 
 // Unity's own audio on Android is FMOD, which plays through a Java class
 // of its own (org.fmod.FMODAudioDevice): once started, a Java thread asks
@@ -47,10 +50,11 @@ func init() {
 					f.block = 1024
 				}
 				f.buf = m.malloc(uint32(f.block * 4))
+				m.Log("android: FMOD mixes at %d Hz in blocks of %d", f.rate, f.block)
 				f.bb = m.jni.ref(&jobj{cls: "java/nio/DirectByteBuffer", val: [2]uint32{f.buf, uint32(f.block * 4)}})
 			}
 			step := float64(f.rate) / AudioRate
-			need := int(float64(n)*step) + 2
+			need := int(float64(n)*step) + fmodTaps + 2
 			for len(f.pending)/2-int(f.pos) < need {
 				if info(fmodInfoMixerRunning) == 0 {
 					return
@@ -65,11 +69,17 @@ func init() {
 						float32(int16(binary.LittleEndian.Uint16(b[i+2:])))/32768)
 				}
 			}
+			// (band-limited: a straight line between FMOD's samples leaves
+			// a mirrored copy of the sound above half FMOD's rate, which
+			// makes voices ring)
 			for i := 0; i < n; i++ {
 				p := int(f.pos)
-				a := f.pos - float64(p)
-				l := f.pending[2*p] + (f.pending[2*p+2]-f.pending[2*p])*float32(a)
-				r := f.pending[2*p+1] + (f.pending[2*p+3]-f.pending[2*p+1])*float32(a)
+				k := &fmodKernel[int((f.pos-float64(p))*fmodPhases)]
+				var l, r float32
+				for t, w := range k {
+					l += f.pending[2*(p+t)] * w
+					r += f.pending[2*(p+t)+1] * w
+				}
 				out[2*i] += l
 				out[2*i+1] += r
 				f.pos += step
@@ -88,3 +98,35 @@ func init() {
 	}
 	jm[fmodDevice+".close()V"] = jm[fmodDevice+".stop()V"]
 }
+
+// FMOD's blocks are brought to the mixer's rate through a windowed sinc:
+// fmodTaps samples around each output position, at fmodPhases positions
+// between two samples.
+const (
+	fmodTaps   = 16
+	fmodPhases = 64
+)
+
+var fmodKernel = func() (k [fmodPhases][fmodTaps]float32) {
+	const cut = 0.92 // of half the source rate: room for the filter's slope
+	for ph := range k {
+		var sum float64
+		var w [fmodTaps]float64
+		for t := range w {
+			x := float64(t) - float64(fmodTaps/2-1) - float64(ph)/fmodPhases
+			s := 1.0
+			if x != 0 {
+				s = math.Sin(math.Pi*cut*x) / (math.Pi * cut * x)
+			}
+			// Blackman window over the taps
+			u := (x + float64(fmodTaps/2)) / fmodTaps
+			win := 0.42 - 0.5*math.Cos(2*math.Pi*u) + 0.08*math.Cos(4*math.Pi*u)
+			w[t] = s * win
+			sum += w[t]
+		}
+		for t := range w {
+			k[ph][t] = float32(w[t] / sum)
+		}
+	}
+	return
+}()
