@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -117,9 +118,10 @@ func safeName(s string) string {
 	}, s)
 }
 
-// DefaultCores "2" turns the Smart Cycle's second processor on without
-// HOPPER_CORES (set at build time, for test builds).
-var DefaultCores = ""
+// DefaultCores is how many processors a Smart Cycle game gets ("2": its
+// helper threads run beside the main thread); HOPPER_CORES=1 or 2 overrides
+// it.
+var DefaultCores = "2"
 
 func (s *Session) iosLoop() {
 	defer close(s.done)
@@ -151,7 +153,11 @@ func (s *Session) iosLoop() {
 						if err := m.AndroidStart(); err != nil && m.Halt == "" {
 							m.Halt = err.Error()
 						}
-						if (os.Getenv("HOPPER_CORES") == "2" || DefaultCores == "2") && m.Halt == "" {
+						cores := DefaultCores
+						if v := os.Getenv("HOPPER_CORES"); v == "1" || v == "2" {
+							cores = v
+						}
+						if cores == "2" && c.droid != nil && runtime.NumCPU() > 2 && m.Halt == "" {
 							// Unity's helper threads on a processor of their own
 							m.StartHelperCore(m.CPU.JITStats() != "")
 						}
