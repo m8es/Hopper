@@ -75,7 +75,7 @@ func (h *allocator) alloc(n uint32) uint32 {
 			h.quar, h.quarHead, h.quarBytes = h.quar[:0], 0, 0
 			return h.alloc(n)
 		}
-		return h.fromFreed(r)
+		return h.fromFreed(n)
 	}
 	h.next = p + r
 	h.sizes[p] = r
@@ -83,15 +83,12 @@ func (h *allocator) alloc(n uint32) uint32 {
 	return p
 }
 
-// fromFreed finds r bytes among the freed large blocks once the heap has
-// no fresh room left: blocks that lie side by side are joined, and the
-// smallest run that fits is split. (Blocks are otherwise reused only at
+// fromFreed makes room once the heap has none fresh left: freed large
+// blocks that lie side by side are joined, and the largest run becomes
+// the room new blocks are cut from. (Blocks are otherwise reused only at
 // their exact size, so a game that frees and allocates large blocks of
 // ever-changing sizes used the whole heap up with little of it in use.)
-func (h *allocator) fromFreed(r uint32) uint32 {
-	if r < 4096 {
-		return 0
-	}
+func (h *allocator) fromFreed(n uint32) uint32 {
 	var runs []freed
 	for size, l := range h.free {
 		if size < 4096 {
@@ -102,35 +99,38 @@ func (h *allocator) fromFreed(r uint32) uint32 {
 		}
 		delete(h.free, size)
 	}
+	// what's left of the present room is a run too
+	if p := (h.next + 4095) &^ 4095; p < h.limit && h.limit-p >= 4096 {
+		runs = append(runs, freed{p, (h.limit - p) &^ 4095})
+		h.next = h.limit
+	}
 	sort.Slice(runs, func(i, j int) bool { return runs[i].p < runs[j].p })
 	joined := runs[:0]
 	for _, b := range runs {
-		if n := len(joined); n > 0 && joined[n-1].p+joined[n-1].size == b.p {
-			joined[n-1].size += b.size
+		if k := len(joined); k > 0 && joined[k-1].p+joined[k-1].size == b.p {
+			joined[k-1].size += b.size
 		} else {
 			joined = append(joined, b)
 		}
 	}
 	best := -1
 	for i, b := range joined {
-		if b.size >= r && (best < 0 || b.size < joined[best].size) {
+		if best < 0 || b.size > joined[best].size {
 			best = i
 		}
 	}
-	var p uint32
-	if best >= 0 {
-		p = joined[best].p
-		joined[best].p += r
-		joined[best].size -= r
-		h.sizes[p] = r
-		h.used += r
-	}
-	for _, b := range joined {
-		if b.size > 0 {
+	fits := best >= 0 && joined[best].size >= round(n)
+	for i, b := range joined {
+		if i == best && fits {
+			h.next, h.limit = b.p, b.p+b.size
+		} else {
 			h.free[b.size] = append(h.free[b.size], b.p)
 		}
 	}
-	return p
+	if !fits {
+		return 0
+	}
+	return h.alloc(n)
 }
 
 func (h *allocator) release(p uint32) bool {
