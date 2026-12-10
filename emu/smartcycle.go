@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -267,6 +268,11 @@ func gpuLogger() func(string) {
 		return func(string) {}
 	}
 	path := filepath.Join(filepath.Dir(exe), "hopper-gpu.log")
+	// should the program die outright (a fault in the graphics driver,
+	// say), what Go says about it goes to a file too
+	if f, err := os.Create(filepath.Join(filepath.Dir(exe), "hopper-crash.log")); err == nil {
+		debug.SetCrashOutput(f, debug.CrashOptions{})
+	}
 	if os.Getenv("HOPPER_PROFILE") != "0" && strings.Contains(strings.ToLower(filepath.Base(exe)), "night") {
 		ios.GPUProfile = filepath.Join(filepath.Dir(exe), "hopper-gpu.prof")
 	}
