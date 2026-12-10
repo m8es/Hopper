@@ -8,10 +8,16 @@
   visibility test compares such numbers, and threw the kart and the scenery away. Comparisons
   are now worked exactly as the tablet's processor does them.
 - Smart Cycle: with their whole scenes drawn the races take more of the processor than 0.33.26's
-  notes said. On the PC they were measured on: Tech City 60 pictures a second (about 12 ms a
-  picture), SpongeBob 60 (about 15), Barbie Dreamtopia 58 to 59 (about 16.5).
-- Smart Cycle: calls to the games' short functions of a few instructions are done in place
-  (before, only those of one instruction were).
+  notes said, and most of this release's other work was to win that back. On the PC they were
+  measured on, with the processor's side alone timed: the SpongeBob race went from 15.5 to
+  13.2 ms a picture and Barbie Dreamtopia from 20.8 to 16.6. Barbie's rainbow ride, the heaviest
+  scene found so far, now holds 60 pictures a second there (it was 45 to 56).
+- Smart Cycle, what made them faster: calls to the games' short functions of a few instructions
+  are done in place; jumps and calls through a pointer remember where they went; the vector
+  registers a stretch of code is working with are kept at hand (this one helps older processors
+  most, about a fifth in Barbie); small copies, fills and compares, thousands of them a picture,
+  are done inside the game's own code and no longer leave it; and the translator knows a few
+  more vector instructions that Barbie and Blaze use.
 - Smart Cycle: starting a game shows the bike's keys for a moment (Z, the handlebar button,
   is what moves most menus on).
 
