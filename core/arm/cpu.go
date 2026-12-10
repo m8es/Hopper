@@ -105,6 +105,9 @@ type CPU struct {
 	// UncondHist, when set (measuring), counts the unconditional-space
 	// instructions run (NEON mostly), by pattern
 	UncondHist map[uint32]int
+	// InterpHist, when set (measuring), counts by pattern every instruction
+	// the fast interpreter runs: with the translator on, what it didn't take.
+	InterpHist map[uint32]int
 	jit        *jit         // the translator, when on (jit_amd64.go)
 	journal    []journalEnt // stores noted while journalOn (the translator's checker)
 	journalOn  bool

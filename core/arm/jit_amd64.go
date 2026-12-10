@@ -53,7 +53,7 @@ type jit struct {
 	fix   []jitFix
 	abs   [][2]int  // where a block needs its own address: at, of what offset
 	links []uintptr // the jumps linked to other blocks
-	stats struct{ blocks, insns, bails, flushes int }
+	stats struct{ blocks, insns, bails, flushes, ran, cold, none int }
 	// Verify, when set (tests), runs every block the interpreter's way
 	// too and reports the first difference
 	verify func(string)
@@ -142,7 +142,7 @@ func (c *CPU) JITStats() string {
 		return "off"
 	}
 	s := &c.jit.stats
-	return fmt.Sprintf("%d blocks of %d instructions, %d kB of code, %d flushes", s.blocks, s.insns, c.jit.used>>10, s.flushes)
+	return fmt.Sprintf("%d blocks of %d instructions, %d kB of code, %d flushes; ran %dM, turned away %dM cold and %dM it can't take", s.blocks, s.insns, c.jit.used>>10, s.flushes, s.ran>>20, s.cold>>20, s.none>>20)
 }
 
 func jitCall(code uintptr, cpu, ram unsafe.Pointer, lim, budget uint32, pc15 *uint32, thumb *bool, tab unsafe.Pointer) (n uint32, site uintptr)
@@ -157,10 +157,12 @@ func (j *jit) run(c *CPU, budget int) int {
 		pc := c.R[15]
 		e := j.find(pc)
 		if e == nil {
+			j.stats.cold++
 			break
 		}
 		if e.code == 0 {
 			if e.hits++; e.hits < jitHot {
+				j.stats.cold++
 				break
 			}
 			was := j.stats.flushes
@@ -171,6 +173,19 @@ func (j *jit) run(c *CPU, budget int) int {
 			e.tag, e.code, e.n = pc+1, code, uint16(n)
 		}
 		if e.code == jitNone {
+			// This one instruction is the interpreter's; what follows it
+			// may well be translated (a loop that begins with one such
+			// would otherwise be interpreted whole), so only the one.
+			c.jitTries = max(c.jitTries, 1)
+			j.stats.none++
+			if c.InterpHist != nil && total == 0 {
+				insn := binary.LittleEndian.Uint32(c.Ram[pc:])
+				if insn>>28 == 0xf {
+					c.InterpHist[insn&0xffb00f50|1]++
+				} else {
+					c.InterpHist[insn&0x0ff00ff0|1]++
+				}
+			}
 			break
 		}
 		var n int
@@ -187,6 +202,7 @@ func (j *jit) run(c *CPU, budget int) int {
 			n = int(k)
 		}
 		total += n
+		j.stats.ran += n
 		if site == 1 { // the interpreter's turn
 			break
 		}
@@ -1127,10 +1143,12 @@ func (c *CPU) JITBailed() map[uint32]int {
 
 // jitIdx is where a block's entry is kept: the first of the four places
 // it may be in.
-func jitIdx(pc uint32) uint32 { return (pc>>2 ^ pc>>20) & (1<<jitTabBits - 1) &^ 3 }
+func jitIdx(pc uint32) uint32 { return (pc ^ pc>>18) & (1<<jitTabBits - 1) &^ 3 }
 
 // find gives the entry of the block at pc; nil when it had none (it has
-// one now, in the place of an entry that had no code if there was one).
+// one now: in an empty place, or else in the place of the start that was
+// run least and has no code, or of one that can't be translated, or, when
+// all four have code, of one of those).
 func (j *jit) find(pc uint32) *jitEnt {
 	b := j.tab[jitIdx(pc):][:4]
 	for i := range b {
@@ -1138,11 +1156,19 @@ func (j *jit) find(pc uint32) *jitEnt {
 			return &b[i]
 		}
 	}
-	v := int(pc>>4) & 3
+	v, worst := int(pc>>4)&3, 1<<29
 	for i := range b {
-		if b[i].code <= jitNone && (b[i].tag == 0 || b[i].hits < jitHot) {
-			v = i
-			break
+		w := 1 << 29
+		switch {
+		case b[i].tag == 0:
+			w = -1
+		case b[i].code == 0:
+			w = int(b[i].hits)
+		case b[i].code == jitNone:
+			w = 1 << 20
+		}
+		if w < worst {
+			v, worst = i, w
 		}
 	}
 	b[v] = jitEnt{tag: pc + 1, hits: 1}

@@ -78,6 +78,13 @@ func (c *CPU) runARM(n int) int {
 			insn := binary.LittleEndian.Uint32(page[pc&0xffc:])
 			c.R[15] = pc + 8
 			i++
+			if c.InterpHist != nil {
+				if insn>>28 == 0xf {
+					c.InterpHist[insn&0xffb00f50]++
+				} else {
+					c.InterpHist[insn&0x0ff00ff0]++
+				}
+			}
 			if cond := insn >> 28; cond != 0xe {
 				if cond == 0xf {
 					c.execARMUncond(insn)

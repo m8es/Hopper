@@ -35,9 +35,8 @@ again:
 	JNE  out
 	MOVL (R11), CX
 	MOVL CX, DX
-	SHRL $2, DX
 	MOVL CX, AX
-	SHRL $20, AX
+	SHRL $18, AX
 	XORL AX, DX
 	ANDL $0xFFFFC, DX
 	SHLQ $4, DX
