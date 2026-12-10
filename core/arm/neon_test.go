@@ -152,3 +152,46 @@ func TestNeonWholeRegisterLoadStore(t *testing.T) {
 		}
 	}
 }
+
+// The directly worked float forms give what the general forms give.
+func TestNeonFastFloatForms(t *testing.T) {
+	insns := []uint32{
+		0xf2020d44, // vadd.f32 q0, q1, q2
+		0xf2220d44, // vsub.f32 q0, q1, q2
+		0xf2020d54, // vmla.f32 q0, q1, q2
+		0xf2220d54, // vmls.f32 q0, q1, q2
+		0xf3020d54, // vmul.f32 q0, q1, q2
+		0xf2031d05, // vadd.f32 d1, d3, d5
+		0xf2000d50, // vmla.f32 q0, q0, q0
+		0xf3a209c4, // vmul.f32 q0, q1, d4[0]
+		0xf3a201e4, // vmla.f32 q0, q1, d4[1]
+		0xf3a205c4, // vmls.f32 q0, q1, d4[0]
+		0xf2a31945, // vmul.f32 d1, d3, d5[0]
+	}
+	seed := uint64(0x9e3779b97f4a7c15)
+	rnd := func() uint64 {
+		seed ^= seed << 13
+		seed ^= seed >> 7
+		seed ^= seed << 17
+		return seed
+	}
+	for round := 0; round < 200; round++ {
+		var regs [32]uint64
+		for i := range regs {
+			regs[i] = rnd()
+			if round%3 == 0 { // ordinary numbers too
+				regs[i] = uint64(math.Float32bits(float32(int32(rnd()))/65536)) | uint64(math.Float32bits(float32(int32(rnd()))/3))<<32
+			}
+		}
+		for _, insn := range insns {
+			run := func(slow bool) [32]uint64 {
+				noNeonFast = slow
+				defer func() { noNeonFast = false }()
+				return runNeon(t, func(c *CPU) { c.D = regs }, insn).D
+			}
+			if a, b := run(false), run(true); a != b {
+				t.Fatalf("%08x: fast %x, general %x", insn, a[:6], b[:6])
+			}
+		}
+	}
+}

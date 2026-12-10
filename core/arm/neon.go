@@ -138,6 +138,32 @@ func (c *CPU) neon3Same(insn uint32) bool {
 	for r := uint32(0); r < regs; r++ {
 		vn[r], vm[r], vd[r] = c.D[(n+r)&31], c.D[(m+r)&31], c.D[(d+r)&31]
 	}
+	// the float arithmetic games' maths is made of, worked directly
+	// (VADD, VSUB, VMLA, VMLS and VMUL .F32)
+	if opc == 13 && (!u || bb && size&2 == 0) && !noNeonFast {
+		sub := size&2 != 0
+		for r := uint32(0); r < regs; r++ {
+			x0, x1 := f32(vn[r]&0xffffffff), f32(vn[r]>>32)
+			y0, y1 := f32(vm[r]&0xffffffff), f32(vm[r]>>32)
+			var o0, o1 float32
+			switch {
+			case u: // VMUL
+				o0, o1 = x0*y0, x1*y1
+			case !bb && !sub:
+				o0, o1 = x0+y0, x1+y1
+			case !bb:
+				o0, o1 = x0-y0, x1-y1
+			case !sub:
+				a0, a1 := f32(vd[r]&0xffffffff), f32(vd[r]>>32)
+				o0, o1 = a0+x0*y0, a1+x1*y1
+			default:
+				a0, a1 := f32(vd[r]&0xffffffff), f32(vd[r]>>32)
+				o0, o1 = a0-x0*y0, a1-x1*y1
+			}
+			c.D[(d+r)&31] = u32f(o0) | u32f(o1)<<32
+		}
+		return true
+	}
 	get := func(src *[2]uint64, r, i uint32) uint64 {
 		if w == 64 {
 			return src[r]
@@ -1010,6 +1036,20 @@ func (c *CPU) neonScalar(insn uint32) bool {
 		for r := uint32(0); r < regs; r++ {
 			vn[r], vd[r] = c.D[(n+r)&31], c.D[(d+r)&31]
 		}
+		if f && size == 2 && !noNeonFast { // the float forms, worked directly
+			sc := f32(scalar)
+			for r := uint32(0); r < regs; r++ {
+				p0, p1 := f32(vn[r]&0xffffffff)*sc, f32(vn[r]>>32)*sc
+				switch opc {
+				case 1:
+					p0, p1 = f32(vd[r]&0xffffffff)+p0, f32(vd[r]>>32)+p1
+				case 5:
+					p0, p1 = f32(vd[r]&0xffffffff)-p0, f32(vd[r]>>32)-p1
+				}
+				c.D[(d+r)&31] = u32f(p0) | u32f(p1)<<32
+			}
+			return true
+		}
 		c.lanes(q, size, func(r, i uint32) {
 			x := vn[r] >> (i * w) & (1<<w - 1)
 			acc := vd[r] >> (i * w) & (1<<w - 1)
@@ -1076,12 +1116,13 @@ func (c *CPU) neonExt(insn uint32) bool {
 	d, n, m := nRegs(insn)
 	q := insn&(1<<6) != 0
 	imm := insn >> 8 & 15
-	var src []byte
+	var buf [32]byte
+	src := buf[:0]
 	regs := uint32(1)
 	if q {
 		regs = 2
 	}
-	for _, base := range []uint32{n, m} {
+	for _, base := range [2]uint32{n, m} {
 		for r := uint32(0); r < regs; r++ {
 			v := c.D[(base+r)&31]
 			for k := 0; k < 8; k++ {
@@ -1680,3 +1721,6 @@ func (c *CPU) neonSpan(load bool, addr, d, n uint32) bool {
 	}
 	return true
 }
+
+// noNeonFast turns the directly worked float forms off (tests compare).
+var noNeonFast bool
