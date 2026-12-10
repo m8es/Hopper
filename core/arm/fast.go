@@ -109,7 +109,9 @@ func (c *CPU) runARM(n int) int {
 			}
 			// Anything that needs the outer loop's attention: WFI, an
 			// interrupt line raised by a device write, a changed mapping.
-			if c.Halted || c.IRQLine || c.FIQLine || c.xTag != tag {
+			// (with the translator, one instruction at a time: what
+			// follows the one it couldn't take may be translated)
+			if c.Halted || c.IRQLine || c.FIQLine || c.xTag != tag || c.jit != nil {
 				break
 			}
 		}

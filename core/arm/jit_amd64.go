@@ -32,7 +32,8 @@ const (
 	jitHot     = 12 // runs of a block's start before it is translated
 	jitMaxLen  = 48 // instructions in a block
 	jitArena   = 160 << 20
-	jitNone    = 1 // a start that can't be translated
+	jitNone    = 1  // a start that can't be translated
+	jitConsts  = 64 // bytes of constants at the arena's start
 )
 
 type jitEnt struct {
@@ -89,7 +90,13 @@ func (c *CPU) EnableJIT() bool {
 	if mem == nil {
 		return false
 	}
-	c.jit = &jit{mem: mem, lim: uint32(len(c.Ram) - 8), tab: make([]jitEnt, 1<<jitTabBits), pages: map[uint32]bool{}}
+	// constants the code uses, at the arena's start: the exponent bits and
+	// the sign bit of four floats
+	for i := 0; i < 4; i++ {
+		binary.LittleEndian.PutUint32(mem[4*i:], 0x7f800000)
+		binary.LittleEndian.PutUint32(mem[16+4*i:], 0x80000000)
+	}
+	c.jit = &jit{mem: mem, used: jitConsts, lim: uint32(len(c.Ram) - 8), tab: make([]jitEnt, 1<<jitTabBits), pages: map[uint32]bool{}}
 	return true
 }
 
@@ -447,10 +454,10 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 	cond := insn >> 28
 	if cond == 0xf {
 		// memory barriers and preload hints do nothing here
-		if insn&0xffffffc0 == 0xf57ff040 && insn&0x30 != 0x30 || insn&0xfd70f000 == 0xf550f000 || insn&0xfd70f010 == 0xf750f000 {
+		if insn&0xffffffc0 == 0xf57ff040 && insn&0x30 != 0x30 || insn&0xff30f000 == 0xf510f000 || insn&0xff30f010 == 0xf710f000 {
 			return true, false
 		}
-		return false, false
+		return j.neon(insn, pc, k), false
 	}
 	if cond != 0xe {
 		j.condSkip(cond, k+1)
@@ -981,7 +988,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	}
 	if j.used+len(j.buf) > len(j.mem) {
 		// the arena is full: start again
-		j.used = 0
+		j.used = jitConsts
 		j.links = j.links[:0]
 		clear(j.pages)
 		for i := range j.tab {
@@ -1524,4 +1531,189 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 		}
 	}
 	return false, false
+}
+
+// ---- NEON, with SSE ----
+
+// qLoad and qStore move a NEON register (a quadword, or a doubleword with
+// the upper half of the XMM register zero) to or from XMM x.
+func (j *jit) qLoad(x byte, q bool, d uint32) {
+	if q {
+		j.b(0x0F, 0x10, 0x83|x<<3) // movups
+	} else {
+		j.b(0xF3, 0x0F, 0x7E, 0x83|x<<3) // movq
+	}
+	j.d32(fpOff(true, d))
+}
+
+func (j *jit) qStore(x byte, q bool, d uint32) {
+	if q {
+		j.b(0x0F, 0x11, 0x83|x<<3)
+	} else {
+		j.b(0x66, 0x0F, 0xD6, 0x83|x<<3)
+	}
+	j.d32(fpOff(true, d))
+}
+
+// flushDenormals makes zero (keeping the sign) of the floats in XMM0 that
+// are too small to be normal numbers, as NEON does; XMM1 and XMM2 are used.
+func (j *jit) flushDenormals() {
+	j.b(0x48, 0xB8) // mov rax, the constants
+	j.buf = binary.LittleEndian.AppendUint64(j.buf, uint64(uintptr(unsafe.Pointer(&j.mem[0]))))
+	j.b(0x0F, 0x28, 0xC8)       // movaps xmm1, xmm0
+	j.b(0x0F, 0x54, 0x08)       // andps xmm1, [rax]: the exponents
+	j.b(0x66, 0x0F, 0xEF, 0xD2) // pxor xmm2, xmm2
+	j.b(0x66, 0x0F, 0x76, 0xCA) // pcmpeqd xmm1, xmm2: ones where the exponent is 0
+	j.b(0x0F, 0x28, 0xD1)       // movaps xmm2, xmm1
+	j.b(0x0F, 0x55, 0xD0)       // andnps xmm2, xmm0: the normal ones
+	j.b(0x0F, 0x54, 0x48, 0x10) // andps xmm1, [rax+16]: the sign bit, of the others
+	j.b(0x0F, 0x54, 0xC1)       // andps xmm0, xmm1
+	j.b(0x0F, 0x56, 0xC2)       // orps xmm0, xmm2
+}
+
+// neon translates the commonest Advanced SIMD instructions: float
+// arithmetic, the logical operations and whole-register loads and stores.
+func (j *jit) neon(insn, pc uint32, k int) bool {
+	d := insn>>12&15 | insn>>18&16
+	n := insn>>16&15 | insn>>3&16
+	m := insn&15 | insn>>1&16
+	q := insn&0x40 != 0
+	if insn&0xff100000 == 0xf4000000 {
+		// ---- VLD1, VST1 of whole registers ----
+		if insn&(1<<23) != 0 {
+			return false
+		}
+		regs := map[uint32]uint32{7: 1, 10: 2, 6: 3, 2: 4}[insn>>8&15]
+		rn, rm := insn>>16&15, insn&15
+		if regs == 0 || d+regs > 32 || rn == 15 {
+			return false
+		}
+		load := insn&(1<<21) != 0
+		j.load(0, rn, pc)
+		j.b(0x89, 0xC2) // mov edx, eax
+		j.b(0x81, 0xC2) // add edx, the bytes - 8
+		j.d32(8*regs - 8)
+		j.jcc(0x82, -1-k)
+		j.b(0x39, 0xFA) // cmp edx, edi
+		j.jcc(0x87, -1-k)
+		for i := uint32(0); i < regs; i++ {
+			if load {
+				j.b(0x48, 0x8B, 0x94, 0x06)
+				j.d32(8 * i)
+				j.b(0x48, 0x89, 0x93)
+				j.d32(fpOff(true, d+i))
+			} else {
+				j.b(0x48, 0x8B, 0x93)
+				j.d32(fpOff(true, d+i))
+				j.b(0x48, 0x89, 0x94, 0x06)
+				j.d32(8 * i)
+			}
+		}
+		switch rm {
+		case 15:
+		case 13:
+			j.b(0x05)
+			j.d32(8 * regs)
+			j.store(0, rn)
+		default:
+			j.b(0x03, 0x83) // add eax, [rm]
+			j.d32(rOff(rm))
+			j.store(0, rn)
+		}
+		return true
+	}
+	if insn&0xfe000000 != 0xf2000000 {
+		return false
+	}
+	u := insn&(1<<24) != 0
+	size := insn >> 20 & 3
+	opc := insn >> 8 & 15
+	bb := insn&0x10 != 0
+	if insn&(1<<23) == 0 {
+		// ---- three registers of the same length ----
+		if q && (d|n|m)&1 != 0 {
+			return false
+		}
+		switch {
+		case opc == 13 && (!u || bb && size&2 == 0): // VADD, VSUB, VMLA, VMLS, VMUL .F32
+			sub := size&2 != 0
+			j.qLoad(0, q, n)
+			j.qLoad(1, q, m)
+			switch {
+			case u || bb:
+				j.b(0x0F, 0x59, 0xC1) // mulps xmm0, xmm1
+				if !u {
+					j.qLoad(1, q, d)
+					if sub {
+						j.b(0x0F, 0x5C, 0xC8) // subps xmm1, xmm0
+					} else {
+						j.b(0x0F, 0x58, 0xC8) // addps xmm1, xmm0
+					}
+					j.b(0x0F, 0x28, 0xC1) // movaps xmm0, xmm1
+				}
+			case sub:
+				j.b(0x0F, 0x5C, 0xC1)
+			default:
+				j.b(0x0F, 0x58, 0xC1)
+			}
+			j.flushDenormals()
+			j.qStore(0, q, d)
+			return true
+		case opc == 1 && bb && (!u || size == 0): // VAND, VBIC, VORR, VORN, VEOR
+			regs := uint32(1)
+			if q {
+				regs = 2
+			}
+			for r := uint32(0); r < regs; r++ {
+				j.b(0x48, 0x8B, 0x83) // mov rax, [n]
+				j.d32(fpOff(true, n+r))
+				j.b(0x48, 0x8B, 0x93) // mov rdx, [m]
+				j.d32(fpOff(true, m+r))
+				switch {
+				case u:
+					j.b(0x48, 0x31, 0xD0) // xor rax, rdx
+				case size == 0:
+					j.b(0x48, 0x21, 0xD0) // and
+				case size == 1:
+					j.b(0x48, 0xF7, 0xD2) // not rdx
+					j.b(0x48, 0x21, 0xD0)
+				case size == 2:
+					j.b(0x48, 0x09, 0xD0) // or
+				default:
+					j.b(0x48, 0xF7, 0xD2)
+					j.b(0x48, 0x09, 0xD0)
+				}
+				j.b(0x48, 0x89, 0x83) // mov [d], rax
+				j.d32(fpOff(true, d+r))
+			}
+			return true
+		}
+		return false
+	}
+	// ---- by a scalar: VMUL, VMLA, VMLS .F32 ----
+	if size == 2 && insn&0x50 == 0x40 && (opc == 1 || opc == 5 || opc == 9) {
+		qq := u // the Q bit of these forms
+		dm, idx := insn&15, insn>>5&1
+		if qq && (d|n)&1 != 0 {
+			return false
+		}
+		j.b(0xF3, 0x0F, 0x10, 0x8B) // movss xmm1, the scalar
+		j.d32(fpOff(true, dm) + 4*idx)
+		j.b(0x0F, 0xC6, 0xC9, 0x00) // shufps xmm1, xmm1, 0
+		j.qLoad(0, qq, n)
+		j.b(0x0F, 0x59, 0xC1) // mulps xmm0, xmm1
+		if opc != 9 {
+			j.qLoad(1, qq, d)
+			if opc == 5 {
+				j.b(0x0F, 0x5C, 0xC8)
+			} else {
+				j.b(0x0F, 0x58, 0xC8)
+			}
+			j.b(0x0F, 0x28, 0xC1)
+		}
+		j.flushDenormals()
+		j.qStore(0, qq, d)
+		return true
+	}
+	return false
 }

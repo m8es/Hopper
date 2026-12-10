@@ -1707,6 +1707,8 @@ func (c *CPU) neonSpan(load bool, addr, d, n uint32) bool {
 	tlb := &c.tlbW
 	if load {
 		tlb = &c.tlbR
+	} else if c.journalOn {
+		return false // element by element, through the stores that are noted
 	}
 	span := c.ramSpan(tlb, addr, n*2)
 	if span == nil {
