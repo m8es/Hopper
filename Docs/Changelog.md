@@ -12,6 +12,8 @@
   picture), SpongeBob 60 (about 15), Barbie Dreamtopia 58 to 59 (about 16.5).
 - Smart Cycle: calls to the games' short functions of a few instructions are done in place
   (before, only those of one instruction were).
+- Smart Cycle: starting a game shows the bike's keys for a moment (Z, the handlebar button,
+  is what moves most menus on).
 
 ## 0.33.26 (10 December 2026)
 - Smart Cycle: voices no longer pop and crackle in Blaze and the Monster Machines. The game's
