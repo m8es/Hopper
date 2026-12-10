@@ -651,6 +651,18 @@ func (a *App) PadState(in PadInput) {
 		a.padBits = bits
 		return
 	}
+	if s := a.Sess; s != nil && s.IsSmartCycle() {
+		// a racing game's controls: the right trigger pedals, the left
+		// pedals backwards, both as far as they are pressed, and the left
+		// stick turns the handlebar as far as it leans (the triggers'
+		// own actions, fast-forward and tilt, are not for the bike)
+		if a.PlayOpen {
+			s.SmartCycleAnalog(float64(in.RT)/255, float64(in.LT)/255, float64(in.LX)/32768)
+		} else {
+			s.SmartCycleAnalog(0, 0, 0)
+		}
+		bits &^= 1<<padLT | 1<<padRT
+	}
 	if a.Sess == nil && a.capPad == "" {
 		a.padNav(in, now) // nothing running: the controller chooses a game
 	} else {
@@ -912,7 +924,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"V.Flash: the arrows are the joystick, Enter or Space Enter, Z X C V the red, yellow, green and blue buttons, H Help, Esc or Backspace Exit, A the L/R button. On a controller: A Enter, B Exit, X Y and the bumpers red, yellow, green, blue. There is no sound yet.",
 		"V.Smile Baby: Z X C V B are the yellow, blue, orange, green and red keys, N the cloud, Space or Enter the ball, Esc Exit, 1 2 3 the mode switch.",
 		"Telestory: Left and Right turn the page, Z X C V are the red, blue, yellow and green buttons, R Read To Me, Enter or Esc Menu. On a controller: A B X Y red, blue, yellow, green; the bumpers turn the page. On the headphones screen, red (TV) shows the pictures; green (No TV) is the toy's listen-only mode, with a blank screen: Ctrl+R (or Restart rather than Continue) brings the choice back.",
-		"Smart Cycle: the keyboard is the bike. Up pedals (hold Shift as well to pedal hard), Down pedals backwards, Left and Right turn the handlebar. W A S D are the joystick and Enter or Space its button (Select in the menus); Backspace is Back; Z and X are the left and right handlebar buttons, and the mouse touches the screen. Where a menu waits on a picture of the bike, press Z (or pedal). On a controller: the stick or pad steers and is the joystick, A is its button, B pedals (Y hard, X backwards), the bumpers are the handlebar buttons, Start is Back.",
+		"Smart Cycle: the keyboard is the bike. Up pedals (hold Shift as well to pedal hard), Down pedals backwards, Left and Right turn the handlebar. W A S D are the joystick and Enter or Space its button (Select in the menus); Backspace is Back; Z and X are the left and right handlebar buttons, and the mouse touches the screen. Where a menu waits on a picture of the bike, press Z (or pedal). On a controller, as in a racing game: the right trigger pedals (the further it is pressed, the faster), the left trigger pedals backwards, and the left stick steers as far as it leans; the stick and pad are also the joystick and A its button; the bumpers are the handlebar buttons and Start is Back. B, Y and X pedal too (normal, hard, backwards).",
 		"Plug & Play: the arrows are the joystick, Space A, Backspace B, C the C button, Enter or Esc Menu; the blaster games aim with the mouse.",
 		"SmarTV Adventures: the arrows move, Space or Z is OK, Enter or Esc pauses, X (or Backspace), C and D the other buttons. On a controller: A OK, B and the bumpers the others, Start pause.",
 		"Pixter, Pixter Color and Pixter Multimedia: click or drag to touch with the stylus; the dark strip under the Pixter and Pixter Color screens is the row of printed buttons. The Multimedia's pad is the arrows, A is Space or Z and B Backspace or X (A and B on a controller).",
@@ -1609,7 +1621,8 @@ func (a *App) scKey(vk uint32, down bool) bool {
 
 // scPad gives the Smart Cycle control a controller action works: the pad
 // is the joystick, A its button, B pedals (X backwards, Y hard), the
-// bumpers the handlebar buttons.
+// bumpers the handlebar buttons. (The triggers pedal as far as they are
+// pressed, and the stick steers as far as it leans: see PadState.)
 var scPad = map[string]string{"btn_a": "ok", "btn_b": "pedal", "btn_pause": "cancel", "shake": "back", "rotate": "fast",
 	"btn_l": "hleft", "btn_r": "hright", "volup": "", "voldown": ""}
 

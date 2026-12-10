@@ -126,8 +126,12 @@ type bikeKeys struct {
 	steerL, steerR    bool
 	joy               [4]bool // up, right, down, left
 	left, right, nav  bool
-	speed, steer      float64 // eased towards what the keys ask
-	lastEase          time.Time
+	// a controller's triggers and stick, as a racing game reads them:
+	// how far the right trigger (pedal) and left trigger (pedal
+	// backwards) are pressed, 0 to 1, and the stick's lean, -1 to 1
+	throttle, reverse, lean float64
+	speed, steer            float64 // eased towards what the keys ask
+	lastEase                time.Time
 }
 
 // state eases the pedalling and the handlebar towards the keys (a real
@@ -146,6 +150,10 @@ func (k *bikeKeys) state(now time.Time) ios.Bike {
 		target = 16
 	case k.back:
 		target = -10
+	case k.throttle > 0:
+		target = 4 + 26*k.throttle // a light press pedals gently, a full one as hard as Shift
+	case k.reverse > 0:
+		target = -10 * k.reverse
 	}
 	// about a second to reach speed, less to stop
 	rate := 25.0
@@ -159,6 +167,9 @@ func (k *bikeKeys) state(now time.Time) ios.Bike {
 	}
 	if k.steerR {
 		steerT += 4
+	}
+	if k.lean != 0 {
+		steerT = 4 * k.lean // the stick turns the handlebar as far as it leans
 	}
 	k.steer = approach(k.steer, steerT, 16*dt)
 	b := ios.Bike{Pedal: int(k.speed), Steer: int(k.steer + 0.5*sign(k.steer)), Left: k.left, Right: k.right, Nav: k.nav}
@@ -251,6 +262,28 @@ func (s *Session) SmartCycleButton(name string, down bool) {
 	case "hright":
 		k.right = down
 	}
+}
+
+// SmartCycleAnalog takes a controller's triggers and left stick:
+// throttle and reverse (the right and left triggers) from 0 to 1, lean
+// from -1 (left) to 1 (right). Small values count as none.
+func (s *Session) SmartCycleAnalog(throttle, reverse, lean float64) {
+	if !s.IsSmartCycle() {
+		return
+	}
+	dead := func(v, d float64) float64 {
+		switch {
+		case v > d:
+			return min((v-d)/(1-d), 1)
+		case v < -d:
+			return max((v+d)/(1-d), -1)
+		}
+		return 0
+	}
+	s.mu.Lock()
+	k := s.io.bike
+	k.throttle, k.reverse, k.lean = dead(throttle, 0.08), dead(reverse, 0.08), dead(lean, 0.15)
+	s.mu.Unlock()
 }
 
 // SmartCycleSpeed is how fast the bike is being pedalled (for the play
