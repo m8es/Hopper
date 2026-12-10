@@ -2192,11 +2192,10 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 				j.d32(0x00ffffff)
 				rare = append(rare, j.js(0x72)) // jb
 			}
-			tiny(d)
-			if opc2 == 4 {
-				tiny(m)
-			}
-			compare := func() {
+			// (the PC's compare can only be wrong where it says equal: a
+			// tiny number against zero or another tiny one. So the
+			// operands are looked at only then.)
+			pre := func() {
 				j.fpLoad(0, dbl, d)
 				if opc2 == 4 {
 					j.fpLoad(1, dbl, m)
@@ -2213,7 +2212,9 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 				if dbl {
 					j.b(0x66)
 				}
-				j.b(0x0F, 0x2E, 0xC1)       // ucomis xmm0, xmm1
+				j.b(0x0F, 0x2E, 0xC1) // ucomis xmm0, xmm1
+			}
+			post := func() {
 				j.b(0x0F, 0x9A, 0xC2)       // setp dl: V, unordered
 				j.b(0x0F, 0x93, 0xC0)       // setae al
 				j.b(0x0F, 0x94, 0xC1)       // sete cl
@@ -2231,13 +2232,33 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 				j.b(0x44, 0x09, 0x93) // or [FPSCR], r10d
 				j.m(uint32(offFP))
 			}
-			compare()
-			done := j.js(0xEB)
+			pre()
+			maybe := j.js(0x74) // je: equal (or unordered)
+			cont := len(j.buf)
+			post()
+			j.b(0xE9) // jmp done
+			done := len(j.buf)
+			j.d32(0)
+			j.land(maybe)
+			tiny(d)
+			if opc2 == 4 {
+				tiny(m)
+			}
+			j.b(0x31, 0xC0) // xor eax, eax, and the compare again for its flags
+			if dbl {
+				j.b(0x66)
+			}
+			j.b(0x0F, 0x2E, 0xC1)
+			if back := cont - (len(j.buf) + 2); back >= -128 {
+				j.b(0xEB, byte(back))
+			} else {
+				panic("jit: a short jump too far")
+			}
 			for _, r := range rare {
 				j.land(r)
 			}
-			j.exactly(compare)
-			j.land(done)
+			j.exactly(func() { pre(); post() })
+			binary.LittleEndian.PutUint32(j.buf[done:], uint32(len(j.buf)-(done+4)))
 			if insn>>28 == 0xe {
 				j.vcmpAt = k // (VMRS next can take the flags as they stand)
 			}
