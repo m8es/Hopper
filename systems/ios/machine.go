@@ -91,7 +91,6 @@ type Machine struct {
 	depth     int    // nested calls from Go into guest code
 	Trace     bool
 	Lenient   bool           // unimplemented calls return 0 instead of stopping (for surveying an app)
-	calls     map[string]int // how often each import was called
 	missing   map[string]int // imports called that have no implementation
 
 	objc *objcRuntime
@@ -161,6 +160,18 @@ type importSlot struct {
 	name string
 	fn   HostFunc
 	stub uint32
+	n    int // times called
+}
+
+// callCounts is how often each import has been called (those called).
+func (m *Machine) callCounts() map[string]int {
+	out := map[string]int{}
+	for i := range m.imports {
+		if s := &m.imports[i]; s.n > 0 {
+			out[s.name] = s.n
+		}
+	}
+	return out
 }
 
 // NewMachine loads an app's executable, ready to start.
@@ -174,7 +185,7 @@ func NewMachine(app *App) (*Machine, error) {
 		return nil, err
 	}
 	m := &Machine{App: app, Exe: exe, RAM: make([]byte, ramSize), importIdx: map[string]int{},
-		calls: map[string]int{}, missing: map[string]int{}, Log: func(string, ...any) {}, start: time.Now()}
+		missing: map[string]int{}, Log: func(string, ...any) {}, start: time.Now()}
 	m.heap.init(heapBase, heapLimit)
 	for _, s := range exe.Segments {
 		if s.VMSize == 0 || s.Name == "__PAGEZERO" {
@@ -323,7 +334,7 @@ func (m *Machine) svc(c *arm.CPU, imm uint32) {
 		return
 	}
 	s := &m.imports[imm-1]
-	m.calls[s.name]++
+	s.n++
 	if m.Trace {
 		if s.name == "_objc_msgSend" && c.R[0] != 0 {
 			m.Log("ios: [%s %s] (%#x, %#x) from %#x self %#x", m.objc.className(m.objc.isa(c.R[0])), m.objc.selName(c.R[1]), c.R[2], c.R[3], c.R[14], c.R[0])
