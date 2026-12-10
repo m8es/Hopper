@@ -572,6 +572,69 @@ func leafInsn(w uint32) bool {
 	return false
 }
 
+// remember writes, in the seldom-run code, a jump to where the address
+// in EDX led the first time it came here: a compare with that address
+// (none yet), the jump, and the request to jit.run to set them, which an
+// unset jump falls through to. What is written next is where a miss goes
+// once they are set. (Laid out as exitInterwork's first is, so that
+// jit.run sets both kinds alike.)
+func (j *jit) remember() {
+	j.b(0x81, 0xFA) // cmp edx, the place (none yet)
+	j.d32(0xffffffff)
+	j.b(0x0F, 0x85, 5, 0, 0, 0) // jne: past the jump
+	j.b(0xE9)
+	site := len(j.buf)
+	j.d32(0)
+	j.icCold = append(j.icCold, site)
+	j.b(0x49, 0xBA) // mov r10, where that jump's target is written
+	j.ccabs = append(j.ccabs, [2]int{len(j.buf), site})
+	j.buf = append(j.buf, 0, 0, 0, 0, 0, 0, 0, 0)
+	j.leave()
+}
+
+// callInterwork leaves for the function whose address is in EDX, as BLX
+// does (LR is set): as call does for a known function, so that its
+// return comes straight back, with the function itself found by
+// remember.
+func (j *jit) callInterwork(back uint32, count int) {
+	j.b(0xF6, 0xC2, 0x01) // test dl, 1
+	thumb, _ := j.toCold(0x0F, 0x85)
+	j.b(0x83, 0xE2, 0xFC) // and edx, ^3
+	j.b(0x89, 0x93)       // mov [R15], edx
+	j.m(rOff(15))
+	j.spend(count)
+	out, _ := j.toCold(0x0F, 0x8E)
+	j.b(0x49, 0x8D, 0x87) // lea rax, [r15 - the depth]
+	j.d32(^uint32(8*jitDepth - 1))
+	j.b(0x48, 0x39, 0xC4)           // cmp rsp, rax
+	deep, _ := j.toCold(0x0F, 0x86) // jbe: too deep, no call
+	find, _ := j.toCold(0xE8)       // call: to the remembered function
+	j.b(0x81, 0x7B, byte(rOff(15))) // back from it: cmp dword [R15], back
+	j.d32(back)
+	miss, _ := j.toCold(0x0F, 0x85) // jne: it returned somewhere else
+	unl, site := j.toCold(0xE9)
+	j.cold(func() {
+		j.remember()
+		j.remember()
+		j.b(0x45, 0x31, 0xD2) // neither: wherever that is (the call is given up)
+		j.leave()
+	}, find)
+	j.cold(func() {
+		j.b(0x45, 0x31, 0xD2)
+		j.leave()
+	}, out, deep, miss)
+	j.cold(func() { j.linkMe(back, site) }, unl)
+	j.cold(func() {
+		j.flagImm(offT, 1)
+		j.b(0x83, 0xE2, 0xFE) // and edx, ^1
+		j.b(0x89, 0x93)
+		j.m(rOff(15))
+		j.spend(count)
+		j.b(0x45, 0x31, 0xD2)
+		j.leave()
+	}, thumb)
+}
+
 // exitBack (seldom-run code) leaves the block before instruction k, for
 // the interpreter.
 func (j *jit) exitBack(pc uint32, count int) {
@@ -618,17 +681,7 @@ func (j *jit) exitInterwork(count int, ret bool) {
 		// jump, for the place it went the second time. It is laid out as
 		// the first is, so jit.run sets it the same way; unset, its jump
 		// falls through to its own request.)
-		j.b(0x81, 0xFA) // cmp edx, the second place (none yet)
-		j.d32(0xffffffff)
-		j.b(0x0F, 0x85, 5, 0, 0, 0) // jne: past the jump
-		j.b(0xE9)
-		site2 := len(j.buf)
-		j.d32(0)
-		j.icCold = append(j.icCold, site2)
-		j.b(0x49, 0xBA) // mov r10, where that jump's target is written
-		j.ccabs = append(j.ccabs, [2]int{len(j.buf), site2})
-		j.buf = append(j.buf, 0, 0, 0, 0, 0, 0, 0, 0)
-		j.leave()
+		j.remember()
 		// (a miss of both: wherever that is)
 		j.b(0x45, 0x31, 0xD2) // xor r10d, r10d
 		j.leave()
@@ -1494,7 +1547,11 @@ func (j *jit) misc(insn, pc uint32, k int) (ok, end bool) {
 		j.b(0xC7, 0x83)
 		j.m(rOff(14))
 		j.d32(pc + 4)
-		j.exitInterwork(k+1, false)
+		if j.verify != nil {
+			j.exitInterwork(k+1, false)
+		} else {
+			j.callInterwork(pc+4, k+1)
+		}
 		return true, insn>>28 == 0xe
 	case insn&0x0fff0ff0 == 0x016f0f10 && rd != 15 && insn&15 != 15: // CLZ
 		j.load(1, insn&15, pc)

@@ -619,10 +619,17 @@ func TestJITPointerJumps(t *testing.T) {
 		0xe5943008, // 1018 ldr r3, [r4, #8]
 		0xe1a0e00f, // 101c mov lr, pc
 		0xe12fff13, // 1020 bx r3
-		0xe2555001, // 1024 subs r5, r5, #1
-		0x1afffff6, // 1028 bne 1008
-		0xeafffffe, // 102c b .
+		0xe2051001, // 1024 and r1, r5, #1
+		0xe7943101, // 1028 ldr r3, [r4, r1, lsl #2]
+		0xe12fff33, // 102c blx r3
+		0xe5943008, // 1030 ldr r3, [r4, #8]
+		0xe12fff33, // 1034 blx r3
+		0xe2055003, // 1038 (and r5, r5, #3 would end it early: not run) -> replaced below
+		0xe2555001, // 103c subs r5, r5, #1
+		0x1afffff0, // 1040 bne 1008
+		0xeafffffe, // 1044 b .
 	}
+	prog[14] = 0xe1a00000 // 1038 nop
 	run := func(jit bool) *CPU {
 		ram := make([]byte, 2<<20)
 		c := New(ram, 0, nil)
