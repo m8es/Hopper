@@ -17,6 +17,10 @@ type wwwReq struct {
 	id   int32
 	url  string
 	done bool
+	// started: the request runs once (Unity's Java WWW starts itself from
+	// its constructor, and the engine calls start() too on some versions:
+	// run twice, the app got every file's bytes twice over)
+	started bool
 }
 
 // wwwFetch reads a URL the game can reach offline.
@@ -82,9 +86,10 @@ func init() {
 	}
 	jm[w+".start()V"] = func(c *jcall) uint64 {
 		r := req(c)
-		if r == nil {
+		if r == nil || r.started {
 			return 0
 		}
+		r.started = true
 		m, this := c.m, uint32(c.m.jni.ref(c.this))
 		m.javaLater(func() {
 			defer func() { r.done = true }()

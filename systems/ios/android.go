@@ -373,6 +373,7 @@ func NewAndroidMachine(app *AndroidApp, storage string) (*Machine, error) {
 	m := &Machine{Android: app, RAM: make([]byte, androidRAM), importIdx: map[string]int{}, StorageDir: storage,
 		calls: map[string]int{}, missing: map[string]int{}, Log: func(string, ...any) {}, App: &App{byName: map[string]*zip.File{}}}
 	m.start = time.Now()
+	dropDoubledCopies(storage)
 	m.heap.init(androidHeapBase, androidRAM)
 	m.initCPU()
 	m.objc = newObjC(m)
@@ -725,4 +726,24 @@ func storeUnityData(z *zip.Reader) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// dropDoubledCopies removes the XML files a game copied out of its own
+// assets with their contents twice over (an earlier Hopper gave Unity's
+// WWW each file's bytes twice); the game copies them afresh, and reads
+// them, where with the doubled one its licence screen never finished.
+func dropDoubledCopies(storage string) {
+	if storage == "" {
+		return
+	}
+	filepath.WalkDir(filepath.Join(storage, "data", "files"), func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(strings.ToLower(p), ".xml") {
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		if n := len(b); err == nil && n > 0 && n%2 == 0 && bytes.Equal(b[:n/2], b[n/2:]) && bytes.Contains(b[:min(n/2, 64)], []byte("<?xml")) {
+			os.Remove(p)
+		}
+		return nil
+	})
 }
