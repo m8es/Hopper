@@ -135,6 +135,7 @@ func (m *Machine) runSlice(t *gThread, budget int) {
 	for !t.done && !m.yielded && m.Halt == "" && int(c.Insns-start) < budget {
 		c.Halted = false
 		c.Run(min(budget-int(c.Insns-start), 1<<16) + 1)
+		m.checkTranslator()
 		if c.Halted && !t.done && !m.yielded && m.Halt == "" {
 			break // halted for some other reason
 		}

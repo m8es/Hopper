@@ -62,6 +62,7 @@ type jit struct {
 	inCold bool
 	links  []jitLink // the jumps linked to other blocks
 	stats  struct{ blocks, insns, bails, flushes, ran, cold, none int }
+	fault  string // what went wrong in translated code, when something did
 	// measuring: how often each block ran (JITCount)
 	counts  []uint64
 	countOf []uint32
@@ -123,6 +124,7 @@ func (c *CPU) EnableJIT() bool {
 		binary.LittleEndian.PutUint32(mem[80+4*i:], 0x7fffffff) // all but the sign
 		binary.LittleEndian.PutUint32(mem[96+4*i:], 0x4f000000) // 2 to the 31st
 	}
+	jitWatchFaults(mem)
 	c.jit = &jit{mem: mem, used: jitConsts, coldAt: len(mem), lim: uint32(len(c.Ram) - 8), tab: make([]jitEnt, 1<<jitTabBits), pages: map[uint32]bool{}}
 	return true
 }
@@ -226,6 +228,27 @@ func (j *jit) run(c *CPU, budget int) int {
 		}
 		total += n
 		j.stats.ran += n
+		if site == 2 {
+			// the translated code faulted (see jitWatchFaults): which
+			// block, and its instructions, for the log; and stop
+			rip, code, addr := jitFaultNotes()
+			var at *jitEnt
+			for i := range j.tab {
+				if e := &j.tab[i]; e.code > jitNone && e.code <= rip && (at == nil || e.code > at.code) {
+					at = e
+				}
+			}
+			j.fault = fmt.Sprintf("exception %#x touching %#x, %d bytes into the arena", code, addr, rip-uintptr(unsafe.Pointer(&j.mem[0])))
+			if at != nil {
+				j.fault += fmt.Sprintf(", %d bytes into the block at %#x:", rip-at.code, at.tag-1)
+				for k := uint32(0); k < uint32(at.n) && at.tag-1+4*k < j.lim; k++ {
+					j.fault += fmt.Sprintf(" %08x", binary.LittleEndian.Uint32(c.Ram[at.tag-1+4*k:]))
+				}
+			}
+			j.fault += fmt.Sprintf("; registers %x", c.R)
+			c.Halted = true
+			break
+		}
 		if site == 1 {
 			// the interpreter's turn, for the one instruction the block
 			// stopped at: here and now when it can be, and then on
@@ -1532,6 +1555,15 @@ func (c *CPU) JITVerify(report func(string)) {
 		c.jit.verify = report
 		c.jit.Bailed = map[uint32]int{}
 	}
+}
+
+// JITFault says what went wrong when translated code itself failed (it
+// stops the CPU); "" when nothing did.
+func (c *CPU) JITFault() string {
+	if c.jit == nil {
+		return ""
+	}
+	return c.jit.fault
 }
 
 // JITCount (measuring) has every block translated from now on count its

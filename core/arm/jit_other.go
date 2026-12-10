@@ -22,3 +22,5 @@ func (c *CPU) JITVerify(report func(string)) {}
 
 // JITBailed is empty here.
 func (c *CPU) JITBailed() map[uint32]int { return nil }
+
+func (c *CPU) JITFault() string { return "" }

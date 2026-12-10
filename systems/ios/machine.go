@@ -421,6 +421,7 @@ func (m *Machine) Call(fn uint32, args ...uint32) (uint32, uint32) {
 		}
 		c.Halted = false
 		c.Run(1 << 20)
+		m.checkTranslator()
 		if !c.Halted && len(m.threads) > 0 && m.curThread == nil && !m.retDone[me] {
 			// the main thread is busy (perhaps waiting on a worker in a
 			// loop): let the workers have a turn
@@ -440,6 +441,17 @@ func (m *Machine) Call(fn uint32, args ...uint32) (uint32, uint32) {
 		c.Halted = false
 	}
 	return r0, r1
+}
+
+// checkTranslator stops the app, saying why in the log, when translated
+// code itself has failed (a fault the translator's checks missed).
+func (m *Machine) checkTranslator() {
+	if f := m.CPU.JITFault(); f != "" && m.Halt == "" {
+		if m.GPULog != nil {
+			m.GPULog("translator: " + f)
+		}
+		m.stop("the translated code failed: " + f)
+	}
 }
 
 // ---- memory ----
