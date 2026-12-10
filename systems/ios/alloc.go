@@ -1,6 +1,9 @@
 package ios
 
-import "fmt"
+import (
+	"fmt"
+	"sort"
+)
 
 // allocator is the guest heap: size classes for small blocks (free lists),
 // and first-fit over freed large blocks.
@@ -72,11 +75,61 @@ func (h *allocator) alloc(n uint32) uint32 {
 			h.quar, h.quarHead, h.quarBytes = h.quar[:0], 0, 0
 			return h.alloc(n)
 		}
-		return 0
+		return h.fromFreed(r)
 	}
 	h.next = p + r
 	h.sizes[p] = r
 	h.used += r
+	return p
+}
+
+// fromFreed finds r bytes among the freed large blocks once the heap has
+// no fresh room left: blocks that lie side by side are joined, and the
+// smallest run that fits is split. (Blocks are otherwise reused only at
+// their exact size, so a game that frees and allocates large blocks of
+// ever-changing sizes used the whole heap up with little of it in use.)
+func (h *allocator) fromFreed(r uint32) uint32 {
+	if r < 4096 {
+		return 0
+	}
+	var runs []freed
+	for size, l := range h.free {
+		if size < 4096 {
+			continue
+		}
+		for _, p := range l {
+			runs = append(runs, freed{p, size})
+		}
+		delete(h.free, size)
+	}
+	sort.Slice(runs, func(i, j int) bool { return runs[i].p < runs[j].p })
+	joined := runs[:0]
+	for _, b := range runs {
+		if n := len(joined); n > 0 && joined[n-1].p+joined[n-1].size == b.p {
+			joined[n-1].size += b.size
+		} else {
+			joined = append(joined, b)
+		}
+	}
+	best := -1
+	for i, b := range joined {
+		if b.size >= r && (best < 0 || b.size < joined[best].size) {
+			best = i
+		}
+	}
+	var p uint32
+	if best >= 0 {
+		p = joined[best].p
+		joined[best].p += r
+		joined[best].size -= r
+		h.sizes[p] = r
+		h.used += r
+	}
+	for _, b := range joined {
+		if b.size > 0 {
+			h.free[b.size] = append(h.free[b.size], b.p)
+		}
+	}
 	return p
 }
 
