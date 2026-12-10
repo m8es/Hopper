@@ -15,7 +15,7 @@
   12 ms a picture (14 to 16 in 0.33.25) and Barbie Dreamtopia's about 17 (23), which brings
   Barbie from 40 to 50 pictures a second to 55 to 57.
 - Known: in the races of Barbie Dreamtopia and SpongeBob the player's own character is not
-  drawn yet (only its shadow on the track); the other three games show theirs.
+  drawn yet (only its shadow on the track). Blaze's truck is drawn.
 
 ## 0.33.25 (10 December 2026)
 - New console: the Smart Cycle (Fisher-Price's 2015 Think & Learn bike). Its games are Android
