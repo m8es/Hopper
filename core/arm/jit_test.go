@@ -550,3 +550,58 @@ func TestJITLeaf(t *testing.T) {
 		t.Error("the program summed nothing")
 	}
 }
+
+// Every condition straight after each kind of flag-setting instruction
+// (the translator reads the PC's own flags there) against the interpreter.
+func TestJITConditionsAfterFlags(t *testing.T) {
+	var prog []uint32
+	for _, op := range []uint32{
+		0xe1510002, // cmp r1, r2
+		0xe1710002, // cmn r1, r2
+		0xe1110002, // tst r1, r2
+		0xe0913002, // adds r3, r1, r2
+		0xe0513002, // subs r3, r1, r2
+		0xe0713002, // rsbs r3, r1, r2
+		0xe2513001, // subs r3, r1, #1
+		0xe3510005, // cmp r1, #5
+		0xe1b03001, // movs r3, r1
+		0xe0313002, // eors r3, r1, r2
+		0xe1510082, // cmp r1, r2, lsl #1
+	} {
+		for cond := uint32(0); cond < 14; cond++ {
+			prog = append(prog, op,
+				cond<<28|0x02877001, // add<cond> r7, r7, #1
+				0xe1a07fe7)          // mov r7, r7, ror #31
+		}
+	}
+	prog = append(prog, 0xeafffffe) // b .
+	vals := [][2]uint32{{0, 0}, {1, 2}, {2, 1}, {5, 5}, {0x7fffffff, 1}, {0x80000000, 1}, {0xffffffff, 1}, {0x80000000, 0x80000000}, {0x7fffffff, 0x80000000}, {3, 0xfffffffd}}
+	for _, v := range vals {
+		var got [2]uint32
+		for i, jit := range []bool{true, false} {
+			ram := make([]byte, 2<<20)
+			c := New(ram, 0, nil)
+			c.Reset()
+			c.SetCPSR(ModeUSR, 0x1f)
+			for k, w := range prog {
+				binary.LittleEndian.PutUint32(ram[0x1000+4*k:], w)
+			}
+			if jit && !c.EnableJIT() {
+				t.Skip("no translator here")
+			}
+			c.R[1], c.R[2] = v[0], v[1]
+			c.Enter(0x1000)
+			for n := 0; n < 40; n++ { // (again and again, so that the blocks are translated and linked)
+				c.Run(2000)
+				if n < 39 {
+					c.R[7] = 0
+					c.Enter(0x1000)
+				}
+			}
+			got[i] = c.R[7]
+		}
+		if got[0] != got[1] {
+			t.Errorf("r1 %#x r2 %#x: translated %#x, interpreted %#x", v[0], v[1], got[0], got[1])
+		}
+	}
+}
