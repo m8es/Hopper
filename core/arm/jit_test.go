@@ -132,6 +132,31 @@ func TestJITForms(t *testing.T) {
 		0xeea01b90, // vdup.32 q8, r1
 		0xee821b30, // vdup.16 d2, r1
 		0xeee21b10, // vdup.8 q1, r1
+		0xf4280a8f, // vld1.32 {d0, d1}, [r8]
+		0xf4281a8d, // vld1.32 {d1, d2}, [r8]!
+		0xf428378f, // vld1.32 {d3}, [r8]
+		0xf4280689, // vld1.32 {d0-d2}, [r8], r9
+		0xf428028f, // vld1.32 {d0-d3}, [r8]
+		0xf428128f, // vld1.32 {d1-d4}, [r8]
+		0xf4080a8f, // vst1.32 {d0, d1}, [r8]
+		0xf4081a8d, // vst1.32 {d1, d2}, [r8]!
+		0xf408378f, // vst1.32 {d3}, [r8]
+		0xf408128f, // vst1.32 {d1-d4}, [r8]
+		0xf4080689, // vst1.32 {d0-d2}, [r8], r9
+		0xf2020154, // vand q0, q1, q2
+		0xf2120154, // vbic q0, q1, q2
+		0xf2220154, // vorr q0, q1, q2
+		0xf2320154, // vorn q0, q1, q2
+		0xf3020154, // veor q0, q1, q2
+		0xf2010112, // vand d0, d1, d2
+		0xf2310112, // vorn d0, d1, d2
+		0xf2110112, // vbic d0, d1, d2
+		0xf3010112, // veor d0, d1, d2
+		0xf2220152, // vmov q0, q1
+		0xf2211111, // vmov d1, d1
+		0xf4a81caf, // vld1.32 {d1[], d2[]}, [r8]
+		0xf2810011, // vmov.i32 d0, #1
+		0xf2800131, // vbic.i32 d0, #1
 		0xf4a80c8f, // vld1.32 {d0[]}, [r8]
 		0xf4a82c6f, // vld1.16 {d2[], d3[]}, [r8]
 		0xf4a84c0d, // vld1.8 {d4[]}, [r8]!

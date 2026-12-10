@@ -1969,14 +1969,9 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 				j.b(0x69, 0xC0)
 				j.d32(0x10001)
 			}
-			words := uint32(2)
-			if q {
-				words = 4
-			}
-			for i := uint32(0); i < words; i++ {
-				j.b(0x89, 0x83)
-				j.m(fpOff(true, dn) + 4*i)
-			}
+			j.b(0x66, 0x0F, 0x6E, 0xC0)       // movd xmm0, eax
+			j.b(0x66, 0x0F, 0x70, 0xC0, 0x00) // pshufd xmm0, xmm0: to all four
+			j.qStore(0, q, dn)
 			return true, false
 		case insn&0x0fe00f7f == 0x0e000a10 && rt != 15: // VMOV Sn <-> Rt
 			sn := vn<<1 | N
@@ -2300,23 +2295,33 @@ func (j *jit) neonMisc(insn uint32) bool {
 		}
 		return true
 	}
-	imm64 := func(v uint64) { // into RDX
-		j.b(0x48, 0xBA)
-		j.buf = binary.LittleEndian.AppendUint64(j.buf, v)
-	}
 	switch {
 	case a == 0 && op == 0 && size == 2: // VREV64 of 32-bit lanes
-		return each(func() { j.b(0x48, 0xC1, 0xC0, 32) }) // rol rax, 32
+		j.qLoad(0, q, m)
+		j.b(0x66, 0x0F, 0x70, 0xC0, 0xB1) // pshufd xmm0, xmm0: each pair changed over
+		j.qStore(0, q, d)
+		return true
 	case a == 0 && op == 0 && size == 0: // VREV64 of bytes
 		return each(func() { j.b(0x48, 0x0F, 0xC8) }) // bswap rax
 	case a == 0 && op == 1 && size == 0: // VREV32 of bytes
 		return each(func() { j.b(0x48, 0x0F, 0xC8); j.b(0x48, 0xC1, 0xC0, 32) })
-	case a == 1 && size == 2 && op == 14: // VABS of floats
-		return each(func() { imm64(0x7fffffff7fffffff); j.b(0x48, 0x21, 0xD0) })
-	case a == 1 && size == 2 && op == 15: // VNEG of floats
-		return each(func() { imm64(0x8000000080000000); j.b(0x48, 0x31, 0xD0) })
+	case a == 1 && size == 2 && (op == 14 || op == 15): // VABS, VNEG of floats
+		j.qLoad(0, q, m)
+		j.b(0x48, 0xB8)
+		j.buf = binary.LittleEndian.AppendUint64(j.buf, uint64(uintptr(unsafe.Pointer(&j.mem[0]))))
+		if op == 14 {
+			j.b(0x0F, 0x54, 0x40, 80) // andps xmm0, [rax+80]: all but the signs
+		} else {
+			j.b(0x0F, 0x57, 0x40, 16) // xorps xmm0, [rax+16]: the signs
+		}
+		j.qStore(0, q, d)
+		return true
 	case a == 0 && op == 11: // VMVN
-		return each(func() { j.b(0x48, 0xF7, 0xD0) }) // not rax
+		j.qLoad(0, q, m)
+		j.b(0x66, 0x0F, 0x76, 0xC9) // pcmpeqd xmm1, xmm1
+		j.b(0x66, 0x0F, 0xEF, 0xC1) // pxor xmm0, xmm1
+		j.qStore(0, q, d)
+		return true
 	case a == 1 && size != 3 && op == 7: // VNEG of integers
 		j.qLoad(0, q, m)
 		j.b(0x66, 0x0F, 0xEF, 0xC9)            // pxor xmm1, xmm1
@@ -2408,16 +2413,10 @@ func (j *jit) neonMisc(insn uint32) bool {
 		j.m(fpOff(true, m))
 		return true
 	case a == 2 && op == 0: // VSWP
-		for r := uint32(0); r < regs; r++ {
-			j.b(0x48, 0x8B, 0x83) // mov rax, [d]
-			j.m(fpOff(true, d+r))
-			j.b(0x48, 0x8B, 0x93) // mov rdx, [m]
-			j.m(fpOff(true, m+r))
-			j.b(0x48, 0x89, 0x93)
-			j.m(fpOff(true, d+r))
-			j.b(0x48, 0x89, 0x83)
-			j.m(fpOff(true, m+r))
-		}
+		j.qLoad(0, q, d)
+		j.qLoad(1, q, m)
+		j.qStore(1, q, d)
+		j.qStore(0, q, m)
 		return true
 	case a == 2 && op >= 1 && op <= 3 && q && size == 2 && d != m:
 		// VTRN, VUZP, VZIP of four floats and four floats
@@ -2476,13 +2475,16 @@ func (j *jit) neonLane(insn, pc uint32, k int) bool {
 		case 2:
 			j.b(0x8B, 0x14, 0x06)
 		}
-		words := uint32(2)
-		if two {
-			words = 4
-		}
-		for i := uint32(0); i < words; i++ {
-			j.b(0x89, 0x93)
-			j.m(fpOff(true, d) + 4*i)
+		j.b(0x66, 0x0F, 0x6E, 0xC2)       // movd xmm0, edx
+		j.b(0x66, 0x0F, 0x70, 0xC0, 0x00) // pshufd xmm0, xmm0: to all four
+		switch {
+		case two && d&1 == 0:
+			j.qStore(0, true, d)
+		case two:
+			j.qStore(0, false, d)
+			j.qStore(0, false, d+1)
+		default:
+			j.qStore(0, false, d)
 		}
 	} else {
 		ia := insn >> 4 & 15
@@ -2593,17 +2595,31 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 		j.jcc(0x82, -1-k)
 		j.b(0x39, 0xFA) // cmp edx, edi
 		j.jcc(0x87, -1-k)
-		for i := uint32(0); i < regs; i++ {
+		// (a Q register in one 16-byte move where the registers pair up
+		// as one: what reads it whole next would wait for two 8-byte
+		// stores to land before it could)
+		for i := uint32(0); i < regs; {
+			pair := (d+i)&1 == 0 && i+1 < regs
 			if load {
-				j.b(0x48, 0x8B, 0x94, 0x06)
+				if pair {
+					j.b(0x0F, 0x10, 0x84, 0x06) // movups xmm0, [rsi+rax+..]
+				} else {
+					j.b(0xF3, 0x0F, 0x7E, 0x84, 0x06) // movq
+				}
 				j.d32(8 * i)
-				j.b(0x48, 0x89, 0x93)
-				j.m(fpOff(true, d+i))
+				j.qStore(0, pair, d+i)
 			} else {
-				j.b(0x48, 0x8B, 0x93)
-				j.m(fpOff(true, d+i))
-				j.b(0x48, 0x89, 0x94, 0x06)
+				j.qLoad(0, pair, d+i)
+				if pair {
+					j.b(0x0F, 0x11, 0x84, 0x06)
+				} else {
+					j.b(0x66, 0x0F, 0xD6, 0x84, 0x06)
+				}
 				j.d32(8 * i)
+			}
+			i++
+			if pair {
+				i++
 			}
 		}
 		switch rm {
@@ -2743,35 +2759,25 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 			j.qStore(0, q, d)
 			return true
 		case opc == 1 && bb && u && size != 0: // VBSL, VBIT, VBIF
-			regs := uint32(1)
-			if q {
-				regs = 2
+			j.qLoad(0, q, n)
+			j.qLoad(1, q, m)
+			j.qLoad(2, q, d)
+			switch size {
+			case 1: // d = m ^ (m^n)&d
+				j.b(0x0F, 0x57, 0xC1) // xorps xmm0, xmm1
+				j.b(0x0F, 0x54, 0xC2) // andps xmm0, xmm2
+				j.b(0x0F, 0x57, 0xC1)
+			case 2: // d = d ^ (d^n)&m
+				j.b(0x0F, 0x57, 0xC2) // xorps xmm0, xmm2
+				j.b(0x0F, 0x54, 0xC1) // andps xmm0, xmm1
+				j.b(0x0F, 0x57, 0xC2)
+			case 3: // d = d ^ (d^n)&^m
+				j.b(0x0F, 0x57, 0xC2)
+				j.b(0x0F, 0x55, 0xC8) // andnps xmm1, xmm0
+				j.b(0x0F, 0x57, 0xCA) // xorps xmm1, xmm2
+				j.b(0x0F, 0x28, 0xC1)
 			}
-			for r := uint32(0); r < regs; r++ {
-				j.b(0x48, 0x8B, 0x83) // mov rax, [n]
-				j.m(fpOff(true, n+r))
-				j.b(0x48, 0x8B, 0x93) // mov rdx, [m]
-				j.m(fpOff(true, m+r))
-				j.b(0x48, 0x8B, 0x8B) // mov rcx, [d]
-				j.m(fpOff(true, d+r))
-				switch size {
-				case 1: // d = m ^ (m^n)&d
-					j.b(0x48, 0x31, 0xD0) // xor rax, rdx
-					j.b(0x48, 0x21, 0xC8) // and rax, rcx
-					j.b(0x48, 0x31, 0xD0) // xor rax, rdx
-				case 2: // d = d ^ (d^n)&m
-					j.b(0x48, 0x31, 0xC8) // xor rax, rcx
-					j.b(0x48, 0x21, 0xD0) // and rax, rdx
-					j.b(0x48, 0x31, 0xC8) // xor rax, rcx
-				case 3: // d = d ^ (d^n)&^m
-					j.b(0x48, 0x31, 0xC8)
-					j.b(0x48, 0xF7, 0xD2) // not rdx
-					j.b(0x48, 0x21, 0xD0)
-					j.b(0x48, 0x31, 0xC8)
-				}
-				j.b(0x48, 0x89, 0x83) // mov [d], rax
-				j.m(fpOff(true, d+r))
-			}
+			j.qStore(0, q, d)
 			return true
 		case opc == 14 && !bb && (size == 0 || u && size == 2): // VCEQ, VCGE, VCGT .F32
 			j.qLoad(0, q, n)
@@ -2819,32 +2825,28 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 			j.qStore(0, q, d)
 			return true
 		case opc == 1 && bb && (!u || size == 0): // VAND, VBIC, VORR, VORN, VEOR
-			regs := uint32(1)
-			if q {
-				regs = 2
+			j.qLoad(0, q, n)
+			if m == n && !u && size == 2 { // VMOV, written as VORR of a register with itself
+				j.qStore(0, q, d)
+				return true
 			}
-			for r := uint32(0); r < regs; r++ {
-				j.b(0x48, 0x8B, 0x83) // mov rax, [n]
-				j.m(fpOff(true, n+r))
-				j.b(0x48, 0x8B, 0x93) // mov rdx, [m]
-				j.m(fpOff(true, m+r))
-				switch {
-				case u:
-					j.b(0x48, 0x31, 0xD0) // xor rax, rdx
-				case size == 0:
-					j.b(0x48, 0x21, 0xD0) // and
-				case size == 1:
-					j.b(0x48, 0xF7, 0xD2) // not rdx
-					j.b(0x48, 0x21, 0xD0)
-				case size == 2:
-					j.b(0x48, 0x09, 0xD0) // or
-				default:
-					j.b(0x48, 0xF7, 0xD2)
-					j.b(0x48, 0x09, 0xD0)
-				}
-				j.b(0x48, 0x89, 0x83) // mov [d], rax
-				j.m(fpOff(true, d+r))
+			j.qLoad(1, q, m)
+			switch {
+			case u:
+				j.b(0x0F, 0x57, 0xC1) // xorps xmm0, xmm1
+			case size == 0:
+				j.b(0x0F, 0x54, 0xC1) // andps
+			case size == 1:
+				j.b(0x0F, 0x55, 0xC8) // andnps xmm1, xmm0: n and not m
+				j.b(0x0F, 0x28, 0xC1)
+			case size == 2:
+				j.b(0x0F, 0x56, 0xC1) // orps
+			default:
+				j.b(0x66, 0x0F, 0x76, 0xD2) // pcmpeqd xmm2, xmm2
+				j.b(0x66, 0x0F, 0xEF, 0xCA) // pxor xmm1, xmm2: not m
+				j.b(0x0F, 0x56, 0xC1)
 			}
+			j.qStore(0, q, d)
 			return true
 		}
 		return false
@@ -2939,14 +2941,9 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 			j.b(0x8B, 0x83)
 			j.m(fpOff(true, m) + 4*(imm4>>3))
 		}
-		words := uint32(2)
-		if q {
-			words = 4
-		}
-		for i := uint32(0); i < words; i++ {
-			j.b(0x89, 0x83)
-			j.m(fpOff(true, d) + 4*i)
-		}
+		j.b(0x66, 0x0F, 0x6E, 0xC0)
+		j.b(0x66, 0x0F, 0x70, 0xC0, 0x00)
+		j.qStore(0, q, d)
 		return true
 	case insn&0xfeb80090 == 0xf2800010: // VMOV, VMVN, VORR, VBIC of a constant
 		op, cmode := insn>>5&1, insn>>8&15
@@ -2965,12 +2962,19 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 		}
 		j.b(0x48, 0xB8)
 		j.buf = binary.LittleEndian.AppendUint64(j.buf, v)
-		j.b(0x48, how, 0x83)
-		j.m(fpOff(true, d))
+		j.b(0x66, 0x48, 0x0F, 0x6E, 0xC0) // movq xmm0, rax
 		if q {
-			j.b(0x48, how, 0x83)
-			j.m(fpOff(true, d+1))
+			j.b(0x66, 0x0F, 0x6C, 0xC0) // punpcklqdq xmm0, xmm0
 		}
+		switch how {
+		case 0x09:
+			j.qLoad(1, q, d)
+			j.b(0x0F, 0x56, 0xC1) // orps xmm0, xmm1
+		case 0x21:
+			j.qLoad(1, q, d)
+			j.b(0x0F, 0x54, 0xC1) // andps
+		}
+		j.qStore(0, q, d)
 		return true
 	}
 	// ---- by a scalar: VMUL, VMLA, VMLS .F32 ----
