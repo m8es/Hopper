@@ -2304,6 +2304,23 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 		// ---- moves to and from the core registers ----
 		rt := vd
 		switch {
+		case insn&0x0f100f1f == 0x0e100b10 && insn&0x00400020 != 0 && rt != 15: // VMOV.U8/S8/U16/S16 Rt, Dn[x]
+			at := fpOff(true, N<<4|vn)
+			var op byte
+			if insn&(1<<22) != 0 { // a byte
+				at += insn>>19&4 | insn>>5&3
+				op = 0xB6
+			} else { // a halfword
+				at += 2 * (insn>>20&2 | insn>>6&1)
+				op = 0xB7
+			}
+			if insn&(1<<23) == 0 {
+				op += 8 // movsx
+			}
+			j.b(0x0F, op, 0x83) // movzx/movsx eax, [the lane]
+			j.m(at)
+			j.store(0, rt)
+			return true, false
 		case insn&0x0fc00f7f == 0x0e000b10 && rt != 15: // VMOV.32 Dn[x] <-> Rt
 			at := j.fo(true, N<<4|vn) + 4*(insn>>21&1)
 			if insn&(1<<20) != 0 {
@@ -2649,6 +2666,38 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 			j.d32(j.fo(false, sm))
 			j.b(fpPrefix(dbl), 0x48, 0x0F, 0x2A, 0xC0) // cvtsi2s xmm0, rax
 			j.fpStore(0, dbl, d)
+			return true, false
+		case opc2 == 12 && o7 == 1: // VCVT to an unsigned integer, towards zero
+			j.fpLoad(0, dbl, m)
+			j.b(fpPrefix(dbl), 0x48, 0x0F, 0x2C, 0xC0) // cvtts2si rax, xmm0
+			j.b(0x48, 0x83, 0xF8, 0x01)                // cmp rax, 1 (overflows for the lowest only: too big for 64 bits)
+			fits := j.js(0x71)                         // jno
+			if dbl {
+				j.b(0x66, 0x48, 0x0F, 0x7E, 0xC0) // movq rax, xmm0
+				j.b(0x48, 0xC1, 0xF8, 0x3F)       // sar rax, 63
+			} else {
+				j.b(0x66, 0x0F, 0x7E, 0xC0) // movd eax, xmm0
+				j.b(0xC1, 0xF8, 0x1F)       // sar eax, 31
+				j.b(0x48, 0x63, 0xC0)       // movsxd rax, eax
+			}
+			j.b(0x48, 0xBA) // mov rdx, the largest: positive gives that, negative the lowest
+			j.buf = binary.LittleEndian.AppendUint64(j.buf, 0x7fffffffffffffff)
+			j.b(0x48, 0x31, 0xD0) // xor rax, rdx
+			j.land(fits)
+			j.b(0xBA, 0xFF, 0xFF, 0xFF, 0xFF) // mov edx, 0xffffffff
+			j.b(0x48, 0x39, 0xD0)             // cmp rax, rdx
+			j.b(0x48, 0x0F, 0x4F, 0xC2)       // cmovg rax, rdx
+			j.b(0x31, 0xD2)                   // xor edx, edx
+			j.b(0x48, 0x39, 0xD0)
+			j.b(0x48, 0x0F, 0x4C, 0xC2) // cmovl rax, rdx: below zero gives 0
+			if dbl {
+				j.b(0x66)
+			}
+			j.b(0x0F, 0x2E, 0xC0) // ucomis xmm0, xmm0
+			j.b(0x7B, 2)          // jnp +2
+			j.b(0x31, 0xC0)       // xor eax, eax (not a number gives 0)
+			j.b(0x89, 0x83)
+			j.m(j.fo(false, vd<<1|D))
 			return true, false
 		case opc2 == 13 && o7 == 1: // VCVT to a signed integer, towards zero
 			j.fpLoad(0, dbl, m)
@@ -3150,6 +3199,22 @@ func (j *jit) neonLane(insn, pc uint32, k int) bool {
 	return true
 }
 
+// mulInts multiplies the 16-bit (size 1) or 32-bit (size 2) lanes of XMM0
+// by those of XMM1, into XMM0 (XMM2 and XMM3 are used).
+func (j *jit) mulInts(size uint32) {
+	if size == 1 {
+		j.b(0x66, 0x0F, 0xD5, 0xC1) // pmullw
+		return
+	}
+	j.b(0x66, 0x0F, 0x70, 0xD0, 0xF5) // pshufd xmm2, xmm0: the odd lanes
+	j.b(0x66, 0x0F, 0x70, 0xD9, 0xF5) // pshufd xmm3, xmm1
+	j.b(0x66, 0x0F, 0xF4, 0xC1)       // pmuludq xmm0, xmm1
+	j.b(0x66, 0x0F, 0xF4, 0xD3)       // pmuludq xmm2, xmm3
+	j.b(0x66, 0x0F, 0x70, 0xC0, 0x08) // pshufd xmm0, xmm0: the low halves
+	j.b(0x66, 0x0F, 0x70, 0xD2, 0x08)
+	j.b(0x66, 0x0F, 0x62, 0xC2) // punpckldq xmm0, xmm2
+}
+
 // neon translates the commonest Advanced SIMD instructions: float
 // arithmetic, the logical operations and whole-register loads and stores.
 func (j *jit) neon(insn, pc uint32, k int) bool {
@@ -3294,6 +3359,43 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 			j.flushDenormals()
 			j.qStore(0, q, d)
 			return true
+		case opc == 15 && u && !bb && size&1 == 0 && !q: // VPMAX, VPMIN .F32
+			j.qLoad(0, false, n)
+			j.qLoad(1, false, m)
+			j.b(0x66, 0x0F, 0x14, 0xC1) // unpcklpd xmm0, xmm1: n0 n1 m0 m1
+			j.b(0x0F, 0x28, 0xC8)       // movaps xmm1, xmm0
+			j.b(0x0F, 0xC6, 0xC0, 0x88) // shufps xmm0, xmm0: n0 m0
+			j.b(0x0F, 0xC6, 0xC9, 0xDD) // shufps xmm1, xmm1: n1 m1
+			if size == 0 {
+				j.b(0x0F, 0x5F, 0xC1) // maxps xmm0, xmm1
+			} else {
+				j.b(0x0F, 0x5D, 0xC1) // minps xmm0, xmm1
+			}
+			j.flushDenormals()
+			j.qStore(0, false, d)
+			return true
+		case opc == 8 && bb && !u && size != 3: // VTST: all ones where n and m share a bit
+			j.qLoad(0, q, n)
+			j.qLoad(1, q, m)
+			j.b(0x66, 0x0F, 0xDB, 0xC1)            // pand xmm0, xmm1
+			j.b(0x66, 0x0F, 0xEF, 0xC9)            // pxor xmm1, xmm1
+			j.b(0x66, 0x0F, 0x74+byte(size), 0xC1) // pcmpeq xmm0, xmm1: ones where none
+			j.b(0x66, 0x0F, 0x76, 0xC9)            // pcmpeqd xmm1, xmm1
+			j.b(0x66, 0x0F, 0xEF, 0xC1)            // pxor xmm0, xmm1
+			j.qStore(0, q, d)
+			return true
+		case opc == 9 && !bb && (size == 1 || size == 2): // VMLA, VMLS of integers
+			j.qLoad(0, q, n)
+			j.qLoad(1, q, m)
+			j.mulInts(size)
+			j.qLoad(1, q, d)
+			if u {
+				j.b(0x66, 0x0F, 0xF8+byte(size), 0xC8) // psub xmm1, xmm0
+			} else {
+				j.b(0x66, 0x0F, 0xFC+byte(size), 0xC8) // padd xmm1, xmm0
+			}
+			j.qStore(1, q, d)
+			return true
 		case opc == 13 && u && !bb && size&2 == 0 && !q: // VPADD .F32
 			j.qLoad(0, false, n)
 			j.qLoad(1, false, m)
@@ -3384,17 +3486,7 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 		case opc == 9 && bb && !u && (size == 1 || size == 2): // VMUL of integers
 			j.qLoad(0, q, n)
 			j.qLoad(1, q, m)
-			if size == 1 {
-				j.b(0x66, 0x0F, 0xD5, 0xC1) // pmullw
-			} else {
-				j.b(0x66, 0x0F, 0x70, 0xD0, 0xF5) // pshufd xmm2, xmm0: the odd lanes
-				j.b(0x66, 0x0F, 0x70, 0xD9, 0xF5) // pshufd xmm3, xmm1
-				j.b(0x66, 0x0F, 0xF4, 0xC1)       // pmuludq xmm0, xmm1
-				j.b(0x66, 0x0F, 0xF4, 0xD3)       // pmuludq xmm2, xmm3
-				j.b(0x66, 0x0F, 0x70, 0xC0, 0x08) // pshufd xmm0, xmm0: the low halves
-				j.b(0x66, 0x0F, 0x70, 0xD2, 0x08)
-				j.b(0x66, 0x0F, 0x62, 0xC2) // punpckldq xmm0, xmm2
-			}
+			j.mulInts(size)
 			j.qStore(0, q, d)
 			return true
 		case opc == 1 && bb && u && size != 0: // VBSL, VBIT, VBIF
@@ -3489,6 +3581,48 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 			return true
 		}
 		return false
+	}
+	if op := insn >> 8 & 15; insn&0x10 != 0 && (insn>>19&7 != 0 || insn&0x80 != 0) && (op == 0 || op == 1 || op == 5 && !u) {
+		// ---- two registers and a shift: VSHR, VSRA, VSHL by a number ----
+		imm6 := insn >> 16 & 63
+		esize := uint32(64)
+		switch {
+		case insn&0x80 != 0:
+		case imm6 >= 32:
+			esize = 32
+		case imm6 >= 16:
+			esize = 16
+		default:
+			return false // bytes: SSE has no such shift
+		}
+		if q && (d|m)&1 != 0 {
+			return false
+		}
+		var sh uint32
+		var reg byte
+		if op == 5 {
+			sh, reg = imm6-esize%64, 6 // psll
+		} else {
+			sh, reg = 2*esize-imm6, 2 // psrl
+			if esize == 64 {
+				sh = 64 - imm6
+			}
+			if !u {
+				if esize == 64 {
+					return false // (no 64-bit arithmetic shift in SSE2)
+				}
+				reg = 4 // psra
+			}
+		}
+		fam := map[uint32]byte{16: 0x71, 32: 0x72, 64: 0x73}[esize]
+		j.qLoad(0, q, m)
+		j.b(0x66, 0x0F, fam, 0xC0|reg<<3, byte(sh))
+		if op == 1 { // and add to what is there
+			j.qLoad(1, q, d)
+			j.b(0x66, 0x0F, map[uint32]byte{16: 0xFD, 32: 0xFE, 64: 0xD4}[esize], 0xC1)
+		}
+		j.qStore(0, q, d)
+		return true
 	}
 	switch {
 	case insn&0xffb00810 == 0xf3b00000:

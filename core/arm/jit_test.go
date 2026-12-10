@@ -363,6 +363,27 @@ func TestJITForms(t *testing.T) {
 		0xee110a61, // vnmla.f32 s0, s2, s3
 		0xee512ba3, // vnmls.f64 d18, d17, d19
 		0xee512be3, // vnmla.f64 d18, d17, d19
+		0xee900bb0, // vmov.u16 r0, d16[0]
+		0xee110bf0, // vmov.s16 r0, d17[1]
+		0xeed10bb0, // vmov.u8 r0, d17[1]
+		0xee510b90, // vmov.s8 r0, d17[0]
+		0xeebc0bc2, // vcvt.u32.f64 s0, d2
+		0xeebc0ac0, // vcvt.u32.f32 s0, s0
+		0xf3600fa0, // vpmin.f32 d16, d16, d16
+		0xf3401fa0, // vpmax.f32 d17, d16, d16
+		0xf26008f2, // vtst.32 q8, q8, q9
+		0xf2100812, // vtst.16 d0, d0, d2
+		0xf268c9ea, // vmla.i32 q14, q12, q13
+		0xf3200944, // vmls.i32 q0, q0, q2
+		0xf2100902, // vmla.i16 d0, d0, d2
+		0xf3f86074, // vshr.u32 q11, q10, #8
+		0xf2e80050, // vshr.s32 q8, q0, #24
+		0xf2eb4576, // vshl.i32 q10, q11, #11
+		0xf2900050, // vshr.s16 q0, q0, #16
+		0xf3a00190, // vsra.u64 d0, d0, #32
+		0xf2c10590, // vshl.i64 d16, d0, #1
+		0xf3c10090, // vshr.u64 d16, d0, #63
+		0xf2910550, // vshl.i16 q0, q0, #1
 	}
 	for _, f := range forms {
 		seed := uint32(0x9e3779b9)
