@@ -5,7 +5,9 @@
 // Runs translated blocks from code on: BX = the CPU, SI = the start of RAM,
 // DI = the highest RAM offset a word may be read at, R9 = how many
 // instructions may still run. Blocks use AX, CX, DX, R8-R10, X0-X2 and the
-// flags and nothing else. R8 counts the instructions run. A block leaves
+// flags and nothing else, but for R15: the stack pointer as a block finds
+// it when called from here (blocks call one another, and come back here
+// from any depth by putting R15 back in SP). R9 counts down the instructions run. A block leaves
 // R10 as: the place of its last jump when another block can be linked
 // there; 1 when the interpreter must take the next instruction; 0
 // otherwise, and then the next block is looked up here (tab is the block
@@ -21,7 +23,7 @@ TEXT ·jitCall(SB), NOSPLIT, $0-72
 	MOVQ pc15+32(FP), R11
 	MOVQ thumb+40(FP), R12
 	MOVQ tab+48(FP), R13
-	XORL R8, R8
+	LEAQ -8(SP), R15
 again:
 	XORL R10, R10
 	CALL AX
@@ -58,6 +60,8 @@ hit:
 	CMPQ AX, $1
 	JHI  again
 out:
-	MOVL R8, n+56(FP)
+	MOVL budget+28(FP), AX
+	SUBL R9, AX
+	MOVL AX, n+56(FP)
 	MOVQ R10, site+64(FP)
 	RET
