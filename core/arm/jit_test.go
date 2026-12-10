@@ -456,3 +456,42 @@ func TestJITGetter(t *testing.T) {
 		}
 	}
 }
+
+// A float too small to be normal goes to a double and back whole, also
+// in translated code run with such numbers flushed (Mono keeps floats as
+// doubles; a float field may hold an integer's bits).
+func TestJITTinyFloatConversions(t *testing.T) {
+	for _, check := range []bool{true, false} {
+		c := jitProgram(t, check, 20000, func(c *CPU) {
+			c.CPACR = 0xf << 20
+			c.FPEXC = 1 << 30
+			c.D[0] = 0x00000123       // s0: an integer's bits
+			c.D[6] = 0x00000100 << 32 // s13: a smaller one
+		},
+			0xe3a05064, // 1000 mov r5, #100
+			0xeeb71ac0, // 1004 vcvt.f64.f32 d1, s0
+			0xeeb72bc1, // 1008 vcvt.f32.f64 s4, d1
+			0xeeb50a40, // 100c vcmp.f32 s0, #0
+			0xeef1fa10, // 1010 vmrs APSR_nzcv, fpscr
+			0xc3a06001, // 1014 movgt r6, #1
+			0xeeb40a66, // 1018 vcmp.f32 s0, s13
+			0xeef1fa10, // 101c vmrs APSR_nzcv, fpscr
+			0xc3a07001, // 1020 movgt r7, #1
+			0xeeb51b40, // 1024 vcmp.f64 d1, #0
+			0xeef1fa10, // 1028 vmrs APSR_nzcv, fpscr
+			0xc3a08001, // 102c movgt r8, #1
+			0xe2555001, // 1030 subs r5, r5, #1
+			0x1afffff2, // 1034 bne 1004
+			0xeafffffe, // 1038 b .
+		)
+		if c.R[6] != 1 || c.R[7] != 1 || c.R[8] != 1 {
+			t.Errorf("check %v: tiny > 0 gave %d, tiny > tinier %d, as a double %d: want 1 each", check, c.R[6], c.R[7], c.R[8])
+		}
+		if want := math.Float64bits(float64(math.Float32frombits(0x123))); c.D[1] != want {
+			t.Errorf("check %v: the double is %016x, want %016x", check, c.D[1], want)
+		}
+		if got := uint32(c.D[2]); got != 0x123 {
+			t.Errorf("check %v: back as a single %08x, want 00000123", check, got)
+		}
+	}
+}

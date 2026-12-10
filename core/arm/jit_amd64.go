@@ -325,7 +325,12 @@ func (j *jit) js(cc byte) int {
 	return len(j.buf)
 }
 
-func (j *jit) land(at int) { j.buf[at-1] = byte(len(j.buf) - at) }
+func (j *jit) land(at int) {
+	if len(j.buf)-at > 127 {
+		panic("jit: a short jump too far")
+	}
+	j.buf[at-1] = byte(len(j.buf) - at)
+}
 
 func rOff(r uint32) uint32 { return uint32(offR) + 4*r }
 
@@ -2159,52 +2164,125 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 			j.fpStore(0, dbl, d)
 			return true, false
 		case opc2 == 4 || opc2 == 5: // VCMP, with zero
-			j.fpLoad(0, dbl, d)
+			// (a number too small to be normal is not zero to the console's
+			// scalar compare, whatever jitFlush says: Unity's culling
+			// compares such numbers, and the player's kart was never drawn.
+			// With one, the compare runs with the PC's floating point set
+			// as the console's.)
+			var rare []int
+			tiny := func(r uint32) {
+				if dbl {
+					j.b(0x8B, 0x83) // mov eax, the upper half
+					j.m(fpOff(true, r) + 4)
+					j.b(0x01, 0xC0) // add eax, eax: without the sign
+					j.b(0x3D)       // cmp eax, the smallest exponent
+					j.d32(0x00200000)
+					normal := j.js(0x73) // jae
+					j.b(0x0B, 0x83)      // or eax, the lower half
+					j.m(fpOff(true, r))
+					rare = append(rare, j.js(0x75)) // jnz: not zero either
+					j.land(normal)
+					return
+				}
+				j.b(0x8B, 0x83) // mov eax, the single
+				j.m(fpOff(false, r))
+				j.b(0x01, 0xC0) // add eax, eax: without the sign
+				j.b(0xFF, 0xC8) // dec eax
+				j.b(0x3D)       // cmp eax, the largest of them
+				j.d32(0x00ffffff)
+				rare = append(rare, j.js(0x72)) // jb
+			}
+			tiny(d)
 			if opc2 == 4 {
-				j.fpLoad(1, dbl, m)
-			} else {
-				j.b(0x0F, 0x57, 0xC9) // xorps xmm1, xmm1
+				tiny(m)
 			}
-			// the four flags, each 0 or 1 in a register of its own, with no
-			// jumps (how floats compare is not to be predicted): from the
-			// PC's flags, where unordered sets parity, carry and zero
-			j.b(0x31, 0xC0)       // xor eax, eax
-			j.b(0x31, 0xC9)       // xor ecx, ecx
-			j.b(0x31, 0xD2)       // xor edx, edx
-			j.b(0x45, 0x31, 0xC0) // xor r8d, r8d
-			if dbl {
-				j.b(0x66)
+			compare := func() {
+				j.fpLoad(0, dbl, d)
+				if opc2 == 4 {
+					j.fpLoad(1, dbl, m)
+				} else {
+					j.b(0x0F, 0x57, 0xC9) // xorps xmm1, xmm1
+				}
+				// the four flags, each 0 or 1 in a register of its own, with no
+				// jumps (how floats compare is not to be predicted): from the
+				// PC's flags, where unordered sets parity, carry and zero
+				j.b(0x31, 0xC0)       // xor eax, eax
+				j.b(0x31, 0xC9)       // xor ecx, ecx
+				j.b(0x31, 0xD2)       // xor edx, edx
+				j.b(0x45, 0x31, 0xC0) // xor r8d, r8d
+				if dbl {
+					j.b(0x66)
+				}
+				j.b(0x0F, 0x2E, 0xC1)       // ucomis xmm0, xmm1
+				j.b(0x0F, 0x9A, 0xC2)       // setp dl: V, unordered
+				j.b(0x0F, 0x93, 0xC0)       // setae al
+				j.b(0x0F, 0x94, 0xC1)       // sete cl
+				j.b(0x41, 0x0F, 0x92, 0xC0) // setb r8b
+				j.b(0x09, 0xD0)             // or eax, edx: C, not less or unordered
+				j.b(0x29, 0xD1)             // sub ecx, edx: Z, equal and not unordered
+				j.b(0x41, 0x29, 0xD0)       // sub r8d, edx: N, less and not unordered
+				j.b(0x46, 0x8D, 0x14, 0x41) // lea r10d, [rcx+r8*2]
+				j.b(0x46, 0x8D, 0x14, 0x50) // lea r10d, [rax+r10*2]
+				j.b(0x46, 0x8D, 0x14, 0x52) // lea r10d, [rdx+r10*2]
+				j.b(0x41, 0xC1, 0xE2, 28)   // shl r10d, 28
+				j.b(0x81, 0xA3)             // and dword [FPSCR], the rest
+				j.m(uint32(offFP))
+				j.d32(0x0fffffff)
+				j.b(0x44, 0x09, 0x93) // or [FPSCR], r10d
+				j.m(uint32(offFP))
 			}
-			j.b(0x0F, 0x2E, 0xC1)       // ucomis xmm0, xmm1
-			j.b(0x0F, 0x9A, 0xC2)       // setp dl: V, unordered
-			j.b(0x0F, 0x93, 0xC0)       // setae al
-			j.b(0x0F, 0x94, 0xC1)       // sete cl
-			j.b(0x41, 0x0F, 0x92, 0xC0) // setb r8b
-			j.b(0x09, 0xD0)             // or eax, edx: C, not less or unordered
-			j.b(0x29, 0xD1)             // sub ecx, edx: Z, equal and not unordered
-			j.b(0x41, 0x29, 0xD0)       // sub r8d, edx: N, less and not unordered
-			j.b(0x46, 0x8D, 0x14, 0x41) // lea r10d, [rcx+r8*2]
-			j.b(0x46, 0x8D, 0x14, 0x50) // lea r10d, [rax+r10*2]
-			j.b(0x46, 0x8D, 0x14, 0x52) // lea r10d, [rdx+r10*2]
-			j.b(0x41, 0xC1, 0xE2, 28)   // shl r10d, 28
-			j.b(0x81, 0xA3)             // and dword [FPSCR], the rest
-			j.m(uint32(offFP))
-			j.d32(0x0fffffff)
-			j.b(0x44, 0x09, 0x93) // or [FPSCR], r10d
-			j.m(uint32(offFP))
+			compare()
+			done := j.js(0xEB)
+			for _, r := range rare {
+				j.land(r)
+			}
+			j.exactly(compare)
+			j.land(done)
 			if insn>>28 == 0xe {
 				j.vcmpAt = k // (VMRS next can take the flags as they stand)
 			}
 			return true, false
 		case opc2 == 7 && o7 == 1: // VCVT between single and double
+			// (numbers too small to be normal must come through whole
+			// here, whatever jitFlush says: Mono keeps every float as a
+			// double, converting at each load and store, and a float
+			// field may hold any bits. With such a number the conversion
+			// is done with the PC's floating point set as the console's.)
 			if dbl { // double to single
+				j.b(0x8B, 0x83) // mov eax, the double's upper half
+				j.m(fpOff(true, m) + 4)
+				j.b(0x25) // and eax, the exponent
+				j.d32(0x7ff00000)
+				j.b(0x3D) // cmp eax, the exponent of 2^-126
+				j.d32(0x38100000)
+				usual := j.js(0x73) // jae
+				j.exactly(func() {
+					j.fpLoad(0, true, m)
+					j.b(0xF2, 0x0F, 0x5A, 0xC0)
+					j.fpStore(0, false, vd<<1|D)
+				})
+				done := j.js(0xEB)
+				j.land(usual)
 				j.fpLoad(0, true, m)
 				j.b(0xF2, 0x0F, 0x5A, 0xC0) // cvtsd2ss xmm0, xmm0
 				j.fpStore(0, false, vd<<1|D)
+				j.land(done)
 			} else {
+				j.b(0xF7, 0x83) // test dword [the single], the exponent
+				j.m(fpOff(false, m))
+				j.d32(0x7f800000)
+				usual := j.js(0x75) // jnz
+				j.exactly(func() {
+					j.fpLoad(0, false, m)
+					j.b(0xF3, 0x0F, 0x5A, 0xC0)
+					j.fpStore(0, true, D<<4|vd)
+				})
+				done := j.js(0xEB)
+				j.land(usual)
 				j.fpLoad(0, false, m)
 				j.b(0xF3, 0x0F, 0x5A, 0xC0) // cvtss2sd
 				j.fpStore(0, true, D<<4|vd)
+				j.land(done)
 			}
 			return true, false
 		case opc2 == 8: // VCVT from an integer in Sm
@@ -2275,6 +2353,21 @@ func (j *jit) qStore(x byte, q bool, d uint32) {
 		j.b(0x66, 0x0F, 0xD6, 0x83|x<<3)
 	}
 	j.d32(fpOff(true, d))
+}
+
+// exactly writes f's code to run with the PC's floating point as it was
+// before jitFlush (numbers too small to be normal worked out in full).
+func (j *jit) exactly(f func()) {
+	j.b(0x48, 0x83, 0xEC, 0x10) // sub rsp, 16
+	j.b(0x0F, 0xAE, 0x1C, 0x24) // stmxcsr [rsp]
+	j.b(0x8B, 0x04, 0x24)       // mov eax, [rsp]
+	j.b(0x25)                   // and eax, not flush-to-zero, not denormals-are-zero
+	j.d32(0xffff7fbf)
+	j.b(0x89, 0x44, 0x24, 0x04)       // mov [rsp+4], eax
+	j.b(0x0F, 0xAE, 0x54, 0x24, 0x04) // ldmxcsr [rsp+4]
+	f()
+	j.b(0x0F, 0xAE, 0x14, 0x24) // ldmxcsr [rsp]
+	j.b(0x48, 0x83, 0xC4, 0x10) // add rsp, 16
 }
 
 // flushDenormals makes zero (keeping the sign) of the floats in XMM0 that
