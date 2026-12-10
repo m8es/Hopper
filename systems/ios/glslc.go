@@ -64,6 +64,11 @@ type glslProg struct {
 	init    func(fr []float32)
 	// tex samples a texture for a lookup: unit, coordinates, result (4)
 	tex func(unit int, coord []float32, out []float32)
+	// probe is five frame slots: when the first is not 0, every texture2D
+	// lookup gives the texel in the other four (the fixed texels a shader
+	// is tried with at a vertex, in the frame so that several goroutines
+	// can each try their own)
+	probe int
 	// texFr, when set, does the lookups of frames whose ctx slot is not 0
 	// (a frame says whose textures it samples: draws of one program may
 	// be queued together, each with its own textures)
@@ -128,6 +133,7 @@ func compileGLSL(sh *glslShader, frag bool) (p *glslProg) {
 	c := &glslComp{sh: sh, p: p, funcs: map[string]*cFunc{}}
 	p.disc = c.alloc(1)
 	p.ctx = c.alloc(1)
+	p.probe = c.alloc(5)
 	for _, g := range sh.globals {
 		n := max(g.arr, 1)
 		p.globals[g.name] = cVar{typ: g.typ, off: c.alloc(glslSize(g.typ) * n), arr: g.arr}
@@ -989,6 +995,10 @@ func (c *glslComp) call(n *glslNode) cv {
 				if q != 0 {
 					co[0], co[1] = co[0]/q, co[1]/q
 				}
+			}
+			if fr[p.probe] != 0 {
+				copy(fr[o:o+4], fr[p.probe+1:p.probe+5])
+				return
 			}
 			if p.texFr != nil && fr[p.ctx] != 0 {
 				p.texFr(fr, int(fr[s.off]), co[:2], fr[o:o+4])
