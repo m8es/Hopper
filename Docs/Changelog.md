@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.33.27 (not released yet)
+- Smart Cycle: the player's kart and its driver are drawn again in the races of Tech City,
+  SpongeBob and Barbie Dreamtopia, and so is much of the scenery beside the track (trees,
+  houses, fences, other figures). In 0.33.25 and 0.33.26 only the kart's shadow was there. A
+  speed-up made the PC's processor take extremely small numbers for zero; the games' own
+  visibility test compares such numbers, and threw the kart and the scenery away. Comparisons
+  are now worked exactly as the tablet's processor does them.
+- Smart Cycle: with their whole scenes drawn the races take more of the processor than 0.33.26's
+  notes said. On the PC they were measured on: Tech City 60 pictures a second (about 12 ms a
+  picture), SpongeBob 60 (about 15), Barbie Dreamtopia 58 to 59 (about 16.5).
+- Smart Cycle: calls to the games' short functions of a few instructions are done in place
+  (before, only those of one instruction were).
+
 ## 0.33.26 (10 December 2026)
 - Smart Cycle: voices no longer pop and crackle in Blaze and the Monster Machines. The game's
   sound engine stores its left and right sound with one processor instruction that Hopper's ARM
