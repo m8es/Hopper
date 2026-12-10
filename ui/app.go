@@ -986,6 +986,15 @@ func (a *App) Click(x, y int) {
 	}
 }
 
+// PlayChar receives the characters typed in the game's window: they are
+// the game's (an iOS app's text field), never the library's search, its
+// iXL name or the Console page's.
+func (a *App) PlayChar(r rune) {
+	if a.Sess != nil && a.PlayOpen && a.Sess.IOSEditing() {
+		a.Sess.IOSType(r)
+	}
+}
+
 // Char receives typed characters (Console page forwards them to the system).
 func (a *App) Char(r rune) {
 	if a.ixlNameKey(r) {
