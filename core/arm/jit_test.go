@@ -605,3 +605,54 @@ func TestJITConditionsAfterFlags(t *testing.T) {
 		}
 	}
 }
+
+// Jumps through a pointer that go to one place, and to two by turns:
+// each remembers the first, and must still reach the other.
+func TestJITPointerJumps(t *testing.T) {
+	prog := []uint32{
+		0xe3a05f7d, // 1000 mov r5, #500
+		0xe3a04a02, // 1004 mov r4, #0x2000: the table
+		0xe2051001, // 1008 and r1, r5, #1
+		0xe7943101, // 100c ldr r3, [r4, r1, lsl #2]
+		0xe1a0e00f, // 1010 mov lr, pc
+		0xe12fff13, // 1014 bx r3
+		0xe5943008, // 1018 ldr r3, [r4, #8]
+		0xe1a0e00f, // 101c mov lr, pc
+		0xe12fff13, // 1020 bx r3
+		0xe2555001, // 1024 subs r5, r5, #1
+		0x1afffff6, // 1028 bne 1008
+		0xeafffffe, // 102c b .
+	}
+	run := func(jit bool) *CPU {
+		ram := make([]byte, 2<<20)
+		c := New(ram, 0, nil)
+		c.Reset()
+		c.SetCPSR(ModeUSR, 0x1f)
+		for i, w := range prog {
+			binary.LittleEndian.PutUint32(ram[0x1000+4*i:], w)
+		}
+		for i, w := range []uint32{0xe2800001, 0xe12fff1e} { // 3000: add r0, r0, #1; bx lr
+			binary.LittleEndian.PutUint32(ram[0x3000+4*i:], w)
+		}
+		for i, w := range []uint32{0xe2800801, 0xe1a0f00e} { // 3100: add r0, r0, #0x10000; mov pc, lr
+			binary.LittleEndian.PutUint32(ram[0x3100+4*i:], w)
+		}
+		for i, w := range []uint32{0xe0800080, 0xe12fff1e} { // 3200: add r0, r0, r0, lsl #1; bx lr
+			binary.LittleEndian.PutUint32(ram[0x3200+4*i:], w)
+		}
+		for i, w := range []uint32{0x3000, 0x3100, 0x3200} {
+			binary.LittleEndian.PutUint32(ram[0x2000+4*i:], w)
+		}
+		if jit && !c.EnableJIT() {
+			t.Skip("no translator here")
+		}
+		c.Enter(0x1000)
+		c.Run(40000)
+		return c
+	}
+	a, b := run(true), run(false)
+	if a.R[0] != b.R[0] || a.R[5] != 0 || b.R[5] != 0 {
+		t.Errorf("translated r0 %#x r5 %d, interpreted r0 %#x r5 %d", a.R[0], a.R[5], b.R[0], b.R[5])
+	}
+	t.Log(a.JITStats())
+}

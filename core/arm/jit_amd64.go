@@ -51,12 +51,17 @@ type jit struct {
 	deps    map[uint32][]uint32
 	inlined []uint32
 	xbails  []jitXBail // leaf's instructions' ways out to the interpreter
-	ram     []byte
-	mem     []byte
-	used    int
-	lim     uint32
-	buf     []byte
-	fix     []jitFix
+	// ics: the jumps (where their targets are written) that remember
+	// where a jump through a pointer went (exitInterwork); icOffs: those
+	// of the block in hand
+	ics    map[uintptr]bool
+	icOffs []int
+	ram    []byte
+	mem    []byte
+	used   int
+	lim    uint32
+	buf    []byte
+	fix    []jitFix
 	// What a block seldom runs (its ways out while it isn't linked, when
 	// the budget is spent, or to the interpreter) is kept apart from what
 	// it always runs, at the arena's far end, so that the code that does
@@ -253,6 +258,13 @@ func (j *jit) run(c *CPU, budget int) int {
 				to := (*int32)(unsafe.Pointer(site))
 				j.links = append(j.links, jitLink{site, *to})
 				*to = int32(int64(e.code) - int64(site+4))
+				if j.ics[site] {
+					// a jump through a pointer: it remembers this target
+					if at := (*uint32)(unsafe.Pointer(site - 11)); *at == 0xffffffff {
+						*(*int32)(unsafe.Pointer(site - 5)) += jitICStub
+					}
+					*(*uint32)(unsafe.Pointer(site - 11)) = pc
+				}
 			}
 			var k uint32
 			k, site = jitCall(e.code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim, uint32(max(budget-total, 1)), &c.R[15], &c.T, unsafe.Pointer(&j.tab[0]))
@@ -517,6 +529,10 @@ func (j *jit) leaf(target uint32, k int) bool {
 // place in the block (which is what tells a bail exit where to resume).
 const jitLeafK = 1000
 
+// jitICStub is the length of the first of the two pieces of seldom-run
+// code behind a remembering jump (mov r10, imm64; mov rsp, r15; ret).
+const jitICStub = 14
+
 type jitXBail struct {
 	k     int
 	pc    uint32
@@ -573,14 +589,37 @@ func (j *jit) exitInterwork(count int, ret bool) {
 	j.b(0x89, 0x93)       // mov [R15], edx
 	j.m(rOff(15))
 	j.spend(count)
+	out, _ := j.toCold(0x0F, 0x8E) // jle: the budget is spent
 	if ret {
 		j.b(0x4C, 0x39, 0xFC) // cmp rsp, r15: is a call waiting?
 		no := j.js(0x74)
 		j.b(0xC3) // ret
 		j.land(no)
 	}
-	j.b(0x45, 0x31, 0xD2) // xor r10d, r10d: wherever that is
-	j.leave()
+	// Where it went the first time is remembered here (jit.run writes
+	// the address into the compare and the block into the jump): a jump
+	// through a pointer mostly goes to one place, and the PC predicts
+	// this jump of its own, where the one at the end of jitCall's table
+	// stands for them all.
+	j.b(0x81, 0xFA) // cmp edx, the place it went (none yet)
+	j.d32(0xffffffff)
+	miss, _ := j.toCold(0x0F, 0x85)
+	unl, site := j.toCold(0xE9)
+	j.icOffs = append(j.icOffs, site)
+	j.cold(func() {
+		// (jitICStub bytes: asks jit.run to remember this jump's target...)
+		j.b(0x49, 0xBA) // mov r10, where the jump's target is written
+		j.cabs = append(j.cabs, [2]int{len(j.buf), site})
+		j.buf = append(j.buf, 0, 0, 0, 0, 0, 0, 0, 0)
+		j.leave()
+		// (...and, once it has, a miss comes here: wherever that is)
+		j.b(0x45, 0x31, 0xD2) // xor r10d, r10d
+		j.leave()
+	}, miss, unl)
+	j.cold(func() {
+		j.b(0x45, 0x31, 0xD2)
+		j.leave()
+	}, out)
 	j.cold(func() {
 		j.flagImm(offT, 1)
 		j.b(0x83, 0xE2, 0xFE) // and edx, ^1
@@ -1611,6 +1650,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:0], j.fix[:0], j.cbuf[:0], j.cfix[:0], j.cabs[:0]
 	j.vcmpAt = -2
 	j.inlined, j.ram, j.xbails = j.inlined[:0], c.Ram, j.xbails[:0]
+	j.icOffs = j.icOffs[:0]
 	var starts [jitMaxLen + 1]int
 	var bails []int // instruction numbers with a bail exit
 	n := 0
@@ -1672,6 +1712,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 		j.links = j.links[:0]
 		clear(j.pages)
 		clear(j.deps)
+		clear(j.ics)
 		for i := range j.tab {
 			j.tab[i] = jitEnt{}
 		}
@@ -1700,6 +1741,12 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	copy(j.mem[cold:], j.cbuf)
 	j.used += (len(j.buf) + 15) &^ 15
 	j.pages[pc>>12] = true
+	for _, off := range j.icOffs {
+		if j.ics == nil {
+			j.ics = map[uintptr]bool{}
+		}
+		j.ics[base+uintptr(off)] = true
+	}
 	for _, p := range j.inlined {
 		if j.deps == nil {
 			j.deps = map[uint32][]uint32{}
@@ -1838,6 +1885,8 @@ func (c *CPU) JITCount() {
 		j.used, j.coldAt = jitConsts, len(j.mem)
 		j.links = j.links[:0]
 		clear(j.pages)
+		clear(j.deps)
+		clear(j.ics)
 		clear(j.tab)
 	}
 }
