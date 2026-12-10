@@ -2822,6 +2822,7 @@ func (j *jit) neonMisc(insn uint32) bool {
 		// VQMOVN of signed lanes, VQMOVUN to bytes: each lane of Qm in half
 		// the room, the nearest value that fits
 		j.qLoad(0, true, m)
+		j.b(0x0F, 0x28, 0xC8) // movaps xmm1, xmm0: the lanes as they were
 		switch {
 		case b == 9:
 			j.b(0x66, 0x0F, 0x67, 0xC0) // packuswb xmm0, xmm0
@@ -2830,6 +2831,31 @@ func (j *jit) neonMisc(insn uint32) bool {
 		default:
 			j.b(0x66, 0x0F, 0x6B, 0xC0) // packssdw
 		}
+		// a lane that did not fit sets FPSCR.QC (saturation), as on the
+		// console: widened back, the lanes differ from what they were
+		j.b(0x0F, 0x28, 0xD0) // movaps xmm2, xmm0
+		switch {
+		case b == 9:
+			j.b(0x66, 0x0F, 0xEF, 0xDB) // pxor xmm3, xmm3
+			j.b(0x66, 0x0F, 0x60, 0xD3) // punpcklbw xmm2, xmm3
+			j.b(0x66, 0x0F, 0x75, 0xD1) // pcmpeqw xmm2, xmm1
+		case size == 0:
+			j.b(0x66, 0x0F, 0x60, 0xD2)    // punpcklbw xmm2, xmm2
+			j.b(0x66, 0x0F, 0x71, 0xE2, 8) // psraw xmm2, 8
+			j.b(0x66, 0x0F, 0x75, 0xD1)    // pcmpeqw xmm2, xmm1
+		default:
+			j.b(0x66, 0x0F, 0x61, 0xD2)     // punpcklwd xmm2, xmm2
+			j.b(0x66, 0x0F, 0x72, 0xE2, 16) // psrad xmm2, 16
+			j.b(0x66, 0x0F, 0x76, 0xD1)     // pcmpeqd xmm2, xmm1
+		}
+		j.b(0x66, 0x0F, 0xD7, 0xC2) // pmovmskb eax, xmm2
+		j.b(0x3D)                   // cmp eax, all of them the same
+		j.d32(0xffff)
+		j.b(0x0F, 0x95, 0xC0) // setne al
+		j.b(0x0F, 0xB6, 0xC0) // movzx eax, al
+		j.b(0xC1, 0xE0, 27)   // shl eax, 27
+		j.b(0x09, 0x83)       // or [FPSCR], eax
+		j.m(uint32(offFP))
 		j.qStore(0, false, d)
 		return true
 	}

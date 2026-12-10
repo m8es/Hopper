@@ -522,6 +522,37 @@ func TestJITInvalidatePage(t *testing.T) {
 	}
 }
 
+// The narrowing moves that saturate set FPSCR.QC when a lane did not fit
+// (the flag is cleared at each turn, so the translated code must set it).
+func TestJITSaturationFlag(t *testing.T) {
+	for _, f := range []struct {
+		insn       uint32
+		fit0, fit1 uint64 // q9's lanes, all of which fit
+	}{
+		{0xf3f642a2, 0x0000007f00001234, 0xffffff80ffffedcb}, // vqmovn.s32 d20, q9
+		{0xf3b202a2, 0x007f0001ff80fffe, 0x0010002000300040}, // vqmovn.s16 d0, q9
+		{0xf3b20262, 0x00ff000100800002, 0x0010002000300040}, // vqmovun.s16 d0, q9
+	} {
+		for _, big := range []bool{false, true} {
+			c := jitProgram(t, true, 4000, func(c *CPU) {
+				c.CPACR, c.FPEXC = 0xf00000, 1<<30
+				c.D[18], c.D[19] = f.fit0, f.fit1
+				if big {
+					c.D[19] = 0x00012345ffff0000
+				}
+			},
+				0xeee17a10, // vmsr fpscr, r7 (0: the flag cleared)
+				f.insn,
+				0xe2855001, // add r5, r5, #1
+				0xeafffffb, // b back
+			)
+			if qc := c.FPSCR>>27&1 != 0; qc != big {
+				t.Errorf("%08x with lanes that fit %v: QC is %v", f.insn, !big, qc)
+			}
+		}
+	}
+}
+
 // A float too small to be normal goes to a double and back whole, also
 // in translated code run with such numbers flushed (Mono keeps floats as
 // doubles; a float field may hold an integer's bits).
