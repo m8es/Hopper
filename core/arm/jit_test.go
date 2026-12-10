@@ -363,6 +363,7 @@ func TestJITForms(t *testing.T) {
 		0xee110a61, // vnmla.f32 s0, s2, s3
 		0xee512ba3, // vnmls.f64 d18, d17, d19
 		0xee512be3, // vnmla.f64 d18, d17, d19
+		0xee1d1f70, // mrc p15, 0, r1, c13, c0, 3
 		0xee900bb0, // vmov.u16 r0, d16[0]
 		0xee110bf0, // vmov.s16 r0, d17[1]
 		0xeed10bb0, // vmov.u8 r0, d17[1]

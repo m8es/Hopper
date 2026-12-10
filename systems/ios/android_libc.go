@@ -244,13 +244,14 @@ func registerAndroid(m *Machine) {
 	reg("_pthread_attr_destroy", ret0)
 	// thread-specific values, each thread its own (Mono keeps the running
 	// thread's MonoThread there)
-	// They live in the app's own memory, a table for each thread, with a
-	// cell that holds the running thread's table (androidThreadCells):
-	// Unity and Mono ask thousands of times a frame, so reading one is a
-	// few instructions of the app's own kind (which the translator does
-	// in place) rather than a call out to Hopper.
-	m.tlsCell = m.malloc(8)
-	m.w32(m.tlsCell+4, mainThreadID)
+	// They live in the app's own memory, a table for each thread (its id
+	// in the word before it), and the processor's thread register
+	// (TPIDRURO, as on Android) holds the running thread's table
+	// (androidThreadCells): Unity and Mono ask thousands of times a frame,
+	// so reading one is a few instructions of the app's own kind (which
+	// the translator does in place) rather than a call out to Hopper, and
+	// each processor has its own.
+	m.tlsOn = true
 	m.androidThreadCells()
 	inRange := func(k uint32) bool { return k < androidKeys }
 	reg("_pthread_getspecific", func(m *Machine) {
@@ -270,17 +271,16 @@ func registerAndroid(m *Machine) {
 	})
 	// pthread_getspecific(key): the table's entry
 	m.guestRoutine("_pthread_getspecific",
-		0xe59f1008, // ldr r1, [pc, #8]: the cell
-		0xe5911000, // ldr r1, [r1]: the running thread's table
+		0xee1d1f70, // mrc p15, 0, r1, c13, c0, 3: the running thread's table
 		0xe7910100, // ldr r0, [r1, r0, lsl #2]
 		0xe12fff1e, // bx lr
-		m.tlsCell)
+	)
 	// pthread_self()
 	m.guestRoutine("_pthread_self",
-		0xe59f0004, // ldr r0, [pc, #4]
-		0xe5900000, // ldr r0, [r0]
+		0xee1d0f70, // mrc p15, 0, r0, c13, c0, 3
+		0xe5100004, // ldr r0, [r0, #-4]: its id
 		0xe12fff1e, // bx lr
-		m.tlsCell+4)
+	)
 	m.guestMem()
 	reg("_pthread_attr_setstacksize", func(m *Machine) { m.w32(m.Arg(0)+8, m.Arg(1)); m.Ret(0) })
 	reg("_pthread_attr_getstacksize", func(m *Machine) { m.w32(m.Arg(1), m.r32(m.Arg(0)+8)); m.Ret(0) })
@@ -1108,21 +1108,20 @@ func (m *Machine) tlsTable(id uint32) uint32 {
 	if m.tlsTables == nil {
 		m.tlsTables = map[uint32]uint32{}
 	}
-	t := m.malloc(4 * androidKeys)
+	t := m.malloc(4*androidKeys+4) + 4 // (the thread's id before it)
 	clear(m.bytes(t, 4*androidKeys))
+	m.w32(t-4, id)
 	m.tlsTables[id] = t
 	return t
 }
 
-// androidThreadCells points the cells that the app's own code reads at
-// the running thread: its table of thread-specific values and its id.
+// androidThreadCells points the running processor's thread register at
+// the running thread's table of thread-specific values (its id before it).
 func (m *Machine) androidThreadCells() {
-	if m.tlsCell == 0 {
+	if !m.tlsOn {
 		return
 	}
-	id := m.curThreadID()
-	m.w32(m.tlsCell, m.tlsTable(id))
-	m.w32(m.tlsCell+4, id)
+	m.CPU.TPIDRURO = m.tlsTable(m.curThreadID())
 }
 
 // guestRoutine makes an import a short routine of the app's own kind

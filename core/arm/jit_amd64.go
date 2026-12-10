@@ -131,6 +131,7 @@ var (
 	offXA = int32(unsafe.Offsetof(CPU{}.exclAddr))
 	offFP = int32(unsafe.Offsetof(CPU{}.FPSCR))
 	offSV = int32(unsafe.Offsetof(CPU{}.cpuExtra) + unsafe.Offsetof(cpuExtra{}.jitSVC))
+	offTP = int32(unsafe.Offsetof(CPU{}.TPIDRURO))
 	offEV = int32(unsafe.Offsetof(CPU{}.cpuExtra) + unsafe.Offsetof(cpuExtra{}.exclVal))
 	jitOK = unsafe.Offsetof(CPU{}.V) == unsafe.Offsetof(CPU{}.C)+1
 )
@@ -1238,6 +1239,12 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 	case 6, 7:
 		if cp := insn >> 8 & 15; (cp == 10 || cp == 11) && insn&0x0f000000 != 0x0f000000 {
 			return j.vfp(insn, pc, k)
+		}
+		if insn&0x0fff0fff == 0x0e1d0f70 && rd != 15 { // MRC p15, 0, Rt, c13, c0, 3: the thread register
+			j.b(0x8B, 0x83) // mov eax, [TPIDRURO]
+			j.m(uint32(offTP))
+			j.store(0, rd)
+			return true, false
 		}
 	}
 	return false, false

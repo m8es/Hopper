@@ -81,7 +81,7 @@ type Machine struct {
 	// Android: the cell that holds the running thread's table of
 	// thread-specific values (and, after it, its id), and each thread's
 	// table
-	tlsCell   uint32
+	tlsOn     bool // Android: TPIDRURO holds the running thread's table
 	tlsTables map[uint32]uint32
 	guestCode uint32 // where the next routine of guestRoutine goes
 	importIdx map[string]int
