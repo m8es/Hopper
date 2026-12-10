@@ -74,7 +74,19 @@ func registerAndroid(m *Machine) {
 		}
 		m.w8(ctype+1+uint32(c), v)
 	}
-	androidData["_ctype_"] = func(m *Machine) uint32 { return ctype }
+	// (_ctype_ and the two case tables are pointers to their tables, not
+	// the tables: code loads the symbol's word and indexes from that.
+	// Given the table itself, its first bytes were taken for the pointer
+	// and whatever memory lay there for the classes: harmless while that
+	// memory was empty, and a loop skipping "spaces" for ever once it
+	// wasn't: Hot Wheels hung now and then while loading.)
+	ptrTo := func(v uint32) uint32 {
+		p := m.malloc(4)
+		m.w32(p, v)
+		return p
+	}
+	ctypeP := ptrTo(ctype)
+	androidData["_ctype_"] = func(m *Machine) uint32 { return ctypeP }
 	caseTab := func(f func(rune) rune) uint32 {
 		t := m.malloc(257 * 2)
 		m.w16(t, 0xffff)
@@ -88,8 +100,9 @@ func registerAndroid(m *Machine) {
 		return t + 2
 	}
 	lower, upper := caseTab(unicode.ToLower), caseTab(unicode.ToUpper)
-	androidData["_tolower_tab_"] = func(m *Machine) uint32 { return lower - 2 }
-	androidData["_toupper_tab_"] = func(m *Machine) uint32 { return upper - 2 }
+	lowerP, upperP := ptrTo(lower-2), ptrTo(upper-2)
+	androidData["_tolower_tab_"] = func(m *Machine) uint32 { return lowerP }
+	androidData["_toupper_tab_"] = func(m *Machine) uint32 { return upperP }
 
 	// ---- bionic's spellings ----
 	// pthread_once_t is one int, 0 until done (Darwin's is a larger struct)
