@@ -89,6 +89,12 @@ func (s *Session) guard(f func()) (ok bool) {
 			ok = false
 		}
 	}()
+	if s.io != nil {
+		// with a second processor (Smart Cycle, cores.go there), the
+		// Machine is taken while the emulator works with it
+		s.io.m.MainEnter()
+		defer s.io.m.MainLeave()
+	}
 	f()
 	return true
 }

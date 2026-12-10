@@ -8,6 +8,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"leapemu/core/arm"
@@ -53,6 +54,8 @@ type Machine struct {
 	glCrop        func(t *glTex) ([4]float32, bool)
 	logged        map[string]bool
 	CPU           *arm.CPU
+	helper        *helperCore // the second processor, when on (cores.go)
+	big           sync.Mutex  // the Machine, with the helper on (cores.go)
 	RAM           []byte
 	App           *App
 	Android       *AndroidApp // set when running an Android app (android.go)
@@ -147,7 +150,7 @@ const tickRate = 960000
 // clock is seconds since the app started: emulated time, advanced by
 // each frame, so runs repeat exactly and timers keep pace with frames.
 func (m *Machine) clock() float64 {
-	return float64(m.ticks)/tickRate + float64(m.CPU.Insns)*1e-9 + m.skew
+	return float64(m.ticks)/tickRate + float64(m.mainCPU().Insns)*1e-9 + m.skew
 }
 
 // Now is the emulated wall clock: the start time plus emulated time, so
@@ -437,7 +440,7 @@ func (m *Machine) Call(fn uint32, args ...uint32) (uint32, uint32) {
 			break
 		}
 		c.Halted = false
-		c.Run(1 << 20)
+		m.runCPU(c, 1<<20)
 		m.checkTranslator()
 		if !c.Halted && len(m.threads) > 0 && m.curThread == nil && !m.retDone[me] {
 			// the main thread is busy (perhaps waiting on a worker in a

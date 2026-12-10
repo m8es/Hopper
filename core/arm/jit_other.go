@@ -14,6 +14,9 @@ func (c *CPU) EnableJIT() bool { return false }
 // JITInvalidate does nothing here.
 func (c *CPU) JITInvalidate(lo, hi uint32) {}
 
+// JITInvalidateLater does nothing here.
+func (c *CPU) JITInvalidateLater(lo, hi uint32) {}
+
 // JITStats is empty here.
 func (c *CPU) JITStats() string { return "" }
 

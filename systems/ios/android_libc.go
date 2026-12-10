@@ -183,13 +183,13 @@ func registerAndroid(m *Machine) {
 		case 224: // gettid
 			m.Ret(1000 + m.curThreadID())
 		case 0xf0002: // cacheflush: new code was written
-			m.CPU.JITInvalidate(m.Arg(1), m.Arg(2))
+			m.codeWritten(m.Arg(1), m.Arg(2))
 			m.Ret(0)
 		default:
 			retM1(m)
 		}
 	})
-	flush := func(m *Machine) { m.CPU.JITInvalidate(m.Arg(0), m.Arg(1)); m.Ret(0) }
+	flush := func(m *Machine) { m.codeWritten(m.Arg(0), m.Arg(1)); m.Ret(0) }
 	reg("_cacheflush", flush)
 	reg("___clear_cache", flush)
 	reg("_madvise", ret0)
@@ -602,7 +602,7 @@ func registerAndroid(m *Machine) {
 				}
 				break
 			}
-			m.skew += 0.001
+			m.mainWaits()
 			m.runThreads(100000)
 		}
 		m.w32(m.errnoP, 11) // EAGAIN (ETIMEDOUT for a timed wait: callers retry either way)

@@ -5,6 +5,8 @@ package arm
 import (
 	"encoding/binary"
 	"fmt"
+	"sync"
+	"sync/atomic"
 )
 
 const (
@@ -125,11 +127,14 @@ type cpuExtra struct {
 	// NoneHist, when set (measuring), counts the instructions the
 	// translator was asked to begin a block with and couldn't take.
 	NoneHist  map[uint32]int
-	jit       *jit         // the translator, when on (jit_amd64.go)
-	svcFn     SVCHook      // the SVC hook (SetSVCHook)
-	jitSVC    uint32       // the number of the SVC translated code left by
-	exclVal   uint64       // what the last load-exclusive read (its whole word for a byte or halfword)
-	sharedMem bool         // another CPU runs on this RAM at once (SetSharedMemory)
+	jit       *jit       // the translator, when on (jit_amd64.go)
+	svcFn     SVCHook    // the SVC hook (SetSVCHook)
+	jitSVC    uint32     // the number of the SVC translated code left by
+	exclVal   uint64     // what the last load-exclusive read (its whole word for a byte or halfword)
+	sharedMem bool       // another CPU runs on this RAM at once (SetSharedMemory)
+	invMu     sync.Mutex // JITInvalidateLater's queue
+	invQ      [][2]uint32
+	invAny    atomic.Bool
 	journal   []journalEnt // stores noted while journalOn (the translator's checker)
 	journalOn bool
 	jitTries  int // instructions the interpreter still takes singly (fast.go)

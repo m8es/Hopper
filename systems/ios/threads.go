@@ -39,6 +39,8 @@ type gThread struct {
 	waitUntil float64
 	name      string // as the app named it
 	insns     uint64 // instructions it has run
+	onCore    bool   // a processor is running it (cores.go)
+	mainOnly  bool   // it calls what only the main processor may (the graphics card's): never on the helper
 }
 
 type mutexState struct {
@@ -72,7 +74,7 @@ func (m *Machine) runThreads(budget int) {
 	defer func() { m.inThreadRun = false }()
 	now := m.clock()
 	for _, t := range append([]*gThread(nil), m.threads...) {
-		if t.done || (t.wake > now || t.waitAddr != 0 && now < t.waitUntil) && len(t.sigPending) == 0 || m.Halt != "" {
+		if t.done || t.onCore || (t.wake > now || t.waitAddr != 0 && now < t.waitUntil) && len(t.sigPending) == 0 || m.Halt != "" {
 			continue
 		}
 		t.waitAddr = 0
@@ -96,7 +98,7 @@ func (m *Machine) runThreadsFor(start time.Time, d time.Duration) {
 		now := m.clock()
 		ready := false
 		for _, t := range m.threads {
-			if !t.done && (t.wake <= now && (t.waitAddr == 0 || now >= t.waitUntil) || len(t.sigPending) > 0) {
+			if !t.done && !t.onCore && (t.wake <= now && (t.waitAddr == 0 || now >= t.waitUntil) || len(t.sigPending) > 0) {
 				ready = true
 				break
 			}
@@ -124,6 +126,8 @@ func (m *Machine) runSlice(t *gThread, budget int) {
 		defer func() { m.mainSaved = nil }()
 	}
 	m.curThread = t
+	t.onCore = true
+	defer func() { t.onCore = false }()
 	m.androidThreadCells()
 	m.threadDepth = m.depth
 	t.started = true
@@ -135,7 +139,7 @@ func (m *Machine) runSlice(t *gThread, budget int) {
 	start := c.Insns
 	for !t.done && !m.yielded && m.Halt == "" && int(c.Insns-start) < budget {
 		c.Halted = false
-		c.Run(min(budget-int(c.Insns-start), 1<<16) + 1)
+		m.runCPU(c, min(budget-int(c.Insns-start), 1<<16)+1)
 		m.checkTranslator()
 		if c.Halted && !t.done && !m.yielded && m.Halt == "" {
 			break // halted for some other reason
@@ -477,7 +481,7 @@ func registerThreads(m *Machine) {
 			// the main thread is blocked: time passes, so an owner that
 			// sleeps (Unity's loader polls with nanosleep while it holds the
 			// lock) wakes and can let go
-			m.skew += 0.001
+			m.mainWaits()
 			m.runThreads(100000)
 		}
 		s.owner = me
@@ -576,7 +580,7 @@ func registerThreads(m *Machine) {
 			if timeout > 0 && m.clock() >= deadline {
 				break
 			}
-			m.skew += 0.001
+			m.mainWaits()
 		}
 		if s := mtx[mu]; s != nil {
 			s.owner, s.count = m.curThreadID(), 1
@@ -636,7 +640,7 @@ func registerThreads(m *Machine) {
 		}
 		for i := 0; sems[s] <= 0 && i < 2000 && m.Halt == ""; i++ {
 			m.runThreads(100000)
-			m.skew += 0.001
+			m.mainWaits()
 			if timeout >= 0 && float64(i)*0.001 > timeout {
 				break
 			}

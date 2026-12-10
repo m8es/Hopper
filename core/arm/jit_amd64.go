@@ -164,6 +164,30 @@ func (c *CPU) EnableJIT() bool {
 	return true
 }
 
+// JITInvalidateLater asks for JITInvalidate(lo, hi) from another
+// goroutine than the one running c (another core wrote code): it is done
+// the next time c's translated code hands back to Go.
+func (c *CPU) JITInvalidateLater(lo, hi uint32) {
+	if c.jit == nil {
+		return
+	}
+	c.invMu.Lock()
+	c.invQ = append(c.invQ, [2]uint32{lo, hi})
+	c.invMu.Unlock()
+	c.invAny.Store(true)
+}
+
+func (c *CPU) jitTakeInvalidations() {
+	c.invMu.Lock()
+	q := c.invQ
+	c.invQ = nil
+	c.invAny.Store(false)
+	c.invMu.Unlock()
+	for _, r := range q {
+		c.JITInvalidate(r[0], r[1])
+	}
+}
+
 // JITInvalidate forgets the translations of code in [lo, hi): the app has
 // written new code there.
 func (c *CPU) JITInvalidate(lo, hi uint32) {
@@ -279,6 +303,10 @@ func (j *jit) run(c *CPU, budget int) int {
 	total := 0
 	var site uintptr // the jump the last block left by, when it can be linked
 	for {
+		if c.invAny.Load() {
+			c.jitTakeInvalidations()
+			site = 0
+		}
 		pc := c.R[15]
 		e := j.find(pc)
 		if e == nil {

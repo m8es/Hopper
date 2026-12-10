@@ -117,11 +117,16 @@ func safeName(s string) string {
 	}, s)
 }
 
+// DefaultCores "2" turns the Smart Cycle's second processor on without
+// HOPPER_CORES (set at build time, for test builds).
+var DefaultCores = ""
+
 func (s *Session) iosLoop() {
 	defer close(s.done)
 	// the graphics card's context belongs to this goroutine's thread
 	// (AndroidStart locks it there): it ends here too
 	defer s.guard(func() { s.io.m.StopGPU() })
+	defer s.guard(func() { s.io.m.StopHelperCore() })
 	const frame = time.Second / 60
 	next := time.Now()
 	winStart, winFrames := time.Now(), 0
@@ -146,6 +151,10 @@ func (s *Session) iosLoop() {
 						if err := m.AndroidStart(); err != nil && m.Halt == "" {
 							m.Halt = err.Error()
 						}
+						if (os.Getenv("HOPPER_CORES") == "2" || DefaultCores == "2") && m.Halt == "" {
+							// Unity's helper threads on a processor of their own
+							m.StartHelperCore(m.CPU.JITStats() != "")
+						}
 					} else {
 						m.Start()
 					}
@@ -169,7 +178,9 @@ func (s *Session) iosLoop() {
 				s.crash = m.Halt
 			}
 			if ok && s.crash == "" {
-				if pcm := m.TakeAudio(); len(pcm) > 0 && !turbo {
+				var pcm []byte
+				s.guard(func() { pcm = m.TakeAudio() })
+				if len(pcm) > 0 && !turbo {
 					s.audioIn(pcm)
 				}
 				s.fmu.Lock()
