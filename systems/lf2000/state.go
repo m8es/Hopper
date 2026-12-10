@@ -29,7 +29,7 @@ var stateCodec = &snap.Codec{
 	SkipTypes: map[string]bool{"lf2000.Machine": true},
 	// The camera (added after states were in use) is not kept: its sensor
 	// settings are made again whenever a program turns it on.
-	Transient: map[string]bool{"GL.scratch": true, "GL.nrm": true, "Machine.CamSensor": true, "Machine.camPages": true, "Machine.Camera": true, "Machine.camPix": true, "Machine.AudioIn": true},
+	Transient: map[string]bool{"CPU.cpuExtra": true, "GL.scratch": true, "GL.nrm": true, "Machine.CamSensor": true, "Machine.camPages": true, "Machine.Camera": true, "Machine.camPix": true, "Machine.AudioIn": true},
 }
 
 // State is a captured machine. Capturing is quick; writing it out can be

@@ -1,6 +1,7 @@
 package arm
 
 import (
+	"encoding/binary"
 	"math"
 	"math/bits"
 )
@@ -136,6 +137,32 @@ func (c *CPU) neon3Same(insn uint32) bool {
 	var vn, vm, vd [2]uint64
 	for r := uint32(0); r < regs; r++ {
 		vn[r], vm[r], vd[r] = c.D[(n+r)&31], c.D[(m+r)&31], c.D[(d+r)&31]
+	}
+	// the float arithmetic games' maths is made of, worked directly
+	// (VADD, VSUB, VMLA, VMLS and VMUL .F32)
+	if opc == 13 && (!u || bb && size&2 == 0) && !noNeonFast {
+		sub := size&2 != 0
+		for r := uint32(0); r < regs; r++ {
+			x0, x1 := f32(vn[r]&0xffffffff), f32(vn[r]>>32)
+			y0, y1 := f32(vm[r]&0xffffffff), f32(vm[r]>>32)
+			var o0, o1 float32
+			switch {
+			case u: // VMUL
+				o0, o1 = x0*y0, x1*y1
+			case !bb && !sub:
+				o0, o1 = x0+y0, x1+y1
+			case !bb:
+				o0, o1 = x0-y0, x1-y1
+			case !sub:
+				a0, a1 := f32(vd[r]&0xffffffff), f32(vd[r]>>32)
+				o0, o1 = a0+x0*y0, a1+x1*y1
+			default:
+				a0, a1 := f32(vd[r]&0xffffffff), f32(vd[r]>>32)
+				o0, o1 = a0-x0*y0, a1-x1*y1
+			}
+			c.D[(d+r)&31] = u32f(o0) | u32f(o1)<<32
+		}
+		return true
 	}
 	get := func(src *[2]uint64, r, i uint32) uint64 {
 		if w == 64 {
@@ -1009,6 +1036,20 @@ func (c *CPU) neonScalar(insn uint32) bool {
 		for r := uint32(0); r < regs; r++ {
 			vn[r], vd[r] = c.D[(n+r)&31], c.D[(d+r)&31]
 		}
+		if f && size == 2 && !noNeonFast { // the float forms, worked directly
+			sc := f32(scalar)
+			for r := uint32(0); r < regs; r++ {
+				p0, p1 := f32(vn[r]&0xffffffff)*sc, f32(vn[r]>>32)*sc
+				switch opc {
+				case 1:
+					p0, p1 = f32(vd[r]&0xffffffff)+p0, f32(vd[r]>>32)+p1
+				case 5:
+					p0, p1 = f32(vd[r]&0xffffffff)-p0, f32(vd[r]>>32)-p1
+				}
+				c.D[(d+r)&31] = u32f(p0) | u32f(p1)<<32
+			}
+			return true
+		}
 		c.lanes(q, size, func(r, i uint32) {
 			x := vn[r] >> (i * w) & (1<<w - 1)
 			acc := vd[r] >> (i * w) & (1<<w - 1)
@@ -1075,12 +1116,13 @@ func (c *CPU) neonExt(insn uint32) bool {
 	d, n, m := nRegs(insn)
 	q := insn&(1<<6) != 0
 	imm := insn >> 8 & 15
-	var src []byte
+	var buf [32]byte
+	src := buf[:0]
 	regs := uint32(1)
 	if q {
 		regs = 2
 	}
-	for _, base := range []uint32{n, m} {
+	for _, base := range [2]uint32{n, m} {
 		for r := uint32(0); r < regs; r++ {
 			v := c.D[(base+r)&31]
 			for k := 0; k < 8; k++ {
@@ -1376,15 +1418,27 @@ func (c *CPU) neon2Misc(insn uint32) bool {
 		}
 	case 3:
 		switch {
-		case op&0xe == 8: // VRECPE
+		// op is bits 10:7: 1,0,F,0 VRECPE and 1,0,F,1 VRSQRTE (F: float)
+		case op&0xd == 8: // VRECPE
 			return each(func(x uint64) uint64 {
-				if op&1 == 0 {
-					return uint64(math.Float32bits(1 / float32(uint32(x))))
+				if op&2 == 0 { // unsigned 0.32 fixed point: 1/x in 1.31
+					if x < 0x80000000 {
+						return 0xffffffff
+					}
+					return min(uint64(1)<<63/x, 0xffffffff)
 				}
 				return u32f(1 / f32(x))
 			})
-		case op&0xe == 10: // VRSQRTE
-			return each(func(x uint64) uint64 { return u32f(float32(1 / math.Sqrt(float64(f32(x))))) })
+		case op&0xd == 9: // VRSQRTE
+			return each(func(x uint64) uint64 {
+				if op&2 == 0 { // unsigned 0.32 fixed point: 1/sqrt(x) in 1.31
+					if x < 0x40000000 {
+						return 0xffffffff
+					}
+					return min(uint64(float64(uint64(1)<<47)/math.Sqrt(float64(x))), 0xffffffff)
+				}
+				return u32f(float32(1 / math.Sqrt(float64(f32(x)))))
+			})
 		case op&0xc == 12: // VCVT between float and integer
 			toInt := op&2 != 0
 			uns := op&1 != 0
@@ -1520,7 +1574,11 @@ func (c *CPU) neonMem(insn uint32) bool {
 		}
 		esize := uint32(1) << size
 		per := 8 / esize
-		if ilv == 1 {
+		if ilv == 1 && d+nregs <= 32 && c.neonSpan(load, addr, d, nregs) {
+			// whole registers straight from or to RAM (little-endian:
+			// the element size makes no difference)
+			total = nregs * 8
+		} else if ilv == 1 {
 			// VLD1/VST1: registers in order
 			a := addr
 			for r := uint32(0); r < nregs; r++ {
@@ -1641,3 +1699,30 @@ func (c *CPU) neonMem(insn uint32) bool {
 	}
 	return true
 }
+
+// neonSpan moves n whole D registers from d between RAM at addr and the
+// registers, when that is one stretch of RAM within a page; false if not
+// (the caller goes element by element).
+func (c *CPU) neonSpan(load bool, addr, d, n uint32) bool {
+	tlb := &c.tlbW
+	if load {
+		tlb = &c.tlbR
+	} else if c.journalOn {
+		return false // element by element, through the stores that are noted
+	}
+	span := c.ramSpan(tlb, addr, n*2)
+	if span == nil {
+		return false
+	}
+	for r := uint32(0); r < n; r++ {
+		if load {
+			c.D[d+r] = binary.LittleEndian.Uint64(span[r*8:])
+		} else {
+			binary.LittleEndian.PutUint64(span[r*8:], c.D[d+r])
+		}
+	}
+	return true
+}
+
+// noNeonFast turns the directly worked float forms off (tests compare).
+var noNeonFast bool

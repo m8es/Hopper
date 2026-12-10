@@ -293,6 +293,7 @@ func (m *Machine) runFrame(dt int64) {
 		h(m)
 	}
 	m.objc.popPool(tok)
+	m.rq.flush()
 	m.frames++
 	m.ticks += dt
 	m.mixFrame()

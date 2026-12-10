@@ -37,6 +37,7 @@ type mobigoCore struct {
 	swapAB      bool     // its A and B buttons are the other way round
 	aimFire     bool     // the mouse button holds a light gun's trigger
 	lost        int      // evidence the program runs through blank memory
+	inCart      int      // evidence the cartridge's own program is running (not the console's menus)
 	// 48 kHz to 32 kHz
 	rsPos  float64
 	rsPrev [2]int16
@@ -308,6 +309,11 @@ func (s *Session) mobigoLoop() {
 			}
 			if d := time.Since(t0); d > 0 {
 				s.hostMIPS = s.hostMIPS*0.95 + float64(m.CPU.Insns-i0)/d.Seconds()/1e6*0.05
+			}
+			if m.CPU.LPC() >= 0x200000 { // cartridge memory (and the MobiGo 1's game)
+				c.inCart = min(c.inCart+2, 120)
+			} else {
+				c.inCart = max(c.inCart-1, 0)
 			}
 			if blankAt(m.Bus, m.CPU.LPC()) {
 				c.lost++

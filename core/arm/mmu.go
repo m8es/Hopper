@@ -313,6 +313,9 @@ func (c *CPU) Write8(va, v uint32) bool {
 		}
 	}
 	if e.ram {
+		if c.journalOn {
+			c.note(e.off+(va^c.bx())&0xfff, 1)
+		}
 		c.Ram[e.off+(va^c.bx())&0xfff] = byte(v)
 	} else {
 		c.Bus.Write(e.off|va&0xfff, 1, v&0xff)
@@ -338,6 +341,9 @@ func (c *CPU) Write16(va, v uint32) bool {
 		}
 	}
 	if e.ram {
+		if c.journalOn {
+			c.note(e.off+(va^c.hx())&0xfff, 2)
+		}
 		binary.LittleEndian.PutUint16(c.Ram[e.off+(va^c.hx())&0xfff:], uint16(v))
 	} else {
 		c.Bus.Write(e.off|va&0xfff, 2, v&0xffff)
@@ -367,6 +373,9 @@ func (c *CPU) Write32(va, v uint32) bool {
 		}
 	}
 	if e.ram {
+		if c.journalOn {
+			c.note(e.off+va&0xfff, 4)
+		}
 		binary.LittleEndian.PutUint32(c.Ram[e.off+va&0xfff:], v)
 	} else {
 		c.Bus.Write(e.off|va&0xfff, 4, v)

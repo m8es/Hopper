@@ -1,0 +1,29 @@
+//go:build !amd64 || !(linux || windows)
+
+package arm
+
+// No translator on this processor or system: the interpreter runs everything.
+
+type jit struct{}
+
+func (j *jit) run(c *CPU, budget int) int { return 0 }
+
+// EnableJIT does nothing here.
+func (c *CPU) EnableJIT() bool { return false }
+
+// JITInvalidate does nothing here.
+func (c *CPU) JITInvalidate(lo, hi uint32) {}
+
+// JITStats is empty here.
+func (c *CPU) JITStats() string { return "" }
+
+// JITVerify does nothing here.
+func (c *CPU) JITVerify(report func(string)) {}
+
+// JITBailed is empty here.
+func (c *CPU) JITBailed() map[uint32]int { return nil }
+
+func (c *CPU) JITFault() string { return "" }
+
+// JITKeepDenormals does nothing here.
+func JITKeepDenormals(keep bool) {}

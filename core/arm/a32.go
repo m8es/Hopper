@@ -594,6 +594,9 @@ func (c *CPU) ldmstm(p, u, s, w, l bool, rn int, list uint32) {
 		return
 	}
 	span := c.ramSpan(&c.tlbW, addr, n)
+	if c.journalOn {
+		span = nil // through Write32, which notes its stores
+	}
 	if span != nil && !s {
 		k := 0
 		for m := list; m != 0; m &= m - 1 {
@@ -915,6 +918,9 @@ func (c *CPU) srs(p, u, w bool, mode uint32) {
 }
 
 func (c *CPU) execARMUncond(insn uint32) {
+	if c.UncondHist != nil {
+		c.UncondHist[insn&0xffb00f50]++
+	}
 	switch {
 	case insn&0xfe000000 == 0xf2000000: // Advanced SIMD data processing
 		if !c.neonData(insn) {

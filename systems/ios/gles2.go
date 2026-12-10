@@ -10,9 +10,11 @@ package ios
 import (
 	"encoding/binary"
 	"math"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 type glShader struct {
@@ -35,6 +37,15 @@ type glProgram struct {
 	// fragSh is the shader they were found for.
 	fragLocs []int
 	fragSh   *glslShader
+	// vc and fc are the shaders compiled for plain numbers (nil when
+	// they use something that form doesn't follow), with their frames
+	// and uniform loaders
+	vc, fc       *glslProg
+	vfr, ffr     []float32
+	vload, fload func(fr []float32)
+	// fragGlobals are reused by per-vertex fragment runs
+	fragGlobals   map[string]*glslVal
+	fragGlobalsSh *glslShader
 }
 
 type glUniform struct {
@@ -70,6 +81,26 @@ type fragProg struct {
 	plain    bool       // out = col, no texture
 	colW     [4]float32 // weight per channel
 	colSlot  [4]int     // C index per channel (0 = 1)
+	// perVert: the shader does more than the terms can say (lighting with
+	// max, dot, pow of its inputs), so it is run at each vertex with that
+	// vertex's varyings, leaving only the texture symbolic; out_j is then
+	// T_j · col_j + add_j, interpolated across the triangle.
+	perVert bool
+	skip    bool // per-vertex runs found something they can't follow
+	// perPixel: run in compiled form at every pixel (glpixel.go): a shader
+	// that isn't a sum of texel × colour terms even at one point
+	// (signed-distance text, two textures, discard)
+	perPixel bool
+	checked  bool // perVert's linearity has been checked
+	// alphaCut: drawn per vertex, but a pixel whose alpha comes out (all
+	// but) 0 is discarded, as the shader does
+	alphaCut bool
+	// premul: per vertex as texel × colour, whose colour channels are
+	// then multiplied by its alpha at each pixel (Unity's premultiplying
+	// sprite and UI shaders: c = tex × col; c.rgb *= c.a)
+	premul bool
+	// single: the shader reads one texture, once
+	single bool
 }
 
 type texSrc struct{ unit, ch int }
@@ -85,7 +116,7 @@ func reduceFrag(r *glslRun, out []sym) *fragProg {
 		if out[j].bad {
 			fp.ok = false
 		}
-		for i, w := range out[j].w {
+		for i, w := range out[j].weights() {
 			if w != 0 {
 				fp.terms[j] = append(fp.terms[j], fragTerm{a: i / 5, b: i % 5, w: w})
 			}
@@ -157,6 +188,10 @@ func registerGLES2(m *Machine, c func() *glCtx) {
 		if s := shaders[m.Arg(0)]; s != nil {
 			// GL ES 2 has one colour output: gl_FragData[0] is gl_FragColor
 			s.sh = parseGLSL(strings.ReplaceAll(s.src, "gl_FragData[0]", "gl_FragColor"))
+			s.sh.src = s.src
+			if pixDebugSrc != nil {
+				pixDebugSrc[s.sh] = s.src
+			}
 			if s.sh.err != "" {
 				m.logOnce("gl: shader not understood: " + s.sh.err)
 			}
@@ -245,6 +280,15 @@ func registerGLES2(m *Machine, c func() *glCtx) {
 			}
 		}
 		p.linked = p.vsh != nil && p.fsh != nil && p.vsh.err == "" && p.fsh.err == ""
+		p.vc, p.fc = nil, nil
+		if p.linked && !noCompiledGLSL {
+			if p.vc = compileGLSL(p.vsh, false); p.vc != nil {
+				p.vfr, p.vload = p.vc.NewFrame(), p.vc.uniformLoader(p.vsh, p)
+			}
+			if p.fc = compileGLSL(p.fsh, true); p.fc != nil {
+				p.ffr, p.fload = p.fc.NewFrame(), p.fc.uniformLoader(p.fsh, p)
+			}
+		}
 		if !p.linked {
 			p.log = "shader not understood"
 		}
@@ -597,6 +641,7 @@ func (p *glProgram) globalsFor(sh *glslShader, frag bool) map[string]*glslVal {
 		gl["gl_FragCoord"] = newVal("vec4")
 		gl["gl_FrontFacing"] = &glslVal{typ: "bool", c: []sym{symConst(1)}}
 		gl["gl_PointCoord"] = newVal("vec2")
+		gl["gl_FragDepthEXT"] = newVal("float")
 	} else {
 		gl["gl_Position"] = newVal("vec4")
 		gl["gl_PointSize"] = &glslVal{typ: "float", c: []sym{symConst(1)}}
@@ -662,6 +707,20 @@ func (m *Machine) fragFor(p *glProgram) *fragProg {
 	} else {
 		fp = reduceFrag(r, r.globals["gl_FragColor"].c)
 	}
+	switch {
+	case !fp.ok && r.sh.err == "" && p.fc != nil && p.vc != nil && fp.discard && !r.multiTex && len(r.texUnits) <= 1:
+		// a shader that discards: usually only where the texture is clear
+		// (Unity UI's alpha clip), which runs per vertex with that cut
+		// made per pixel; the check at its first vertex decides
+		fp = &fragProg{usesTex: r.usesTex, texFrom: r.texFrom, texUnit: r.texUnit, perVert: true, ok: true, alphaCut: true,
+			single: r.usesTex && r.texLookups == 1}
+	case !fp.ok && r.sh.err == "" && p.fc != nil && p.vc != nil && (r.multiTex || fp.discard || len(r.texUnits) > 1):
+		fp = &fragProg{usesTex: r.usesTex, texFrom: r.texFrom, texUnit: r.texUnit, perPixel: true, ok: true}
+	case !fp.ok && r.sh.err == "" && len(r.texUnits) <= 1 && !fp.discard:
+		// run per vertex instead
+		fp = &fragProg{usesTex: r.usesTex, texFrom: r.texFrom, texUnit: r.texUnit, perVert: true, ok: true, skip: r.multiTex,
+			single: r.usesTex && r.texLookups == 1}
+	}
 	if !fp.ok {
 		m.logOnce("gl: a fragment shader does more than Hopper follows; it is drawn approximately")
 	}
@@ -671,6 +730,194 @@ func (m *Machine) fragFor(p *glProgram) *fragProg {
 	p.cache[string(key)] = fp
 	return fp
 }
+
+// fragAtVertex runs the fragment shader with one vertex's varyings (the
+// texture lookup stays symbolic) and returns the texel factor and the
+// additive part per channel.
+func (m *Machine) fragAtVertex(p *glProgram, fp *fragProg, vr *glslRun) (mul, add [4]float32) {
+	if p.fragGlobals == nil || p.fragGlobalsSh != p.fsh {
+		p.fragGlobalsSh = p.fsh
+		p.fragGlobals = p.globalsFor(p.fsh, true)
+	} else {
+		// uniforms may have changed since
+		for _, g := range p.fsh.globals {
+			if g.qual == "uniform" {
+				if loc, ok := p.uniforms[g.name]; ok && int(loc) < len(p.uloc) {
+					p.fragGlobals[g.name] = uniformVal(&p.uloc[loc])
+				}
+			}
+		}
+	}
+	gl := p.fragGlobals
+	for _, g := range p.fsh.globals {
+		if g.qual != "varying" {
+			continue
+		}
+		v := newVal(g.typ)
+		if src := vr.globals[g.name]; src != nil {
+			for k := range v.c {
+				if k < len(src.c) {
+					v.c[k] = symConst(src.c[k].val())
+				}
+			}
+		}
+		if g.name == fp.texFrom {
+			v.from = "varying:" + g.name
+		}
+		gl[g.name] = v
+	}
+	gl["gl_FragColor"] = newVal("vec4")
+	r := &glslRun{sh: p.fsh, frag: true, globals: gl}
+	if !r.runMain() {
+		return [4]float32{1, 1, 1, 1}, [4]float32{}
+	}
+	out := gl["gl_FragColor"].c
+	for j := 0; j < 4 && j < len(out); j++ {
+		if out[j].bad || r.unsure {
+			// a second texture (a projector's falloff) or the like: not
+			// drawn rather than drawn wrongly
+			fp.skip = true
+		}
+		if fp.usesTex {
+			mul[j] = out[j].weights()[(j+1)*5]
+		}
+		add[j] = out[j].weights()[0]
+	}
+	return
+}
+
+// fragAtVertexC is fragAtVertex for a compiled shader: run with every
+// texel 0 for the additive part, then with every texel 1 for the factor.
+func fragAtVertexC(fc *glslProg, fr []float32, usesTex bool) (mul, add [4]float32) {
+	// texels of 1 and ½ (a shader that cuts where alpha is 0 discards at 0)
+	pr := fr[fc.probe : fc.probe+5]
+	defer clear(pr)
+	pr[0], pr[1], pr[2], pr[3], pr[4] = 1, 1, 1, 1, 1
+	o := fc.globals["gl_FragColor"].off
+	clear(fr[o : o+4])
+	fc.Run(fr)
+	var one [4]float32
+	copy(one[:], fr[o:o+4])
+	if !usesTex {
+		return mul, one
+	}
+	pr[1], pr[2], pr[3], pr[4] = 0.5, 0.5, 0.5, 0.5
+	clear(fr[o : o+4])
+	fc.Run(fr)
+	for j := 0; j < 4; j++ {
+		mul[j] = 2 * (one[j] - fr[o+j])
+		add[j] = one[j] - mul[j]
+	}
+	return
+}
+
+// fragPremulCol is fragPremulC's colour for a shader already known to be
+// of that form (one run in place of three).
+func fragPremulCol(fc *glslProg, fr []float32) (col [4]float32) {
+	pr := fr[fc.probe : fc.probe+5]
+	defer clear(pr)
+	pr[0], pr[1], pr[2], pr[3], pr[4] = 1, 1, 1, 1, 1
+	o := fc.globals["gl_FragColor"].off
+	clear(fr[o : o+4])
+	if !fc.Run(fr) {
+		return col
+	}
+	col[3] = fr[o+3]
+	if col[3] != 0 {
+		for j := 0; j < 3; j++ {
+			col[j] = fr[o+j] / col[3]
+		}
+	}
+	return col
+}
+
+// fragPremulC reports whether a compiled fragment shader's colour is
+// texel × colour with its colour channels then multiplied by its alpha, and
+// that colour (straight, not premultiplied) at the frame's varyings.
+func fragPremulC(fc *glslProg, fr []float32) (col [4]float32, ok bool) {
+	o := fc.globals["gl_FragColor"].off
+	run := func(t [4]float32) ([4]float32, bool) {
+		pr := fr[fc.probe : fc.probe+5]
+		defer clear(pr)
+		pr[0] = 1
+		copy(pr[1:], t[:])
+		clear(fr[o : o+4])
+		var r [4]float32
+		if !fc.Run(fr) {
+			return r, false
+		}
+		copy(r[:], fr[o:o+4])
+		return r, true
+	}
+	one, ok := run([4]float32{1, 1, 1, 1})
+	if !ok {
+		return col, false
+	}
+	col[3] = one[3]
+	if col[3] != 0 {
+		for j := 0; j < 3; j++ {
+			col[j] = one[j] / col[3]
+		}
+	}
+	for _, t := range [][4]float32{{0.5, 0.25, 0.75, 0.6}, {0.2, 0.9, 0.4, 0.3}} {
+		r, ok := run(t)
+		if !ok {
+			return col, false
+		}
+		a := t[3] * col[3]
+		for j := 0; j < 4; j++ {
+			want := a
+			if j < 3 {
+				want = t[j] * col[j] * a
+			}
+			if d := r[j] - want; d > 1e-3 || d < -1e-3 {
+				return col, false
+			}
+		}
+	}
+	return col, true
+}
+
+// fragLinearC reports whether a compiled fragment shader's colour is a
+// texel × colour sum at the frame's varyings: with every texel at ½ it is
+// halfway between its values at 0 and 1.
+//
+// With cut (a shader that discards), the probes are ¼, ⅝ and 1, and the
+// shader must discard at 0 and nowhere else: its discard is an alpha cut.
+func fragLinearC(fc *glslProg, fr []float32, cut bool) bool {
+	o := fc.globals["gl_FragColor"].off
+	var res [3][4]float32
+	pr := fr[fc.probe : fc.probe+5]
+	defer clear(pr)
+	probes := []float32{0, 0.5, 1}
+	if cut {
+		probes = []float32{0.25, 0.625, 1}
+		pr[0], pr[1], pr[2], pr[3], pr[4] = 1, 0, 0, 0, 0
+		clear(fr[o : o+4])
+		if fc.Run(fr) {
+			return false // not discarded where the texture is clear
+		}
+	}
+	for i, probe := range probes {
+		pr[0], pr[1], pr[2], pr[3], pr[4] = 1, probe, probe, probe, probe
+		clear(fr[o : o+4])
+		if !fc.Run(fr) {
+			return false
+		}
+		copy(res[i][:], fr[o:o+4])
+	}
+	// the middle probe is a mix of the outer two
+	f := (probes[1] - probes[0]) / (probes[2] - probes[0])
+	for j := 0; j < 4; j++ {
+		if d := res[1][j] - (res[0][j] + f*(res[2][j]-res[0][j])); d > 1e-3 || d < -1e-3 {
+			return false
+		}
+	}
+	return true
+}
+
+// noCompiledGLSL turns the compiled shader form off (tests compare).
+var noCompiledGLSL bool
 
 // combinedFrag reduces a fragment shader that samples several units at the
 // same coordinates. Each lookup's part is found by running the shader with
@@ -717,7 +964,7 @@ func (p *glProgram) combinedFrag(first *glslRun) *fragProg {
 			}
 			for a := 1; a < 5; a++ {
 				for b := 0; b < 5; b++ {
-					w := ri[j].w[a*5+b]
+					w := ri[j].weights()[a*5+b]
 					if w == 0 {
 						continue
 					}
@@ -730,7 +977,7 @@ func (p *glProgram) combinedFrag(first *glslRun) *fragProg {
 						used++
 						slot = used
 					}
-					out[j].w[slot*5+b] += w
+					out[j] = out[j].with(slot*5+b, out[j].weights()[slot*5+b]+w)
 				}
 			}
 		}
@@ -745,13 +992,25 @@ func (p *glProgram) combinedFrag(first *glslRun) *fragProg {
 func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 	p := m.glPrograms[g.prog]
 	if p == nil || !p.linked {
+		if p != nil {
+			m.logOnce("gl: drawing with a program that didn't link: " + p.log)
+		}
 		return
 	}
 	fp := m.fragFor(p)
-	if fp.discard && len(fp.terms[3]) == 0 {
+	if fp.discard && len(fp.terms[3]) == 0 && !fp.perPixel || fp.skip {
+		if gl2Debug != nil {
+			gl2Debug(g, fp, nil, -len(idx))
+		}
 		return
 	}
+	if fp.comp != nil {
+		m.rq.flush() // the combined texture is built over the last one
+	}
 	d := g.drawSetup2(fp)
+	if d != nil {
+		d.q = m.rq
+	}
 	if gl2Debug != nil {
 		gl2Debug(g, fp, d, len(idx))
 	}
@@ -799,68 +1058,257 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 	}
 	cache := make([]glVert, maxI+1)
 	have := make([]bool, maxI+1)
-	vert := func(i int) *glVert {
-		if have[i] {
-			return &cache[i]
-		}
-		have[i] = true
-		v := &cache[i]
+	// compiled path
+	vc := p.vc
+	var vatt []struct {
+		off, n int
+		a      *glAttrib
+	}
+	var fcVary [][3]int // fragment offset, vertex offset, size
+	pfr := p.ffr
+	if vc != nil {
+		p.vload(p.vfr)
 		for _, at := range attrs {
-			val := vr.globals[at.name]
-			cur := at.a.cur
-			if !at.a.on && cur == [4]float32{} {
-				cur[3] = 1
-			}
-			for k := range val.c {
-				f := float32(0)
-				switch {
-				case at.a.on && k < at.a.p.size:
-					f = m.fetch(g, &at.a.p, i, k, at.a.norm)
-				case at.a.on:
-					if k == 3 {
-						f = 1
-					}
-				case k < 4:
-					f = cur[k]
+			gv := vc.globals[at.name]
+			vatt = append(vatt, struct {
+				off, n int
+				a      *glAttrib
+			}{gv.off, glslSize(gv.typ), at.a})
+		}
+		if fp.perVert && p.fc != nil {
+			p.fload(pfr)
+			for _, gv := range p.fsh.globals {
+				if gv.qual != "varying" {
+					continue
 				}
-				val.c[k] = symConst(f)
+				if src, ok := vc.globals[gv.name]; ok {
+					fcVary = append(fcVary, [3]int{p.fc.globals[gv.name].off, src.off, min(glslSize(gv.typ), glslSize(src.typ))})
+				}
 			}
 		}
-		pos := vr.globals["gl_Position"]
-		for k := range pos.c {
-			pos.c[k] = symConst(0)
+	}
+	varyingIn := func(vfr []float32, name string) []float32 {
+		if vc != nil {
+			gv, ok := vc.globals[name]
+			if !ok {
+				return nil
+			}
+			return vfr[gv.off : gv.off+glslSize(gv.typ)]
 		}
-		vr.steps = 0
-		vr.runMain()
-		v.x, v.y, v.z, v.w = pos.c[0].val(), pos.c[1].val(), pos.c[2].val(), pos.c[3].val()
+		if vv := vr.globals[name]; vv != nil {
+			out := make([]float32, len(vv.c))
+			for k := range vv.c {
+				out[k] = vv.c[k].val()
+			}
+			return out
+		}
+		return nil
+	}
+	varying := func(name string) []float32 { return varyingIn(p.vfr, name) }
+	// the fragment shader's varyings, as places in the vertex frame (-1:
+	// one the vertex shader doesn't write)
+	var pixVary []int
+	if vc != nil {
+		for _, gv := range p.fsh.globals {
+			if gv.qual != "varying" {
+				continue
+			}
+			n := glslSize(gv.typ)
+			src, ok := vc.globals[gv.name]
+			for k := 0; k < n; k++ {
+				if ok && k < glslSize(src.typ) {
+					pixVary = append(pixVary, src.off+k)
+				} else {
+					pixVary = append(pixVary, -1)
+				}
+			}
+		}
+	}
+	// shade works vertex i out into v with the vertex frame vfr and the
+	// fragment frame pfr (the program's own, or a goroutine's copies)
+	shade := func(i int, v *glVert, vfr, pfr []float32) {
+		if vc != nil {
+			fr := vfr
+			for _, at := range vatt {
+				cur := at.a.cur
+				if !at.a.on && cur == [4]float32{} {
+					cur[3] = 1
+				}
+				for k := 0; k < at.n; k++ {
+					f := float32(0)
+					switch {
+					case at.a.on && k < at.a.p.size:
+						f = m.fetch(g, &at.a.p, i, k, at.a.norm)
+					case at.a.on:
+						if k == 3 {
+							f = 1
+						}
+					case k < 4:
+						f = cur[k]
+					}
+					fr[at.off+k] = f
+				}
+			}
+			pos := vc.globals["gl_Position"].off
+			clear(fr[pos : pos+4])
+			vc.Run(fr)
+			v.x, v.y, v.z, v.w = fr[pos], fr[pos+1], fr[pos+2], fr[pos+3]
+		} else {
+			for _, at := range attrs {
+				val := vr.globals[at.name]
+				cur := at.a.cur
+				if !at.a.on && cur == [4]float32{} {
+					cur[3] = 1
+				}
+				for k := range val.c {
+					f := float32(0)
+					switch {
+					case at.a.on && k < at.a.p.size:
+						f = m.fetch(g, &at.a.p, i, k, at.a.norm)
+					case at.a.on:
+						if k == 3 {
+							f = 1
+						}
+					case k < 4:
+						f = cur[k]
+					}
+					val.c[k] = symConst(f)
+				}
+			}
+			pos := vr.globals["gl_Position"]
+			for k := range pos.c {
+				pos.c[k] = symConst(0)
+			}
+			vr.steps = 0
+			vr.runMain()
+			v.x, v.y, v.z, v.w = pos.c[0].val(), pos.c[1].val(), pos.c[2].val(), pos.c[3].val()
+		}
 		// colour inputs
 		v.col = [4]float32{1, 1, 1, 1}
 		var cs [5]float32
 		cs[0] = 1
 		for k, s := range slots {
-			if vv := vr.globals[s.v]; vv != nil && s.c < len(vv.c) {
-				cs[1+k] = vv.c[s.c].val()
+			if vv := varyingIn(vfr, s.v); s.c < len(vv) {
+				cs[1+k] = vv[s.c]
 			}
 		}
-		if fp.modulate || fp.plain {
+		switch {
+		case fp.perPixel:
+			v.vary = make([]float32, len(pixVary))
+			for k, off := range pixVary {
+				if off >= 0 {
+					v.vary[k] = vfr[off]
+				}
+			}
+		case fp.perVert && vc != nil && p.fc != nil:
+			for _, f := range fcVary {
+				copy(pfr[f[0]:f[0]+f[2]], vfr[f[1]:f[1]+f[2]])
+			}
+			if fp.premul {
+				v.col = fragPremulCol(p.fc, pfr)
+				v.add = [4]float32{}
+			} else {
+				v.col, v.add = fragAtVertexC(p.fc, pfr, fp.usesTex)
+			}
+		case fp.perVert:
+			v.col, v.add = m.fragAtVertex(p, fp, vr)
+		case fp.modulate || fp.plain:
 			for j := 0; j < 4; j++ {
 				v.col[j] = fp.colW[j] * cs[fp.colSlot[j]]
 			}
-		} else {
+		default:
 			copy(v.col[:], cs[1:])
 		}
 		if fp.usesTex {
-			if tv := vr.globals[fp.texFrom]; tv != nil && len(tv.c) >= 2 {
-				v.tc[0] = [2]float32{tv.c[0].val(), tv.c[1].val()}
+			if tv := varyingIn(vfr, fp.texFrom); len(tv) >= 2 {
+				v.tc[0] = [2]float32{tv[0], tv[1]}
 			}
 		}
-		return v
+	}
+	vert := func(i int) *glVert {
+		if !have[i] {
+			have[i] = true
+			shade(i, &cache[i], p.vfr, pfr)
+		}
+		return &cache[i]
+	}
+	// a shader run per vertex must be a sum of texel × colour terms there;
+	// one that isn't (text drawn from a distance field) runs per pixel
+	if fp.perVert && !fp.checked && vc != nil && p.fc != nil && len(idx) > 0 && idx[0] >= 0 && idx[0] <= maxI {
+		fp.checked = true
+		vert(idx[0])
+		for _, f := range fcVary {
+			copy(pfr[f[0]:f[0]+f[2]], p.vfr[f[1]:f[1]+f[2]])
+		}
+		if !fragLinearC(p.fc, pfr, fp.alphaCut) {
+			if _, ok := fragPremulC(p.fc, pfr); ok && !fp.alphaCut && fp.single {
+				fp.premul = true
+			} else {
+				fp.perVert, fp.perPixel = false, true
+			}
+		}
+		have[idx[0]] = false
+	}
+	d.premul = fp.premul
+	if fp.perPixel {
+		if vc == nil || p.fc == nil {
+			return
+		}
+		p.fload(p.ffr)
+		d.pix = newPixProg(g, p, fp)
+		d.prog = nil
+		d.units = nil
+	}
+	// a large mesh's vertices are worked out on every CPU first (compiled
+	// shaders keep all their state in the frame they are given)
+	if nw := min(runtime.NumCPU(), 8); vc != nil && nw > 1 && len(idx) >= vertParallelMin && !noParallelVerts && (!fp.perVert || p.fc != nil) {
+		seen := make([]bool, maxI+1)
+		var todo []int
+		for _, i := range idx {
+			if i >= 0 && i <= maxI && !seen[i] && !have[i] {
+				seen[i] = true
+				todo = append(todo, i)
+			}
+		}
+		if len(todo) >= vertParallelMin {
+			var wg sync.WaitGroup
+			per := (len(todo) + nw - 1) / nw
+			for w := 0; w < nw; w++ {
+				part := todo[min(w*per, len(todo)):min((w+1)*per, len(todo))]
+				if len(part) == 0 {
+					continue
+				}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					vfr := slices.Clone(p.vfr)
+					var ffr []float32
+					if pfr != nil {
+						ffr = slices.Clone(pfr)
+					}
+					for _, i := range part {
+						shade(i, &cache[i], vfr, ffr)
+					}
+				}()
+			}
+			wg.Wait()
+			for _, i := range todo {
+				have[i] = true
+			}
+		}
 	}
 	tri := func(a, b, c int) {
 		if a > maxI || b > maxI || c > maxI || a < 0 || b < 0 || c < 0 {
 			return
 		}
-		d.clipTriangle(*vert(a), *vert(b), *vert(c))
+		va, vb, vc := *vert(a), *vert(b), *vert(c)
+		if fp.skip {
+			return
+		}
+		if glDebug != nil {
+			glDebug(g, &va, &vb, &vc, d)
+		}
+		d.clipTriangle(va, vb, vc)
 	}
 	n := len(idx)
 	switch mode {
@@ -890,8 +1338,8 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 				continue
 			}
 			s := float32(1)
-			if ps := vr.globals["gl_PointSize"]; ps != nil {
-				s = max(1, ps.c[0].val())
+			if ps := varying("gl_PointSize"); len(ps) > 0 {
+				s = max(1, ps[0])
 			}
 			cx := (v.x/v.w+1)*d.vp[2]/2 + d.vp[0]
 			cy := (v.y/v.w+1)*d.vp[3]/2 + d.vp[1]
@@ -1014,3 +1462,10 @@ func (fp *fragProg) eval(tex, col [4]float32) [4]float32 {
 
 // gl2Debug, when set (by tests), sees every ES 2 draw.
 var gl2Debug func(g *glCtx, fp *fragProg, d *drawState, n int)
+
+// vertParallelMin is the fewest vertices worth sharing out between CPUs.
+const vertParallelMin = 192
+
+// noParallelVerts works every vertex out on the calling goroutine (tests
+// compare).
+var noParallelVerts bool

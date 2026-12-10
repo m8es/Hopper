@@ -1,0 +1,426 @@
+//go:build amd64 && (linux || windows)
+
+package arm
+
+import (
+	"encoding/binary"
+	"math"
+	"testing"
+)
+
+// jitProgram runs ARM code with the translator checking itself against
+// the interpreter, and returns the CPU.
+func jitProgram(t *testing.T, check bool, steps int, setup func(c *CPU), insns ...uint32) *CPU {
+	ram := make([]byte, 2<<20)
+	c := New(ram, 0, nil)
+	c.Reset()
+	c.SetCPSR(ModeUSR, 0x1f)
+	for i, w := range insns {
+		binary.LittleEndian.PutUint32(ram[0x1000+4*i:], w)
+	}
+	if !c.EnableJIT() {
+		t.Skip("no translator here")
+	}
+	if check {
+		c.JITVerify(func(s string) { t.Error(s) })
+	}
+	if setup != nil {
+		setup(c)
+	}
+	c.Enter(0x1000)
+	c.OnUndef = func(c *CPU, pc, insn uint32) bool { t.Fatalf("undefined %08x at %#x", insn, pc); return true }
+	c.Run(steps)
+	return c
+}
+
+func TestJITLoop(t *testing.T) {
+	for _, check := range []bool{true, false} { // checked block by block; and linked, as it runs
+		testJITLoop(t, check)
+	}
+}
+
+func testJITLoop(t *testing.T, check bool) {
+	// sum the words of a table, with pushes, flags and a call
+	c := jitProgram(t, check, 200000, func(c *CPU) {
+		c.R[13] = 0x80000
+		for i := 0; i < 100; i++ {
+			binary.LittleEndian.PutUint32(c.Ram[0x4000+4*i:], uint32(i*i+7))
+		}
+	},
+		0xe3a00000, // 1000 mov r0, #0
+		0xe3a01901, // 1004 mov r1, #0x4000
+		0xe3a02064, // 1008 mov r2, #100
+		0xe92d4030, // 100c push {r4, r5, lr}
+		0xe4913004, // 1010 ldr r3, [r1], #4
+		0xe0800003, // 1014 add r0, r0, r3
+		0xe0204423, // 1018 eor r4, r0, r3, lsr #8
+		0xe1b05084, // 101c movs r5, r4, lsl #1
+		0x22800001, // 1020 addcs r0, r0, #1
+		0xeb000003, // 1024 bl 1038
+		0xe2522001, // 1028 subs r2, r2, #1
+		0x1afffff7, // 102c bne 1010
+		0xe8bd4030, // 1030 pop {r4, r5, lr}
+		0xeafffffe, // 1034 b .
+		0xe0050095, // 1038 mul r5, r5, r0
+		0xe7e74255, // 103c ubfx r4, r5, #4, #8
+		0xe0800004, // 1040 add r0, r0, r4
+		0xe12fff1e, // 1044 bx lr
+	)
+	if c.jit.stats.blocks == 0 {
+		t.Fatal("nothing was translated")
+	}
+	// the same with the interpreter alone
+	ram := make([]byte, 2<<20)
+	copy(ram, c.Ram[:0x2000])
+	ref := New(ram, 0, nil)
+	ref.Reset()
+	ref.SetCPSR(ModeUSR, 0x1f)
+	ref.R[13] = 0x80000
+	for i := 0; i < 100; i++ {
+		binary.LittleEndian.PutUint32(ram[0x4000+4*i:], uint32(i*i+7))
+	}
+	ref.Enter(0x1000)
+	ref.Run(200000)
+	if c.R != ref.R && check {
+		t.Errorf("registers %x, want %x", c.R, ref.R)
+	}
+	if r, w := c.R, ref.R; !check && (r[0] != w[0] || r[13] != w[13] || r[2] != 0) {
+		// (linked blocks overrun the budget by a block: the spin at the
+		// end may stop an instruction apart)
+		t.Errorf("linked: registers %x, want %x", c.R, ref.R)
+	}
+	t.Log(c.JITStats())
+}
+
+// TestJITForms runs single instructions in a loop, translated and checked
+// against the interpreter, and makes sure the translator took each one.
+func TestJITForms(t *testing.T) {
+	forms := []uint32{
+		0xe6ef0071, // uxtb r0, r1
+		0xe6ef0c71, // uxtb r0, r1, ror #24
+		0xe6e20471, // uxtab r0, r2, r1, ror #8
+		0xe6f20071, // uxtah r0, r2, r1
+		0xe6a20871, // sxtab r0, r2, r1, ror #16
+		0xe6b20071, // sxtah r0, r2, r1
+		0xe6bf0f31, // rev r0, r1
+		0xe6bf0fb1, // rev16 r0, r1
+		0xe6e80011, // usat r0, #8, r1
+		0xe6e80251, // usat r0, #8, r1, asr #4
+		0xe6ef0113, // usat r0, #15, r3, lsl #2
+		0xe6a70011, // ssat r0, #8, r1
+		0xe6af0353, // ssat r0, #16, r3, asr #6
+		0xe1002183, // smlabb r0, r3, r1, r2
+		0xe10021e3, // smlatt r0, r3, r1, r2
+		0xe10021c3, // smlabt
+		0xe1600183, // smulbb r0, r3, r1
+		0xe16001a3, // smultb
+		0xe12001a3, // smulwb r0, r3, r1
+		0xe12001e3, // smulwt
+		0xe1202183, // smlawb r0, r3, r1, r2
+		0xe1402183, // smlalbb r2, r0, r3, r1
+		0xe1b84f9f, // ldrexd r4, r5, [r8]
+		0xe1a80f94, // strexd r0, r4, r5, [r8]
+		0xe320f000, // nop
+		0xf57ff01f, // clrex
+		0xe1110612, // tst r1, r2, lsl r6
+		0xe1b00612, // movs r0, r2, lsl r6
+		0xe0110612, // ands r0, r1, r2, lsl r6
+		0xee211b90, // vmov.32 d17[1], r1
+		0xee310b90, // vmov.32 r0, d17[1]
+		0xee011b10, // vmov.32 d1[0], r1
+		0xee110b10, // vmov.32 r0, d1[0]
+		0xeea01b90, // vdup.32 q8, r1
+		0xee821b30, // vdup.16 d2, r1
+		0xeee21b10, // vdup.8 q1, r1
+		0xf4280a8f, // vld1.32 {d0, d1}, [r8]
+		0xf4281a8d, // vld1.32 {d1, d2}, [r8]!
+		0xf428378f, // vld1.32 {d3}, [r8]
+		0xf4280689, // vld1.32 {d0-d2}, [r8], r9
+		0xf428028f, // vld1.32 {d0-d3}, [r8]
+		0xf428128f, // vld1.32 {d1-d4}, [r8]
+		0xf4080a8f, // vst1.32 {d0, d1}, [r8]
+		0xf4081a8d, // vst1.32 {d1, d2}, [r8]!
+		0xf408378f, // vst1.32 {d3}, [r8]
+		0xf408128f, // vst1.32 {d1-d4}, [r8]
+		0xf4080689, // vst1.32 {d0-d2}, [r8], r9
+		0xf2020154, // vand q0, q1, q2
+		0xf2120154, // vbic q0, q1, q2
+		0xf2220154, // vorr q0, q1, q2
+		0xf2320154, // vorn q0, q1, q2
+		0xf3020154, // veor q0, q1, q2
+		0xf2010112, // vand d0, d1, d2
+		0xf2310112, // vorn d0, d1, d2
+		0xf2110112, // vbic d0, d1, d2
+		0xf3010112, // veor d0, d1, d2
+		0xf2220152, // vmov q0, q1
+		0xf2211111, // vmov d1, d1
+		0xf4a81caf, // vld1.32 {d1[], d2[]}, [r8]
+		0xf2810011, // vmov.i32 d0, #1
+		0xf2800131, // vbic.i32 d0, #1
+		0xf4a80c8f, // vld1.32 {d0[]}, [r8]
+		0xf4a82c6f, // vld1.16 {d2[], d3[]}, [r8]
+		0xf4a84c0d, // vld1.8 {d4[]}, [r8]!
+		0xf4a8088f, // vld1.32 {d0[1]}, [r8]
+		0xf4a8048f, // vld1.16 {d0[2]}, [r8]
+		0xf4a800af, // vld1.8 {d0[5]}, [r8]
+		0xf4a80809, // vld1.32 {d0[0]}, [r8], r9
+		0xf488188f, // vst1.32 {d1[1]}, [r8]
+		0xf488248f, // vst1.16 {d2[2]}, [r8]
+		0xf48830af, // vst1.8 {d3[5]}, [r8]
+		0xf488180d, // vst1.32 {d1[0]}, [r8]!
+		0xf2b20844, // vext.8 q0, q1, q2, #8
+		0xf2b20c44, // #12
+		0xf2b20444, // #4
+		0xf2b20044, // #0
+		0xf2b10402, // vext.8 d0, d1, d2, #4
+		0xf2b10002, // #0
+		0xf3b40c42, // vdup.32 q0, d2[0]
+		0xf3bc0c42, // vdup.32 q0, d2[1]
+		0xf3b60c02, // vdup.16 d0, d2[1]
+		0xf3b70c42, // vdup.8 q0, d2[3]
+		0xf2800050, // vmov.i32 q0, #0
+		0xf2870f50, // vmov.f32 q0, #1.0
+		0xf3870e5f, // vmov.i8 q0, #0xff
+		0xf2800650, // vmov.i32 q0, #0 shifted
+		0xf3800e30, // vmov.i64 d0, a mask
+		0xf2800070, // vmvn.i32 q0, #0
+		0xf2800151, // vorr.i32 q0, #1
+		0xf2800171, // vbic.i32 q0, #1
+		0xf3120154, // vbsl q0, q1, q2
+		0xf3220154, // vbit
+		0xf3320154, // vbif
+		0xf3110112, // vbsl d0, d1, d2
+		0xf2020e44, // vceq.f32 q0, q1, q2
+		0xf3020e44, // vcge.f32
+		0xf3220e44, // vcgt.f32
+		0xf3010e02, // vcge.f32 d0, d1, d2
+		0xf2020f44, // vmax.f32 q0, q1, q2
+		0xf2220f44, // vmin.f32
+		0xf2210f02, // vmin.f32 d0, d1, d2
+		0xf2020f54, // vrecps.f32 q0, q1, q2
+		0xf2220f54, // vrsqrts.f32
+		0xe0603291, // mls r0, r1, r2, r3
+		0xf428018f, // vld4.32 {d0, d2, d4, d6}, [r8]
+		0xf428008f, // vld4.32 {d0-d3}, [r8]
+		0xf408018d, // vst4.32 {d0, d2, d4, d6}, [r8]!
+		0xf2220844, // vadd.i32 q0, q1, q2
+		0xf2120844, // vadd.i16
+		0xf2020844, // vadd.i8
+		0xf2320844, // vadd.i64
+		0xf3220844, // vsub.i32
+		0xf3110802, // vsub.i16 d0, d1, d2
+		0xf3220854, // vceq.i32
+		0xf3020854, // vceq.i8
+		0xf2220344, // vcgt.s32
+		0xf2120344, // vcgt.s16
+		0xf2220954, // vmul.i32
+		0xf2120954, // vmul.i16
+		0xf2210912, // vmul.i32 d0, d1, d2
+		0xf3b80042, // vrev64.32 q0, q1
+		0xf3b00042, // vrev64.8 q0, q1
+		0xf3b80001, // vrev64.32 d0, d1
+		0xf3b000c2, // vrev32.8 q0, q1
+		0xf3b90742, // vabs.f32 q0, q1
+		0xf3b907c2, // vneg.f32 q0, q1
+		0xf3b90781, // vneg.f32 d0, d1
+		0xf3b20001, // vswp d0, d1
+		0xf3b20042, // vswp q0, q1
+		0xf3ba00c2, // vtrn.32 q0, q1
+		0xf3ba0142, // vuzp.32 q0, q1
+		0xf3ba01c2, // vzip.32 q0, q1
+		0xf3b60202, // vmovn.i32 d0, q1
+		0xf3b20202, // vmovn.i16 d0, q1
+		0xf3ba0202, // vmovn.i64 d0, q1
+		0xf3b62204, // vmovn.i32 d2, q2
+		0xf3920102, // vaddw.u16 q0, q1, d2
+		0xf3820102, // vaddw.u8
+		0xf3a20102, // vaddw.u32
+		0xf3880a12, // vmovl.u8 q0, d2
+		0xf3900a12, // vmovl.u16
+		0xf3a00a12, // vmovl.u32
+		0xf2880a12, // vmovl.s8
+		0xf2900a12, // vmovl.s16
+		0xe3a00005, // mov r0, #5
+		0xe3b00000, // movs r0, #0
+		0xe3f004ff, // mvns r0, #0xff000000
+		0xe3e00000, // mvn r0, #0
+		0xe1a00001, // mov r0, r1
+		0xe1b00001, // movs r0, r1
+		0xe2810001, // add r0, r1, #1
+		0xe2910c01, // adds r0, r1, #0x100
+		0xe0910002, // adds r0, r1, r2
+		0xe0800001, // add r0, r0, r1
+		0xe2510003, // subs r0, r1, #3
+		0xe0510002, // subs r0, r1, r2
+		0xe3510e7d, // cmp r1, #2000
+		0xe1510002, // cmp r1, r2
+		0xe3710001, // cmn r1, #1
+		0xe1710002, // cmn r1, r2
+		0xe3110001, // tst r1, #1
+		0xe31104ff, // tst r1, #0xff000000
+		0xe1110002, // tst r1, r2
+		0xe3310001, // teq r1, #1
+		0xe1310002, // teq r1, r2
+		0xe2010cff, // and r0, r1, #0xff00
+		0xe21104ff, // ands r0, r1, #0xff000000
+		0xe0110002, // ands r0, r1, r2
+		0xe2210001, // eor r0, r1, #1
+		0xe0310002, // eors r0, r1, r2
+		0xe3810001, // orr r0, r1, #1
+		0xe1910002, // orrs r0, r1, r2
+		0xe3c100ff, // bic r0, r1, #0xff
+		0xe3d104ff, // bics r0, r1, #0xff000000
+		0xe28f0008, // add r0, pc, #8
+		0xe5980000, // ldr r0, [r8]
+		0xe5980004, // ldr r0, [r8, #4]
+		0xe5180004, // ldr r0, [r8, #-4]
+		0xe5980200, // ldr r0, [r8, #0x200]
+		0xe5d80003, // ldrb r0, [r8, #3]
+		0xe1d800b2, // ldrh r0, [r8, #2]
+		0xe1d800f2, // ldrsh r0, [r8, #2]
+		0xe1d800d1, // ldrsb r0, [r8, #1]
+		0xe5881008, // str r1, [r8, #8]
+		0xe5c81005, // strb r1, [r8, #5]
+		0xe1c810b6, // strh r1, [r8, #6]
+		0xe7980009, // ldr r0, [r8, r9]
+		0xe7980109, // ldr r0, [r8, r9, lsl #2]
+		0xe49a0004, // ldr r0, [r10], #4
+		0xe5ba0004, // ldr r0, [r10, #4]!
+		0xe48a1004, // str r1, [r10], #4
+		0xe0da00b2, // ldrh r0, [r10], #2
+		0xee310a02, // vadd.f32 s0, s2, s4
+		0xee310a42, // vsub.f32
+		0xee210a02, // vmul.f32
+		0xee810a02, // vdiv.f32
+		0xee010a02, // vmla.f32
+		0xee010a42, // vmls.f32
+		0xee210a42, // vnmul.f32
+		0xee310b02, // vadd.f64 d0, d1, d2
+		0xee210b02, // vmul.f64
+		0xee810b02, // vdiv.f64
+		0xee310b42, // vsub.f64
+		0xeeb10ac1, // vsqrt.f32 s0, s2
+		0xeeb00ac1, // vabs.f32
+		0xeeb10a41, // vneg.f32
+		0xeeb40a41, // vcmp.f32 s0, s2
+		0xeeb50a40, // vcmp.f32 s0, #0
+		0xeef1fa10, // vmrs APSR_nzcv, fpscr
+		0xeeb80a41, // vcvt.f32.s32 s0, s2
+		0xeebd0ac1, // vcvt.s32.f32 s0, s2
+		0xeeb70ac1, // vcvt.f64.f32 d0, s2
+		0xee001a10, // vmov s0, r1
+		0xee110a10, // vmov r0, s2
+		0xed980a01, // vldr s0, [r8, #4]
+		0xedc80a02, // vstr s1, [r8, #8]
+		0xed980b00, // vldr d0, [r8]
+		0xe1a00061, // mov r0, r1, rrx
+		0xe1b00061, // movs r0, r1, rrx
+		0xe0820061, // add r0, r2, r1, rrx
+		0xf2210a12, // vpmin.s32 d0, d1, d2
+		0xf2210a02, // vpmax.s32 d0, d1, d2
+		0xf3210a12, // vpmin.u32
+		0xf3210a02, // vpmax.u32
+		0xf3bb0542, // vrecpe.f32 q0, q1
+		0xf3bb0501, // vrecpe.f32 d0, d1
+		0xf3bb05c2, // vrsqrte.f32 q0, q1
+		0xf3bb0581, // vrsqrte.f32 d0, d1
+		0xe1be2f9f, // ldrexd r2, r3, [lr]
+		0xe1c820d8, // ldrd r2, r3, [r8, #8]
+		0xe14820d4, // ldrd r2, r3, [r8, #-4]
+		0xe18820d9, // ldrd r2, r3, [r8, r9]
+		0xe1c820f8, // strd r2, r3, [r8, #8]
+		0xe6810812, // pkhbt r0, r1, r2, lsl #16
+		0xe6810452, // pkhtb r0, r1, r2, asr #8
+		0xe6810052, // pkhtb r0, r1, r2, asr #32
+		0xe750f211, // smmul r0, r1, r2
+		0xe750f231, // smmulr r0, r1, r2
+		0xe7503211, // smmla r0, r1, r2, r3
+		0xf3020d04, // vpadd.f32 d0, d2, d4
+		0xf3220d44, // vabd.f32 q0, q1, q2
+		0xf3b005c2, // vmvn q0, q1
+		0xf3b903c2, // vneg.s32 q0, q1
+		0xf3b10381, // vneg.s8 d0, d1
+		0xf3b90442, // vcgt.f32 q0, q1, #0
+		0xf3b904c2, // vcge
+		0xf3b90542, // vceq
+		0xf3b905c2, // vcle
+		0xf3b90642, // vclt
+		0xf3b90501, // vceq.f32 d0, d1, #0
+		0xf3bb0642, // vcvt.f32.s32 q0, q1
+		0xf3bb0742, // vcvt.s32.f32 q0, q1
+		0xf3bb0701, // vcvt.s32.f32 d0, d1
+		0xf3ba0081, // vtrn.32 d0, d1
+	}
+	for _, f := range forms {
+		seed := uint32(0x9e3779b9)
+		c := jitProgram(t, true, 3000, func(c *CPU) {
+			for i := 0; i < 8; i++ {
+				seed = seed*1664525 + 1013904223
+				c.R[i] = seed
+			}
+			c.R[8], c.R[9], c.R[10], c.R[14] = 0x8000, 4, 0x9000, 0x8100
+			c.CPACR, c.FPEXC = 0xf00000, 1<<30
+			vals := []float32{0, 1, -1, 2.5, 1e-40, -3e-39, 7e20, -1e30, 0.33, 123456, float32(math.Inf(1)), 42, -0.5, 1e-20, 3, -7}
+			for i := range c.D {
+				seed = seed*1664525 + 1013904223
+				lo := math.Float32bits(vals[seed>>8&15])
+				hi := math.Float32bits(vals[seed>>16&15])
+				c.D[i] = uint64(hi)<<32 | uint64(lo)
+				binary.LittleEndian.PutUint64(c.Ram[0x8000+8*i:], c.D[i]^1<<63)
+			}
+		},
+			f,
+			0xf2222d48, // vsub.f32 q1, q1, q4
+			0xf3044d5a, // vmul.f32 q2, q2, q5
+			0xe2855007, // add r5, r5, #7
+			0xe205603f, // and r6, r5, #63
+			0xe0811003, // add r1, r1, r3
+			0xe0833160, // add r3, r3, r0, ror #2
+			0xe2233a55, // eor r3, r3, #0x55000
+			0xe0222001, // eor r2, r2, r1
+			0xeafffff5, // b back
+		)
+		if n := c.jit.Bailed[f&0x0ff000f0]; n != 0 || len(c.jit.Bailed) != 0 {
+			t.Errorf("%08x was not translated (%v)", f, c.jit.Bailed)
+		}
+	}
+}
+
+// TestJITCompare is VCMP with VMRS straight after it (the translator
+// hands the flags over without going through FPSCR's bits), checked.
+func TestJITCompare(t *testing.T) {
+	for _, cmp := range []uint32{0xeeb40a41 /* vcmp.f32 s0, s2 */, 0xeeb40b41 /* vcmp.f64 d0, d1 */, 0xeeb50a40 /* vcmp.f32 s0, #0 */, 0xeeb40ac1 /* vcmpe.f32 s0, s2 */} {
+		c := jitProgram(t, true, 6000, func(c *CPU) {
+			c.CPACR, c.FPEXC = 0xf00000, 1<<30
+			vals := []float32{0, 1, -1, 2.5, float32(math.Inf(1)), float32(math.NaN()), -0.5, 3}
+			for i := range c.D {
+				c.D[i] = uint64(math.Float32bits(vals[(i*5+1)&7]))<<32 | uint64(math.Float32bits(vals[i&7]))
+			}
+		},
+			cmp,
+			0xeef1fa10, // vmrs APSR_nzcv, fpscr
+			0xc3a00001, // movgt r0, #1
+			0x43a01002, // movmi r1, #2
+			0x03a02003, // moveq r2, #3
+			0x63a03004, // movvs r3, #4
+			0x22844001, // addcs r4, r4, #1
+			0xeeb00a61, // vmov.f32 s0, s3
+			0xeef01a42, // vmov.f32 s3, s4
+			0xeeb02a62, // vmov.f32 s4, s5
+			0xeef02a43, // vmov.f32 s5, s6
+			0xeeb03a63, // vmov.f32 s6, s7
+			0xeef03a44, // vmov.f32 s7, s8
+			0xeeb04a64, // vmov.f32 s8, s9
+			0xeef04a45, // vmov.f32 s9, s10
+			0xeeb05a65, // vmov.f32 s10, s11
+			0xeef05a46, // vmov.f32 s11, s12
+			0xeeb06a66, // vmov.f32 s12, s13
+			0xeef06a47, // vmov.f32 s13, s14
+			0xeeb07a67, // vmov.f32 s14, s15
+			0xeaffffea, // b back
+		)
+		if len(c.jit.Bailed) != 0 {
+			t.Errorf("%08x: not all translated (%v)", cmp, c.jit.Bailed)
+		}
+	}
+}

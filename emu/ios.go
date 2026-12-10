@@ -18,13 +18,16 @@ import (
 // saves goes to Storage\iOS\<bundle ID>.
 
 type iosCore struct {
-	m      *ios.Machine
-	app    *ios.App
-	pix    []byte
-	w, h   int
-	picGen uint64
-	frames uint64
-	hash   uint64
+	m         *ios.Machine
+	app       *ios.App
+	droid     *ios.AndroidApp // a Smart Cycle game (smartcycle.go) instead of an iOS app
+	bike      *bikeKeys
+	touchDown bool
+	pix       []byte
+	w, h      int
+	picGen    uint64
+	frames    uint64
+	hash      uint64
 }
 
 // IOSApp describes an .ipa for the library.
@@ -116,6 +119,9 @@ func safeName(s string) string {
 
 func (s *Session) iosLoop() {
 	defer close(s.done)
+	// the graphics card's context belongs to this goroutine's thread
+	// (AndroidStart locks it there): it ends here too
+	defer s.guard(func() { s.io.m.StopGPU() })
 	const frame = time.Second / 60
 	next := time.Now()
 	winStart, winFrames := time.Now(), 0
@@ -136,7 +142,13 @@ func (s *Session) iosLoop() {
 			ok := s.guard(func() {
 				if !started {
 					started = true
-					m.Start()
+					if c.droid != nil {
+						if err := m.AndroidStart(); err != nil && m.Halt == "" {
+							m.Halt = err.Error()
+						}
+					} else {
+						m.Start()
+					}
 				}
 				// a frame stands for the real time since the last one, so
 				// on a PC too slow for 60 frames a second the app's clock
@@ -146,7 +158,12 @@ func (s *Session) iosLoop() {
 					dt = iterAt.Sub(lastStart)
 				}
 				lastStart = iterAt
-				m.RunFrameFor(dt)
+				if c.droid != nil {
+					m.AndroidBike(c.bike.state(iterAt))
+					m.AndroidStepFor(dt)
+				} else {
+					m.RunFrameFor(dt)
+				}
 			})
 			if ok && m.Halt != "" && s.crash == "" {
 				s.crash = m.Halt
@@ -156,7 +173,13 @@ func (s *Session) iosLoop() {
 					s.audioIn(pcm)
 				}
 				s.fmu.Lock()
-				s.guard(func() { c.pix, c.w, c.h = m.Screen(c.pix) })
+				s.guard(func() {
+					if c.droid != nil {
+						c.pix, c.w, c.h, _ = m.AndroidFrame(c.pix)
+					} else {
+						c.pix, c.w, c.h = m.Screen(c.pix)
+					}
+				})
 				s.nativeW, s.nativeH = c.w, c.h
 				c.frames++
 				if picChange(c.pix, &c.hash) {
@@ -222,20 +245,41 @@ func (s *Session) iosTouch(x, y int, down bool) {
 	if s.io.m.Halt != "" {
 		return
 	}
+	c := s.io
+	if c.droid != nil {
+		// Android's touches: down, then moves while held, then up
+		act := 2 // ACTION_MOVE
+		switch {
+		case down && !c.touchDown:
+			act = 0
+		case !down && c.touchDown:
+			act = 1
+		case !down:
+			return
+		}
+		c.touchDown = down
+		s.guard(func() { c.m.AndroidTouch(act, float32(x), float32(y)) })
+		return
+	}
 	s.guard(func() { s.io.m.TouchUpright(float32(x), float32(y), down) })
 }
 
 func (s *Session) iosStop() {
 	close(s.stop)
 	<-s.done
-	s.io.app.Close()
+	if s.io.droid != nil {
+		s.io.droid.Close()
+	} else {
+		s.io.app.Close()
+	}
+	s.guard(s.io.m.StopRaster)
 	s.io.m.CPU.Release()
 }
 
 func (s *Session) iosUptime() time.Duration { return time.Duration(s.io.frames) * time.Second / 60 }
 
 // IsIOS reports whether this session is running an iOS app.
-func (s *Session) IsIOS() bool { return s.io != nil }
+func (s *Session) IsIOS() bool { return s.io != nil && s.io.droid == nil }
 
 // IOSEditing reports whether the iOS app has a text field taking typed
 // characters (then the keyboard types instead of pressing buttons).

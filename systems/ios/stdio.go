@@ -17,13 +17,23 @@ func (m *Machine) fileOf(p uint32) *cFile {
 	return m.files[m.r32(p)]
 }
 
+// fileID files f under the lowest free id, as a descriptor is the lowest
+// one free: a program that opens and closes many files keeps small
+// descriptors (Mono refuses one past the table size it was told).
+func (m *Machine) fileID(f *cFile) uint32 {
+	id := uint32(1)
+	for m.files[id] != nil {
+		id++
+	}
+	m.files[id] = f
+	return id
+}
+
 func registerStdio(m *Machine) {
 	o := m.objc
 	m.files = map[uint32]*cFile{}
 	newFile := func(f *cFile) uint32 {
-		m.nextFile++
-		id := m.nextFile
-		m.files[id] = f
+		id := m.fileID(f)
 		p := m.malloc(88) // sizeof(FILE)
 		m.w32(p, id)
 		return p
@@ -290,8 +300,7 @@ func registerStdio(m *Machine) {
 		return func(m *Machine) { setErrno(m, e); m.Ret(0xffffffff) }
 	}
 	reg("_socket", func(m *Machine) {
-		newFile(&cFile{udp: m.Arg(1) == 2}) // SOCK_DGRAM
-		m.Ret(m.nextFile + 2)
+		m.Ret(m.fileID(&cFile{udp: m.Arg(1) == 2}) + 2) // SOCK_DGRAM
 	})
 	// connecting a datagram socket sends nothing (Unity's GetLocalIP does it
 	// to learn the local address); a stream socket reaches nobody
@@ -492,8 +501,7 @@ func registerStdio(m *Machine) {
 			}
 			f.data = b
 		}
-		newFile(f)
-		m.Ret(m.nextFile + 2)
+		m.Ret(m.fileID(f) + 2)
 	})
 	fdFile := func(fd uint32) *cFile {
 		if fd < 3 {
@@ -511,6 +519,61 @@ func registerStdio(m *Machine) {
 		copy(m.bytes(m.Arg(1), uint32(n)), f.data[f.pos:f.pos+n])
 		f.pos += n
 		m.Ret(uint32(n))
+	})
+	// writes go into the file's bytes, saved when it is closed
+	fdWrite := func(f *cFile, pos int, b []byte) {
+		if end := pos + len(b); end > len(f.data) {
+			f.data = append(f.data, make([]byte, end-len(f.data))...)
+		}
+		copy(f.data[pos:], b)
+	}
+	reg("_write", func(m *Machine) {
+		fd, p, n := m.Arg(0), m.Arg(1), m.Arg(2)
+		if fd == 1 || fd == 2 {
+			if m.Trace {
+				m.Log("ios: app wrote: %q", string(m.bytes(p, min(n, 512))))
+			}
+			m.Ret(n)
+			return
+		}
+		f := fdFile(fd)
+		if f == nil || f.write == "" {
+			m.Ret(0xffffffff)
+			return
+		}
+		fdWrite(f, f.pos, m.bytes(p, n))
+		f.pos += int(n)
+		m.Ret(n)
+	})
+	reg("_pwrite", func(m *Machine) {
+		f := fdFile(m.Arg(0))
+		off := int(int64(uint64(m.Arg(3)) | uint64(m.Arg(4))<<32))
+		if f == nil || f.write == "" || off < 0 {
+			m.Ret(0xffffffff)
+			return
+		}
+		fdWrite(f, off, m.bytes(m.Arg(1), m.Arg(2)))
+		m.Ret(m.Arg(2))
+	})
+	reg("_ftruncate", func(m *Machine) {
+		f := fdFile(m.Arg(0))
+		if f == nil || f.write == "" {
+			m.Ret(0xffffffff)
+			return
+		}
+		n := int(m.Arg(1))
+		if n < len(f.data) {
+			f.data = f.data[:n]
+		} else {
+			fdWrite(f, n, nil)
+		}
+		m.Ret(0)
+	})
+	reg("_fsync", func(m *Machine) {
+		if f := fdFile(m.Arg(0)); f != nil && f.write != "" {
+			os.WriteFile(f.write, f.data, 0o644)
+		}
+		m.Ret(0)
 	})
 	reg("_pread", func(m *Machine) {
 		f := fdFile(m.Arg(0))

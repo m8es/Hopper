@@ -11,6 +11,7 @@ package ios
 
 import (
 	"math"
+	"time"
 
 	"leapemu/core/arm"
 )
@@ -28,6 +29,16 @@ type gThread struct {
 	stackN  uint32 // its size
 	joiner  bool
 	detach  bool
+	// signals sent to it, and the handlers it is in (signals.go)
+	sigPending []uint32
+	sigFrames  []sigFrame
+	// waitAddr: it waits for something at that address (a semaphore,
+	// condition or mutex) and does not run until it is woken there, or
+	// until waitUntil
+	waitAddr  uint32
+	waitUntil float64
+	name      string // as the app named it
+	insns     uint64 // instructions it has run
 }
 
 type mutexState struct {
@@ -51,6 +62,9 @@ const workerStack = 512 << 10
 // runThreads gives each other runnable thread a slice. budget is in
 // instructions per thread.
 func (m *Machine) runThreads(budget int) {
+	if m.curThread == nil && len(m.javaQueue) > 0 {
+		m.runJavaQueue()
+	}
 	if len(m.threads) == 0 || m.inThreadRun {
 		return
 	}
@@ -58,9 +72,10 @@ func (m *Machine) runThreads(budget int) {
 	defer func() { m.inThreadRun = false }()
 	now := m.clock()
 	for _, t := range append([]*gThread(nil), m.threads...) {
-		if t.done || t.wake > now || m.Halt != "" {
+		if t.done || (t.wake > now || t.waitAddr != 0 && now < t.waitUntil) && len(t.sigPending) == 0 || m.Halt != "" {
 			continue
 		}
+		t.waitAddr = 0
 		m.runSlice(t, budget)
 	}
 	// forget finished threads nobody will join
@@ -71,6 +86,30 @@ func (m *Machine) runThreads(budget int) {
 		}
 	}
 	m.threads = keep
+}
+
+// runThreadsFor gives the other threads turns until d of host time has
+// passed since start or none can run: a game loading on worker threads
+// (Unity's level loads) gets the time the main thread leaves over.
+func (m *Machine) runThreadsFor(start time.Time, d time.Duration) {
+	for m.Halt == "" && time.Since(start) < d {
+		now := m.clock()
+		ready := false
+		for _, t := range m.threads {
+			if !t.done && (t.wake <= now && (t.waitAddr == 0 || now >= t.waitUntil) || len(t.sigPending) > 0) {
+				ready = true
+				break
+			}
+		}
+		if !ready {
+			return
+		}
+		before := m.CPU.Insns
+		m.runThreads(300000)
+		if m.CPU.Insns == before {
+			return
+		}
+	}
 }
 
 // runSlice runs thread t until it blocks, ends, or spends the budget.
@@ -87,6 +126,7 @@ func (m *Machine) runSlice(t *gThread, budget int) {
 	m.curThread = t
 	m.threadDepth = m.depth
 	t.started = true
+	m.deliverSignal(t)
 	// the thread's registers
 	c.Restore(t.run)
 	c.D, c.FPSCR = t.d, t.fpscr
@@ -95,11 +135,13 @@ func (m *Machine) runSlice(t *gThread, budget int) {
 	for !t.done && !m.yielded && m.Halt == "" && int(c.Insns-start) < budget {
 		c.Halted = false
 		c.Run(min(budget-int(c.Insns-start), 1<<16) + 1)
+		m.checkTranslator()
 		if c.Halted && !t.done && !m.yielded && m.Halt == "" {
 			break // halted for some other reason
 		}
 	}
 	// keep where it stands
+	t.insns += c.Insns - start
 	t.run = c.Save()
 	t.d, t.fpscr = c.D, c.FPSCR
 	m.yielded = false
@@ -131,6 +173,26 @@ func (m *Machine) block(sleep float64) {
 	// the main thread: let the others run; time passes as it sleeps
 	m.skew += math.Min(sleep, 0.05)
 	m.runThreads(200000)
+}
+
+// waitOn is retryLater for a wait on something at addr: the worker does
+// not run again until wakeWaiters(addr) is called, or timeout seconds pass.
+func (m *Machine) waitOn(addr uint32, timeout float64) bool {
+	if !m.retryLater() {
+		return false
+	}
+	t := m.curThread
+	t.waitAddr, t.waitUntil = addr, m.clock()+timeout
+	return true
+}
+
+// wakeWaiters lets the threads waiting on addr run again.
+func (m *Machine) wakeWaiters(addr uint32) {
+	for _, t := range m.threads {
+		if t.waitAddr == addr {
+			t.waitAddr = 0
+		}
+	}
 }
 
 // retryLater makes the running worker give up the processor and call the
@@ -246,11 +308,16 @@ func registerThreads(m *Machine) {
 	reg("_pthread_create", func(m *Machine) {
 		out, attr, fn, arg := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
 		size := uint32(workerStack)
-		if attr != 0 && m.r32(attr) == attrSig {
+		detached := attr != 0 && m.r32(attr+4) == 2 // PTHREAD_CREATE_DETACHED
+		switch {
+		case attr != 0 && m.Android != nil: // bionic: flags (1: detached), stack_base, stack_size
+			size = max(size, m.r32(attr+8))
+			detached = m.r32(attr)&1 != 0
+		case attr != 0 && m.r32(attr) == attrSig:
 			size = max(size, m.r32(attr+12))
 		}
 		t := m.newThreadStack(fn, arg, size)
-		if attr != 0 && m.r32(attr+4) == 2 { // PTHREAD_CREATE_DETACHED
+		if detached {
 			t.detach = true
 		}
 		if out != 0 {
@@ -353,6 +420,26 @@ func registerThreads(m *Machine) {
 		m.block(d)
 	})
 	reg("_sched_yield", sleepFor(0))
+	// prctl(PR_SET_NAME) names the caller (Unity's threads on Android)
+	if m.Android != nil || true {
+		reg("_prctl", func(m *Machine) {
+			if m.Arg(0) == 15 && m.curThread != nil && m.Arg(1) != 0 {
+				m.curThread.name = m.cstring(m.Arg(1))
+			}
+			m.Ret(0)
+		})
+	}
+	// Android's takes the thread; iOS's names the caller
+	reg("_pthread_setname_np", func(m *Machine) {
+		t, name := m.curThread, m.Arg(0)
+		if m.Android != nil {
+			t, name = threadByID(m.Arg(0)), m.Arg(1)
+		}
+		if t != nil && name != 0 {
+			t.name = m.cstring(name)
+		}
+		m.Ret(0)
+	})
 	reg("_pthread_yield_np", sleepFor(0))
 	reg("_thread_switch", sleepFor(0))
 	reg("_thread_policy_set", func(m *Machine) { m.Ret(0) })
@@ -374,13 +461,15 @@ func registerThreads(m *Machine) {
 					m.Ret(16) // EBUSY
 					return
 				}
+				m.Log("threads: thread %#x takes mutex %#x from %#x after waiting", me, p, s.owner)
 				break // give up waiting rather than hang
 			}
 			if m.curThread != nil {
-				if m.retryLater() {
+				if m.Android != nil && m.waitOn(p, 0.05) || m.Android == nil && m.retryLater() {
 					s.waiting = true
 					return
 				}
+				m.Log("threads: thread %#x takes mutex %#x from %#x inside a host callback", me, p, s.owner)
 				break // inside a host callback: it can't wait, so it takes the lock
 			}
 			// the main thread is blocked: time passes, so an owner that
@@ -401,6 +490,9 @@ func registerThreads(m *Machine) {
 			s.count--
 			if s.count <= 0 {
 				s.owner, s.count = 0, 0
+				if m.Android != nil {
+					m.wakeWaiters(m.Arg(0))
+				}
 			}
 		}
 		m.Ret(0)
@@ -452,6 +544,24 @@ func registerThreads(m *Machine) {
 		}
 		if m.curThread != nil {
 			m.Ret(0)
+			if m.Android != nil && m.depth == m.threadDepth && !m.CPU.T {
+				// it sleeps without the mutex, and takes it again when it
+				// wakes: it resumes at pthread_mutex_lock(mu), which
+				// returns 0 to the caller as pthread_cond_wait does
+				if s := mtx[mu]; s != nil && s.waiting {
+					m.wakeWaiters(mu) // the mutex it let go of
+				}
+				m.CPU.R[0] = mu
+				m.CPU.R[15] = m.stubFor("_pthread_mutex_lock")
+				m.curThread.wake = 0
+				m.yielded = true
+				m.CPU.Halted = true
+				m.curThread.waitAddr, m.curThread.waitUntil = cv, m.clock()+math.Max(timeout, 0)+0.05
+				if timeout > 0 {
+					m.curThread.waitUntil = m.clock() + timeout
+				}
+				return
+			}
 			m.block(0.001)
 			if s := mtx[mu]; s != nil {
 				s.owner, s.count = m.curThreadID(), 1
@@ -491,8 +601,8 @@ func registerThreads(m *Machine) {
 		}
 		wait(m, to)
 	})
-	reg("_pthread_cond_signal", func(m *Machine) { conds[m.Arg(0)]++; m.Ret(0) })
-	reg("_pthread_cond_broadcast", func(m *Machine) { conds[m.Arg(0)]++; m.Ret(0) })
+	reg("_pthread_cond_signal", func(m *Machine) { conds[m.Arg(0)]++; m.wakeWaiters(m.Arg(0)); m.Ret(0) })
+	reg("_pthread_cond_broadcast", func(m *Machine) { conds[m.Arg(0)]++; m.wakeWaiters(m.Arg(0)); m.Ret(0) })
 
 	// Mach semaphores: counts
 	sems := map[uint32]int{}

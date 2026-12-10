@@ -24,6 +24,9 @@ func (m *Machine) bundlePath() string {
 // hostPath maps a guest path in the app's home (outside the bundle) to a
 // file in storage; ok is false for paths elsewhere.
 func (m *Machine) hostPath(p string) (string, bool) {
+	if m.Android != nil {
+		return m.androidHostPath(p)
+	}
 	p = path.Clean(p)
 	if m.StorageDir == "" || !strings.HasPrefix(p, appHome+"/") {
 		return "", false
@@ -37,6 +40,9 @@ func (m *Machine) hostPath(p string) (string, bool) {
 
 // bundleRel gives a path's place inside the bundle, if it is in it.
 func (m *Machine) bundleRel(p string) (string, bool) {
+	if m.Android != nil {
+		return "", false
+	}
 	p = path.Clean(p)
 	b := m.bundlePath()
 	if p == b {
@@ -49,6 +55,9 @@ func (m *Machine) bundleRel(p string) (string, bool) {
 }
 
 func (m *Machine) readGuestFile(p string) ([]byte, error) {
+	if b, ok := m.androidFile(p); ok {
+		return b, nil
+	}
 	if rel, ok := m.bundleRel(p); ok {
 		// the bundle doesn't change: keep what was read (callers don't
 		// modify it), up to a budget
@@ -84,6 +93,12 @@ func (m *Machine) writeGuestFile(p string, b []byte) error {
 
 // stat reports whether a guest path exists and is a folder.
 func (m *Machine) stat(p string) (exists, dir bool, size int64, mod time.Time) {
+	if b, ok := m.androidFile(p); ok {
+		return true, false, int64(len(b)), time.Time{}
+	}
+	if m.Android != nil && m.androidDirExists(p) {
+		return true, true, 0, time.Time{}
+	}
 	if rel, ok := m.bundleRel(p); ok {
 		if rel == "" {
 			return true, true, 0, time.Time{}

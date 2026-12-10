@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.33.25 (10 December 2026)
+- New console: the Smart Cycle (Fisher-Price's 2015 Think & Learn bike). Its games are Android
+  tablet apps, and Hopper runs them itself: no firmware and no Android are needed. Put each
+  game's .xapk file (or its .apk with the .obb file beside it) in Cartridges\SmartCycle and
+  choose it on the Smart Cycle tab. The keyboard or a controller is the bike: Up pedals (Shift
+  harder), Left and Right steer, W A S D the joystick, Enter its button, Z and X the handlebar
+  buttons, and the mouse touches the screen. Tech City, SpongeBob SquarePants, Hot Wheels, Blaze
+  and the Monster Machines and Barbie Dreamtopia start, show their licence agreement the first
+  time, and race. This is a first release for testing: please report what goes wrong.
+- Smart Cycle: the games are drawn by the PC's graphics card, and their code is translated to
+  the PC's own instead of being worked through one instruction at a time. On the PC it was
+  tested on, the races of Tech City, SpongeBob, Hot Wheels and Blaze run at their full 60
+  pictures a second and Barbie's at 40 to 50; slower PCs will get less. Save states are not
+  available for these games yet (they save their own progress). If Hopper closes by itself
+  during a game, the files hopper-gpu.log and hopper-crash.log beside the program say what it
+  was doing: please send them along.
+- Game cards have pictures. While you play, Hopper keeps the most colourful screen of the game
+  itself (not the console's menus or logos, and not the garbled screens some games show while
+  loading) from its first three minutes, and shows it on the game's card. Games not played yet
+  show a cover in a colour of their own with their initials and console. A picture you put next
+  to a game's file, with the same name, is used instead and never replaced. Hopper's pictures
+  are kept in Storage\Pictures.
+- Volume for every console: the play window's bar has - and + with the running console's own
+  volume (10% to 400%, remembered for each console), and Settings has a Volume for all consoles
+  together. Louder than 100% raises quiet consoles such as the V.Reader; very loud sound clips.
+
 ## 0.33.24 (8 December 2026)
 - Uninstall from inside Hopper: Settings ends with "Uninstall, keep my files" and "Uninstall and
   delete everything" (each asks for a second click). The first removes the program, its

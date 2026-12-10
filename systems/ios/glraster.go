@@ -10,6 +10,11 @@ type glVert struct {
 	x, y, z, w float32 // clip space, then window space after divide
 	col        [4]float32
 	tc         [2][2]float32
+	// add is the additive colour of a fragment shader evaluated per vertex
+	// (fragProg.perVert): out = T ⊙ col + add
+	add [4]float32
+	// vary are the varyings of a shader run per pixel (glpixel.go)
+	vary []float32
 }
 
 // drawUnit is a texture unit's state, flattened for one draw call.
@@ -20,7 +25,9 @@ type drawUnit struct {
 }
 
 type drawState struct {
-	overOne   bool // colours may go over 1 (a shader's): GL ES 1 clamps them
+	q         *rasterQueue // where its triangles go (nil: drawn at once)
+	premul    bool         // the colour channels are multiplied by alpha (fragProg.premul)
+	overOne   bool         // colours may go over 1 (a shader's): GL ES 1 clamps them
 	col       *glSurface
 	dep       []float32
 	units     []drawUnit
@@ -42,6 +49,10 @@ type drawState struct {
 	ccwFront  bool
 	vp        [4]float32
 	prog      *fragProg // an ES 2 fragment shader, when not plain texturing
+	pix       *pixProg  // or one run at every pixel
+	stOn      bool      // stencil test (glstencil.go)
+	sten      []uint8
+	st        stencilState
 }
 
 func (g *glCtx) drawSetup() *drawState {
@@ -55,6 +66,11 @@ func (g *glCtx) drawSetup() *drawState {
 		cull: g.enabled[glCULL_FACE], ccwFront: g.frontFace != 0x0900}
 	if d.depthTest || g.depthMask {
 		d.dep = dep
+	}
+	if g.enabled[glSTENCIL_TEST] {
+		if sten := g.stencilOf(g.drawFBO); sten != nil {
+			d.stOn, d.sten, d.st = true, sten, g.st
+		}
 	}
 	switch g.cullFace {
 	case 0x0404:
@@ -111,6 +127,33 @@ func simpleEnv(e texEnv) texEnv {
 }
 
 // fetch reads component k of element i of an array.
+// GL ES 3's and OES_vertex_half_float's 16-bit floats (Unity's compressed
+// vertex channels).
+const (
+	glHALF_FLOAT     = 0x140B
+	glHALF_FLOAT_OES = 0x8D61
+)
+
+// halfToFloat widens an IEEE 754 half.
+func halfToFloat(h uint16) float32 {
+	sign := uint32(h>>15) << 31
+	exp := uint32(h>>10) & 0x1f
+	man := uint32(h) & 0x3ff
+	switch {
+	case exp == 0 && man == 0:
+		return math.Float32frombits(sign)
+	case exp == 0: // subnormal: man × 2^-24
+		v := float32(man) / (1 << 24)
+		if sign != 0 {
+			v = -v
+		}
+		return v
+	case exp == 31:
+		return math.Float32frombits(sign | 0x7f800000 | man<<13)
+	}
+	return math.Float32frombits(sign | (exp+112)<<23 | man<<13)
+}
+
 func (m *Machine) fetch(g *glCtx, p *glPointer, i, k int, norm bool) float32 {
 	base := p.ptr
 	if p.buffer != 0 {
@@ -122,7 +165,7 @@ func (m *Machine) fetch(g *glCtx, p *glPointer, i, k int, norm bool) float32 {
 	switch p.typ {
 	case glFLOAT, glFIXED:
 		sz = 4
-	case glSHORT, glUNSIGNED_SHORT:
+	case glSHORT, glUNSIGNED_SHORT, glHALF_FLOAT, glHALF_FLOAT_OES:
 		sz = 2
 	default:
 		sz = 1
@@ -137,6 +180,8 @@ func (m *Machine) fetch(g *glCtx, p *glPointer, i, k int, norm bool) float32 {
 		return m.f32at(a)
 	case glFIXED:
 		return float32(int32(m.r32(a))) / 65536
+	case glHALF_FLOAT, glHALF_FLOAT_OES:
+		return halfToFloat(m.r16(a))
 	case glSHORT:
 		v := float32(int16(m.r16(a)))
 		if norm {
@@ -183,6 +228,7 @@ func (m *Machine) glDraw(g *glCtx, mode uint32, idx []int) {
 	if d == nil {
 		return
 	}
+	d.q = m.rq
 	mvp := matMul(&g.proj[len(g.proj)-1], &g.mv[len(g.mv)-1])
 	maxI := 0
 	for _, i := range idx {
@@ -320,9 +366,18 @@ func lerpVert(p, q *glVert, t float32) glVert {
 	v := glVert{x: l(p.x, q.x), y: l(p.y, q.y), z: l(p.z, q.z), w: l(p.w, q.w)}
 	for k := 0; k < 4; k++ {
 		v.col[k] = l(p.col[k], q.col[k])
+		v.add[k] = l(p.add[k], q.add[k])
 	}
 	for u := 0; u < 2; u++ {
 		v.tc[u] = [2]float32{l(p.tc[u][0], q.tc[u][0]), l(p.tc[u][1], q.tc[u][1])}
+	}
+	if p.vary != nil {
+		v.vary = make([]float32, len(p.vary))
+		for k := range v.vary {
+			if k < len(q.vary) {
+				v.vary[k] = l(p.vary[k], q.vary[k])
+			}
+		}
 	}
 	return v
 }
@@ -374,7 +429,7 @@ func (d *drawState) raster(a, b, c glVert) {
 	inv := 1 / area
 	// attribute planes: value/w at each vertex
 	nu := len(d.units)
-	var col [4]rastAttr
+	var col [8]rastAttr
 	var tcs [2][2]rastAttr
 	// A triangle facing the camera has the same w at its corners; rounding
 	// leaves differences of about 1e-7 (Unity's perspective camera on
@@ -389,6 +444,7 @@ func (d *drawState) raster(a, b, c glVert) {
 		}
 		for k := 0; k < 4; k++ {
 			col[k].v[i] = v.col[k] * f
+			col[4+k].v[i] = v.add[k] * f
 		}
 		for u := 0; u < nu; u++ {
 			tcs[u][0].v[i] = v.tc[u][0] * f
@@ -401,9 +457,16 @@ func (d *drawState) raster(a, b, c glVert) {
 	ec := [3]float32{sx[1]*sy[2] - sx[2]*sy[1], sx[2]*sy[0] - sx[0]*sy[2], sx[0]*sy[1] - sx[1]*sy[0]}
 	topLeft := func(i int) bool { return ex[i] > 0 || ex[i] == 0 && ey[i] < 0 }
 	tl := [3]bool{topLeft(0), topLeft(1), topLeft(2)}
+	if d.pix != nil {
+		d.rasterPixel(vs, minx, miny, maxx, maxy, ex, ey, ec, tl, inv, sz, iw, persp)
+		return
+	}
 	// flat color (common for textured quads)
 	flatCol := col[0].v[0] == col[0].v[1] && col[0].v[1] == col[0].v[2] && col[1].v[0] == col[1].v[1] && col[1].v[1] == col[1].v[2] &&
 		col[2].v[0] == col[2].v[1] && col[2].v[1] == col[2].v[2] && col[3].v[0] == col[3].v[1] && col[3].v[1] == col[3].v[2] && !persp
+	if d.prog != nil && d.prog.perVert {
+		flatCol = false
+	}
 	flatZ := sz[0] == sz[1] && sz[1] == sz[2]
 	if flatCol && nu <= 1 && d.prog == nil && d.fastOK() {
 		var st [2][3]float32
@@ -415,7 +478,7 @@ func (d *drawState) raster(a, b, c glVert) {
 		return
 	}
 	// rows write disjoint pixels, so they can be shared out between CPUs
-	parallelRows(miny, maxy, (maxx-minx)*(maxy-miny), func(ya, yb int) {
+	d.emit(miny, maxy, (maxx-minx)*(maxy-miny), func(ya, yb int) {
 		d.rasterRows(ya, yb, minx, maxx, ex, ey, ec, tl, inv, sz, iw, persp, flatZ, flatCol, &col, &tcs)
 	})
 }
@@ -423,7 +486,7 @@ func (d *drawState) raster(a, b, c glVert) {
 type rastAttr struct{ v [3]float32 }
 
 // rasterRows is the general rasteriser's work for rows [ya, yb).
-func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl [3]bool, inv float32, sz, iw [3]float32, persp, flatZ, flatCol bool, col *[4]rastAttr, tcs *[2][2]rastAttr) {
+func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl [3]bool, inv float32, sz, iw [3]float32, persp, flatZ, flatCol bool, col *[8]rastAttr, tcs *[2][2]rastAttr) {
 	nu := len(d.units)
 	cw := d.col.w
 	pix := d.col.pix
@@ -443,10 +506,14 @@ func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl
 			b0, b1, b2 := e0*inv, e1*inv, e2*inv
 			z := sz[0]
 			if !flatZ {
-				z = b0*sz[0] + b1*sz[1] + b2*sz[2]
+				// from vertex 0: the weights' sum is 1 only to about
+				// 1e-5 (the edge functions are differences of large
+				// products), and a perspective scene's depths differ by
+				// less than that
+				z = sz[0] + b1*(sz[1]-sz[0]) + b2*(sz[2]-sz[0])
 			}
 			pi := y*cw + x
-			if d.depthTest && !depthPass(d.dFunc, z, d.dep[pi]) {
+			if !d.testDepthStencil(pi, z) {
 				continue
 			}
 			w := float32(1)
@@ -469,12 +536,25 @@ func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl
 					t := (b0*tcs[0][1].v[0] + b1*tcs[0][1].v[1] + b2*tcs[0][1].v[2]) * w
 					tex = d.units[0].sample(s, t)
 				}
-				if !d.fragment(pix[pi*4:pi*4+4], d.prog.eval(tex, frag)) {
+				var out [4]float32
+				if d.prog.perVert {
+					for k := 0; k < 4; k++ {
+						a := (b0*col[4+k].v[0] + b1*col[4+k].v[1] + b2*col[4+k].v[2]) * w
+						out[k] = min(max(tex[k]*frag[k]+a, 0), 1)
+					}
+					if d.prog.alphaCut && out[3] < 0.002 {
+						continue // discarded
+					}
+				} else {
+					out = d.prog.eval(tex, frag)
+				}
+				if !d.fragment(pix[pi*4:pi*4+4], out) {
 					continue // alpha test failed: no depth write either
 				}
 				if d.dep != nil && d.dMask && d.depthTest {
 					d.dep[pi] = z
 				}
+				d.stencilPassed(pi)
 				continue
 			}
 			for u := 0; u < nu; u++ {
@@ -488,6 +568,7 @@ func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl
 			if d.dep != nil && d.dMask && d.depthTest {
 				d.dep[pi] = z
 			}
+			d.stencilPassed(pi)
 		}
 	}
 }
@@ -496,15 +577,22 @@ func (d *drawState) rasterRows(ya, yb, minx, maxx int, ex, ey, ec [3]float32, tl
 func (d *drawState) rect(x0, y0, x1, y1, z float32, col [4]float32) {
 	ix0, iy0 := max(int(x0+0.5), d.x0), max(int(y0+0.5), d.y0)
 	ix1, iy1 := min(int(x1+0.5), d.x1), min(int(y1+0.5), d.y1)
-	for y := iy0; y < iy1; y++ {
-		for x := ix0; x < ix1; x++ {
-			pi := y*d.col.w + x
-			if d.depthTest && !depthPass(d.dFunc, z, d.dep[pi]) {
-				continue
-			}
-			d.fragment(d.col.pix[pi*4:pi*4+4], col)
-		}
+	if ix0 >= ix1 || iy0 >= iy1 {
+		return
 	}
+	d.emit(iy0, iy1, (ix1-ix0)*(iy1-iy0), func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			for x := ix0; x < ix1; x++ {
+				pi := y*d.col.w + x
+				if !d.testDepthStencil(pi, z) {
+					continue
+				}
+				if d.fragment(d.col.pix[pi*4:pi*4+4], col) {
+					d.stencilPassed(pi)
+				}
+			}
+		}
+	})
 }
 
 func depthPass(f uint32, z, cur float32) bool {
@@ -537,11 +625,36 @@ func (d *drawState) fragment(dst []byte, f [4]float32) bool {
 			f[k] = 1
 		}
 	}
+	if d.premul {
+		f[0], f[1], f[2] = f[0]*f[3], f[1]*f[3], f[2]*f[3]
+	}
 	if d.alphaTest && !depthPass(d.aFunc, f[3], d.aRef) {
 		// alpha functions share depth's enum values (NEVER..ALWAYS)
 		return false
 	}
 	if d.blend {
+		// the usual modes (alpha and premultiplied alpha, with every
+		// channel written), worked directly
+		if d.cMask == [4]bool{true, true, true, true} && d.bd == 0x0303 && d.bda == 0x0303 &&
+			(d.bs == 0x0302 || d.bs == 1) && (d.bsa == 0x0302 || d.bsa == 1) {
+			a := f[3]
+			if a <= 0 && d.bs == 0x0302 && d.bsa == 0x0302 {
+				return true // nothing to add
+			}
+			inv := 1 - a
+			sc, sa := float32(1), float32(1)
+			if d.bs == 0x0302 {
+				sc = a
+			}
+			if d.bsa == 0x0302 {
+				sa = a
+			}
+			dst[0] = clamp8((f[0]*sc + float32(dst[0])/255*inv) * 255)
+			dst[1] = clamp8((f[1]*sc + float32(dst[1])/255*inv) * 255)
+			dst[2] = clamp8((f[2]*sc + float32(dst[2])/255*inv) * 255)
+			dst[3] = clamp8((f[3]*sa + float32(dst[3])/255*inv) * 255)
+			return true
+		}
 		dc := [4]float32{float32(dst[0]) / 255, float32(dst[1]) / 255, float32(dst[2]) / 255, float32(dst[3]) / 255}
 		var out [4]float32
 		for k := 0; k < 4; k++ {
@@ -598,6 +711,24 @@ func (u *drawUnit) sample(s, t float32) [4]float32 {
 	w, h := tx.w, tx.h
 	fx := s*float32(w) - 0.5
 	fy := t*float32(h) - 0.5
+	// the usual case: four texels inside the texture, no wrapping
+	if !u.near && fx >= 0 && fy >= 0 && fx < float32(w-1) && fy < float32(h-1) {
+		x0, y0 := int(fx), int(fy)
+		ax, ay := fx-float32(x0), fy-float32(y0)
+		o := (y0*w + x0) * 4
+		px := tx.pix[o : o+w*4+8]
+		r0, r1 := px[0:4:4], px[4:8:8]
+		q := w * 4
+		r2, r3 := px[q:q+4:q+4], px[q+4:q+8:q+8]
+		w0, w1, w2, w3 := (1-ax)*(1-ay), ax*(1-ay), (1-ax)*ay, ax*ay
+		const k = 1.0 / 255
+		return [4]float32{
+			(float32(r0[0])*w0 + float32(r1[0])*w1 + float32(r2[0])*w2 + float32(r3[0])*w3) * k,
+			(float32(r0[1])*w0 + float32(r1[1])*w1 + float32(r2[1])*w2 + float32(r3[1])*w3) * k,
+			(float32(r0[2])*w0 + float32(r1[2])*w1 + float32(r2[2])*w2 + float32(r3[2])*w3) * k,
+			(float32(r0[3])*w0 + float32(r1[3])*w1 + float32(r2[3])*w2 + float32(r3[3])*w3) * k,
+		}
+	}
 	wrap := func(i, n int, mode uint32) int {
 		switch mode {
 		case 0x812F: // clamp to edge
@@ -752,6 +883,7 @@ func (m *Machine) glDrawTex(g *glCtx, x, y, z, w, h float32) {
 	if d == nil || w <= 0 || h <= 0 {
 		return
 	}
+	m.rq.flush() // drawn at once, after what is queued
 	crops := make([][4]float32, len(d.units))
 	for i, u := range d.units {
 		cr, ok := m.glCrop(u.t)

@@ -14,6 +14,7 @@ import (
 // the save flash (which lives in its own file and is not wound back).
 
 var stateCodec = &snap.Codec{
+	Transient: map[string]bool{"CPU.cpuExtra": true},
 	Skip: map[string]bool{
 		"Color.ram": true, "Color.Insns": true,
 		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.V5": true, "CPU.V6": true, "CPU.BE": true,
@@ -171,6 +172,7 @@ func (m *Color) FlashDirty() bool {
 func (m *Color) RunFrame() { m.Run(InsnHz / 60) }
 
 var classicCodec = &snap.Codec{
+	Transient: map[string]bool{"CPU.cpuExtra": true},
 	Skip: map[string]bool{
 		"Classic.rom": true, "Classic.cart": true, "Classic.cart1": true,
 		"melodyChip.tunes": true, "clSound.pcm": true, "i2cEEPROM.Mem": true, "i2cEEPROM.Dirty": true, "clFlash.Mem": true, "clFlash.Dirty": true,
@@ -210,6 +212,7 @@ func (m *Classic) SetEEPROM(b []byte) {
 func (m *Classic) RunFrame() { m.Run(ClassicOsc / 60) }
 
 var multiCodec = &snap.Codec{
+	Transient: map[string]bool{"CPU.cpuExtra": true},
 	Skip: map[string]bool{
 		"Multi.ram": true, "Multi.cart": true, "Multi.Insns": true, "Multi.pcm": true,
 		"xbus.flash": true, "xbus.Dirty": true,

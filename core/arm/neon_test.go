@@ -103,3 +103,95 @@ func TestNeonLoadStore(t *testing.T) {
 		t.Errorf("vshr: %x", c.D[2])
 	}
 }
+
+// VRECPE and VRSQRTE differ in bit 7; the float forms set bit 8.
+func TestNeonRecipEstimates(t *testing.T) {
+	c := runNeon(t, func(c *CPU) {
+		c.D[1] = uint64(math.Float32bits(4)) | uint64(math.Float32bits(-8))<<32
+		c.D[3] = uint64(math.Float32bits(4)) | uint64(math.Float32bits(16))<<32
+		c.D[5] = 0x80000000 | 0x40000000<<32
+	},
+		0xf3bb0501, // vrecpe.f32 d0, d1
+		0xf3bb2583, // vrsqrte.f32 d2, d3
+		0xf3bb4405, // vrecpe.u32 d4, d5
+	)
+	if f32(c.D[0]) != 0.25 || f32(c.D[0]>>32) != -0.125 {
+		t.Errorf("vrecpe.f32: %v %v", f32(c.D[0]), f32(c.D[0]>>32))
+	}
+	if f32(c.D[2]) != 0.5 || f32(c.D[2]>>32) != 0.25 {
+		t.Errorf("vrsqrte.f32: %v %v", f32(c.D[2]), f32(c.D[2]>>32))
+	}
+	if uint32(c.D[4]) != 0xffffffff || uint32(c.D[4]>>32) != 0xffffffff {
+		// 1/0.5 = 2 saturates the 1.31 result; under 0.5 gives all ones
+		t.Errorf("vrecpe.u32: %#x", c.D[4])
+	}
+}
+
+// VLD1 and VST1 of whole registers take a short way once the page is in
+// the TLB (the second of each here); both ways give the same.
+func TestNeonWholeRegisterLoadStore(t *testing.T) {
+	c := runNeon(t, func(c *CPU) {
+		c.R[0], c.R[1], c.R[2] = 0x1000, 0x2000, 0x2100
+		for i := 0; i < 16; i++ {
+			c.Ram[0x1000+i] = byte(0x11*i + 3)
+		}
+	},
+		0xf4200a0f, // vld1.8 {d0,d1}, [r0]
+		0xf4202a0f, // vld1.8 {d2,d3}, [r0]
+		0xf4010a0f, // vst1.8 {d0,d1}, [r1]
+		0xf4022a0f, // vst1.8 {d2,d3}, [r2]
+	)
+	want0 := binary.LittleEndian.Uint64(c.Ram[0x1000:])
+	want1 := binary.LittleEndian.Uint64(c.Ram[0x1008:])
+	if c.D[0] != want0 || c.D[1] != want1 || c.D[2] != want0 || c.D[3] != want1 {
+		t.Errorf("loaded %#x %#x and %#x %#x, want %#x %#x", c.D[0], c.D[1], c.D[2], c.D[3], want0, want1)
+	}
+	for _, a := range []int{0x2000, 0x2100} {
+		if string(c.Ram[a:a+16]) != string(c.Ram[0x1000:0x1010]) {
+			t.Errorf("stored at %#x: % x", a, c.Ram[a:a+16])
+		}
+	}
+}
+
+// The directly worked float forms give what the general forms give.
+func TestNeonFastFloatForms(t *testing.T) {
+	insns := []uint32{
+		0xf2020d44, // vadd.f32 q0, q1, q2
+		0xf2220d44, // vsub.f32 q0, q1, q2
+		0xf2020d54, // vmla.f32 q0, q1, q2
+		0xf2220d54, // vmls.f32 q0, q1, q2
+		0xf3020d54, // vmul.f32 q0, q1, q2
+		0xf2031d05, // vadd.f32 d1, d3, d5
+		0xf2000d50, // vmla.f32 q0, q0, q0
+		0xf3a209c4, // vmul.f32 q0, q1, d4[0]
+		0xf3a201e4, // vmla.f32 q0, q1, d4[1]
+		0xf3a205c4, // vmls.f32 q0, q1, d4[0]
+		0xf2a31945, // vmul.f32 d1, d3, d5[0]
+	}
+	seed := uint64(0x9e3779b97f4a7c15)
+	rnd := func() uint64 {
+		seed ^= seed << 13
+		seed ^= seed >> 7
+		seed ^= seed << 17
+		return seed
+	}
+	for round := 0; round < 200; round++ {
+		var regs [32]uint64
+		for i := range regs {
+			regs[i] = rnd()
+			if round%3 == 0 { // ordinary numbers too
+				regs[i] = uint64(math.Float32bits(float32(int32(rnd()))/65536)) | uint64(math.Float32bits(float32(int32(rnd()))/3))<<32
+			}
+		}
+		for _, insn := range insns {
+			run := func(slow bool) [32]uint64 {
+				noNeonFast = slow
+				defer func() { noNeonFast = false }()
+				return runNeon(t, func(c *CPU) { c.D = regs }, insn).D
+			}
+			if a, b := run(false), run(true); a != b {
+				t.Fatalf("%08x: fast %x, general %x", insn, a[:6], b[:6])
+			}
+		}
+	}
+}

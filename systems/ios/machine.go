@@ -35,6 +35,10 @@ type HostFunc func(m *Machine)
 
 // Machine is a running app.
 type Machine struct {
+	bike bikeState // the Smart Cycle's bike (smartcycle.go)
+	// AndroidTV makes an Android app see a TV box (a remote, no touch
+	// screen): set before AndroidStart
+	AndroidTV     bool
 	fontsByName   map[string]*ttf.Font                   // the app's own fonts (fonts.go)
 	mkFont        func(name uint32, size float32) uint32 // makes a UIFont (widgets.go)
 	mixr          *mixer                                 // sound output (mixer.go)
@@ -51,9 +55,27 @@ type Machine struct {
 	CPU           *arm.CPU
 	RAM           []byte
 	App           *App
-	Exe           *MachO
-	Log           func(format string, a ...any)
-	Halt          string // set when the app stops: why
+	Android       *AndroidApp // set when running an Android app (android.go)
+	libs          []*ELFLib   // its libraries
+	jni           *jniState   // its Java (jni.go)
+	glSetCurrent  func(g *glCtx)
+	rq            *rasterQueue // triangles waiting to be drawn (glfast.go)
+	gpu           *gpuState    // the PC's OpenGL, when it draws (gpu.go)
+	// UseGPU asks for an Android game to be drawn by the PC's graphics
+	// card (set before AndroidStart; Hopper's own drawing stays if the
+	// card can't be used). GPULog is told what came of it.
+	UseGPU         bool
+	GPULog         func(string)
+	glWrap         bool      // GL calls registered from now on draw the queue first
+	egl            *eglState // Android's EGL (egl.go)
+	sigActs        map[uint32]sigAction
+	javaQueue      []func() // Java work posted to other threads (android_java.go)
+	inJavaQueue    bool
+	activity       uint32  // the activity object's handle
+	frameCallbacks []*jobj // Choreographer frame callbacks waiting for the next frame
+	Exe            *MachO
+	Log            func(format string, a ...any)
+	Halt           string // set when the app stops: why
 
 	imports   []importSlot
 	importIdx map[string]int
@@ -161,21 +183,7 @@ func NewMachine(app *App) (*Machine, error) {
 		}
 		copy(m.RAM[s.VMAddr:], exe.data[s.FileOff:s.FileOff+n])
 	}
-	c := arm.New(m.RAM, 0, nullBus{})
-	c.Reset()
-	c.SetCPSR(arm.ModeUSR, 0x1f)
-	// VFP on, as iOS leaves it
-	c.CPACR = 0xf << 20
-	c.FPEXC = 1 << 30
-	c.SetSVCHook(m.svc)
-	c.OnUndef = func(c *arm.CPU, pc, insn uint32) bool {
-		m.stop(fmt.Sprintf("unknown instruction %08x at %#x", insn, pc))
-		return true
-	}
-	m.CPU = c
-	// the return trap
-	m.w32(stubLimit-8, 0xef000000|svcReturn) // svc #svcReturn
-	m.w32(stubLimit-4, 0xe12fff1e)           // bx lr
+	m.initCPU()
 	m.objc = newObjC(m)
 	registerAll(m)
 	if err := m.bindImports(); err != nil {
@@ -209,6 +217,9 @@ func (m *Machine) stop(why string) {
 // Register implements an imported function by name (with its leading
 // underscore, as the executable names it).
 func (m *Machine) Register(name string, fn HostFunc) {
+	if m.glWrap {
+		fn = glFlushFirst(name, fn)
+	}
 	if i, ok := m.importIdx[name]; ok {
 		m.imports[i].fn = fn
 		return
@@ -298,6 +309,9 @@ func (m *Machine) svc(c *arm.CPU, imm uint32) {
 		}
 		c.Halted = true
 		return
+	case imm == 0 && m.Android != nil: // a Linux system call, made directly
+		m.linuxSyscall(c)
+		return
 	case imm == 0 || int(imm) > len(m.imports):
 		m.stop(fmt.Sprintf("stray SVC #%d at %#x", imm, c.R[15]))
 		return
@@ -308,7 +322,11 @@ func (m *Machine) svc(c *arm.CPU, imm uint32) {
 		if s.name == "_objc_msgSend" && c.R[0] != 0 {
 			m.Log("ios: [%s %s] (%#x, %#x) from %#x self %#x", m.objc.className(m.objc.isa(c.R[0])), m.objc.selName(c.R[1]), c.R[2], c.R[3], c.R[14], c.R[0])
 		} else {
-			m.Log("ios: %s(%#x, %#x, %#x, %#x) from %#x", s.name, c.R[0], c.R[1], c.R[2], c.R[3], c.R[14])
+			m.Log("ios: [%x] %s(%#x, %#x, %#x, %#x) from %#x", m.curThreadID(), s.name, c.R[0], c.R[1], c.R[2], c.R[3], c.R[14])
+			switch s.name {
+			case "_open", "_fopen", "_stat", "_lstat", "_opendir", "_access", "_mkdir", "_unlink", "_rename":
+				m.Log("ios:   path %q", m.cstring(c.R[0]))
+			}
 		}
 	}
 	if s.fn == nil {
@@ -403,6 +421,7 @@ func (m *Machine) Call(fn uint32, args ...uint32) (uint32, uint32) {
 		}
 		c.Halted = false
 		c.Run(1 << 20)
+		m.checkTranslator()
 		if !c.Halted && len(m.threads) > 0 && m.curThread == nil && !m.retDone[me] {
 			// the main thread is busy (perhaps waiting on a worker in a
 			// loop): let the workers have a turn
@@ -422,6 +441,17 @@ func (m *Machine) Call(fn uint32, args ...uint32) (uint32, uint32) {
 		c.Halted = false
 	}
 	return r0, r1
+}
+
+// checkTranslator stops the app, saying why in the log, when translated
+// code itself has failed (a fault the translator's checks missed).
+func (m *Machine) checkTranslator() {
+	if f := m.CPU.JITFault(); f != "" && m.Halt == "" {
+		if m.GPULog != nil {
+			m.GPULog("translator: " + f)
+		}
+		m.stop("the translated code failed: " + f)
+	}
 }
 
 // ---- memory ----

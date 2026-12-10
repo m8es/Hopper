@@ -45,7 +45,8 @@ type glSurface struct {
 
 type glTex struct {
 	glSurface
-	format             uint32 // base format: ALPHA, LUMINANCE, ...
+	faces              *[6]*glTex // a cube map's faces (+X, -X, +Y, -Y, +Z, -Z)
+	format             uint32     // base format: ALPHA, LUMINANCE, ...
 	minF, magF         uint32
 	wrapS, wrapT       uint32
 	pendingCompression bool
@@ -54,6 +55,7 @@ type glTex struct {
 type glRB struct {
 	glSurface
 	depth []float32
+	sten  []uint8 // stencil, for a format that has it
 	isDep bool
 	layer uint32 // the CAEAGLLayer it was given by renderbufferStorage:fromDrawable:
 }
@@ -65,6 +67,7 @@ type glBuf struct {
 type glFBO struct {
 	color, depth uint32 // renderbuffer names
 	colorTex     uint32 // or a texture
+	stencil      uint32 // the stencil's renderbuffer, when not the depth one
 }
 
 type glShare struct {
@@ -104,6 +107,7 @@ type glCtx struct {
 	enabled    map[uint32]bool
 	texOn      [glUnits]bool // GL ES 1 uses the first two
 	texBound   [glUnits]uint32
+	texCube    [glUnits]uint32 // TEXTURE_CUBE_MAP bindings
 	env        [glUnits]texEnv
 	active     int
 	clientAct  int
@@ -132,6 +136,7 @@ type glCtx struct {
 	alphaRef   float32
 	depthFunc  uint32
 	depthMask  bool
+	st         stencilState
 	colorMask  [4]bool
 	cullFace   uint32
 	frontFace  uint32
@@ -191,7 +196,7 @@ func newGLCtx(obj, api uint32, share *glShare) *glCtx {
 	c := &glCtx{obj: obj, api: api, share: share, enabled: map[uint32]bool{0x0BD0: true}, arrays: map[uint32]bool{},
 		fbos: map[uint32]*glFBO{}, clearDepth: 1, color: [4]float32{1, 1, 1, 1}, blendSrc: 1, blendDst: 0, blendSrcA: 1, blendDstA: 0,
 		alphaFunc: 0x0207, depthFunc: 0x0201, depthMask: true, colorMask: [4]bool{true, true, true, true}, cullFace: 0x0405,
-		frontFace: 0x0901, matMode: glMODELVIEW, unpack: 4, pack: 4, pointSize: 1}
+		frontFace: 0x0901, matMode: glMODELVIEW, unpack: 4, pack: 4, pointSize: 1, st: defaultStencil()}
 	c.mv = [][16]float32{ident16()}
 	c.proj = [][16]float32{ident16()}
 	for i := range c.texMat {
@@ -255,8 +260,14 @@ func (c *glCtx) target(fbo uint32) (*glSurface, []float32) {
 
 func init() { extraRegistrations = append(extraRegistrations, registerGL) }
 
+const (
+	glTEXTURE_CUBE_MAP = 0x8513
+	glCUBE_FACE0       = 0x8515 // TEXTURE_CUBE_MAP_POSITIVE_X; the others follow
+)
+
 func registerGL(m *Machine) {
 	o := m.objc
+	m.rq = &rasterQueue{}
 	reg := m.Register
 	var cur *glCtx
 	c := func() *glCtx {
@@ -269,6 +280,7 @@ func registerGL(m *Machine) {
 		reg("_"+name, fn)
 		reg("_"+name+"OES", fn)
 	}
+	m.glSetCurrent = func(g *glCtx) { cur = g }
 	// ---- EAGL ----
 	ctxCls := o.defineHost("EAGLContext", "NSObject", 4)
 	sg := o.defineHost("EAGLSharegroup", "NSObject", 4)
@@ -342,6 +354,7 @@ func registerGL(m *Machine) {
 		m.Ret(1)
 	}
 	ctxCls.inst["presentRenderbuffer:"] = func(m *Machine, self, sel uint32) {
+		m.rq.flush()
 		g := ctxOf(self)
 		if g == nil {
 			m.Ret(0)
@@ -435,7 +448,6 @@ func registerGL(m *Machine) {
 		c().clearCol = [4]float32{m.ArgF(0), m.ArgF(1), m.ArgF(2), m.ArgF(3)}
 	})
 	reg("_glClearDepthf", func(m *Machine) { c().clearDepth = m.ArgF(0) })
-	reg("_glClearStencil", func(m *Machine) {})
 	reg("_glViewport", func(m *Machine) {
 		c().viewport = [4]int32{int32(m.Arg(0)), int32(m.Arg(1)), int32(m.Arg(2)), int32(m.Arg(3))}
 	})
@@ -476,8 +488,7 @@ func registerGL(m *Machine) {
 	})
 	for _, n := range []string{"_glHint", "_glFinish", "_glFlush", "_glShadeModel", "_glLineWidth", "_glPolygonOffset",
 		"_glFogf", "_glFogfv", "_glFogx", "_glLightModelf", "_glLightModelfv", "_glLightf", "_glLightfv", "_glMaterialf",
-		"_glMaterialfv", "_glNormal3f", "_glStencilFunc", "_glStencilFuncSeparate", "_glStencilMask", "_glStencilOp",
-		"_glStencilOpSeparate", "_glDiscardFramebufferEXT", "_glBlendEquationSeparate", "_glBlendEquation", "_glBlendEquationOES",
+		"_glMaterialfv", "_glNormal3f", "_glDiscardFramebufferEXT", "_glBlendEquationSeparate", "_glBlendEquation", "_glBlendEquationOES",
 		"_glDepthRangef", "_glSampleCoverage", "_glLogicOp", "_glClipPlanef", "_glPointParameterf", "_glPointParameterfv",
 		"_glTexParameterfv", "_glTexParameteriv", "_glGetTexParameteriv", "_glPointSizePointerOES", "_glLightModelx", "_glFogxv"} {
 		reg(n, func(m *Machine) {})
@@ -869,23 +880,57 @@ func registerGL(m *Machine) {
 		if id != 0 && g.share.tex[id] == nil {
 			g.share.tex[id] = &glTex{minF: 0x2702, magF: 0x2601, wrapS: 0x2901, wrapT: 0x2901}
 		}
+		if m.Arg(0) == glTEXTURE_CUBE_MAP {
+			g.texCube[g.active] = id
+			return
+		}
 		g.texBound[g.active] = id
 	})
 	curTex := func(g *glCtx) *glTex { return g.share.tex[g.texBound[g.active]] }
+	// texFor is the texture a call's target names: the bound 2D texture,
+	// the bound cube map (for its parameters), or a face of it (its image)
+	texFor := func(g *glCtx, target uint32) *glTex {
+		switch {
+		case target == glTEXTURE_CUBE_MAP:
+			return g.share.tex[g.texCube[g.active]]
+		case target >= glCUBE_FACE0 && target < glCUBE_FACE0+6:
+			t := g.share.tex[g.texCube[g.active]]
+			if t == nil {
+				return nil
+			}
+			if t.faces == nil {
+				t.faces = new([6]*glTex)
+			}
+			f := t.faces[target-glCUBE_FACE0]
+			if f == nil {
+				f = &glTex{minF: 0x2601, magF: 0x2601, wrapS: 0x812F, wrapT: 0x812F}
+				t.faces[target-glCUBE_FACE0] = f
+			}
+			return f
+		}
+		return curTex(g)
+	}
 	texParam := func(m *Machine, v uint32) {
-		t := curTex(c())
+		t := texFor(c(), m.Arg(0))
 		if t == nil {
 			return
 		}
+		// queued triangles read these: a change waits for them first
+		set := func(p *uint32) {
+			if *p != v {
+				m.rq.flush()
+				*p = v
+			}
+		}
 		switch m.Arg(1) {
 		case 0x2801:
-			t.minF = v
+			set(&t.minF)
 		case 0x2800:
-			t.magF = v
+			set(&t.magF)
 		case 0x2802:
-			t.wrapS = v
+			set(&t.wrapS)
 		case 0x2803:
-			t.wrapT = v
+			set(&t.wrapT)
 		}
 	}
 	reg("_glTexParameteri", func(m *Machine) { texParam(m, m.Arg(2)) })
@@ -933,7 +978,7 @@ func registerGL(m *Machine) {
 	reg("_glTexEnviv", func(m *Machine) { envSet(m, m.r32(m.Arg(2)), float32(m.r32(m.Arg(2)))) })
 	reg("_glTexImage2D", func(m *Machine) {
 		g := c()
-		t := curTex(g)
+		t := texFor(g, m.Arg(0))
 		if t == nil || m.Arg(1) != 0 {
 			return
 		}
@@ -947,7 +992,7 @@ func registerGL(m *Machine) {
 	})
 	reg("_glTexSubImage2D", func(m *Machine) {
 		g := c()
-		t := curTex(g)
+		t := texFor(g, m.Arg(0))
 		if t == nil || m.Arg(1) != 0 || m.Arg(8) == 0 {
 			return
 		}
@@ -959,7 +1004,7 @@ func registerGL(m *Machine) {
 	})
 	reg("_glCompressedTexImage2D", func(m *Machine) {
 		g := c()
-		t := curTex(g)
+		t := texFor(g, m.Arg(0))
 		if t == nil || m.Arg(1) != 0 {
 			return
 		}
@@ -972,6 +1017,13 @@ func registerGL(m *Machine) {
 				t.format = 0x1907
 			}
 		default:
+			if pix, ok := decodeETC(m.bytes(data, size), w, h, fmt); ok {
+				t.pix = pix
+				if fmt == 0x8D64 || fmt == 0x9274 || fmt == 0x9275 {
+					t.format = 0x1907
+				}
+				break
+			}
 			t.pix = make([]byte, w*h*4)
 			m.logOnce(fmtSprintf("gl: unsupported compressed texture format %#x", fmt))
 		}
@@ -1033,6 +1085,12 @@ func registerGL(m *Machine) {
 	both("glBindFramebuffer", func(m *Machine) {
 		g := c()
 		id := m.Arg(1)
+		// Queued triangles keep their own target, so leaving a
+		// framebuffer needs no wait for them, but for one that draws to
+		// a texture: what samples it next must find it drawn.
+		if f := g.fbos[g.drawFBO]; m.rq.rw == nil || f != nil && f.colorTex != 0 {
+			m.rq.flush()
+		}
 		if id != 0 && g.fbos[id] == nil {
 			g.fbos[id] = &glFBO{}
 		}
@@ -1076,6 +1134,10 @@ func registerGL(m *Machine) {
 			rb.isDep = true
 			rb.depth = make([]float32, w*h)
 			rb.pix = nil
+			rb.sten = nil
+			if format == 0x88F0 || format == 0x8D48 {
+				rb.sten = make([]uint8, w*h)
+			}
 		default:
 			rb.isDep = false
 			rb.pix = make([]byte, w*h*4)
@@ -1128,6 +1190,10 @@ func registerGL(m *Machine) {
 			f.color, f.colorTex = m.Arg(3), 0
 		case glDEPTH_ATTACHMENT:
 			f.depth = m.Arg(3)
+		case 0x8D20: // STENCIL_ATTACHMENT
+			f.stencil = m.Arg(3)
+		case 0x821A: // DEPTH_STENCIL_ATTACHMENT
+			f.depth, f.stencil = m.Arg(3), m.Arg(3)
 		}
 	})
 	both("glFramebufferTexture2D", func(m *Machine) {
@@ -1184,37 +1250,67 @@ func registerGL(m *Machine) {
 			x1, y1 = min(x1, int(g.scissor[0]+g.scissor[2])), min(y1, int(g.scissor[1]+g.scissor[3]))
 		}
 		mask := m.Arg(0)
-		if mask&0x4000 != 0 {
-			var px [4]byte
-			for i := range px {
-				px[i] = clamp8(g.clearCol[i] * 255)
-			}
-			full := g.colorMask == [4]bool{true, true, true, true}
-			for y := y0; y < y1; y++ {
-				row := col.pix[(y*col.w+x0)*4 : (y*col.w+x1)*4]
-				if full && len(row) >= 4 {
-					copy(row, px[:])
-					for k := 4; k < len(row); k *= 2 {
-						copy(row[k:], row[:k])
+		if x0 >= x1 || y0 >= y1 {
+			return
+		}
+		var px [4]byte
+		for i := range px {
+			px[i] = clamp8(g.clearCol[i] * 255)
+		}
+		cmask := g.colorMask
+		full := cmask == [4]bool{true, true, true, true}
+		sten := g.stencilOf(g.drawFBO)
+		wm, sclear := uint8(g.st.writeMask), g.st.clear
+		doCol := mask&0x4000 != 0
+		doSten := mask&0x0400 != 0 && sten != nil && g.st.writeMask&0xff != 0
+		doDep := mask&0x0100 != 0 && dep != nil && g.depthMask
+		cdep := g.clearDepth
+		pix, cw := col.pix, col.w
+		rows := func(ya, yb int) {
+			if doCol {
+				for y := ya; y < yb; y++ {
+					row := pix[(y*cw+x0)*4 : (y*cw+x1)*4]
+					if full && len(row) >= 4 {
+						copy(row, px[:])
+						for k := 4; k < len(row); k *= 2 {
+							copy(row[k:], row[:k])
+						}
+						continue
 					}
-					continue
-				}
-				for i := 0; i+3 < len(row); i += 4 {
-					for ch := 0; ch < 4; ch++ {
-						if g.colorMask[ch] {
-							row[i+ch] = px[ch]
+					for i := 0; i+3 < len(row); i += 4 {
+						for ch := 0; ch < 4; ch++ {
+							if cmask[ch] {
+								row[i+ch] = px[ch]
+							}
 						}
 					}
 				}
 			}
-		}
-		if mask&0x0100 != 0 && dep != nil && g.depthMask {
-			for y := y0; y < y1; y++ {
-				for x := x0; x < x1; x++ {
-					dep[y*col.w+x] = g.clearDepth
+			if doSten {
+				for y := ya; y < yb; y++ {
+					for x := x0; x < x1; x++ {
+						p := &sten[y*cw+x]
+						*p = *p&^wm | sclear&wm
+					}
+				}
+			}
+			if doDep {
+				for y := ya; y < yb; y++ {
+					row := dep[y*cw+x0 : y*cw+x1]
+					for i := range row {
+						row[i] = cdep
+					}
 				}
 			}
 		}
+		// with the queue's workers a clear takes its place among the
+		// triangles (each worker clears its own rows in turn)
+		if q := m.rq; q.async && q.rw != nil && !noAsyncRaster {
+			q.rw.add(rasterJob{y0, y1, rows}, (x1-x0)*(y1-y0))
+			return
+		}
+		m.rq.flush()
+		rows(y0, y1)
 	})
 	reg("_glDrawArrays", func(m *Machine) {
 		g := c()
@@ -1297,6 +1393,7 @@ func registerGL(m *Machine) {
 	m.glCrop = func(t *glTex) ([4]float32, bool) { r, ok := cropRects[t]; return r, ok }
 
 	registerGLES2(m, c)
+	registerStencil(m, c)
 }
 
 // unpackPixels converts app pixel data into RGBA rows.

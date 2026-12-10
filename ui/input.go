@@ -225,6 +225,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.vfKey(vk, down) {
 		return true
 	}
+	if a.scKey(vk, down) {
+		return true
+	}
 	if a.pnpKey(vk, down) {
 		return true
 	}
@@ -284,6 +287,25 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 		if name, ok := vsPad[ac.id]; ok {
 			if name != "" && (playing || !down) {
 				s.VFlashButton(name, down)
+			}
+			return
+		}
+	}
+	if fromPad && s != nil && s.IsSmartCycle() {
+		// the stick and pad steer and work the joystick at once (the game
+		// listens to whichever it needs)
+		if i, ok := map[string]int{"up": 0, "right": 1, "down": 2, "left": 3}[ac.id]; ok {
+			if playing || !down {
+				s.SmartCycleButton([]string{"up", "right", "down", "left"}[i], down)
+				if i == 1 || i == 3 {
+					s.SmartCycleButton(map[int]string{1: "steerright", 3: "steerleft"}[i], down)
+				}
+			}
+			return
+		}
+		if name, ok := scPad[ac.id]; ok {
+			if name != "" && (playing || !down) {
+				s.SmartCycleButton(name, down)
 			}
 			return
 		}
@@ -956,6 +978,10 @@ func (a *App) SaveSlot(slot int) {
 		a.toast("Save states are not available for iOS apps yet")
 		return
 	}
+	if !ok && a.Sess.IsSmartCycle() {
+		a.toast("Save states are not available for Smart Cycle games yet (the games save their own progress)")
+		return
+	}
 	if !ok {
 		a.toast("The tablet cannot be saved while it is being set up")
 		return
@@ -1559,6 +1585,32 @@ func (a *App) vfKey(vk uint32, down bool) bool {
 	a.Sess.VFlashButton(name, down)
 	return true
 }
+
+// scKey passes the PC keyboard to a Smart Cycle game as the bike: Up
+// pedals (with Shift, hard), Down pedals backwards, Left and Right turn the
+// handlebar, W A S D are the joystick and Enter or Space its button (the
+// menus' Select), Backspace the menus' Back, Z and X the handlebar's
+// buttons.
+func (a *App) scKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsSmartCycle() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x26: "pedal", 0x28: "back", 0x10: "fast", 0xA0: "fast", 0xA1: "fast",
+		0x25: "steerleft", 0x27: "steerright", 'W': "up", 'A': "left", 'S': "down", 'D': "right",
+		0x0d: "ok", 0x20: "ok", 'Z': "hleft", 'X': "hright", 0x08: "cancel"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Smart Cycle", name, down)
+	a.Sess.SmartCycleButton(name, down)
+	return true
+}
+
+// scPad gives the Smart Cycle control a controller action works: the pad
+// is the joystick, A its button, B pedals (X backwards, Y hard), the
+// bumpers the handlebar buttons.
+var scPad = map[string]string{"btn_a": "ok", "btn_b": "pedal", "btn_pause": "cancel", "shake": "back", "rotate": "fast",
+	"btn_l": "hleft", "btn_r": "hright", "volup": "", "voldown": ""}
 
 // teleKey passes the PC keyboard to a Telestory: Left and Right turn the
 // page, Z X C V are the red, blue, yellow and green buttons, R is Read To

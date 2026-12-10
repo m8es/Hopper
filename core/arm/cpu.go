@@ -100,11 +100,35 @@ type CPU struct {
 	FPSCR uint32
 	FPEXC uint32
 
-	Insns   uint64
+	Insns uint64
+
 	Trace   func(c *CPU, pc uint32, insn uint32, thumb bool)
 	OnUndef func(c *CPU, pc uint32, insn uint32) bool // return true if handled
 	Log     func(format string, a ...interface{})
 	itAdv   bool
+
+	// what save states don't hold comes last and in one piece, so that
+	// the consoles' saved layouts stay what they were (their state.go
+	// files name "CPU.cpuExtra" as transient)
+	cpuExtra
+}
+
+// cpuExtra is the measuring and translating side of a CPU: nothing of it
+// belongs in a save state.
+type cpuExtra struct {
+	// UncondHist, when set (measuring), counts the unconditional-space
+	// instructions run (NEON mostly), by pattern
+	UncondHist map[uint32]int
+	// InterpHist, when set (measuring), counts by pattern every instruction
+	// the fast interpreter runs: with the translator on, what it didn't take.
+	InterpHist map[uint32]int
+	// NoneHist, when set (measuring), counts the instructions the
+	// translator was asked to begin a block with and couldn't take.
+	NoneHist  map[uint32]int
+	jit       *jit         // the translator, when on (jit_amd64.go)
+	journal   []journalEnt // stores noted while journalOn (the translator's checker)
+	journalOn bool
+	jitTries  int // instructions the interpreter still takes singly (fast.go)
 }
 
 func New(ram []byte, ramBase uint32, bus Bus) *CPU {
@@ -576,3 +600,17 @@ func (c *CPU) String() string {
 // Jump continues execution at addr (bit 0 picks Thumb), as a BX does: for
 // handlers (OnUndef) that finish an instruction's work themselves.
 func (c *CPU) Jump(addr uint32) { c.bxWrite(addr) }
+
+type journalEnt struct {
+	addr uint32
+	n    uint8
+	old  [4]byte
+}
+
+// note records what a store of n bytes at RAM offset off is about to
+// replace.
+func (c *CPU) note(off uint32, n int) {
+	e := journalEnt{addr: off, n: uint8(n)}
+	copy(e.old[:], c.Ram[off:off+uint32(n)])
+	c.journal = append(c.journal, e)
+}
