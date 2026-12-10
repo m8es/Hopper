@@ -48,10 +48,16 @@ type gpuState struct {
 	frameRead []byte
 	// timing, for the log
 	glTime, readTime, stMain, stAll time.Duration
-	glCalls, stN, stLogs            int
-	stAt                            time.Time
-	stInsns                         uint64
-	prof                            *os.File
+	// reading the picture back a frame late (readLater)
+	pboOK                bool
+	pbo                  [2]uint32
+	pboSize              int
+	pboAt                int
+	pboAsked             bool
+	glCalls, stN, stLogs int
+	stAt                 time.Time
+	stInsns              uint64
+	prof                 *os.File
 }
 
 // gpuSpecs are the calls handed on as they are: name, a letter per
@@ -334,6 +340,8 @@ func (m *Machine) startGPU() error {
 		return string(b)
 	}
 	log("gpu: %s; %s; %s; %s", h.Info(), str(0x1F00), str(0x1F01), str(0x1F02))
+	// (HOPPER_READBACK=now: wait for each frame's picture as before)
+	s.pboOK = s.proc("glMapBufferRange") != 0 && s.proc("glUnmapBuffer") != 0 && s.proc("glBufferData") != 0 && os.Getenv("HOPPER_READBACK") != "now"
 	// the window: colour, and depth with stencil
 	var name [1]uint32
 	np := uintptr(unsafe.Pointer(&name[0]))
@@ -750,10 +758,20 @@ func (m *Machine) registerGPU() {
 		s.call("glBindFramebuffer", "ii", 0x8D40, uintptr(s.fbo))
 		tr := time.Now()
 		s.call("glPixelStorei", "ii", 0x0D05, 1)
-		s.call("glReadPixels", "iiiiiip", 0, 0, uintptr(s.w), uintptr(s.h0), 0x1908, 0x1401, uintptr(unsafe.Pointer(&s.frameRead[0])))
+		have := true
+		if s.pboOK {
+			have = s.readLater(n)
+		} else {
+			s.call("glReadPixels", "iiiiiip", 0, 0, uintptr(s.w), uintptr(s.h0), 0x1908, 0x1401, uintptr(unsafe.Pointer(&s.frameRead[0])))
+		}
 		s.call("glPixelStorei", "ii", 0x0D05, 4)
 		s.readTime += time.Since(tr)
 		s.call("glBindFramebuffer", "ii", 0x8D40, bindFBO(s.drawFBO))
+		if !have { // the first frame of all: its picture comes with the next
+			m.frames++
+			m.Ret(1)
+			return
+		}
 		e.frameMu.Lock()
 		if len(e.frame) != n {
 			e.frame = make([]byte, n)
@@ -767,6 +785,47 @@ func (m *Machine) registerGPU() {
 		m.frames++
 		m.Ret(1)
 	})
+}
+
+// readLater asks the card for this frame's picture without waiting for
+// it (into a buffer of the card's own) and takes the picture asked for a
+// frame ago, which is ready by now: waiting for the card to finish each
+// frame before going on cost about 2 ms of every frame. False when no
+// picture is there yet, or the card wouldn't hand one over (then this is
+// not tried again).
+func (s *gpuState) readLater(n int) bool {
+	const pack = 0x88EB
+	if s.pboSize != n {
+		if s.pbo[0] == 0 {
+			s.call("glGenBuffers", "ip", 2, uintptr(unsafe.Pointer(&s.pbo[0])))
+		}
+		for _, b := range s.pbo {
+			s.call("glBindBuffer", "ii", pack, uintptr(b))
+			s.call("glBufferData", "ilpi", pack, uintptr(n), 0, 0x88E1) // GL_STREAM_READ
+		}
+		s.pboSize, s.pboAsked = n, false
+	}
+	s.call("glBindBuffer", "ii", pack, uintptr(s.pbo[s.pboAt]))
+	s.call("glReadPixels", "iiiiiip", 0, 0, uintptr(s.w), uintptr(s.h0), 0x1908, 0x1401, 0)
+	have := false
+	if s.pboAsked {
+		s.call("glBindBuffer", "ii", pack, uintptr(s.pbo[1-s.pboAt]))
+		if p := s.call("glMapBufferRange", "illi", pack, 0, uintptr(n), 1); p != 0 {
+			copy(s.frameRead, unsafe.Slice((*byte)(unsafe.Pointer(p)), n))
+			s.call("glUnmapBuffer", "i", pack)
+			have = true
+		} else {
+			// not to be had this way: the old way, now and from now on
+			s.pboOK = false
+			s.log("gpu: the picture can't be read back later; reading it at once")
+			s.call("glBindBuffer", "ii", pack, 0)
+			s.call("glReadPixels", "iiiiiip", 0, 0, uintptr(s.w), uintptr(s.h0), 0x1908, 0x1401, uintptr(unsafe.Pointer(&s.frameRead[0])))
+			return true
+		}
+	}
+	s.call("glBindBuffer", "ii", pack, 0)
+	s.pboAt, s.pboAsked = 1-s.pboAt, true
+	return have
 }
 
 func f64bits(f float64) uint64 { return *(*uint64)(unsafe.Pointer(&f)) }

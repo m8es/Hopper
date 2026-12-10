@@ -315,7 +315,56 @@ func (j *jit) exitInterwork(count int) {
 	j.d32(uint32(count))
 	j.b(0x41, 0x81, 0xE9) // sub r9d, count
 	j.d32(uint32(count))
-	j.b(0x45, 0x31, 0xD2) // xor r10d, r10d: wherever that is
+	// The block there is looked up here, in the table, and jumped to from
+	// here: with a jump of its own each such place is one the PC's branch
+	// predictor learns (a return usually goes back to the same caller),
+	// which one shared jump in jitCall never was.
+	var miss []int
+	jmiss := func(cc byte) {
+		j.b(cc, 0)
+		miss = append(miss, len(j.buf))
+	}
+	j.b(0x80, 0xBB) // cmp byte [T], 0
+	j.d32(uint32(offT))
+	j.b(0)
+	jmiss(0x75)
+	j.b(0x4D, 0x85, 0xED) // test r13, r13: no table when blocks run singly
+	jmiss(0x74)
+	j.b(0x45, 0x85, 0xC9) // test r9d, r9d: the budget
+	jmiss(0x7E)
+	j.b(0x89, 0xD0)     // mov eax, edx
+	j.b(0x89, 0xD1)     // mov ecx, edx
+	j.b(0xC1, 0xE9, 18) // shr ecx, 18
+	j.b(0x31, 0xC8)     // xor eax, ecx
+	j.b(0x25)           // and eax, the sets
+	j.d32(1<<jitTabBits - 1&^3)
+	j.b(0x48, 0xC1, 0xE0, 4) // shl rax, 4
+	j.b(0x4C, 0x01, 0xE8)    // add rax, r13
+	j.b(0x8D, 0x4A, 0x01)    // lea ecx, [rdx+1]
+	var hit []int
+	for i := 0; i < 4; i++ {
+		if i > 0 {
+			j.b(0x48, 0x83, 0xC0, 16) // add rax, 16
+		}
+		j.b(0x39, 0x08) // cmp [rax], ecx
+		if i < 3 {
+			j.b(0x74, 0)
+			hit = append(hit, len(j.buf))
+		} else {
+			jmiss(0x75)
+		}
+	}
+	for _, h := range hit {
+		j.buf[h-1] = byte(len(j.buf) - h)
+	}
+	j.b(0x48, 0x8B, 0x40, 8)    // mov rax, [rax+8]
+	j.b(0x48, 0x83, 0xF8, 0x01) // cmp rax, 1
+	jmiss(0x76)
+	j.b(0xFF, 0xE0) // jmp rax
+	for _, m := range miss {
+		j.buf[m-1] = byte(len(j.buf) - m)
+	}
+	j.b(0x45, 0x31, 0xD2) // xor r10d, r10d: jitCall looks, or Go does
 	j.b(0xC3)
 }
 
