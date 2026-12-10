@@ -479,7 +479,7 @@ var androidProc = map[string]string{
 		"Hardware\t: QCT APQ8064 FLO\nRevision\t: 0000\nSerial\t\t: 0000000000000000\n",
 	"/sys/devices/system/cpu/present":  "0-1\n",
 	"/sys/devices/system/cpu/possible": "0-1\n",
-	"/proc/meminfo":                    "MemTotal:        1856000 kB\nMemFree:          600000 kB\nBuffers:           20000 kB\nCached:           300000 kB\n",
+	"/proc/meminfo":                    "MemTotal:        3856000 kB\nMemFree:         1600000 kB\nBuffers:           20000 kB\nCached:           300000 kB\n",
 	"/proc/stat":                       "cpu  1000 0 1000 100000 0 0 0 0 0 0\ncpu0 500 0 500 50000 0 0 0 0 0 0\ncpu1 500 0 500 50000 0 0 0 0 0 0\n",
 	"/proc/version":                    "Linux version 3.4.0 (android-build) #1 SMP PREEMPT\n",
 }
