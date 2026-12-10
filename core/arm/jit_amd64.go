@@ -51,11 +51,12 @@ type jitCopy struct {
 }
 
 type jit struct {
-	xq    [8]jitCopy
-	xnext int
-	xcond bool // in an instruction that runs on a condition
-	tab   []jitEnt
-	pages map[uint32]bool // pages with translated code
+	lastSt jitLastStore
+	xq     [8]jitCopy
+	xnext  int
+	xcond  bool // in an instruction that runs on a condition
+	tab    []jitEnt
+	pages  map[uint32]bool // pages with translated code
 	// blocksOn: the blocks begun on a page (a block may be listed twice:
 	// translated again); linksTo: the jumps linked into the blocks begun
 	// on a page. JITInvalidate goes by these and not the whole table.
@@ -430,6 +431,7 @@ func (j *jit) land(at int) {
 		panic("jit: a short jump too far")
 	}
 	j.buf[at-1] = byte(len(j.buf) - at)
+	j.lastSt = jitLastStore{} // (a jump lands here)
 }
 
 func rOff(r uint32) uint32 { return uint32(offR) + 4*r }
@@ -442,6 +444,14 @@ func (j *jit) load(x86 byte, r, pc uint32) {
 		j.d32(pc + 8)
 		return
 	}
+	if st := j.lastSt; st.at == len(j.buf) && st.at > 0 && st.r == r && st.cold == j.inCold && x86 < 8 {
+		// the register was stored from a host register just now, and no
+		// jump lands between: it is there still
+		if st.x86 != x86 {
+			j.b(0x89, 0xC0|st.x86<<3|x86) // mov x86, st.x86
+		}
+		return
+	}
 	j.b(0x8B, 0x83|x86<<3)
 	j.m(rOff(r))
 }
@@ -450,6 +460,16 @@ func (j *jit) load(x86 byte, r, pc uint32) {
 func (j *jit) store(x86 byte, r uint32) {
 	j.b(0x89, 0x83|x86<<3)
 	j.m(rOff(r))
+	j.lastSt = jitLastStore{at: len(j.buf), r: r, x86: x86, cold: j.inCold}
+}
+
+// jitLastStore: the core register the code just written ends by storing,
+// and from which host register (see load).
+type jitLastStore struct {
+	at   int
+	r    uint32
+	x86  byte
+	cold bool
 }
 
 func (j *jit) movImm(x86 byte, v uint32) { j.b(0xB8 + x86); j.d32(v) }
@@ -606,6 +626,7 @@ func (j *jit) leaf(target uint32, k int) bool {
 		if ok, end := j.insn(binary.LittleEndian.Uint32(j.ram[at:]), at, kk); !ok || end {
 			j.buf, j.fix, j.cbuf, j.cfix, j.cabs, j.xbails = j.buf[:nbuf], j.fix[:nfix], j.cbuf[:ncbuf], j.cfix[:ncfix], j.cabs[:ncabs], j.xbails[:nx]
 			j.xq = xq
+			j.lastSt = jitLastStore{}
 			return false
 		}
 	}
@@ -1825,6 +1846,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	j.inlined, j.ram, j.xbails = j.inlined[:0], c.Ram, j.xbails[:0]
 	j.icOffs, j.icCold, j.ccabs = j.icOffs[:0], j.icCold[:0], j.ccabs[:0]
 	j.xq = [8]jitCopy{}
+	j.lastSt = jitLastStore{}
 	var starts [jitMaxLen + 1]int
 	var bails []int // instruction numbers with a bail exit
 	n := 0
@@ -1842,9 +1864,16 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 		nfix, ncbuf, ncfix, ncabs := len(j.fix), len(j.cbuf), len(j.cfix), len(j.cabs)
 		nic, nicc, nccabs := len(j.icOffs), len(j.icCold), len(j.ccabs)
 		j.xcond = insn>>28 < 0xe
+		for _, f := range j.fix { // a jump lands here: what a register held is not known
+			if f.label == n {
+				j.lastSt = jitLastStore{}
+				break
+			}
+		}
 		ok, end := j.insn(insn, a, n)
 		if !ok {
 			// take back what was written of it; the block stops here
+			j.lastSt = jitLastStore{}
 			j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:starts[n]], j.fix[:nfix], j.cbuf[:ncbuf], j.cfix[:ncfix], j.cabs[:ncabs]
 			j.icOffs, j.icCold, j.ccabs = j.icOffs[:nic], j.icCold[:nicc], j.ccabs[:nccabs]
 			if j.Bailed != nil {
