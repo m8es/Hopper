@@ -2229,6 +2229,9 @@ func (j *jit) qStore(x byte, q bool, d uint32) {
 // flushDenormals makes zero (keeping the sign) of the floats in XMM0 that
 // are too small to be normal numbers, as NEON does; XMM1 and XMM2 are used.
 func (j *jit) flushDenormals() {
+	if jitFlush && j.verify == nil {
+		return // (the PC's floating point is set to do it: see jitFlush)
+	}
 	j.b(0x48, 0xB8) // mov rax, the constants
 	j.buf = binary.LittleEndian.AppendUint64(j.buf, uint64(uintptr(unsafe.Pointer(&j.mem[0]))))
 	j.b(0x0F, 0x28, 0xC8)       // movaps xmm1, xmm0
