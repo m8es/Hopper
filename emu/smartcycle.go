@@ -213,11 +213,17 @@ func (s *Session) SmartCycleButton(name string, down bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := s.io.bike
-	// the menus' remote: the joystick is its D-pad, its button A, and
-	// "cancel" B (back)
-	if code := map[string]int{"up": 19, "down": 20, "left": 21, "right": 22, "ok": 96, "cancel": 97}[name]; code != 0 && s.io.m.Halt == "" {
+	// the menus' remote: the joystick is its D-pad and its button A;
+	// "cancel" is the tablet's (or the TV remote's) Back key, which the
+	// games' own Unity screens take as Escape: back one screen (a gamepad's
+	// B reaches them only when Android turns an unused B into Back)
+	if code := map[string]int{"up": 19, "down": 20, "left": 21, "right": 22, "ok": 96}[name]; code != 0 && s.io.m.Halt == "" {
 		m := s.io.m
 		s.guard(func() { m.AndroidKey(code, down, true) })
+	}
+	if name == "cancel" && s.io.m.Halt == "" {
+		m := s.io.m
+		s.guard(func() { m.AndroidKey(4, down, false) }) // KEYCODE_BACK
 	}
 	switch name {
 	case "pedal":
