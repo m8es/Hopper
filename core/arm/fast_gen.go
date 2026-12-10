@@ -1385,7 +1385,7 @@ func f_mvn_asr(c *CPU, insn uint32) {
 
 func f_str_dn(c *CPU, insn uint32) {
 	addr := c.R[insn>>16&15] - insn&0xfff
-	if e := &c.tlbW[c.priv&1][addr>>12&(tlbSize-1)]; addr&3 == 0 && e.tag == addr>>12+1 && e.ram {
+	if e := &c.tlbW[c.priv&1][addr>>12&(tlbSize-1)]; addr&3 == 0 && e.tag == addr>>12+1 && e.ram && !c.journalOn {
 		binary.LittleEndian.PutUint32(c.Ram[e.off|addr&0xfff:], c.R[insn>>12&15])
 	} else {
 		c.Write32(addr, c.R[insn>>12&15])
@@ -1394,7 +1394,7 @@ func f_str_dn(c *CPU, insn uint32) {
 
 func f_str_up(c *CPU, insn uint32) {
 	addr := c.R[insn>>16&15] + insn&0xfff
-	if e := &c.tlbW[c.priv&1][addr>>12&(tlbSize-1)]; addr&3 == 0 && e.tag == addr>>12+1 && e.ram {
+	if e := &c.tlbW[c.priv&1][addr>>12&(tlbSize-1)]; addr&3 == 0 && e.tag == addr>>12+1 && e.ram && !c.journalOn {
 		binary.LittleEndian.PutUint32(c.Ram[e.off|addr&0xfff:], c.R[insn>>12&15])
 	} else {
 		c.Write32(addr, c.R[insn>>12&15])
@@ -1475,7 +1475,7 @@ func f_ldrb_up(c *CPU, insn uint32) {
 
 func f_str_reg(c *CPU, insn uint32) {
 	addr := c.R[insn>>16&15] + c.R[insn&15]<<(insn>>7&31)
-	if e := &c.tlbW[c.priv&1][addr>>12&(tlbSize-1)]; addr&3 == 0 && e.tag == addr>>12+1 && e.ram {
+	if e := &c.tlbW[c.priv&1][addr>>12&(tlbSize-1)]; addr&3 == 0 && e.tag == addr>>12+1 && e.ram && !c.journalOn {
 		binary.LittleEndian.PutUint32(c.Ram[e.off|addr&0xfff:], c.R[insn>>12&15])
 	} else {
 		c.Write32(addr, c.R[insn>>12&15])

@@ -594,6 +594,9 @@ func (c *CPU) ldmstm(p, u, s, w, l bool, rn int, list uint32) {
 		return
 	}
 	span := c.ramSpan(&c.tlbW, addr, n)
+	if c.journalOn {
+		span = nil // through Write32, which notes its stores
+	}
 	if span != nil && !s {
 		k := 0
 		for m := list; m != 0; m &= m - 1 {

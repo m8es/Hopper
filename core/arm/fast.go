@@ -50,6 +50,13 @@ func init() {
 func (c *CPU) runARM(n int) int {
 	i := 0
 	for i < n && !c.T && !c.Halted {
+		if c.jit != nil {
+			// translated code first; what it can't run comes back here
+			if k := c.jit.run(c, n-i); k > 0 {
+				i += k
+				continue
+			}
+		}
 		pc := c.R[15]
 		if pc>>12 != c.xTag {
 			// crossing into another page: let the slow path map it
@@ -90,8 +97,8 @@ func (c *CPU) runARM(n int) int {
 			if c.branch {
 				c.branch = false
 				pc = c.R[15]
-				if c.T || pc&3 != 0 || pc>>12 != tag {
-					break
+				if c.T || pc&3 != 0 || pc>>12 != tag || c.jit != nil {
+					break // (with the translator: a branch's target may be translated)
 				}
 			} else {
 				pc += 4

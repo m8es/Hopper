@@ -520,7 +520,8 @@ func (m *Machine) androidDirExists(p string) bool {
 // writes code.
 func (m *Machine) linuxSyscall(c *arm.CPU) {
 	switch c.R[7] {
-	case 0xf0002: // cacheflush: the processor has no code cache
+	case 0xf0002: // cacheflush: new code was written (the translator forgets the old)
+		c.JITInvalidate(c.R[0], c.R[1])
 		c.R[0] = 0
 	case 224: // gettid
 		c.R[0] = 1000 + m.curThreadID()

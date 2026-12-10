@@ -169,13 +169,16 @@ func registerAndroid(m *Machine) {
 		switch m.Arg(0) {
 		case 224: // gettid
 			m.Ret(1000 + m.curThreadID())
-		case 0xf0002: // cacheflush
-			m.Ret(0) // the processor has no code cache to flush
+		case 0xf0002: // cacheflush: new code was written
+			m.CPU.JITInvalidate(m.Arg(1), m.Arg(2))
+			m.Ret(0)
 		default:
 			retM1(m)
 		}
 	})
-	reg("_cacheflush", ret0)
+	flush := func(m *Machine) { m.CPU.JITInvalidate(m.Arg(0), m.Arg(1)); m.Ret(0) }
+	reg("_cacheflush", flush)
+	reg("___clear_cache", flush)
 	reg("_madvise", ret0)
 	// sysconf with bionic's numbering
 	reg("_sysconf", func(m *Machine) {

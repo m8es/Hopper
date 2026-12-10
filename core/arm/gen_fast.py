@@ -111,7 +111,7 @@ for load in (0, 1):
                 code += ('\tv, ok := c.Read8(addr)\n\tif !ok {\n\t\treturn\n\t}\n' if byte else '\tvar v uint32\n\tif e := &c.tlbR[c.priv&1][%s>>12&(tlbSize-1)]; %s&3 == 0 && e.tag == %s>>12+1 && e.ram {\n\t\tv = binary.LittleEndian.Uint32(c.Ram[e.off|%s&0xfff:])\n\t} else {\n\t\tvar ok bool\n\t\tif v, ok = c.Read32(%s); !ok {\n\t\t\treturn\n\t\t}\n\t}\n' % (('addr',)*5))
                 code += '\tif rt := insn >> 12 & 15; rt != 15 {\n\t\tc.R[rt] = v\n\t} else {\n\t\tc.bxWrite(v)\n\t}\n'
             else:
-                code += ('\tc.Write8(addr, c.R[insn>>12&15])\n' if byte else '\tif e := &c.tlbW[c.priv&1][addr>>12&(tlbSize-1)]; addr&3 == 0 && e.tag == addr>>12+1 && e.ram {\n\t\tbinary.LittleEndian.PutUint32(c.Ram[e.off|addr&0xfff:], c.R[insn>>12&15])\n\t} else {\n\t\tc.Write32(addr, c.R[insn>>12&15])\n\t}\n')
+                code += ('\tc.Write8(addr, c.R[insn>>12&15])\n' if byte else '\tif e := &c.tlbW[c.priv&1][addr>>12&(tlbSize-1)]; addr&3 == 0 && e.tag == addr>>12+1 && e.ram && !c.journalOn {\n\t\tbinary.LittleEndian.PutUint32(c.Ram[e.off|addr&0xfff:], c.R[insn>>12&15])\n\t} else {\n\t\tc.Write32(addr, c.R[insn>>12&15])\n\t}\n')
             code += '}\n'
             out.append(code)
             for hi, lo, ix in idx_iter():
@@ -127,7 +127,7 @@ for load in (0, 1):
             code += ('\tv, ok := c.Read8(addr)\n\tif !ok {\n\t\treturn\n\t}\n' if byte else '\tvar v uint32\n\tif e := &c.tlbR[c.priv&1][%s>>12&(tlbSize-1)]; %s&3 == 0 && e.tag == %s>>12+1 && e.ram {\n\t\tv = binary.LittleEndian.Uint32(c.Ram[e.off|%s&0xfff:])\n\t} else {\n\t\tvar ok bool\n\t\tif v, ok = c.Read32(%s); !ok {\n\t\t\treturn\n\t\t}\n\t}\n' % (('addr',)*5))
             code += '\tif rt := insn >> 12 & 15; rt != 15 {\n\t\tc.R[rt] = v\n\t} else {\n\t\tc.bxWrite(v)\n\t}\n'
         else:
-            code += ('\tc.Write8(addr, c.R[insn>>12&15])\n' if byte else '\tif e := &c.tlbW[c.priv&1][addr>>12&(tlbSize-1)]; addr&3 == 0 && e.tag == addr>>12+1 && e.ram {\n\t\tbinary.LittleEndian.PutUint32(c.Ram[e.off|addr&0xfff:], c.R[insn>>12&15])\n\t} else {\n\t\tc.Write32(addr, c.R[insn>>12&15])\n\t}\n')
+            code += ('\tc.Write8(addr, c.R[insn>>12&15])\n' if byte else '\tif e := &c.tlbW[c.priv&1][addr>>12&(tlbSize-1)]; addr&3 == 0 && e.tag == addr>>12+1 && e.ram && !c.journalOn {\n\t\tbinary.LittleEndian.PutUint32(c.Ram[e.off|addr&0xfff:], c.R[insn>>12&15])\n\t} else {\n\t\tc.Write32(addr, c.R[insn>>12&15])\n\t}\n')
         code += '}\n'
         out.append(code)
         for hi, lo, ix in idx_iter():
