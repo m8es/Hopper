@@ -553,6 +553,42 @@ func TestJITSaturationFlag(t *testing.T) {
 	}
 }
 
+// A translated SVC goes to the SVC hook, and an import's stub (SVC, BX
+// LR) returns straight to its caller; a hook that sends the CPU elsewhere
+// is obeyed.
+func TestJITSystemCall(t *testing.T) {
+	for _, redirect := range []bool{false, true} {
+		calls := 0
+		c := jitProgram(t, false, 20000, func(c *CPU) {
+			binary.LittleEndian.PutUint32(c.Ram[0x3000:], 0xef000007) // svc #7
+			binary.LittleEndian.PutUint32(c.Ram[0x3004:], 0xe12fff1e) // bx lr
+			binary.LittleEndian.PutUint32(c.Ram[0x3100:], 0xe2800c01) // 3100: add r0, r0, #256
+			binary.LittleEndian.PutUint32(c.Ram[0x3104:], 0xe12fff1e) // bx lr
+			c.SetSVCHook(func(c *CPU, imm uint32) {
+				calls++
+				c.R[0] += imm
+				if redirect {
+					c.R[15] = 0x3100
+				}
+			})
+		},
+			0xe3a00000, // 1000 mov r0, #0
+			0xe3a05064, // 1004 mov r5, #100
+			0xeb0007fc, // 1008 bl 3000
+			0xe2555001, // 100c subs r5, r5, #1
+			0x1afffffc, // 1010 bne 1008
+			0xeafffffe, // 1014 b .
+		)
+		want := uint32(100 * 7)
+		if redirect {
+			want = 100 * (7 + 256)
+		}
+		if c.R[0] != want || calls != 100 || c.R[5] != 0 {
+			t.Errorf("redirect %v: r0 %d after %d calls (r5 %d), want %d after 100", redirect, c.R[0], calls, c.R[5], want)
+		}
+	}
+}
+
 // A float too small to be normal goes to a double and back whole, also
 // in translated code run with such numbers flushed (Mono keeps floats as
 // doubles; a float field may hold an integer's bits).

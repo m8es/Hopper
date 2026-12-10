@@ -126,6 +126,8 @@ type cpuExtra struct {
 	// translator was asked to begin a block with and couldn't take.
 	NoneHist  map[uint32]int
 	jit       *jit         // the translator, when on (jit_amd64.go)
+	svcFn     SVCHook      // the SVC hook (SetSVCHook)
+	jitSVC    uint32       // the number of the SVC translated code left by
 	journal   []journalEnt // stores noted while journalOn (the translator's checker)
 	journalOn bool
 	jitTries  int // instructions the interpreter still takes singly (fast.go)

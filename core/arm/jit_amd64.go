@@ -129,6 +129,7 @@ var (
 	offXV = int32(unsafe.Offsetof(CPU{}.exclValid))
 	offXA = int32(unsafe.Offsetof(CPU{}.exclAddr))
 	offFP = int32(unsafe.Offsetof(CPU{}.FPSCR))
+	offSV = int32(unsafe.Offsetof(CPU{}.cpuExtra) + unsafe.Offsetof(cpuExtra{}.jitSVC))
 	jitOK = unsafe.Offsetof(CPU{}.V) == unsafe.Offsetof(CPU{}.C)+1
 )
 
@@ -350,6 +351,34 @@ func (j *jit) run(c *CPU, budget int) int {
 			j.fault += fmt.Sprintf("; registers %x", c.R)
 			c.Halted = true
 			break
+		}
+		if site == 3 {
+			// a system call: the hook does it here and now; with none, the
+			// interpreter takes the SVC (the exception) from the start
+			site = 0
+			h := c.svcFn
+			if h == nil {
+				c.R[15] -= 4
+				total--
+				j.stats.ran--
+				c.jitTries = max(c.jitTries, 1)
+				break
+			}
+			at := c.R[15]
+			h(c, c.jitSVC)
+			c.branch = false
+			// an import's stub is SVC, BX LR: the return too
+			if c.R[15] == at && at+4 <= j.lim && binary.LittleEndian.Uint32(c.Ram[at:]) == 0xe12fff1e {
+				if lr := c.R[14]; lr&1 == 0 {
+					c.R[15] = lr
+					total++
+					j.stats.ran++
+				}
+			}
+			if c.T || c.Halted || c.IRQLine || c.FIQLine || total >= budget {
+				break
+			}
+			continue
 		}
 		if site == 1 {
 			// the interpreter's turn, for the one instruction the block
@@ -1041,6 +1070,18 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 			return true, false
 		}
 		return j.neon(insn, pc, k), false
+	}
+	if insn>>24 == 0xef && j.verify == nil {
+		// SVC: back to jitCall, which hands it to the SVC hook (when
+		// there is one) without the interpreter's exception path
+		j.setPC(pc + 4)
+		j.b(0xC7, 0x83) // mov dword [the SVC's number], imm
+		j.m(uint32(offSV))
+		j.d32(insn & 0xffffff)
+		j.spend(k + 1)
+		j.b(0x41, 0xBA, 3, 0, 0, 0) // mov r10d, 3: a system call
+		j.leave()
+		return true, true
 	}
 	if insn&0x0fffff00 == 0x0320f000 && insn&0xff != 3 {
 		return true, false // NOP, YIELD and the other hints but WFI
@@ -1874,7 +1915,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	for _, a := range j.cabs { // the addresses of this block's own jumps
 		binary.LittleEndian.PutUint64(j.cbuf[a[0]:], uint64(base)+uint64(a[1]))
 	}
-	cbase := uintptr(unsafe.Pointer(&j.mem[cold]))
+	cbase := uintptr(unsafe.Pointer(&j.mem[0])) + uintptr(cold) // (cold may be the arena's end: a block with no seldom-run code)
 	for _, a := range j.ccabs {
 		binary.LittleEndian.PutUint64(j.cbuf[a[0]:], uint64(cbase)+uint64(a[1]))
 	}
