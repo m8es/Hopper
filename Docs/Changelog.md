@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.33.26 (not released yet)
+- Smart Cycle: the Controls page lists the bike's keys and controller buttons (Up pedals, Shift
+  with it pedals hard, Down pedals backwards, Left and Right steer, W A S D the joystick, Enter
+  or Space its button, Backspace Back, Z and X the handlebar buttons).
+- Smart Cycle: faster. Calls to the games' many one-line functions are done in place, and whole
+  128-bit values move in one piece: SpongeBob's race takes about a fifth less of the processor
+  and Barbie Dreamtopia's about a quarter less than in 0.33.25.
+- Smart Cycle: voices in Blaze and the Monster Machines ring less: the sound of the games'
+  own sound engine is brought to Hopper's rate through a proper filter.
+
 ## 0.33.25 (10 December 2026)
 - New console: the Smart Cycle (Fisher-Price's 2015 Think & Learn bike). Its games are Android
   tablet apps, and Hopper runs them itself: no firmware and no Android are needed. Put each
