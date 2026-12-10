@@ -126,3 +126,29 @@ func TestNeonRecipEstimates(t *testing.T) {
 		t.Errorf("vrecpe.u32: %#x", c.D[4])
 	}
 }
+
+// VLD1 and VST1 of whole registers take a short way once the page is in
+// the TLB (the second of each here); both ways give the same.
+func TestNeonWholeRegisterLoadStore(t *testing.T) {
+	c := runNeon(t, func(c *CPU) {
+		c.R[0], c.R[1], c.R[2] = 0x1000, 0x2000, 0x2100
+		for i := 0; i < 16; i++ {
+			c.Ram[0x1000+i] = byte(0x11*i + 3)
+		}
+	},
+		0xf4200a0f, // vld1.8 {d0,d1}, [r0]
+		0xf4202a0f, // vld1.8 {d2,d3}, [r0]
+		0xf4010a0f, // vst1.8 {d0,d1}, [r1]
+		0xf4022a0f, // vst1.8 {d2,d3}, [r2]
+	)
+	want0 := binary.LittleEndian.Uint64(c.Ram[0x1000:])
+	want1 := binary.LittleEndian.Uint64(c.Ram[0x1008:])
+	if c.D[0] != want0 || c.D[1] != want1 || c.D[2] != want0 || c.D[3] != want1 {
+		t.Errorf("loaded %#x %#x and %#x %#x, want %#x %#x", c.D[0], c.D[1], c.D[2], c.D[3], want0, want1)
+	}
+	for _, a := range []int{0x2000, 0x2100} {
+		if string(c.Ram[a:a+16]) != string(c.Ram[0x1000:0x1010]) {
+			t.Errorf("stored at %#x: % x", a, c.Ram[a:a+16])
+		}
+	}
+}

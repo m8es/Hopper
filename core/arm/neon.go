@@ -1,6 +1,7 @@
 package arm
 
 import (
+	"encoding/binary"
 	"math"
 	"math/bits"
 )
@@ -1532,7 +1533,11 @@ func (c *CPU) neonMem(insn uint32) bool {
 		}
 		esize := uint32(1) << size
 		per := 8 / esize
-		if ilv == 1 {
+		if ilv == 1 && d+nregs <= 32 && c.neonSpan(load, addr, d, nregs) {
+			// whole registers straight from or to RAM (little-endian:
+			// the element size makes no difference)
+			total = nregs * 8
+		} else if ilv == 1 {
 			// VLD1/VST1: registers in order
 			a := addr
 			for r := uint32(0); r < nregs; r++ {
@@ -1650,6 +1655,28 @@ func (c *CPU) neonMem(insn uint32) bool {
 		c.R[rn] = addr + total
 	default:
 		c.R[rn] = addr + c.R[rm]
+	}
+	return true
+}
+
+// neonSpan moves n whole D registers from d between RAM at addr and the
+// registers, when that is one stretch of RAM within a page; false if not
+// (the caller goes element by element).
+func (c *CPU) neonSpan(load bool, addr, d, n uint32) bool {
+	tlb := &c.tlbW
+	if load {
+		tlb = &c.tlbR
+	}
+	span := c.ramSpan(tlb, addr, n*2)
+	if span == nil {
+		return false
+	}
+	for r := uint32(0); r < n; r++ {
+		if load {
+			c.D[d+r] = binary.LittleEndian.Uint64(span[r*8:])
+		} else {
+			binary.LittleEndian.PutUint64(span[r*8:], c.D[d+r])
+		}
 	}
 	return true
 }
