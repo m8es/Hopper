@@ -174,8 +174,15 @@ func (s *Session) iosLoop() {
 					m.RunFrameFor(dt)
 				}
 			})
-			if ok && m.Halt != "" && s.crash == "" {
-				s.crash = m.Halt
+			if ok && m.Halt != "" && s.crash == "" && !s.off {
+				// the app stopped: say so in the window (and, unless it
+				// closed itself normally, on the Problems page)
+				s.setOff(true)
+				if strings.HasPrefix(m.Halt, "the app exited (0)") {
+					s.offWhy, s.offFine = "The game closed itself. Start it again from Games.", true
+				} else {
+					s.offWhy = "The game stopped: it ran into something Hopper can't handle yet (" + m.Halt + ")."
+				}
 			}
 			if ok && s.crash == "" {
 				var pcm []byte

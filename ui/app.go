@@ -1396,7 +1396,7 @@ func (a *App) Draw(c *Canvas) {
 			}
 			why += ", as it does when left alone for a while. Turn it on again from Games."
 		}
-		if a.Sess.OffReason() != "" {
+		if a.Sess.OffReason() != "" && !a.Sess.OffNormal() {
 			a.logProblem("while running", why)
 		}
 		a.PowerOff()
