@@ -153,6 +153,7 @@ func registerOpenSL(m *Machine) {
 			o.rate = int(m.r32(format+8) / 1000) // milliHertz
 			o.bits = int(m.r32(format + 12))
 		}
+		m.Log("android: OpenSL player at %d Hz, %d channels, %d bits", o.rate, o.channels, o.bits)
 		m.w32(m.Arg(1), p)
 		x := m.mix()
 		x.addPull(o.id, func(n int, buf []float32) { m.slRender(o, n, buf) })
