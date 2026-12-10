@@ -350,6 +350,19 @@ func TestJITForms(t *testing.T) {
 		0xf3bb0742, // vcvt.s32.f32 q0, q1
 		0xf3bb0701, // vcvt.s32.f32 d0, d1
 		0xf3ba0081, // vtrn.32 d0, d1
+		0xf26326b2, // vmin.s32 d18, d19, d18
+		0xf26316a1, // vmax.s32 d17, d19, d17
+		0xf2220644, // vmax.s32 q0, q1, q2
+		0xf2220654, // vmin.s32 q0, q1, q2
+		0xf3f622a2, // vqmovn.s32 d18, q9
+		0xf3b202a2, // vqmovn.s16 d0, q9
+		0xf3b20262, // vqmovun.s16 d0, q9
+		0xeefd0ac0, // vcvt.s32.f32 s1, s0
+		0xeef80ae0, // vcvt.f32.s32 s1, s1
+		0xee110a21, // vnmls.f32 s0, s2, s3
+		0xee110a61, // vnmla.f32 s0, s2, s3
+		0xee512ba3, // vnmls.f64 d18, d17, d19
+		0xee512be3, // vnmla.f64 d18, d17, d19
 	}
 	for _, f := range forms {
 		seed := uint32(0x9e3779b9)
