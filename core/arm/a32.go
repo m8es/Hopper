@@ -918,6 +918,9 @@ func (c *CPU) srs(p, u, w bool, mode uint32) {
 }
 
 func (c *CPU) execARMUncond(insn uint32) {
+	if c.UncondHist != nil {
+		c.UncondHist[insn&0xffb00f50]++
+	}
 	switch {
 	case insn&0xfe000000 == 0xf2000000: // Advanced SIMD data processing
 		if !c.neonData(insn) {

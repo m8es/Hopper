@@ -31,7 +31,7 @@ const (
 	jitTabBits = 20
 	jitHot     = 12 // runs of a block's start before it is translated
 	jitMaxLen  = 48 // instructions in a block
-	jitArena   = 48 << 20
+	jitArena   = 160 << 20
 	jitNone    = 1 // a start that can't be translated
 )
 
@@ -50,6 +50,8 @@ type jit struct {
 	lim   uint32
 	buf   []byte
 	fix   []jitFix
+	abs   [][2]int  // where a block needs its own address: at, of what offset
+	links []uintptr // the jumps linked to other blocks
 	stats struct{ blocks, insns, bails, flushes int }
 	// Verify, when set (tests), runs every block the interpreter's way
 	// too and reports the first difference
@@ -71,6 +73,8 @@ var (
 	offV  = int32(unsafe.Offsetof(CPU{}.V))
 	offT  = int32(unsafe.Offsetof(CPU{}.T))
 	offD  = int32(unsafe.Offsetof(CPU{}.D))
+	offXV = int32(unsafe.Offsetof(CPU{}.exclValid))
+	offXA = int32(unsafe.Offsetof(CPU{}.exclAddr))
 	offFP = int32(unsafe.Offsetof(CPU{}.FPSCR))
 	jitOK = unsafe.Offsetof(CPU{}.V) == unsafe.Offsetof(CPU{}.C)+1
 )
@@ -112,6 +116,12 @@ func (c *CPU) JITInvalidate(lo, hi uint32) {
 		return
 	}
 	j.stats.flushes++
+	// no block goes straight on into another until linked again (one of
+	// them may be among those forgotten)
+	for _, site := range j.links {
+		*(*int32)(unsafe.Pointer(site)) = 0
+	}
+	j.links = j.links[:0]
 	for i := range j.tab {
 		if e := &j.tab[i]; e.tag != 0 && e.tag-1 >= lo && e.tag-1 < hi {
 			*e = jitEnt{}
@@ -128,13 +138,14 @@ func (c *CPU) JITStats() string {
 	return fmt.Sprintf("%d blocks of %d instructions, %d kB of code, %d flushes", s.blocks, s.insns, c.jit.used>>10, s.flushes)
 }
 
-func jitCall(code uintptr, cpu unsafe.Pointer, ram unsafe.Pointer, lim uint32) uint32
+func jitCall(code uintptr, cpu unsafe.Pointer, ram unsafe.Pointer, lim uint32, budget uint32) (n uint32, site uintptr)
 
 // run runs translated blocks from R15 on, for about budget instructions,
 // and returns how many ran: 0 when the code at R15 isn't translated (the
 // interpreter then runs at least one instruction).
 func (j *jit) run(c *CPU, budget int) int {
 	total := 0
+	var site uintptr // the jump the last block left by, when it can be linked
 	for {
 		pc := c.R[15]
 		e := j.find(pc)
@@ -145,7 +156,11 @@ func (j *jit) run(c *CPU, budget int) int {
 			if e.hits++; e.hits < jitHot {
 				break
 			}
+			was := j.stats.flushes
 			code, n := j.compile(c, pc)
+			if j.stats.flushes != was {
+				site = 0 // the arena began again: the jump is gone
+			}
 			e.tag, e.code, e.n = pc+1, code, uint16(n)
 		}
 		if e.code == jitNone {
@@ -155,7 +170,14 @@ func (j *jit) run(c *CPU, budget int) int {
 		if j.verify != nil {
 			n = j.runVerified(c, e.code, pc, int(e.n))
 		} else {
-			n = int(jitCall(e.code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim))
+			if site != 0 {
+				// straight on from that block to this one from now on
+				*(*int32)(unsafe.Pointer(site)) = int32(int64(e.code) - int64(site+4))
+				j.links = append(j.links, site)
+			}
+			var k uint32
+			k, site = jitCall(e.code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim, uint32(max(budget-total, 1)))
+			n = int(k)
 		}
 		total += n
 		if n == 0 || c.T || total >= budget {
@@ -204,12 +226,37 @@ func (j *jit) jcc(cc byte, label int) {
 	j.d32(0)
 }
 
-// exit leaves the block: R15 = next, the count in EAX.
+// exit leaves the block for a known address: R15 = next, count more
+// instructions run. It goes straight on into next's block when that is
+// translated and linked here (run links it), unless the budget is spent.
 func (j *jit) exit(next uint32, count int) {
 	j.b(0xC7, 0x83)
 	j.d32(rOff(15))
 	j.d32(next)
-	j.movImm(0, uint32(count))
+	j.b(0x41, 0x81, 0xC0) // add r8d, count
+	j.d32(uint32(count))
+	j.b(0x41, 0x81, 0xE9) // sub r9d, count
+	j.d32(uint32(count))
+	j.b(0x0F, 0x8E, 16, 0, 0, 0) // jle done (the budget is spent)
+	j.b(0xE9)                    // jmp to the next block; to the next line until linked
+	site := len(j.buf)
+	j.d32(0)
+	j.b(0x49, 0xBA) // mov r10, where the jump's target is written
+	j.abs = append(j.abs, [2]int{len(j.buf), site})
+	j.buf = append(j.buf, 0, 0, 0, 0, 0, 0, 0, 0)
+	j.b(0xC3)
+	j.b(0x45, 0x31, 0xD2) // done: xor r10d, r10d
+	j.b(0xC3)
+}
+
+// exitBack leaves the block before instruction k, for the interpreter.
+func (j *jit) exitBack(pc uint32, count int) {
+	j.b(0xC7, 0x83)
+	j.d32(rOff(15))
+	j.d32(pc)
+	j.b(0x41, 0x81, 0xC0)
+	j.d32(uint32(count))
+	j.b(0x45, 0x31, 0xD2)
 	j.b(0xC3)
 }
 
@@ -226,7 +273,9 @@ func (j *jit) exitInterwork(count int) {
 	j.b(0x21, 0xCA)       // and edx, ecx
 	j.b(0x89, 0x93)       // mov [R15], edx
 	j.d32(rOff(15))
-	j.movImm(0, uint32(count))
+	j.b(0x41, 0x81, 0xC0) // add r8d, count
+	j.d32(uint32(count))
+	j.b(0x45, 0x31, 0xD2) // xor r10d, r10d
 	j.b(0xC3)
 }
 
@@ -687,8 +736,48 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 		}
 		return false, false
 	}
+	if insn&0x0ff00fff == 0x01900f9f { // LDREX
+		rn, rt := insn>>16&15, insn>>12&15
+		if rn == 15 || rt == 15 {
+			return false, false
+		}
+		j.load(0, rn, pc)
+		j.boundsCheck(k)
+		j.b(0x8B, 0x14, 0x06)
+		j.store(2, rt)
+		j.b(0x89, 0x83) // mov [exclAddr], eax
+		j.d32(uint32(offXA))
+		j.flagImm(offXV, 1)
+		return true, false
+	}
+	if insn&0x0ff00ff0 == 0x01800f90 { // STREX
+		rn, rd, rt := insn>>16&15, insn>>12&15, insn&15
+		if rn == 15 || rd == 15 || rt == 15 || rd == rn || rd == rt {
+			return false, false
+		}
+		j.load(0, rn, pc)
+		j.boundsCheck(k)
+		j.b(0x80, 0xBB) // cmp byte [exclValid], 0
+		j.d32(uint32(offXV))
+		j.b(0)
+		j.b(0x74, 29)   // je fail
+		j.b(0x3B, 0x83) // cmp eax, [exclAddr]
+		j.d32(uint32(offXA))
+		j.b(0x75, 21) // jne fail
+		j.load(2, rt, pc)
+		j.b(0x89, 0x14, 0x06)
+		j.b(0xC7, 0x83) // mov dword [rd], 0
+		j.d32(rOff(rd))
+		j.d32(0)
+		j.b(0xEB, 10)   // jmp done
+		j.b(0xC7, 0x83) // fail: mov dword [rd], 1
+		j.d32(rOff(rd))
+		j.d32(1)
+		j.flagImm(offXV, 0) // done
+		return true, false
+	}
 	if insn&(1<<24) != 0 || insn&(1<<20) != 0 {
-		return false, false // SWP and the exclusives; flags
+		return false, false // SWP and the other exclusives; flags
 	}
 	rd, ra, rs, rm := insn>>16&15, insn>>12&15, insn>>8&15, insn&15
 	if rd == 15 || ra == 15 || rs == 15 || rm == 15 {
@@ -831,7 +920,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	if pc&3 != 0 || pc >= j.lim {
 		return jitNone, 0
 	}
-	j.buf, j.fix = j.buf[:0], j.fix[:0]
+	j.buf, j.fix, j.abs = j.buf[:0], j.fix[:0], j.abs[:0]
 	var starts [jitMaxLen + 1]int
 	var bails []int // instruction numbers with a bail exit
 	n := 0
@@ -839,11 +928,11 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	for a := pc; n < jitMaxLen; a += 4 {
 		insn := binary.LittleEndian.Uint32(c.Ram[a:])
 		starts[n] = len(j.buf)
-		nfix := len(j.fix)
+		nfix, nabs := len(j.fix), len(j.abs)
 		ok, end := j.insn(insn, a, n)
 		if !ok {
 			// take back what was written of it; the block stops here
-			j.buf, j.fix = j.buf[:starts[n]], j.fix[:nfix]
+			j.buf, j.fix, j.abs = j.buf[:starts[n]], j.fix[:nfix], j.abs[:nabs]
 			if j.Bailed != nil {
 				j.Bailed[insn&0x0ff000f0]++
 			}
@@ -874,7 +963,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	bailAt := map[int]int{}
 	for _, k := range bails {
 		bailAt[k] = len(j.buf)
-		j.exit(pc+4*uint32(k), k)
+		j.exitBack(pc+4*uint32(k), k)
 	}
 	for _, f := range j.fix {
 		target := 0
@@ -888,6 +977,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	if j.used+len(j.buf) > len(j.mem) {
 		// the arena is full: start again
 		j.used = 0
+		j.links = j.links[:0]
 		clear(j.pages)
 		for i := range j.tab {
 			j.tab[i] = jitEnt{}
@@ -895,6 +985,10 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 		j.stats.flushes++
 	}
 	code := j.mem[j.used : j.used+len(j.buf)]
+	base := uintptr(unsafe.Pointer(&code[0]))
+	for _, a := range j.abs { // the addresses of this block's own jumps
+		binary.LittleEndian.PutUint64(j.buf[a[0]:], uint64(base)+uint64(a[1]))
+	}
 	copy(code, j.buf)
 	j.used += (len(j.buf) + 15) &^ 15
 	j.pages[pc>>12] = true
@@ -913,8 +1007,10 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		t          bool
 		d          [32]uint64
 		fpscr      uint32
+		xv         bool
+		xa         uint32
 	}
-	get := func() state { return state{c.R, c.N, c.Z, c.C, c.V, c.T, c.D, c.FPSCR} }
+	get := func() state { return state{c.R, c.N, c.Z, c.C, c.V, c.T, c.D, c.FPSCR, c.exclValid, c.exclAddr} }
 	before := get()
 	c.journal = c.journal[:0]
 	c.journalOn = true
@@ -950,8 +1046,9 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		copy(c.Ram[e.addr:], e.old[:e.n])
 	}
 	c.R, c.N, c.Z, c.C, c.V, c.T = before.r, before.n, before.z, before.c, before.v, before.t
-	c.D, c.FPSCR = before.d, before.fpscr
-	nj := int(jitCall(code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim))
+	c.D, c.FPSCR, c.exclValid, c.exclAddr = before.d, before.fpscr, before.xv, before.xa
+	njk, _ := jitCall(code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim, 1<<20)
+	nj := int(njk)
 	got := get()
 	if nj > ni {
 		j.verify(fmt.Sprintf("block %#x: ran %d instructions, the interpreter %d", pc, nj, ni))
@@ -995,7 +1092,7 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		}
 	}
 	c.R, c.N, c.Z, c.C, c.V, c.T = want.r, want.n, want.z, want.c, want.v, want.t
-	c.D, c.FPSCR = want.d, want.fpscr
+	c.D, c.FPSCR, c.exclValid, c.exclAddr = want.d, want.fpscr, want.xv, want.xa
 	return ni
 }
 

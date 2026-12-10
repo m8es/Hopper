@@ -102,13 +102,16 @@ type CPU struct {
 
 	Insns uint64
 
-	jit       *jit         // the translator, when on (jit_amd64.go)
-	journal   []journalEnt // stores noted while journalOn (the translator's checker)
-	journalOn bool
-	Trace     func(c *CPU, pc uint32, insn uint32, thumb bool)
-	OnUndef   func(c *CPU, pc uint32, insn uint32) bool // return true if handled
-	Log       func(format string, a ...interface{})
-	itAdv     bool
+	// UncondHist, when set (measuring), counts the unconditional-space
+	// instructions run (NEON mostly), by pattern
+	UncondHist map[uint32]int
+	jit        *jit         // the translator, when on (jit_amd64.go)
+	journal    []journalEnt // stores noted while journalOn (the translator's checker)
+	journalOn  bool
+	Trace      func(c *CPU, pc uint32, insn uint32, thumb bool)
+	OnUndef    func(c *CPU, pc uint32, insn uint32) bool // return true if handled
+	Log        func(format string, a ...interface{})
+	itAdv      bool
 }
 
 func New(ram []byte, ramBase uint32, bus Bus) *CPU {

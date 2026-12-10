@@ -9,7 +9,7 @@ import (
 
 // jitProgram runs ARM code with the translator checking itself against
 // the interpreter, and returns the CPU.
-func jitProgram(t *testing.T, steps int, setup func(c *CPU), insns ...uint32) *CPU {
+func jitProgram(t *testing.T, check bool, steps int, setup func(c *CPU), insns ...uint32) *CPU {
 	ram := make([]byte, 2<<20)
 	c := New(ram, 0, nil)
 	c.Reset()
@@ -20,7 +20,9 @@ func jitProgram(t *testing.T, steps int, setup func(c *CPU), insns ...uint32) *C
 	if !c.EnableJIT() {
 		t.Skip("no translator here")
 	}
-	c.JITVerify(func(s string) { t.Error(s) })
+	if check {
+		c.JITVerify(func(s string) { t.Error(s) })
+	}
 	if setup != nil {
 		setup(c)
 	}
@@ -31,8 +33,14 @@ func jitProgram(t *testing.T, steps int, setup func(c *CPU), insns ...uint32) *C
 }
 
 func TestJITLoop(t *testing.T) {
+	for _, check := range []bool{true, false} { // checked block by block; and linked, as it runs
+		testJITLoop(t, check)
+	}
+}
+
+func testJITLoop(t *testing.T, check bool) {
 	// sum the words of a table, with pushes, flags and a call
-	c := jitProgram(t, 200000, func(c *CPU) {
+	c := jitProgram(t, check, 200000, func(c *CPU) {
 		c.R[13] = 0x80000
 		for i := 0; i < 100; i++ {
 			binary.LittleEndian.PutUint32(c.Ram[0x4000+4*i:], uint32(i*i+7))
@@ -72,8 +80,13 @@ func TestJITLoop(t *testing.T) {
 	}
 	ref.Enter(0x1000)
 	ref.Run(200000)
-	if c.R != ref.R {
+	if c.R != ref.R && check {
 		t.Errorf("registers %x, want %x", c.R, ref.R)
+	}
+	if r, w := c.R, ref.R; !check && (r[0] != w[0] || r[13] != w[13] || r[2] != 0) {
+		// (linked blocks overrun the budget by a block: the spin at the
+		// end may stop an instruction apart)
+		t.Errorf("linked: registers %x, want %x", c.R, ref.R)
 	}
 	t.Log(c.JITStats())
 }
