@@ -1724,6 +1724,20 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 	switches := map[string]bool{} // buttons that switch something: green on, grey off
 	bar := []barButton{{"Home", a.tapHome}, {"Shake", a.Shake}, {"Rotate", a.rotate}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
 		{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+	if a.Sess.IsSmartCycle() {
+		// a bike, not a tablet: its Back button and the handlebar button
+		// that moves most of the games' menus on (no save states here: the
+		// games keep their own progress)
+		sess := a.Sess
+		tap := func(name string) func() {
+			return func() {
+				sess.SmartCycleButton(name, true)
+				time.AfterFunc(150*time.Millisecond, func() { sess.SmartCycleButton(name, false) })
+			}
+		}
+		bar = []barButton{{"Back", tap("cancel")}, {"Bike button", tap("hleft")}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
+			{"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+	}
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 		if a.Sess.IsMobiGo() { // back to the console's menu: it starts again, the cartridge still in

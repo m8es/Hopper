@@ -11,7 +11,7 @@ import "math"
 
 // canTilt reports whether the running console has a motion sensor.
 func (a *App) canTilt() bool {
-	return a.Sess != nil && (a.Sess.IsMobiGo() || !a.Sess.Upright())
+	return a.Sess != nil && (a.Sess.IsMobiGo() || !a.Sess.Upright()) && !a.Sess.IsSmartCycle()
 }
 
 // tiltPadAt moves the pad's dot to the pointer.
