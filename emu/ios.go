@@ -119,6 +119,9 @@ func safeName(s string) string {
 
 func (s *Session) iosLoop() {
 	defer close(s.done)
+	// the graphics card's context belongs to this goroutine's thread
+	// (AndroidStart locks it there): it ends here too
+	defer s.guard(func() { s.io.m.StopGPU() })
 	const frame = time.Second / 60
 	next := time.Now()
 	winStart, winFrames := time.Now(), 0

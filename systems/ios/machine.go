@@ -38,30 +38,36 @@ type Machine struct {
 	bike bikeState // the Smart Cycle's bike (smartcycle.go)
 	// AndroidTV makes an Android app see a TV box (a remote, no touch
 	// screen): set before AndroidStart
-	AndroidTV      bool
-	fontsByName    map[string]*ttf.Font                   // the app's own fonts (fonts.go)
-	mkFont         func(name uint32, size float32) uint32 // makes a UIFont (widgets.go)
-	mixr           *mixer                                 // sound output (mixer.go)
-	inDisplay      map[uint32]bool                        // layers whose -display is running
-	caAnims        map[uint32][]*runningAnim              // layer -> its running animations
-	audioEnds      []audioEnd
-	finishAudio    func()
-	appeared       map[uint32]bool // view controllers that have had viewDidAppear:
-	loadNib        func(name string, owner, ext uint32) uint32
-	skew           float64 // emulated time a nested run loop let pass
-	touchEndHooks  []func(t *touchState)
-	glCrop         func(t *glTex) ([4]float32, bool)
-	logged         map[string]bool
-	CPU            *arm.CPU
-	RAM            []byte
-	App            *App
-	Android        *AndroidApp // set when running an Android app (android.go)
-	libs           []*ELFLib   // its libraries
-	jni            *jniState   // its Java (jni.go)
-	glSetCurrent   func(g *glCtx)
-	rq             *rasterQueue // triangles waiting to be drawn (glfast.go)
-	glWrap         bool         // GL calls registered from now on draw the queue first
-	egl            *eglState    // Android's EGL (egl.go)
+	AndroidTV     bool
+	fontsByName   map[string]*ttf.Font                   // the app's own fonts (fonts.go)
+	mkFont        func(name uint32, size float32) uint32 // makes a UIFont (widgets.go)
+	mixr          *mixer                                 // sound output (mixer.go)
+	inDisplay     map[uint32]bool                        // layers whose -display is running
+	caAnims       map[uint32][]*runningAnim              // layer -> its running animations
+	audioEnds     []audioEnd
+	finishAudio   func()
+	appeared      map[uint32]bool // view controllers that have had viewDidAppear:
+	loadNib       func(name string, owner, ext uint32) uint32
+	skew          float64 // emulated time a nested run loop let pass
+	touchEndHooks []func(t *touchState)
+	glCrop        func(t *glTex) ([4]float32, bool)
+	logged        map[string]bool
+	CPU           *arm.CPU
+	RAM           []byte
+	App           *App
+	Android       *AndroidApp // set when running an Android app (android.go)
+	libs          []*ELFLib   // its libraries
+	jni           *jniState   // its Java (jni.go)
+	glSetCurrent  func(g *glCtx)
+	rq            *rasterQueue // triangles waiting to be drawn (glfast.go)
+	gpu           *gpuState    // the PC's OpenGL, when it draws (gpu.go)
+	// UseGPU asks for an Android game to be drawn by the PC's graphics
+	// card (set before AndroidStart; Hopper's own drawing stays if the
+	// card can't be used). GPULog is told what came of it.
+	UseGPU         bool
+	GPULog         func(string)
+	glWrap         bool      // GL calls registered from now on draw the queue first
+	egl            *eglState // Android's EGL (egl.go)
 	sigActs        map[uint32]sigAction
 	javaQueue      []func() // Java work posted to other threads (android_java.go)
 	inJavaQueue    bool

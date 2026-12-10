@@ -94,6 +94,13 @@ func StartSmartCycle(path, storageDir string) (*Session, error) {
 	// menus all work with a remote (the keyboard or a controller here),
 	// where on a tablet some need a finger on the button.
 	m.AndroidTV = true
+	// The games are drawn by the PC's graphics card when it can be used
+	// (HOPPER_GPU=0 keeps Hopper's own drawing); what came of it is
+	// written to hopper-gpu.log beside the program.
+	if os.Getenv("HOPPER_GPU") != "0" {
+		m.UseGPU = true
+		m.GPULog = gpuLogger()
+	}
 	c := &iosCore{m: m, droid: a, bike: &bikeKeys{}}
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: 960, nativeH: 600}
@@ -250,4 +257,25 @@ func SmartCycleSaveDir(storageDir, gamePath string) string {
 	}
 	defer a.Close()
 	return filepath.Join(storageDir, safeName(a.Package))
+}
+
+// gpuLogger writes the graphics card's messages to hopper-gpu.log beside
+// the program, afresh for each game started.
+func gpuLogger() func(string) {
+	exe, err := os.Executable()
+	if err != nil {
+		return func(string) {}
+	}
+	path := filepath.Join(filepath.Dir(exe), "hopper-gpu.log")
+	os.WriteFile(path, []byte(time.Now().Format("2006-01-02 15:04:05")+" Smart Cycle game started\r\n"), 0o644)
+	lines := 0
+	return func(s string) {
+		if lines++; lines > 2000 {
+			return
+		}
+		if f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			f.WriteString(strings.ReplaceAll(s, "\n", "\r\n") + "\r\n")
+			f.Close()
+		}
+	}
 }

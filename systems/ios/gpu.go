@@ -1,0 +1,752 @@
+package ios
+
+import (
+	"fmt"
+	"runtime"
+	"strings"
+	"unsafe"
+)
+
+// Android games drawn by the PC's graphics card. The games speak OpenGL ES
+// 2; with a HostGL (hostgl.go) their calls are handed on to the PC's own
+// OpenGL instead of Hopper's rasteriser: integers and floats as they are,
+// pointers as places in the guest's RAM. What differs is done here: the
+// window is a framebuffer object the size of the screen (the guest's
+// framebuffer 0), read back at each swap; vertex arrays in the app's
+// memory are sent as buffers when drawn; compressed textures the card may
+// not take are decoded first; and on desktop OpenGL shaders are adapted.
+
+type gpuAttr struct {
+	on, client      bool
+	size, typ, norm uint32
+	stride, ptr     uint32
+}
+
+type gpuState struct {
+	h         HostGL
+	procs     map[string]uintptr
+	w, h0     int
+	fbo       uint32 // the host framebuffer that is the guest's 0
+	color     uint32
+	depth     uint32
+	drawFBO   uint32 // guest names
+	arrayBuf  uint32
+	elemBuf   uint32
+	attr      [16]gpuAttr
+	scratch   [16]uint32 // host buffers for arrays in the app's memory
+	elems     map[uint32][]byte
+	tmp       []byte
+	es        bool
+	missing   map[string]bool
+	errs      map[string]int
+	src       map[uint32]string // shaders' sources, for the log
+	log       func(string, ...any)
+	frameRead []byte
+}
+
+// gpuSpecs are the calls handed on as they are: name, a letter per
+// argument (HostGL.Call's; 'p' a guest pointer), "=" when there is a
+// result.
+const gpuSpecs = `
+ActiveTexture i
+AttachShader ii
+BindAttribLocation iip
+BindRenderbuffer ii
+BindTexture ii
+BlendColor ffff
+BlendEquation i
+BlendEquationSeparate ii
+BlendFunc ii
+BlendFuncSeparate iiii
+CheckFramebufferStatus i=
+Clear i
+ClearColor ffff
+ClearStencil i
+ColorMask iiii
+CopyTexImage2D iiiiiiii
+CopyTexSubImage2D iiiiiiii
+CreateProgram =
+CreateShader i=
+CullFace i
+DeleteFramebuffers ip
+DeleteProgram i
+DeleteRenderbuffers ip
+DeleteShader i
+DeleteTextures ip
+DepthFunc i
+DepthMask i
+DetachShader ii
+Disable i
+Enable i
+Finish
+Flush
+FramebufferRenderbuffer iiii
+FramebufferTexture2D iiiii
+FrontFace i
+GenBuffers ip
+GenerateMipmap i
+GenFramebuffers ip
+GenRenderbuffers ip
+GenTextures ip
+GetActiveAttrib iiipppp
+GetActiveUniform iiipppp
+GetAttachedShaders iipp
+GetAttribLocation ip=
+GetBooleanv ip
+GetBufferParameteriv iip
+GetError =
+GetFloatv ip
+GetFramebufferAttachmentParameteriv iiip
+GetProgramiv iip
+GetProgramInfoLog iipp
+GetRenderbufferParameteriv iip
+GetShaderiv iip
+GetShaderInfoLog iipp
+GetShaderSource iipp
+GetTexParameterfv iip
+GetTexParameteriv iip
+GetUniformfv iip
+GetUniformiv iip
+GetUniformLocation ip=
+GetVertexAttribfv iip
+GetVertexAttribiv iip
+Hint ii
+IsBuffer i=
+IsEnabled i=
+IsFramebuffer i=
+IsProgram i=
+IsRenderbuffer i=
+IsShader i=
+IsTexture i=
+LineWidth f
+PixelStorei ii
+PolygonOffset ff
+ReadPixels iiiiiip
+ReleaseShaderCompiler
+RenderbufferStorage iiii
+SampleCoverage fi
+Scissor iiii
+StencilFunc iii
+StencilFuncSeparate iiii
+StencilMask i
+StencilMaskSeparate ii
+StencilOp iii
+StencilOpSeparate iiii
+TexImage2D iiiiiiiip
+TexParameterf iif
+TexParameterfv iip
+TexParameteri iii
+TexParameteriv iip
+TexSubImage2D iiiiiiiip
+Uniform1f if
+Uniform1fv iip
+Uniform1i ii
+Uniform1iv iip
+Uniform2f iff
+Uniform2fv iip
+Uniform2i iii
+Uniform2iv iip
+Uniform3f ifff
+Uniform3fv iip
+Uniform3i iiii
+Uniform3iv iip
+Uniform4f iffff
+Uniform4fv iip
+Uniform4i iiiii
+Uniform4iv iip
+UniformMatrix2fv iiip
+UniformMatrix3fv iiip
+UniformMatrix4fv iiip
+UseProgram i
+ValidateProgram i
+VertexAttrib1f if
+VertexAttrib1fv ip
+VertexAttrib2f iff
+VertexAttrib2fv ip
+VertexAttrib3f ifff
+VertexAttrib3fv ip
+VertexAttrib4f iffff
+VertexAttrib4fv ip
+Viewport iiii
+`
+
+// hostPtr is the PC's address of a place in the guest's RAM (0 for 0, or
+// for one outside it).
+func (m *Machine) hostPtr(p uint32) uintptr {
+	if p == 0 || int(p) >= len(m.RAM) {
+		return 0
+	}
+	return uintptr(unsafe.Pointer(&m.RAM[p]))
+}
+
+func (s *gpuState) proc(name string) uintptr {
+	p, ok := s.procs[name]
+	if !ok {
+		p = s.h.Proc(name)
+		s.procs[name] = p
+		if p == 0 && !s.missing[name] {
+			s.missing[name] = true
+			s.log("gpu: the graphics card's OpenGL has no %s", name)
+		}
+	}
+	return p
+}
+
+// call calls a host function by name; 0 when the host hasn't got it.
+func (s *gpuState) call(name, sig string, args ...uintptr) uintptr {
+	p := s.proc(name)
+	if p == 0 {
+		return 0
+	}
+	r := s.h.Call(p, sig, args...)
+	s.check(name, args)
+	return r
+}
+
+// check, when checking is on (GPUCheck), logs the first few GL errors
+// each call gives.
+func (s *gpuState) check(name string, args []uintptr) {
+	if !GPUCheck || name == "glGetError" || s.errs[name] >= 4 {
+		return
+	}
+	if e := s.h.Call(s.proc("glGetError"), ""); e != 0 {
+		s.errs[name]++
+		s.log("gpu: %s%x gave error %#x", name, args, e)
+	}
+}
+
+// GPUCheck asks the graphics card for an error after every call (slow:
+// for finding what a card refuses).
+var GPUCheck bool
+
+// StartGPU has the PC's graphics card draw from now on. The calling
+// goroutine is locked to its thread, which must be the one the app's
+// code then runs on (GL contexts belong to a thread). On an error
+// Hopper's own drawing stays.
+func (m *Machine) StartGPU() error {
+	runtime.LockOSThread()
+	err := m.startGPU()
+	if err != nil {
+		runtime.UnlockOSThread()
+	}
+	return err
+}
+
+// startGPU makes the PC's context and takes the app's GL calls over; an
+// error leaves Hopper's own drawing in place. It must run on the thread
+// the app's code runs on, locked.
+func (m *Machine) startGPU() error {
+	if NewHostGL == nil {
+		return fmt.Errorf("no way to the graphics card on this system")
+	}
+	log := func(f string, a ...any) {
+		if m.GPULog != nil {
+			m.GPULog(fmt.Sprintf(f, a...))
+		}
+		if m.Log != nil {
+			m.Log(f, a...)
+		}
+	}
+	h, err := NewHostGL(log)
+	if err != nil {
+		return err
+	}
+	e := m.egl
+	s := &gpuState{h: h, procs: map[string]uintptr{}, w: e.surfW, h0: e.surfH, es: h.ES(), missing: map[string]bool{}, errs: map[string]int{}, src: map[uint32]string{},
+		elems: map[uint32][]byte{}, log: log}
+	str := func(name uint32) string {
+		p := s.call("glGetString", "i", uintptr(name))
+		if p == 0 {
+			return ""
+		}
+		var b []byte
+		for q := (*byte)(unsafe.Pointer(p)); *q != 0 && len(b) < 1<<14; q = (*byte)(unsafe.Add(unsafe.Pointer(q), 1)) {
+			b = append(b, *q)
+		}
+		return string(b)
+	}
+	log("gpu: %s; %s; %s; %s", h.Info(), str(0x1F00), str(0x1F01), str(0x1F02))
+	// the window: colour, and depth with stencil
+	var name [1]uint32
+	np := uintptr(unsafe.Pointer(&name[0]))
+	gen := func(fn string) uint32 { name[0] = 0; s.call(fn, "ip", 1, np); return name[0] }
+	s.fbo = gen("glGenFramebuffers")
+	s.color = gen("glGenRenderbuffers")
+	s.depth = gen("glGenRenderbuffers")
+	s.call("glBindRenderbuffer", "ii", 0x8D41, uintptr(s.color))
+	s.call("glRenderbufferStorage", "iiii", 0x8D41, 0x8058, uintptr(s.w), uintptr(s.h0)) // RGBA8
+	s.call("glBindRenderbuffer", "ii", 0x8D41, uintptr(s.depth))
+	s.call("glRenderbufferStorage", "iiii", 0x8D41, 0x88F0, uintptr(s.w), uintptr(s.h0)) // DEPTH24_STENCIL8
+	s.call("glBindRenderbuffer", "ii", 0x8D41, 0)
+	s.call("glBindFramebuffer", "ii", 0x8D40, uintptr(s.fbo))
+	s.call("glFramebufferRenderbuffer", "iiii", 0x8D40, 0x8CE0, 0x8D41, uintptr(s.color))
+	s.call("glFramebufferRenderbuffer", "iiii", 0x8D40, 0x8D00, 0x8D41, uintptr(s.depth))
+	s.call("glFramebufferRenderbuffer", "iiii", 0x8D40, 0x8D20, 0x8D41, uintptr(s.depth))
+	if st := s.call("glCheckFramebufferStatus", "i", 0x8D40); st != 0x8CD5 {
+		h.Close()
+		return fmt.Errorf("the graphics card wouldn't make the screen's framebuffer (status %#x)", st)
+	}
+	s.call("glViewport", "iiii", 0, 0, uintptr(s.w), uintptr(s.h0))
+	for i := range s.scratch {
+		s.scratch[i] = gen("glGenBuffers")
+	}
+	m.gpu = s
+	m.registerGPU()
+	return nil
+}
+
+// registerGPU points the app's GL calls at the PC's.
+func (m *Machine) registerGPU() {
+	s := m.gpu
+	taken := map[string]bool{}
+	reg := func(name string, fn HostFunc) {
+		taken["_"+name] = true
+		m.Register("_"+name, fn)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(gpuSpecs), "\n") {
+		f := strings.Fields(line)
+		name, sig := "gl"+f[0], ""
+		if len(f) > 1 {
+			sig = f[1]
+		}
+		ret := strings.HasSuffix(sig, "=")
+		sig = strings.TrimSuffix(sig, "=")
+		reg(name, func(m *Machine) {
+			p := s.proc(name)
+			if p == 0 {
+				if ret {
+					m.Ret(0)
+				}
+				return
+			}
+			var a [10]uintptr
+			for i := 0; i < len(sig); i++ {
+				v := m.Arg(i)
+				if sig[i] == 'p' {
+					a[i] = m.hostPtr(v)
+				} else {
+					a[i] = uintptr(v)
+				}
+			}
+			r := s.h.Call(p, sig, a[:len(sig)]...)
+			s.check(name, a[:len(sig)])
+			if ret {
+				m.Ret(uint32(r))
+			}
+		})
+	}
+	sx := func(v uint32) uintptr { return uintptr(int(int32(v))) } // a size or offset
+	bindFBO := func(id uint32) uintptr {
+		if id == 0 {
+			return uintptr(s.fbo)
+		}
+		return uintptr(id)
+	}
+	reg("glBindFramebuffer", func(m *Machine) {
+		s.drawFBO = m.Arg(1)
+		s.call("glBindFramebuffer", "ii", uintptr(m.Arg(0)), bindFBO(m.Arg(1)))
+	})
+	reg("glGetIntegerv", func(m *Machine) {
+		pname, out := m.Arg(0), m.Arg(1)
+		if out == 0 {
+			return
+		}
+		switch pname {
+		case 0x8CA6: // FRAMEBUFFER_BINDING
+			m.w32(out, s.drawFBO)
+			return
+		case 0x86A2: // NUM_COMPRESSED_TEXTURE_FORMATS
+			m.w32(out, 0)
+			return
+		case 0x86A3: // COMPRESSED_TEXTURE_FORMATS
+			return
+		}
+		s.call("glGetIntegerv", "ip", uintptr(pname), m.hostPtr(out))
+	})
+	reg("glClearDepthf", func(m *Machine) {
+		if s.es {
+			s.call("glClearDepthf", "f", uintptr(m.Arg(0)))
+			return
+		}
+		s.call("glClearDepth", "d", uintptr(f64bits(float64(m.ArgF(0)))))
+	})
+	reg("glDepthRangef", func(m *Machine) {
+		if s.es {
+			s.call("glDepthRangef", "ff", uintptr(m.Arg(0)), uintptr(m.Arg(1)))
+			return
+		}
+		s.call("glDepthRange", "dd", uintptr(f64bits(float64(m.ArgF(0)))), uintptr(f64bits(float64(m.ArgF(1)))))
+	})
+	reg("glGetShaderPrecisionFormat", func(m *Machine) {
+		// what a phone answers for float: desktop OpenGL may not say
+		rng, prec := m.Arg(2), m.Arg(3)
+		if m.Arg(1) >= 0x8DF3 { // ints
+			m.w32(rng, 31)
+			m.w32(rng+4, 30)
+			m.w32(prec, 0)
+			return
+		}
+		m.w32(rng, 127)
+		m.w32(rng+4, 127)
+		m.w32(prec, 23)
+	})
+	reg("glShaderSource", func(m *Machine) {
+		sh, n, strs, lens := m.Arg(0), int(m.Arg(1)), m.Arg(2), m.Arg(3)
+		var src strings.Builder
+		for i := 0; i < n && i < 1024; i++ {
+			p := m.r32(strs + uint32(i)*4)
+			if lens != 0 {
+				if l := int32(m.r32(lens + uint32(i)*4)); l >= 0 {
+					src.Write(m.bytes(p, uint32(l)))
+					continue
+				}
+			}
+			src.WriteString(m.cstring(p))
+		}
+		text := src.String()
+		// Unity puts a default precision in at the top, which lands
+		// inside or right after the #version directive: it is taken
+		// out and put back where it belongs
+		prec := ""
+		if i := strings.Index(text, "precision highp float;"); i >= 0 && i < 24 {
+			j := i + len("precision highp float;")
+			if i > 0 && text[i-1] == '#' && j < len(text) && text[j] == '\n' {
+				j++ // it came with its own line end, splitting "#version"
+			}
+			text = text[:i] + text[j:]
+			prec = "precision highp float;\n"
+		}
+		text = versionLine(text, prec)
+		if !s.es {
+			text = desktopGLSL(text)
+		}
+		if len(s.src) < 4096 {
+			s.src[sh] = text
+		}
+		b := append([]byte(text), 0)
+		ptr := uintptr(unsafe.Pointer(&b[0]))
+		s.call("glShaderSource", "iipp", uintptr(sh), 1, uintptr(unsafe.Pointer(&ptr)), 0)
+	})
+	// a shader or program the card refuses is logged with its reason
+	infoLog := func(get, getLog string, id uint32, pname uintptr) (bool, string) {
+		var st int32
+		s.call(get, "iip", uintptr(id), pname, uintptr(unsafe.Pointer(&st)))
+		if st != 0 {
+			return true, ""
+		}
+		buf := make([]byte, 2048)
+		var n int32
+		s.call(getLog, "iipp", uintptr(id), uintptr(len(buf)), uintptr(unsafe.Pointer(&n)), uintptr(unsafe.Pointer(&buf[0])))
+		return false, string(buf[:max(0, min(int(n), len(buf)))])
+	}
+	reg("glCompileShader", func(m *Machine) {
+		s.call("glCompileShader", "i", uintptr(m.Arg(0)))
+		if ok, why := infoLog("glGetShaderiv", "glGetShaderInfoLog", m.Arg(0), 0x8B81); !ok && s.errs["compile"] < 8 {
+			s.errs["compile"]++
+			s.log("gpu: a shader didn't compile: %s\n%s", why, s.src[m.Arg(0)])
+		}
+	})
+	reg("glLinkProgram", func(m *Machine) {
+		s.call("glLinkProgram", "i", uintptr(m.Arg(0)))
+		if ok, why := infoLog("glGetProgramiv", "glGetProgramInfoLog", m.Arg(0), 0x8B82); !ok && s.errs["link"] < 8 {
+			s.errs["link"]++
+			s.log("gpu: a program didn't link: %s", why)
+		}
+	})
+	// buffers: which are bound decides what a pointer argument means
+	reg("glBindBuffer", func(m *Machine) {
+		switch m.Arg(0) {
+		case 0x8892:
+			s.arrayBuf = m.Arg(1)
+		case 0x8893:
+			s.elemBuf = m.Arg(1)
+		}
+		s.call("glBindBuffer", "ii", uintptr(m.Arg(0)), uintptr(m.Arg(1)))
+	})
+	reg("glDeleteBuffers", func(m *Machine) {
+		for i := uint32(0); i < m.Arg(0) && i < 1<<16; i++ {
+			id := m.r32(m.Arg(1) + 4*i)
+			delete(s.elems, id)
+			if s.arrayBuf == id {
+				s.arrayBuf = 0
+			}
+			if s.elemBuf == id {
+				s.elemBuf = 0
+			}
+		}
+		s.call("glDeleteBuffers", "ip", uintptr(m.Arg(0)), m.hostPtr(m.Arg(1)))
+	})
+	reg("glBufferData", func(m *Machine) {
+		target, size, data := m.Arg(0), m.Arg(1), m.Arg(2)
+		if int32(size) < 0 || data != 0 && uint64(data)+uint64(size) > uint64(len(m.RAM)) {
+			return
+		}
+		if target == 0x8893 { // indices are kept: a draw may need their range
+			b := make([]byte, size)
+			if data != 0 {
+				copy(b, m.bytes(data, size))
+			}
+			s.elems[s.elemBuf] = b
+		}
+		s.call("glBufferData", "ilpi", uintptr(target), sx(size), m.hostPtr(data), uintptr(m.Arg(3)))
+	})
+	reg("glBufferSubData", func(m *Machine) {
+		target, off, size, data := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
+		if int32(size) <= 0 || data == 0 || uint64(data)+uint64(size) > uint64(len(m.RAM)) {
+			return
+		}
+		if target == 0x8893 {
+			if b := s.elems[s.elemBuf]; uint64(off)+uint64(size) <= uint64(len(b)) {
+				copy(b[off:], m.bytes(data, size))
+			}
+		}
+		s.call("glBufferSubData", "illp", uintptr(target), sx(off), sx(size), m.hostPtr(data))
+	})
+	reg("glEnableVertexAttribArray", func(m *Machine) {
+		if i := m.Arg(0); i < 16 {
+			s.attr[i].on = true
+		}
+		s.call("glEnableVertexAttribArray", "i", uintptr(m.Arg(0)))
+	})
+	reg("glDisableVertexAttribArray", func(m *Machine) {
+		if i := m.Arg(0); i < 16 {
+			s.attr[i].on = false
+		}
+		s.call("glDisableVertexAttribArray", "i", uintptr(m.Arg(0)))
+	})
+	reg("glVertexAttribPointer", func(m *Machine) {
+		i, size, typ, norm, stride, ptr := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3), m.Arg(4), m.Arg(5)
+		if i >= 16 {
+			return
+		}
+		a := &s.attr[i]
+		a.size, a.typ, a.norm, a.stride, a.ptr = size, typ, norm, stride, ptr
+		a.client = s.arrayBuf == 0
+		if a.client {
+			return // sent when drawn
+		}
+		s.call("glVertexAttribPointer", "iiiiil", uintptr(i), uintptr(size), uintptr(typ), uintptr(norm), uintptr(stride), uintptr(ptr))
+	})
+	reg("glGetVertexAttribPointerv", func(m *Machine) {
+		if i := m.Arg(0); i < 16 && m.Arg(2) != 0 {
+			m.w32(m.Arg(2), s.attr[i].ptr)
+		}
+	})
+	// arrays in the app's memory go to the card as buffers, n vertices
+	clientArrays := func(m *Machine, n int) {
+		any := false
+		for i := range s.attr {
+			a := &s.attr[i]
+			if !a.on || !a.client || a.ptr == 0 {
+				continue
+			}
+			any = true
+			esz := uint32(4)
+			switch a.typ {
+			case 0x1400, 0x1401:
+				esz = 1
+			case 0x1402, 0x1403, 0x8D61, 0x140B:
+				esz = 2
+			}
+			stride := a.stride
+			if stride == 0 {
+				stride = esz * a.size
+			}
+			bytes := uint64(max(n-1, 0))*uint64(stride) + uint64(esz*a.size)
+			if n <= 0 || uint64(a.ptr)+bytes > uint64(len(m.RAM)) {
+				continue
+			}
+			s.call("glBindBuffer", "ii", 0x8892, uintptr(s.scratch[i]))
+			s.call("glBufferData", "ilpi", 0x8892, uintptr(bytes), m.hostPtr(a.ptr), 0x88E0)
+			s.call("glVertexAttribPointer", "iiiiil", uintptr(i), uintptr(a.size), uintptr(a.typ), uintptr(a.norm), uintptr(stride), 0)
+		}
+		if any {
+			s.call("glBindBuffer", "ii", 0x8892, uintptr(s.arrayBuf))
+		}
+	}
+	hasClient := func() bool {
+		for i := range s.attr {
+			if s.attr[i].on && s.attr[i].client {
+				return true
+			}
+		}
+		return false
+	}
+	reg("glDrawArrays", func(m *Machine) {
+		first, n := int(int32(m.Arg(1))), int(int32(m.Arg(2)))
+		if n <= 0 || first < 0 || n > 1<<24 {
+			return
+		}
+		if hasClient() {
+			clientArrays(m, first+n)
+		}
+		s.call("glDrawArrays", "iii", uintptr(m.Arg(0)), uintptr(first), uintptr(n))
+	})
+	reg("glDrawElements", func(m *Machine) {
+		mode, n, typ, ind := m.Arg(0), int(int32(m.Arg(1))), m.Arg(2), m.Arg(3)
+		if n <= 0 || n > 1<<24 {
+			return
+		}
+		isz := uint32(2)
+		switch typ {
+		case 0x1401:
+			isz = 1
+		case 0x1405:
+			isz = 4
+		}
+		var idx []byte // the indices, when they are needed or in the app's memory
+		if s.elemBuf == 0 {
+			if uint64(ind)+uint64(n)*uint64(isz) > uint64(len(m.RAM)) {
+				return
+			}
+			idx = m.bytes(ind, uint32(n)*isz)
+		} else if b := s.elems[s.elemBuf]; uint64(ind)+uint64(n)*uint64(isz) <= uint64(len(b)) {
+			idx = b[ind : ind+uint32(n)*isz]
+		}
+		if hasClient() {
+			top := 0
+			for i := 0; i < n && idx != nil; i++ {
+				var v int
+				switch isz {
+				case 1:
+					v = int(idx[i])
+				case 2:
+					v = int(idx[2*i]) | int(idx[2*i+1])<<8
+				default:
+					v = int(idx[4*i]) | int(idx[4*i+1])<<8 | int(idx[4*i+2])<<16 | int(idx[4*i+3])<<24
+				}
+				top = max(top, v)
+			}
+			clientArrays(m, top+1)
+		}
+		if s.elemBuf == 0 {
+			s.call("glDrawElements", "iiip", uintptr(mode), uintptr(n), uintptr(typ), uintptr(unsafe.Pointer(&idx[0])))
+			return
+		}
+		s.call("glDrawElements", "iiil", uintptr(mode), uintptr(n), uintptr(typ), uintptr(ind))
+	})
+	reg("glDiscardFramebufferEXT", func(m *Machine) {})
+	reg("glCompressedTexImage2D", func(m *Machine) {
+		target, level, f, w, h, size, data := m.Arg(0), m.Arg(1), m.Arg(2), int(int32(m.Arg(3))), int(int32(m.Arg(4))), m.Arg(6), m.Arg(7)
+		if w <= 0 || h <= 0 || w > 1<<14 || h > 1<<14 || uint64(data)+uint64(size) > uint64(len(m.RAM)) {
+			return
+		}
+		var pix []byte
+		switch f {
+		case 0x8C00, 0x8C01, 0x8C02, 0x8C03:
+			pix = decodePVRTC(m.bytes(data, size), w, h, f == 0x8C01 || f == 0x8C03)
+		default:
+			var ok bool
+			if pix, ok = decodeETC(m.bytes(data, size), w, h, f); !ok {
+				if k := fmtSprintf("format %#x", f); !s.missing[k] {
+					s.missing[k] = true
+					s.log("gpu: unsupported compressed texture %s", k)
+				}
+				pix = make([]byte, w*h*4)
+			}
+		}
+		if len(pix) < w*h*4 {
+			return
+		}
+		s.call("glPixelStorei", "ii", 0x0CF5, 1)
+		s.call("glTexImage2D", "iiiiiiiip", uintptr(target), uintptr(level), 0x1908, uintptr(w), uintptr(h), 0, 0x1908, 0x1401, uintptr(unsafe.Pointer(&pix[0])))
+		s.call("glPixelStorei", "ii", 0x0CF5, 4)
+	})
+	reg("glCompressedTexSubImage2D", func(m *Machine) {})
+	// the rest of what Hopper's own GL answers would now answer for the
+	// wrong pictures: they do nothing, and say so once
+	keep := map[string]bool{"_glGetString": true}
+	for i := range m.imports {
+		im := &m.imports[i]
+		if !strings.HasPrefix(im.name, "_gl") || taken[im.name] || keep[im.name] || im.fn == nil {
+			continue
+		}
+		name := im.name
+		im.fn = func(m *Machine) {
+			if !s.missing[name] {
+				s.missing[name] = true
+				s.log("gpu: %s is not handed to the graphics card", name[1:])
+			}
+			m.Ret(0)
+		}
+	}
+	e := m.egl
+	m.Register("_eglSwapBuffers", func(m *Machine) {
+		n := s.w * s.h0 * 4
+		if len(s.frameRead) != n {
+			s.frameRead = make([]byte, n)
+		}
+		s.call("glBindFramebuffer", "ii", 0x8D40, uintptr(s.fbo))
+		s.call("glPixelStorei", "ii", 0x0D05, 1)
+		s.call("glReadPixels", "iiiiiip", 0, 0, uintptr(s.w), uintptr(s.h0), 0x1908, 0x1401, uintptr(unsafe.Pointer(&s.frameRead[0])))
+		s.call("glPixelStorei", "ii", 0x0D05, 4)
+		s.call("glBindFramebuffer", "ii", 0x8D40, bindFBO(s.drawFBO))
+		e.frameMu.Lock()
+		if len(e.frame) != n {
+			e.frame = make([]byte, n)
+		}
+		row := s.w * 4
+		for y := 0; y < s.h0; y++ { // GL's rows go bottom-up
+			copy(e.frame[(s.h0-1-y)*row:(s.h0-y)*row], s.frameRead[y*row:(y+1)*row])
+		}
+		e.frames++
+		e.frameMu.Unlock()
+		m.frames++
+		m.Ret(1)
+	})
+}
+
+func f64bits(f float64) uint64 { return *(*uint64)(unsafe.Pointer(&f)) }
+
+// desktopGLSL makes an OpenGL ES shader one desktop OpenGL compiles:
+// version 120, where precision is not a word.
+func desktopGLSL(src string) string {
+	var out strings.Builder
+	out.WriteString("#version 120\n#define lowp\n#define mediump\n#define highp\n")
+	for _, line := range strings.SplitAfter(src, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "#version") || strings.HasPrefix(t, "precision ") {
+			out.WriteString("\n")
+			continue
+		}
+		out.WriteString(line)
+	}
+	return out.String()
+}
+
+// StopGPU ends the PC's context (call it on the thread StartGPU ran on).
+func (m *Machine) StopGPU() {
+	if m.gpu != nil {
+		m.gpu.h.Close()
+		m.gpu = nil
+	}
+}
+
+// versionLine puts a shader's opening in the order a strict compiler
+// wants: #version on a line of its own, then every #extension, then the
+// rest. Unity's fragment shaders arrive as "#version 100precision highp
+// float;" with their #extension lines after that (the phones' compilers,
+// and Hopper's own, never minded).
+func versionLine(src, after string) string {
+	var version string
+	if i := strings.Index(src, "#version"); i >= 0 && strings.TrimSpace(src[:i]) == "" {
+		j := i + len("#version")
+		for j < len(src) && src[j] == ' ' {
+			j++
+		}
+		for j < len(src) && src[j] >= '0' && src[j] <= '9' {
+			j++
+		}
+		version, src = src[i:j]+"\n", src[j:]
+	}
+	var ext, rest strings.Builder
+	for _, line := range strings.SplitAfter(src, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#extension") {
+			ext.WriteString(strings.TrimSpace(line) + "\n")
+			rest.WriteString("\n") // line numbers stay
+			continue
+		}
+		rest.WriteString(line)
+	}
+	return version + ext.String() + after + rest.String()
+}

@@ -537,6 +537,11 @@ func (m *Machine) linuxSyscall(c *arm.CPU) {
 // UnityPlayer.initJni, its Java helpers (WWW), the game's data file, and a
 // window to draw in. Then AndroidStep runs it frame by frame.
 func (m *Machine) AndroidStart() error {
+	if m.UseGPU {
+		if err := m.StartGPU(); err != nil && m.GPULog != nil {
+			m.GPULog("gpu: not used: " + err.Error())
+		}
+	}
 	m.RunInitialisers()
 	for _, l := range m.libs {
 		if f, ok := l.Exports["JNI_OnLoad"]; ok && m.Halt == "" {
