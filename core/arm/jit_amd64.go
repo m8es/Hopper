@@ -46,11 +46,16 @@ type jitEnt struct {
 type jit struct {
 	tab   []jitEnt
 	pages map[uint32]bool // pages with translated code
-	mem   []byte
-	used  int
-	lim   uint32
-	buf   []byte
-	fix   []jitFix
+	// deps: the blocks (by address) that hold a copy of something on
+	// another page (getter); inlined: those pages, for the block in hand
+	deps    map[uint32][]uint32
+	inlined []uint32
+	ram     []byte
+	mem     []byte
+	used    int
+	lim     uint32
+	buf     []byte
+	fix     []jitFix
 	// What a block seldom runs (its ways out while it isn't linked, when
 	// the budget is spent, or to the interpreter) is kept apart from what
 	// it always runs, at the arena's far end, so that the code that does
@@ -145,11 +150,19 @@ func (c *CPU) JITInvalidate(lo, hi uint32) {
 	}
 	hi = (hi + 0xfff) &^ 0xfff // whole pages
 	any := false
+	var also map[uint32]bool // blocks elsewhere holding copies from these pages
 	for p := lo >> 12; p <= (hi-1)>>12; p++ {
 		if j.pages[p] {
 			any = true
 			delete(j.pages, p)
 		}
+		for _, at := range j.deps[p] {
+			if also == nil {
+				also = map[uint32]bool{}
+			}
+			also[at] = true
+		}
+		delete(j.deps, p)
 	}
 	if !any {
 		return
@@ -162,7 +175,7 @@ func (c *CPU) JITInvalidate(lo, hi uint32) {
 	}
 	j.links = j.links[:0]
 	for i := range j.tab {
-		if e := &j.tab[i]; e.tag != 0 && e.tag-1 >= lo && e.tag-1 < hi {
+		if e := &j.tab[i]; e.tag != 0 && (e.tag-1 >= lo && e.tag-1 < hi || also[e.tag-1]) {
 			*e = jitEnt{}
 		}
 	}
@@ -443,6 +456,28 @@ func (j *jit) call(target, back uint32, count int) {
 		j.leave()
 	}, miss)
 	j.cold(func() { j.linkMe(back, site2) }, unl2)
+}
+
+// getter does a call to a function that is only "ldr rd, [rn, #n]; bx lr"
+// in place: the load, and straight on (LR is set already). C++ is full of
+// such functions, and a call and return cost several times the load. The
+// block then also hangs on the callee's page (deps). Not under the
+// checker, which follows the interpreter an instruction at a time.
+func (j *jit) getter(target uint32, k int) bool {
+	if j.verify != nil || j.ram == nil || target&3 != 0 || target+8 > j.lim || target+8 > uint32(len(j.ram)) {
+		return false
+	}
+	w := binary.LittleEndian.Uint32(j.ram[target:])
+	if w&0xfff00000 != 0xe5900000 || w>>16&15 >= 13 || w>>12&15 >= 13 || binary.LittleEndian.Uint32(j.ram[target+4:]) != 0xe12fff1e {
+		return false
+	}
+	nbuf, nfix, ncbuf, ncfix, ncabs := len(j.buf), len(j.fix), len(j.cbuf), len(j.cfix), len(j.cabs)
+	if ok, end := j.insn(w, target, k); !ok || end {
+		j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:nbuf], j.fix[:nfix], j.cbuf[:ncbuf], j.cfix[:ncfix], j.cabs[:ncabs]
+		return false
+	}
+	j.inlined = append(j.inlined, target>>12)
+	return true
 }
 
 // exitBack (seldom-run code) leaves the block before instruction k, for
@@ -888,6 +923,9 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 			j.b(0xC7, 0x83)
 			j.m(rOff(14))
 			j.d32(pc + 4)
+			if j.getter(pc+8+off, k) {
+				return true, false
+			}
 			j.call(pc+8+off, pc+4, k+1)
 			return true, cond == 0xe
 		}
@@ -1498,6 +1536,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	}
 	j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:0], j.fix[:0], j.cbuf[:0], j.cfix[:0], j.cabs[:0]
 	j.vcmpAt = -2
+	j.inlined, j.ram = j.inlined[:0], c.Ram
 	var starts [jitMaxLen + 1]int
 	var bails []int // instruction numbers with a bail exit
 	n := 0
@@ -1554,6 +1593,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 		j.used, j.coldAt = jitConsts, len(j.mem)
 		j.links = j.links[:0]
 		clear(j.pages)
+		clear(j.deps)
 		for i := range j.tab {
 			j.tab[i] = jitEnt{}
 		}
@@ -1582,6 +1622,13 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	copy(j.mem[cold:], j.cbuf)
 	j.used += (len(j.buf) + 15) &^ 15
 	j.pages[pc>>12] = true
+	for _, p := range j.inlined {
+		if j.deps == nil {
+			j.deps = map[uint32][]uint32{}
+		}
+		j.pages[p] = true
+		j.deps[p] = append(j.deps[p], pc)
+	}
 	j.stats.blocks++
 	j.stats.insns += n
 	return base, n

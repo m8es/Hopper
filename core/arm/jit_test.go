@@ -424,3 +424,35 @@ func TestJITCompare(t *testing.T) {
 		}
 	}
 }
+
+// A call to a function that only loads a field is done in place; changing
+// that function afterwards must reach the blocks that hold its copy.
+func TestJITGetter(t *testing.T) {
+	for _, check := range []bool{true, false} {
+		c := jitProgram(t, check, 20000, func(c *CPU) {
+			binary.LittleEndian.PutUint32(c.Ram[0x3000:], 0xe5900008) // ldr r0, [r0, #8]
+			binary.LittleEndian.PutUint32(c.Ram[0x3004:], 0xe12fff1e) // bx lr
+			binary.LittleEndian.PutUint32(c.Ram[0x4008:], 7)
+			binary.LittleEndian.PutUint32(c.Ram[0x400c:], 11)
+		},
+			0xe3a04000, // 1000 mov r4, #0
+			0xe3a05064, // 1004 mov r5, #100
+			0xe3a00901, // 1008 mov r0, #0x4000
+			0xeb0007fb, // 100c bl 3000
+			0xe0844000, // 1010 add r4, r4, r0
+			0xe2555001, // 1014 subs r5, r5, #1
+			0x1afffffa, // 1018 bne 1008
+			0xeafffffe, // 101c b .
+		)
+		if c.R[4] != 700 || c.R[14] != 0x1010 {
+			t.Errorf("check %v: r4 %d lr %#x, want 700 and 0x1010", check, c.R[4], c.R[14])
+		}
+		binary.LittleEndian.PutUint32(c.Ram[0x3000:], 0xe590000c) // ldr r0, [r0, #12]
+		c.JITInvalidate(0x3000, 0x3004)
+		c.Enter(0x1000)
+		c.Run(20000)
+		if c.R[4] != 1100 {
+			t.Errorf("check %v: after the function changed r4 is %d, want 1100", check, c.R[4])
+		}
+	}
+}
