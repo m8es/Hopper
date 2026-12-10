@@ -174,6 +174,47 @@ func TestJITForms(t *testing.T) {
 		0xf2210f02, // vmin.f32 d0, d1, d2
 		0xf2020f54, // vrecps.f32 q0, q1, q2
 		0xf2220f54, // vrsqrts.f32
+		0xe0603291, // mls r0, r1, r2, r3
+		0xf428018f, // vld4.32 {d0, d2, d4, d6}, [r8]
+		0xf428008f, // vld4.32 {d0-d3}, [r8]
+		0xf408018d, // vst4.32 {d0, d2, d4, d6}, [r8]!
+		0xf2220844, // vadd.i32 q0, q1, q2
+		0xf2120844, // vadd.i16
+		0xf2020844, // vadd.i8
+		0xf2320844, // vadd.i64
+		0xf3220844, // vsub.i32
+		0xf3110802, // vsub.i16 d0, d1, d2
+		0xf3220854, // vceq.i32
+		0xf3020854, // vceq.i8
+		0xf2220344, // vcgt.s32
+		0xf2120344, // vcgt.s16
+		0xf2220954, // vmul.i32
+		0xf2120954, // vmul.i16
+		0xf2210912, // vmul.i32 d0, d1, d2
+		0xf3b80042, // vrev64.32 q0, q1
+		0xf3b00042, // vrev64.8 q0, q1
+		0xf3b80001, // vrev64.32 d0, d1
+		0xf3b000c2, // vrev32.8 q0, q1
+		0xf3b90742, // vabs.f32 q0, q1
+		0xf3b907c2, // vneg.f32 q0, q1
+		0xf3b90781, // vneg.f32 d0, d1
+		0xf3b20001, // vswp d0, d1
+		0xf3b20042, // vswp q0, q1
+		0xf3ba00c2, // vtrn.32 q0, q1
+		0xf3ba0142, // vuzp.32 q0, q1
+		0xf3ba01c2, // vzip.32 q0, q1
+		0xf3b60202, // vmovn.i32 d0, q1
+		0xf3b20202, // vmovn.i16 d0, q1
+		0xf3ba0202, // vmovn.i64 d0, q1
+		0xf3b62204, // vmovn.i32 d2, q2
+		0xf3920102, // vaddw.u16 q0, q1, d2
+		0xf3820102, // vaddw.u8
+		0xf3a20102, // vaddw.u32
+		0xf3880a12, // vmovl.u8 q0, d2
+		0xf3900a12, // vmovl.u16
+		0xf3a00a12, // vmovl.u32
+		0xf2880a12, // vmovl.s8
+		0xf2900a12, // vmovl.s16
 	}
 	for _, f := range forms {
 		seed := uint32(0x9e3779b9)
