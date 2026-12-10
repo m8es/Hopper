@@ -1004,6 +1004,9 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 		}
 		return
 	}
+	if fp.comp != nil {
+		m.rq.flush() // the combined texture is built over the last one
+	}
 	d := g.drawSetup2(fp)
 	if d != nil {
 		d.q = m.rq

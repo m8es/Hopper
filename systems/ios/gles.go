@@ -915,15 +915,22 @@ func registerGL(m *Machine) {
 		if t == nil {
 			return
 		}
+		// queued triangles read these: a change waits for them first
+		set := func(p *uint32) {
+			if *p != v {
+				m.rq.flush()
+				*p = v
+			}
+		}
 		switch m.Arg(1) {
 		case 0x2801:
-			t.minF = v
+			set(&t.minF)
 		case 0x2800:
-			t.magF = v
+			set(&t.magF)
 		case 0x2802:
-			t.wrapS = v
+			set(&t.wrapS)
 		case 0x2803:
-			t.wrapT = v
+			set(&t.wrapT)
 		}
 	}
 	reg("_glTexParameteri", func(m *Machine) { texParam(m, m.Arg(2)) })
@@ -1078,6 +1085,12 @@ func registerGL(m *Machine) {
 	both("glBindFramebuffer", func(m *Machine) {
 		g := c()
 		id := m.Arg(1)
+		// Queued triangles keep their own target, so leaving a
+		// framebuffer needs no wait for them, but for one that draws to
+		// a texture: what samples it next must find it drawn.
+		if f := g.fbos[g.drawFBO]; m.rq.rw == nil || f != nil && f.colorTex != 0 {
+			m.rq.flush()
+		}
 		if id != 0 && g.fbos[id] == nil {
 			g.fbos[id] = &glFBO{}
 		}
@@ -1237,46 +1250,67 @@ func registerGL(m *Machine) {
 			x1, y1 = min(x1, int(g.scissor[0]+g.scissor[2])), min(y1, int(g.scissor[1]+g.scissor[3]))
 		}
 		mask := m.Arg(0)
-		if mask&0x4000 != 0 {
-			var px [4]byte
-			for i := range px {
-				px[i] = clamp8(g.clearCol[i] * 255)
-			}
-			full := g.colorMask == [4]bool{true, true, true, true}
-			for y := y0; y < y1; y++ {
-				row := col.pix[(y*col.w+x0)*4 : (y*col.w+x1)*4]
-				if full && len(row) >= 4 {
-					copy(row, px[:])
-					for k := 4; k < len(row); k *= 2 {
-						copy(row[k:], row[:k])
+		if x0 >= x1 || y0 >= y1 {
+			return
+		}
+		var px [4]byte
+		for i := range px {
+			px[i] = clamp8(g.clearCol[i] * 255)
+		}
+		cmask := g.colorMask
+		full := cmask == [4]bool{true, true, true, true}
+		sten := g.stencilOf(g.drawFBO)
+		wm, sclear := uint8(g.st.writeMask), g.st.clear
+		doCol := mask&0x4000 != 0
+		doSten := mask&0x0400 != 0 && sten != nil && g.st.writeMask&0xff != 0
+		doDep := mask&0x0100 != 0 && dep != nil && g.depthMask
+		cdep := g.clearDepth
+		pix, cw := col.pix, col.w
+		rows := func(ya, yb int) {
+			if doCol {
+				for y := ya; y < yb; y++ {
+					row := pix[(y*cw+x0)*4 : (y*cw+x1)*4]
+					if full && len(row) >= 4 {
+						copy(row, px[:])
+						for k := 4; k < len(row); k *= 2 {
+							copy(row[k:], row[:k])
+						}
+						continue
 					}
-					continue
-				}
-				for i := 0; i+3 < len(row); i += 4 {
-					for ch := 0; ch < 4; ch++ {
-						if g.colorMask[ch] {
-							row[i+ch] = px[ch]
+					for i := 0; i+3 < len(row); i += 4 {
+						for ch := 0; ch < 4; ch++ {
+							if cmask[ch] {
+								row[i+ch] = px[ch]
+							}
 						}
 					}
 				}
 			}
-		}
-		if sten := g.stencilOf(g.drawFBO); mask&0x0400 != 0 && sten != nil && g.st.writeMask&0xff != 0 {
-			wm := uint8(g.st.writeMask)
-			for y := y0; y < y1; y++ {
-				for x := x0; x < x1; x++ {
-					p := &sten[y*col.w+x]
-					*p = *p&^wm | g.st.clear&wm
+			if doSten {
+				for y := ya; y < yb; y++ {
+					for x := x0; x < x1; x++ {
+						p := &sten[y*cw+x]
+						*p = *p&^wm | sclear&wm
+					}
+				}
+			}
+			if doDep {
+				for y := ya; y < yb; y++ {
+					row := dep[y*cw+x0 : y*cw+x1]
+					for i := range row {
+						row[i] = cdep
+					}
 				}
 			}
 		}
-		if mask&0x0100 != 0 && dep != nil && g.depthMask {
-			for y := y0; y < y1; y++ {
-				for x := x0; x < x1; x++ {
-					dep[y*col.w+x] = g.clearDepth
-				}
-			}
+		// with the queue's workers a clear takes its place among the
+		// triangles (each worker clears its own rows in turn)
+		if q := m.rq; q.async && q.rw != nil && !noAsyncRaster {
+			q.rw.add(rasterJob{y0, y1, rows}, (x1-x0)*(y1-y0))
+			return
 		}
+		m.rq.flush()
+		rows(y0, y1)
 	})
 	reg("_glDrawArrays", func(m *Machine) {
 		g := c()

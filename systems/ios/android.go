@@ -380,6 +380,7 @@ func NewAndroidMachine(app *AndroidApp, storage string) (*Machine, error) {
 	registerAll(m)
 	registerAndroid(m)
 	registerEGL(m)
+	m.rq.async = true
 	m.newJNI()
 	base := uint32(androidLibBase)
 	for _, n := range app.Libraries() {
@@ -588,7 +589,11 @@ func (m *Machine) AndroidStepFor(dt time.Duration) bool {
 	// worker thread would otherwise get a sliver a frame: on a phone it
 	// has a core of its own)
 	m.runThreadsFor(t0, max(dt*3/4, time.Since(t0)*2))
-	m.rq.flush()
+	if m.rq.rw == nil {
+		m.rq.flush()
+	} else { // with workers, the frame is shown when they have drawn it
+		m.rq.poll()
+	}
 	m.mixFrame()
 	return m.Halt == ""
 }

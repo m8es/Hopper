@@ -14,6 +14,7 @@ type eglState struct {
 	surfH   int
 	frameMu sync.Mutex
 	frame   []byte // the last frame shown, RGBA top-down
+	back    []byte // the picture being copied out for the next (rasterWorkers)
 	frames  int    // frames shown so far
 }
 
@@ -228,7 +229,10 @@ func registerEGL(m *Machine) {
 			return
 		}
 		col, _ := g.target(0)
-		if col != nil {
+		show := func() {
+			if col == nil {
+				return
+			}
 			e.frameMu.Lock()
 			if len(e.frame) != len(col.pix) {
 				e.frame = make([]byte, len(col.pix))
@@ -239,6 +243,37 @@ func registerEGL(m *Machine) {
 			}
 			e.frames++
 			e.frameMu.Unlock()
+		}
+		// With the queue's workers the swap doesn't wait for the frame's
+		// triangles: copying the picture out is queued behind them, and
+		// it is shown once every worker is past that (by the next swap
+		// at the latest). Until then the app works on its next frame
+		// while the CPUs finish drawing this one.
+		if q := m.rq; q != nil && q.async && q.rw != nil && !noAsyncRaster && col != nil {
+			if q.after != nil { // the last frame's
+				q.flush()
+			}
+			if len(e.back) != len(col.pix) {
+				e.back = make([]byte, len(col.pix))
+			}
+			next, pix, w, h := e.back, col.pix, col.w, col.h
+			q.rw.add(rasterJob{0, h, func(a, b int) {
+				row := w * 4
+				for y := a; y < b; y++ {
+					copy(next[(h-1-y)*row:(h-y)*row], pix[y*row:(y+1)*row])
+				}
+			}}, w*h)
+			q.rw.publish()
+			q.afterSeq = q.rw.n
+			q.after = func() {
+				e.frameMu.Lock()
+				e.frame, e.back = e.back, e.frame
+				e.frames++
+				e.frameMu.Unlock()
+			}
+		} else {
+			m.rq.flush()
+			show()
 		}
 		m.frames++
 		m.Ret(1)

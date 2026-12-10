@@ -269,6 +269,7 @@ func (s *Session) iosStop() {
 	} else {
 		s.io.app.Close()
 	}
+	s.guard(s.io.m.StopRaster)
 	s.io.m.CPU.Release()
 }
 

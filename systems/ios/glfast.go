@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // The fast path for the common case of 2D drawing: affine (no perspective)
@@ -368,6 +370,29 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 type rasterQueue struct {
 	jobs []rasterJob
 	area int
+	// async: CPUs start on the triangles while the app goes on (the
+	// Android runner; see rasterWorkers)
+	async bool
+	rw    *rasterWorkers
+	// after is run once every worker has drawn afterSeq triangles (a
+	// swap's picture is then whole)
+	after    func()
+	afterSeq int64
+}
+
+// poll runs after when its triangles are drawn.
+func (q *rasterQueue) poll() {
+	if q.after == nil || q.rw == nil {
+		return
+	}
+	for i := range q.rw.done {
+		if q.rw.done[i].n.Load() < q.afterSeq {
+			return
+		}
+	}
+	f := q.after
+	q.after = nil
+	f()
 }
 
 type rasterJob struct {
@@ -380,6 +405,10 @@ func (d *drawState) emit(y0, y1, area int, rows func(a, b int)) {
 	q := d.q
 	if q == nil || noRasterQueue {
 		parallelRows(y0, y1, area, rows)
+		return
+	}
+	if q.async && !noAsyncRaster && q.startWorkers() {
+		q.rw.add(rasterJob{y0, y1, rows}, area)
 		return
 	}
 	q.jobs = append(q.jobs, rasterJob{y0, y1, rows})
@@ -411,8 +440,15 @@ func init() {
 		MatrixMode LoadIdentity PushMatrix PopMatrix Translatef Rotatef Scalef MultMatrixf
 		LoadMatrixf Orthof Frustumf Color4f Color4ub VertexPointer TexCoordPointer ColorPointer
 		NormalPointer EnableClientState DisableClientState ClientActiveTexture TexEnvi TexEnvf
-		TexEnvfv TexEnviv AlphaFunc ShadeModel PointSize Hint PixelStorei`) {
+		TexEnvfv TexEnviv AlphaFunc ShadeModel PointSize Hint PixelStorei Clear
+		TexParameteri TexParameterf TexParameterx
+		ClearColor ClearDepthf ClearStencil GenBuffers GenTextures GenFramebuffers
+		GenRenderbuffers GetString BindFramebuffer`) {
 		glNoFlush["_gl"+n] = true
+	}
+	glNoFlush["_eglSwapBuffers"] = true // waits itself (or leaves it for later)
+	for _, n := range strings.Fields("GetCurrentSurface GetCurrentContext GetCurrentDisplay GetError QuerySurface GetDisplay") {
+		glNoFlush["_egl"+n] = true
 	}
 }
 
@@ -433,7 +469,7 @@ func glFlushFirst(name string, fn HostFunc) HostFunc {
 		return fn
 	}
 	return func(m *Machine) {
-		if m.rq != nil && len(m.rq.jobs) > 0 {
+		if m.rq != nil {
 			m.rq.flush()
 		}
 		fn(m)
@@ -448,7 +484,17 @@ const rasterBand = 16
 
 // flush draws the queued triangles.
 func (q *rasterQueue) flush() {
-	if q == nil || len(q.jobs) == 0 {
+	if q == nil {
+		return
+	}
+	if q.rw != nil {
+		q.rw.wait()
+		if f := q.after; f != nil {
+			q.after = nil
+			f()
+		}
+	}
+	if len(q.jobs) == 0 {
 		return
 	}
 	jobs := q.jobs
@@ -608,3 +654,200 @@ func spanBilinear(dst []byte, dep []float32, tpix []byte, tw, th, s, t, ds, dt i
 		binary.LittleEndian.PutUint32(dst[o:], px)
 	}
 }
+
+// rasterWorkers draw a queue's triangles while the app goes on running:
+// a frame's time is then the longer of the app's work and the drawing,
+// not their sum. Each worker has its share of the bands of rows and goes
+// through the triangles in the order they came, as far as they have been
+// given out (pub); flush waits for all of them. Triangles sit in a ring,
+// and no more wait than it holds.
+//
+// What a queued triangle reads is as before: its own state, textures and
+// the pixels, and whatever changes those waits for the workers first.
+type rasterWorkers struct {
+	ring     [rasterRing]rasterJob
+	n        int64 // triangles added (the app's goroutine only)
+	base     int64 // n at the last wait
+	low      int64 // every worker has drawn at least this many
+	pending  int   // area added since pub moved
+	pub      atomic.Int64
+	done     []rasterDone
+	mu       sync.Mutex
+	work     *sync.Cond // pub moved
+	idle     *sync.Cond // a worker caught up
+	sleeping atomic.Int32
+	waiting  atomic.Bool
+	quit     atomic.Bool
+}
+
+type rasterDone struct {
+	n atomic.Int64
+	_ [56]byte // a cache line each
+}
+
+const rasterRing = 1 << 13
+
+// startWorkers starts the workers the first time; false on one CPU.
+func (q *rasterQueue) startWorkers() bool {
+	if q.rw != nil {
+		return true
+	}
+	if runtime.NumCPU() < 2 {
+		q.async = false
+		return false
+	}
+	// a CPU is left for the app itself, which is what a frame waits on
+	n := min(runtime.NumCPU()-1, 8)
+	rw := &rasterWorkers{done: make([]rasterDone, n)}
+	rw.work, rw.idle = sync.NewCond(&rw.mu), sync.NewCond(&rw.mu)
+	q.rw = rw
+	for w := 0; w < n; w++ {
+		go rw.run(w, n)
+	}
+	return true
+}
+
+func (rw *rasterWorkers) add(j rasterJob, area int) {
+	if rw.n-rw.low >= rasterRing {
+		// the ring is full: on when the slowest worker is half through it
+		rw.publish()
+		for i := 0; ; i++ {
+			rw.low = rw.n
+			for k := range rw.done {
+				rw.low = min(rw.low, rw.done[k].n.Load())
+			}
+			if rw.n-rw.low <= rasterRing/2 {
+				break
+			}
+			if i < 100 {
+				runtime.Gosched()
+			} else {
+				time.Sleep(50 * time.Microsecond)
+			}
+		}
+	}
+	rw.ring[rw.n&(rasterRing-1)] = j
+	rw.n++
+	rw.pending += area
+	if rw.pending >= 1<<12 || rw.n-rw.pub.Load() >= 64 {
+		rw.publish()
+	}
+}
+
+func (rw *rasterWorkers) publish() {
+	rw.pending = 0
+	if rw.pub.Load() == rw.n {
+		return
+	}
+	rw.pub.Store(rw.n)
+	if rw.sleeping.Load() > 0 {
+		rw.mu.Lock()
+		rw.work.Broadcast()
+		rw.mu.Unlock()
+	}
+}
+
+func (rw *rasterWorkers) caughtUp() bool {
+	for i := range rw.done {
+		if rw.done[i].n.Load() != rw.n {
+			return false
+		}
+	}
+	return true
+}
+
+// wait gives out every triangle and returns when all are drawn.
+func (rw *rasterWorkers) wait() {
+	if rw.base == rw.n {
+		return
+	}
+	rw.publish()
+	if RasterWaited != nil {
+		t0 := time.Now()
+		defer func() { RasterWaited(time.Since(t0)) }()
+	}
+	for i := 0; i < 200 && !rw.caughtUp(); i++ {
+		runtime.Gosched()
+	}
+	if !rw.caughtUp() {
+		rw.mu.Lock()
+		rw.waiting.Store(true)
+		for !rw.caughtUp() {
+			rw.idle.Wait()
+		}
+		rw.waiting.Store(false)
+		rw.mu.Unlock()
+	}
+	// the drawn triangles' closures (their vertices and frames) can go
+	for i := max(rw.base, rw.n-rasterRing); i < rw.n; i++ {
+		rw.ring[i&(rasterRing-1)] = rasterJob{}
+	}
+	rw.base, rw.low = rw.n, rw.n
+}
+
+func (rw *rasterWorkers) run(w, n int) {
+	d := &rw.done[w]
+	at := int64(0)
+	for {
+		p := rw.pub.Load()
+		if at == p {
+			for i := 0; i < 100 && at == p; i++ {
+				runtime.Gosched()
+				p = rw.pub.Load()
+			}
+			if at == p {
+				rw.mu.Lock()
+				rw.sleeping.Add(1)
+				for p = rw.pub.Load(); at == p && !rw.quit.Load(); p = rw.pub.Load() {
+					rw.work.Wait()
+				}
+				rw.sleeping.Add(-1)
+				rw.mu.Unlock()
+				if rw.quit.Load() {
+					return
+				}
+			}
+		}
+		for ; at < p; at++ {
+			j := &rw.ring[at&(rasterRing-1)]
+			for c := j.y0 / rasterBand; c*rasterBand < j.y1; c++ {
+				if c%n != w {
+					continue
+				}
+				j.rows(max(j.y0, c*rasterBand), min(j.y1, (c+1)*rasterBand))
+			}
+			d.n.Store(at + 1)
+		}
+		if rw.waiting.Load() {
+			rw.mu.Lock()
+			rw.idle.Broadcast()
+			rw.mu.Unlock()
+		}
+	}
+}
+
+// StopRaster ends the queue's workers (the machine is done with).
+func (m *Machine) StopRaster() {
+	q := m.rq
+	if q == nil || q.rw == nil {
+		return
+	}
+	q.rw.wait()
+	q.async = false
+	q.rw.quit.Store(true)
+	q.rw.mu.Lock()
+	q.rw.work.Broadcast()
+	q.rw.mu.Unlock()
+	q.rw = nil
+}
+
+// noAsyncRaster keeps the queue's drawing to flush (tests compare).
+var noAsyncRaster bool
+
+// RasterWaited, when set (measuring), is told how long each wait for the
+// workers took.
+var RasterWaited func(time.Duration)
+
+// AsyncRaster turns drawing alongside the app on or off (before the first
+// frame; on is the Android runner's default).
+func (m *Machine) AsyncRaster(on bool) { m.rq.async = on }

@@ -104,21 +104,25 @@ func newPixProg(g *glCtx, p *glProgram, fp *fragProg) *pixProg {
 	}
 	pixRing[id] = pp
 	pp.fr[fc.ctx] = float32(id)
-	fc.texFr = func(fr []float32, unit int, coord []float32, out []float32) {
-		pixRing[uint32(fr[fc.ctx])&(pixRingN-1)].lookup(unit, coord, out)
+	if fc.texFr == nil { // set once: workers may be reading it
+		fc.texFr = func(fr []float32, unit int, coord []float32, out []float32) {
+			pixRing[uint32(fr[fc.ctx])&(pixRingN-1)].lookup(unit, coord, out)
+		}
 	}
 	for u := 0; u < glUnits; u++ {
 		if t := g.share.tex[g.texCube[u]]; t != nil && t.faces != nil {
 			pp.cubes[u] = t
 		}
 	}
-	fc.cubeFr = func(fr []float32, unit int, coord []float32, out []float32) {
-		var t *glTex
-		if unit >= 0 && unit < glUnits {
-			t = pixRing[uint32(fr[fc.ctx])&(pixRingN-1)].cubes[unit]
+	if fc.cubeFr == nil {
+		fc.cubeFr = func(fr []float32, unit int, coord []float32, out []float32) {
+			var t *glTex
+			if unit >= 0 && unit < glUnits {
+				t = pixRing[uint32(fr[fc.ctx])&(pixRingN-1)].cubes[unit]
+			}
+			c := sampleCube(t, coord[0], coord[1], coord[2])
+			copy(out, c[:])
 		}
-		c := sampleCube(t, coord[0], coord[1], coord[2])
-		copy(out, c[:])
 	}
 	pp.native = nativeFrag(pp, p.fsh)
 	return pp
