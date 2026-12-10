@@ -1,6 +1,7 @@
 package arm
 
 import (
+	"encoding/binary"
 	"math/rand"
 	"testing"
 )
@@ -59,5 +60,33 @@ func TestNeonPaethLibpng(t *testing.T) {
 		if string(got) != string(want) {
 			t.Fatalf("it %d: got %x want %x (row %x prev %x a %x c %x)", it, got, want, row, prev, a0, c0)
 		}
+	}
+}
+
+// VST2 and VLD2 over two register pairs: the first member of each pair is
+// in d and d+1, the second in d+2 and d+3 (a mixer's left and right).
+func TestVLD2TwoPairs(t *testing.T) {
+	ram := make([]byte, 1<<16)
+	c := New(ram, 0, nil)
+	c.Reset()
+	c.SetCPSR(ModeUSR, 0x1f)
+	c.CPACR = 0xf << 20
+	c.FPEXC = 1 << 30
+	binary.LittleEndian.PutUint32(ram[0x1000:], 0xf400034f)       // vst2.16 {d0-d3}, [r0]
+	binary.LittleEndian.PutUint32(ram[0x1004:], 0xf421834f)       // vld2.16 {d8-d11}, [r1]
+	c.D[0], c.D[1] = 0x0003_0002_0001_0000, 0x0007_0006_0005_0004 // left
+	c.D[2], c.D[3] = 0x0103_0102_0101_0100, 0x0107_0106_0105_0104 // right
+	c.R[0], c.R[1] = 0x2000, 0x2000
+	c.Enter(0x1000)
+	c.Run(2)
+	for i := 0; i < 8; i++ {
+		l := binary.LittleEndian.Uint16(ram[0x2000+4*i:])
+		r := binary.LittleEndian.Uint16(ram[0x2002+4*i:])
+		if l != uint16(i) || r != uint16(0x100+i) {
+			t.Fatalf("frame %d: stored %#x %#x", i, l, r)
+		}
+	}
+	if c.D[8] != c.D[0] || c.D[9] != c.D[1] || c.D[10] != c.D[2] || c.D[11] != c.D[3] {
+		t.Errorf("loaded back %x %x %x %x", c.D[8], c.D[9], c.D[10], c.D[11])
 	}
 }
