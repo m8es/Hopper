@@ -288,6 +288,17 @@ func TestJITForms(t *testing.T) {
 		0xed980a01, // vldr s0, [r8, #4]
 		0xedc80a02, // vstr s1, [r8, #8]
 		0xed980b00, // vldr d0, [r8]
+		0xe1a00061, // mov r0, r1, rrx
+		0xe1b00061, // movs r0, r1, rrx
+		0xe0820061, // add r0, r2, r1, rrx
+		0xf2210a12, // vpmin.s32 d0, d1, d2
+		0xf2210a02, // vpmax.s32 d0, d1, d2
+		0xf3210a12, // vpmin.u32
+		0xf3210a02, // vpmax.u32
+		0xf3bb0542, // vrecpe.f32 q0, q1
+		0xf3bb0501, // vrecpe.f32 d0, d1
+		0xf3bb05c2, // vrsqrte.f32 q0, q1
+		0xf3bb0581, // vrsqrte.f32 d0, d1
 		0xe1be2f9f, // ldrexd r2, r3, [lr]
 		0xe1c820d8, // ldrd r2, r3, [r8, #8]
 		0xe14820d4, // ldrd r2, r3, [r8, #-4]

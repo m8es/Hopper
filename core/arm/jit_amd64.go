@@ -33,7 +33,7 @@ const (
 	jitMaxLen  = 48 // instructions in a block
 	jitArena   = 160 << 20
 	jitNone    = 1   // a start that can't be translated
-	jitConsts  = 128 // bytes of constants at the arena's start
+	jitConsts  = 192 // bytes of constants at the arena's start
 )
 
 type jitEnt struct {
@@ -119,11 +119,13 @@ func (c *CPU) EnableJIT() bool {
 	for i := 0; i < 4; i++ {
 		binary.LittleEndian.PutUint32(mem[4*i:], 0x7f800000)
 		binary.LittleEndian.PutUint32(mem[16+4*i:], 0x80000000)
-		binary.LittleEndian.PutUint32(mem[32+4*i:], 0x40000000) // 2
-		binary.LittleEndian.PutUint32(mem[48+4*i:], 0x40400000) // 3
-		binary.LittleEndian.PutUint32(mem[64+4*i:], 0x3f000000) // 0.5
-		binary.LittleEndian.PutUint32(mem[80+4*i:], 0x7fffffff) // all but the sign
-		binary.LittleEndian.PutUint32(mem[96+4*i:], 0x4f000000) // 2 to the 31st
+		binary.LittleEndian.PutUint32(mem[32+4*i:], 0x40000000)              // 2
+		binary.LittleEndian.PutUint32(mem[48+4*i:], 0x40400000)              // 3
+		binary.LittleEndian.PutUint32(mem[64+4*i:], 0x3f000000)              // 0.5
+		binary.LittleEndian.PutUint32(mem[80+4*i:], 0x7fffffff)              // all but the sign
+		binary.LittleEndian.PutUint32(mem[96+4*i:], 0x4f000000)              // 2 to the 31st
+		binary.LittleEndian.PutUint32(mem[112+4*i:], 0x3f800000)             // 1
+		binary.LittleEndian.PutUint64(mem[128+8*(i&1):], 0x3ff0000000000000) // 1, as a double
 	}
 	jitWatchFaults(mem)
 	c.jit = &jit{mem: mem, used: jitConsts, coldAt: len(mem), lim: uint32(len(c.Ram) - 8), tab: make([]jitEnt, 1<<jitTabBits), pages: map[uint32]bool{}}
@@ -724,8 +726,15 @@ func (j *jit) shifted(insn, pc uint32, carry bool) bool {
 		}
 		j.b(0xC1, 0xF9, byte(amt))
 	case 3:
-		if amt == 0 {
-			return false // RRX
+		if amt == 0 { // RRX: one place right, the carry coming in at the top
+			j.b(0x66, 0x0F, 0xBA, 0xA3) // bt word [C], 0
+			j.m(uint32(offC))
+			j.b(0)
+			j.b(0xD1, 0xD9) // rcr ecx, 1
+			if carry {
+				j.setcc(0x92, offC)
+			}
+			return true
 		}
 		j.b(0xC1, 0xC9, byte(amt))
 	}
@@ -2334,6 +2343,40 @@ func (j *jit) neonMisc(insn uint32) bool {
 		}
 		j.qStore(res, q, d)
 		return true
+	case a == 3 && size == 2 && b>>1 == 10: // VRECPE of floats: 1/x
+		j.qLoad(0, q, m)
+		j.b(0x48, 0xB8)
+		j.buf = binary.LittleEndian.AppendUint64(j.buf, uint64(uintptr(unsafe.Pointer(&j.mem[0]))))
+		j.b(0x0F, 0x28, 0x48, 112) // movaps xmm1, [rax+112]: ones
+		j.b(0x0F, 0x5E, 0xC8)      // divps xmm1, xmm0
+		j.b(0x0F, 0x28, 0xC1)      // movaps xmm0, xmm1
+		j.flushDenormals()
+		j.qStore(0, q, d)
+		return true
+	case a == 3 && size == 2 && b>>1 == 11: // VRSQRTE of floats: 1/sqrt(x), worked as doubles
+		j.qLoad(0, q, m)
+		j.b(0x48, 0xB8)
+		j.buf = binary.LittleEndian.AppendUint64(j.buf, uint64(uintptr(unsafe.Pointer(&j.mem[0]))))
+		half := func() { // the low two of xmm0 to the low two of xmm2
+			j.b(0x0F, 0x5A, 0xC8)       // cvtps2pd xmm1, xmm0
+			j.b(0x66, 0x0F, 0x51, 0xC9) // sqrtpd xmm1, xmm1
+			j.b(0x66, 0x0F, 0x28, 0x90) // movapd xmm2, [rax+128]: ones
+			j.d32(128)
+			j.b(0x66, 0x0F, 0x5E, 0xD1) // divpd xmm2, xmm1
+			j.b(0x66, 0x0F, 0x5A, 0xD2) // cvtpd2ps xmm2, xmm2
+		}
+		half()
+		if q {
+			j.b(0x0F, 0x28, 0xDA) // movaps xmm3, xmm2
+			j.b(0x0F, 0x12, 0xC0) // movhlps xmm0, xmm0: the high two
+			half()
+			j.b(0x0F, 0x16, 0xDA) // movlhps xmm3, xmm2
+			j.b(0x0F, 0x28, 0xD3) // movaps xmm2, xmm3
+		}
+		j.b(0x0F, 0x28, 0xC2) // movaps xmm0, xmm2
+		j.flushDenormals()
+		j.qStore(0, q, d)
+		return true
 	case a == 3 && size == 2 && b>>1 == 12: // VCVT of signed integers to floats
 		j.qLoad(0, q, m)
 		j.b(0x0F, 0x5B, 0xC0) // cvtdq2ps xmm0, xmm0
@@ -2633,6 +2676,33 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 			j.b(0x0F, 0x54, 0x40, 80) // andps xmm0, [rax+80]
 			j.flushDenormals()
 			j.qStore(0, q, d)
+			return true
+		case opc == 10 && size == 2 && !q: // VPMAX, VPMIN of two and two 32-bit integers
+			cc := byte(0x4C) // cmovl: the greater (signed)
+			switch {
+			case bb && u:
+				cc = 0x47 // cmova: the lesser, unsigned
+			case bb:
+				cc = 0x4F // cmovg
+			case u:
+				cc = 0x42 // cmovb
+			}
+			j.b(0x8B, 0x83) // mov eax, [n]
+			j.m(fpOff(true, n))
+			j.b(0x8B, 0x93) // mov edx, [n's second]
+			j.m(fpOff(true, n) + 4)
+			j.b(0x39, 0xD0)     // cmp eax, edx
+			j.b(0x0F, cc, 0xC2) // cmov eax, edx
+			j.b(0x8B, 0x8B)     // mov ecx, [m]
+			j.m(fpOff(true, m))
+			j.b(0x8B, 0x93)
+			j.m(fpOff(true, m) + 4)
+			j.b(0x39, 0xD1)     // cmp ecx, edx
+			j.b(0x0F, cc, 0xCA) // cmov ecx, edx
+			j.b(0x89, 0x83)
+			j.m(fpOff(true, d))
+			j.b(0x89, 0x8B)
+			j.m(fpOff(true, d) + 4)
 			return true
 		case opc == 8 && !bb: // VADD, VSUB of integers
 			j.qLoad(0, q, n)
