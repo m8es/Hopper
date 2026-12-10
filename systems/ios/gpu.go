@@ -2,7 +2,9 @@ package ios
 
 import (
 	"fmt"
+	"os"
 	"runtime"
+	"runtime/pprof"
 	"strings"
 	"time"
 	"unsafe"
@@ -48,6 +50,7 @@ type gpuState struct {
 	glCalls, stN, stLogs            int
 	stAt                            time.Time
 	stInsns                         uint64
+	prof                            *os.File
 }
 
 // gpuSpecs are the calls handed on as they are: name, a letter per
@@ -227,6 +230,24 @@ func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 		wall := time.Since(s.stAt)
 		s.log("gpu: 300 frames in %.1fs (%.0f a second): per frame %.1f ms, the game's frame %.1f (the card's calls %.1f in %d calls, picture back %.1f), threads %.1f; %dM instructions",
 			wall.Seconds(), 300/wall.Seconds(), ms(s.stAll), ms(s.stMain), ms(s.glTime), s.glCalls/300, ms(s.readTime), ms(s.stAll-s.stMain), (m.CPU.Insns-s.stInsns)/300/1e6)
+	}
+	// GPUProfile: a CPU profile of 900 frames, each time 3000 have gone by
+	if GPUProfile != "" {
+		switch s.stLogs % 10 {
+		case 7:
+			if f, err := os.Create(GPUProfile + ".tmp"); err == nil {
+				s.prof = f
+				pprof.StartCPUProfile(f)
+			}
+		case 0:
+			if s.prof != nil {
+				pprof.StopCPUProfile()
+				s.prof.Close()
+				s.prof = nil
+				os.Remove(GPUProfile)
+				os.Rename(GPUProfile+".tmp", GPUProfile)
+			}
+		}
 	}
 	s.stN, s.stMain, s.stAll, s.glTime, s.glCalls, s.readTime = 0, 0, 0, 0, 0, 0
 	s.stAt, s.stInsns = time.Now(), m.CPU.Insns
@@ -784,3 +805,7 @@ func versionLine(src, after string) string {
 	}
 	return version + ext.String() + after + rest.String()
 }
+
+// GPUProfile, when set, is where CPU profiles of the game running are
+// written (test builds: finding what a frame's time goes on).
+var GPUProfile string

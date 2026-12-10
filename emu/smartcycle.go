@@ -267,6 +267,9 @@ func gpuLogger() func(string) {
 		return func(string) {}
 	}
 	path := filepath.Join(filepath.Dir(exe), "hopper-gpu.log")
+	if os.Getenv("HOPPER_PROFILE") != "0" && strings.Contains(strings.ToLower(filepath.Base(exe)), "night") {
+		ios.GPUProfile = filepath.Join(filepath.Dir(exe), "hopper-gpu.prof")
+	}
 	os.WriteFile(path, []byte(time.Now().Format("2006-01-02 15:04:05")+" Smart Cycle game started\r\n"), 0o644)
 	lines := 0
 	return func(s string) {
