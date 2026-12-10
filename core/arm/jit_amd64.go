@@ -56,6 +56,11 @@ type jit struct {
 	xcond bool // in an instruction that runs on a condition
 	tab   []jitEnt
 	pages map[uint32]bool // pages with translated code
+	// blocksOn: the blocks begun on a page (a block may be listed twice:
+	// translated again); linksTo: the jumps linked into the blocks begun
+	// on a page. JITInvalidate goes by these and not the whole table.
+	blocksOn map[uint32][]uint32
+	linksTo  map[uint32][]jitLink
 	// deps: the blocks (by address) that hold a copy of something on
 	// another page (getter); inlined: those pages, for the block in hand
 	deps    map[uint32][]uint32
@@ -83,8 +88,7 @@ type jit struct {
 	cfix   []jitCFix // jumps from buf to places in cbuf
 	cabs   [][2]int  // where cbuf needs an address in buf: at, of what offset
 	inCold bool
-	vcmpAt int       // the block's instruction that was a VCMP, for a VMRS after it
-	links  []jitLink // the jumps linked to other blocks
+	vcmpAt int // the block's instruction that was a VCMP, for a VMRS after it
 	stats  struct{ blocks, insns, bails, flushes, ran, cold, none int }
 	fault  string // what went wrong in translated code, when something did
 	// measuring: how often each block ran (JITCount)
@@ -105,6 +109,7 @@ type jitCFix struct{ at, to int }
 type jitLink struct {
 	site uintptr
 	home int32
+	to   uint32 // the block it now goes to
 }
 
 type jitFix struct {
@@ -169,11 +174,14 @@ func (c *CPU) JITInvalidate(lo, hi uint32) {
 	hi = (hi + 0xfff) &^ 0xfff // whole pages
 	any := false
 	var also map[uint32]bool // blocks elsewhere holding copies from these pages
+	var gone []uint32        // the blocks forgotten
 	for p := lo >> 12; p <= (hi-1)>>12; p++ {
 		if j.pages[p] {
 			any = true
 			delete(j.pages, p)
 		}
+		gone = append(gone, j.blocksOn[p]...)
+		delete(j.blocksOn, p)
 		for _, at := range j.deps[p] {
 			if also == nil {
 				also = map[uint32]bool{}
@@ -186,17 +194,52 @@ func (c *CPU) JITInvalidate(lo, hi uint32) {
 		return
 	}
 	j.stats.flushes++
-	// no block goes straight on into another until linked again (one of
-	// them may be among those forgotten)
-	for _, l := range j.links {
-		*(*int32)(unsafe.Pointer(l.site)) = l.home
+	for at := range also {
+		gone = append(gone, at)
 	}
-	j.links = j.links[:0]
-	for i := range j.tab {
-		if e := &j.tab[i]; e.tag != 0 && (e.tag-1 >= lo && e.tag-1 < hi || also[e.tag-1]) {
+	dead := make(map[uint32]bool, len(gone))
+	for _, pc := range gone {
+		dead[pc] = true
+		if e := j.peek(pc); e != nil {
 			*e = jitEnt{}
 		}
 	}
+	// no block goes straight on into one of them until linked again
+	// (the jumps into the others stay linked)
+	seen := map[uint32]bool{}
+	for _, pc := range gone {
+		p := pc >> 12
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		ls := j.linksTo[p]
+		keep := ls[:0]
+		for _, l := range ls {
+			if dead[l.to] {
+				*(*int32)(unsafe.Pointer(l.site)) = l.home
+			} else {
+				keep = append(keep, l)
+			}
+		}
+		if len(keep) == 0 {
+			delete(j.linksTo, p)
+		} else {
+			j.linksTo[p] = keep
+		}
+	}
+}
+
+// peek is the table's entry for the block at pc, or nil (find without
+// making room for one).
+func (j *jit) peek(pc uint32) *jitEnt {
+	b := j.tab[jitIdx(pc):][:4]
+	for i := range b {
+		if b[i].tag == pc+1 {
+			return &b[i]
+		}
+	}
+	return nil
 }
 
 // JITStats describes what the translator has done.
@@ -268,7 +311,10 @@ func (j *jit) run(c *CPU, budget int) int {
 			if site != 0 {
 				// straight on from that block to this one from now on
 				to := (*int32)(unsafe.Pointer(site))
-				j.links = append(j.links, jitLink{site, *to})
+				if j.linksTo == nil {
+					j.linksTo = map[uint32][]jitLink{}
+				}
+				j.linksTo[pc>>12] = append(j.linksTo[pc>>12], jitLink{site, *to, pc})
 				*to = int32(int64(e.code) - int64(site+4))
 				if j.ics[site] {
 					// a jump through a pointer: it remembers this target
@@ -1799,7 +1845,8 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	if j.used+len(j.buf) > j.coldAt-len(j.cbuf) {
 		// the arena is full: start again
 		j.used, j.coldAt = jitConsts, len(j.mem)
-		j.links = j.links[:0]
+		clear(j.linksTo)
+		clear(j.blocksOn)
 		clear(j.pages)
 		clear(j.deps)
 		clear(j.ics)
@@ -1835,6 +1882,10 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	copy(j.mem[cold:], j.cbuf)
 	j.used += (len(j.buf) + 15) &^ 15
 	j.pages[pc>>12] = true
+	if j.blocksOn == nil {
+		j.blocksOn = map[uint32][]uint32{}
+	}
+	j.blocksOn[pc>>12] = append(j.blocksOn[pc>>12], pc)
 	for _, off := range j.icOffs {
 		if j.ics == nil {
 			j.ics = map[uintptr]bool{}
@@ -1980,7 +2031,8 @@ func (c *CPU) JITCount() {
 		j := c.jit
 		j.counts = make([]uint64, 1<<20)
 		j.used, j.coldAt = jitConsts, len(j.mem)
-		j.links = j.links[:0]
+		clear(j.linksTo)
+		clear(j.blocksOn)
 		clear(j.pages)
 		clear(j.deps)
 		clear(j.ics)

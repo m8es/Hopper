@@ -470,6 +470,58 @@ func TestJITGetter(t *testing.T) {
 	}
 }
 
+// Code written anew on one page is translated anew, and the jumps linked
+// into it from blocks on other pages are undone; those blocks and the jumps
+// between them that go elsewhere keep running.
+func TestJITInvalidatePage(t *testing.T) {
+	setFn := func(ram []byte, at, add uint32) {
+		binary.LittleEndian.PutUint32(ram[at:], 0xe52de004)       // push {lr}
+		binary.LittleEndian.PutUint32(ram[at+4:], 0xe2800000|add) // add r0, r0, #add
+		binary.LittleEndian.PutUint32(ram[at+8:], 0xe49df004)     // pop {pc}
+	}
+	for _, check := range []bool{true, false} {
+		c := jitProgram(t, check, 40000, func(c *CPU) {
+			setFn(c.Ram, 0x3000, 1)
+			setFn(c.Ram, 0x5000, 0x10)
+			c.R[13] = 0x80000
+		},
+			0xe3a00000, // 1000 mov r0, #0
+			0xe3a05064, // 1004 mov r5, #100
+			0xeb0007fc, // 1008 bl 3000
+			0xeb000ffb, // 100c bl 5000
+			0xe2555001, // 1010 subs r5, r5, #1
+			0x1afffffb, // 1014 bne 1008
+			0xeafffffe, // 1018 b .
+		)
+		if c.R[0] != 100*0x11 {
+			t.Fatalf("check %v: r0 %#x, want %#x", check, c.R[0], 100*0x11)
+		}
+		setFn(c.Ram, 0x3000, 2)
+		c.JITInvalidate(0x3000, 0x300c)
+		c.R[13] = 0x80000
+		c.Enter(0x1000)
+		c.Run(40000)
+		if c.R[0] != 100*0x12 {
+			t.Errorf("check %v: after the function at 0x3000 changed r0 is %#x, want %#x", check, c.R[0], 100*0x12)
+		}
+		setFn(c.Ram, 0x5000, 0x20)
+		c.JITInvalidate(0x5000, 0x500c)
+		c.R[13] = 0x80000
+		c.Enter(0x1000)
+		c.Run(40000)
+		if c.R[0] != 100*0x22 {
+			t.Errorf("check %v: after the function at 0x5000 changed r0 is %#x, want %#x", check, c.R[0], 100*0x22)
+		}
+		c.JITInvalidate(0x9000, 0xa000) // nothing there
+		c.R[13] = 0x80000
+		c.Enter(0x1000)
+		c.Run(40000)
+		if c.R[0] != 100*0x22 {
+			t.Errorf("check %v: after an empty page was invalidated r0 is %#x", check, c.R[0])
+		}
+	}
+}
+
 // A float too small to be normal goes to a double and back whole, also
 // in translated code run with such numbers flushed (Mono keeps floats as
 // doubles; a float field may hold an integer's bits).
