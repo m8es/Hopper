@@ -58,6 +58,12 @@ type gpuState struct {
 	stAt                 time.Time
 	stInsns              uint64
 	prof                 *os.File
+	// the last frame's end, for the slow-frame lines
+	fGL, fRead time.Duration
+	fCalls     int
+	fInsns     uint64
+	fSlow      int
+	compiles   int // shaders compiled and programs linked by the card
 }
 
 // gpuSpecs are the calls handed on as they are: name, a letter per
@@ -218,6 +224,9 @@ func (s *gpuState) call(name, sig string, args ...uintptr) uintptr {
 	r := s.h.Call(p, sig, args...)
 	s.glTime += time.Since(t0)
 	s.glCalls++
+	if name == "glCompileShader" || name == "glLinkProgram" {
+		s.compiles++
+	}
 	s.check(name, args)
 	return r
 }
@@ -228,6 +237,15 @@ func (s *gpuState) call(name, sig string, args ...uintptr) uintptr {
 func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 	s.stMain += main
 	s.stAll += all
+	// a frame much slower than a 60th of a second (a hitch) gets a line of
+	// its own, with where its time went
+	if all > 50*time.Millisecond && s.fSlow < 300 {
+		s.fSlow++
+		s.log("gpu: slow frame %.0f ms: the game's %.0f (the card's calls %.0f in %d calls, %d shader builds), picture back %.0f, threads %.0f; %dM instructions",
+			float64(all)/1e6, float64(main)/1e6, float64(s.glTime-s.fGL)/1e6, s.glCalls-s.fCalls, s.compiles, float64(s.readTime-s.fRead)/1e6, float64(all-main)/1e6, (m.CPU.Insns-s.fInsns)/1e6)
+	}
+	s.compiles = 0
+	s.fGL, s.fRead, s.fCalls, s.fInsns = s.glTime, s.readTime, s.glCalls, m.CPU.Insns
 	if s.stN++; s.stN < 300 {
 		return
 	}
@@ -275,6 +293,7 @@ func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 	}
 	s.stN, s.stMain, s.stAll, s.glTime, s.glCalls, s.readTime = 0, 0, 0, 0, 0, 0
 	s.stAt, s.stInsns = time.Now(), m.CPU.Insns
+	s.fGL, s.fRead, s.fCalls = 0, 0, 0
 }
 
 // check, when checking is on (GPUCheck), logs the first few GL errors
