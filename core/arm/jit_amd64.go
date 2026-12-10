@@ -131,6 +131,7 @@ var (
 	offXA = int32(unsafe.Offsetof(CPU{}.exclAddr))
 	offFP = int32(unsafe.Offsetof(CPU{}.FPSCR))
 	offSV = int32(unsafe.Offsetof(CPU{}.cpuExtra) + unsafe.Offsetof(cpuExtra{}.jitSVC))
+	offEV = int32(unsafe.Offsetof(CPU{}.cpuExtra) + unsafe.Offsetof(cpuExtra{}.exclVal))
 	jitOK = unsafe.Offsetof(CPU{}.V) == unsafe.Offsetof(CPU{}.C)+1
 )
 
@@ -1462,6 +1463,8 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 		j.boundsCheck(k)
 		j.b(0x8B, 0x14, 0x06)
 		j.store(2, rt)
+		j.b(0x48, 0x89, 0x93) // mov [exclVal], rdx (the upper half zero)
+		j.m(uint32(offEV))
 		j.b(0x89, 0x83) // mov [exclAddr], eax
 		j.m(uint32(offXA))
 		j.flagImm(offXV, 1)
@@ -1481,14 +1484,21 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 		j.b(0x3B, 0x83)  // cmp eax, [exclAddr]
 		j.m(uint32(offXA))
 		f2 := j.js(0x75) // jne fail
-		j.load(2, rt, pc)
-		j.b(0x89, 0x14, 0x06)
-		j.b(0xC7, 0x83) // mov dword [rd], 0
+		// stored only if memory still holds what the load saw (another
+		// core may have written it since)
+		j.b(0x89, 0xC2)   // mov edx, eax
+		j.load(1, rt, pc) // ecx: the value
+		j.b(0x8B, 0x83)   // mov eax, [exclVal]
+		j.m(uint32(offEV))
+		j.b(0xF0, 0x0F, 0xB1, 0x0C, 0x16) // lock cmpxchg [rsi+rdx], ecx
+		f3 := j.js(0x75)                  // jne fail
+		j.b(0xC7, 0x83)                   // mov dword [rd], 0
 		j.m(rOff(rd))
 		j.d32(0)
 		done := j.js(0xEB)
 		j.land(f1)
 		j.land(f2)
+		j.land(f3)
 		j.b(0xC7, 0x83) // fail: mov dword [rd], 1
 		j.m(rOff(rd))
 		j.d32(1)
@@ -1507,6 +1517,10 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 		j.b(0x8B, 0x4C, 0x06, 4)
 		j.store(2, rt)
 		j.store(1, rt+1)
+		j.b(0x89, 0x93) // mov [exclVal], edx
+		j.m(uint32(offEV))
+		j.b(0x89, 0x8B) // mov [exclVal+4], ecx
+		j.m(uint32(offEV) + 4)
 		j.b(0x89, 0x83)
 		j.m(uint32(offXA))
 		j.flagImm(offXV, 1)
@@ -1525,17 +1539,26 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 		f1 := j.js(0x74) // je fail
 		j.b(0x3B, 0x83)  // cmp eax, [exclAddr]
 		j.m(uint32(offXA))
-		f2 := j.js(0x75) // jne fail
-		j.load(2, rt, pc)
-		j.b(0x89, 0x14, 0x06)
-		j.load(2, rt+1, pc)
-		j.b(0x89, 0x54, 0x06, 4)
-		j.b(0xC7, 0x83) // mov dword [rd], 0
+		f2 := j.js(0x75)          // jne fail
+		j.b(0xA8, 7)              // test al, 7: a doubleword's own alignment
+		f3 := j.js(0x75)          // jne fail
+		j.b(0x89, 0xC2)           // mov edx, eax
+		j.load(0, rt+1, pc)       // eax: the upper word
+		j.load(1, rt, pc)         // ecx: the lower
+		j.b(0x48, 0xC1, 0xE0, 32) // shl rax, 32
+		j.b(0x48, 0x09, 0xC1)     // or rcx, rax
+		j.b(0x48, 0x8B, 0x83)     // mov rax, [exclVal]
+		j.m(uint32(offEV))
+		j.b(0xF0, 0x48, 0x0F, 0xB1, 0x0C, 0x16) // lock cmpxchg [rsi+rdx], rcx
+		f4 := j.js(0x75)                        // jne fail
+		j.b(0xC7, 0x83)                         // mov dword [rd], 0
 		j.m(rOff(rd))
 		j.d32(0)
 		done := j.js(0xEB)
 		j.land(f1)
 		j.land(f2)
+		j.land(f3)
+		j.land(f4)
 		j.b(0xC7, 0x83) // fail: mov dword [rd], 1
 		j.m(rOff(rd))
 		j.d32(1)

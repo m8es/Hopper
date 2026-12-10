@@ -128,6 +128,8 @@ type cpuExtra struct {
 	jit       *jit         // the translator, when on (jit_amd64.go)
 	svcFn     SVCHook      // the SVC hook (SetSVCHook)
 	jitSVC    uint32       // the number of the SVC translated code left by
+	exclVal   uint64       // what the last load-exclusive read (its whole word for a byte or halfword)
+	sharedMem bool         // another CPU runs on this RAM at once (SetSharedMemory)
 	journal   []journalEnt // stores noted while journalOn (the translator's checker)
 	journalOn bool
 	jitTries  int // instructions the interpreter still takes singly (fast.go)
