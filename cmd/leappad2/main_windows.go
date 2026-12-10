@@ -484,6 +484,7 @@ func wndProc(hwnd, m, wp, lp uintptr) (ret uintptr) {
 		return 0
 	case wmChar:
 		app.Char(rune(wp))
+		mainSurf.forceDraw = true // (the search shows what was typed at once)
 		return 0
 	case wmPaint:
 		paint(hwnd, &mainSurf, app.Stamp, app.Draw)
@@ -545,7 +546,8 @@ func playProc(hwnd, m, wp, lp uintptr) (ret uintptr) {
 			return 0
 		}
 	case wmChar:
-		app.Char(rune(wp)) // typing into a game's text field
+		app.PlayChar(rune(wp)) // typing into a game's text field
+		playSurf.forceDraw = true
 		return 0
 	case wmPaint:
 		paint(hwnd, &playSurf, app.PlayStamp, app.DrawPlay)

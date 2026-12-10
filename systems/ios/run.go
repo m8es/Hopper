@@ -75,7 +75,7 @@ func (m *Machine) Start() {
 
 // Summary describes how far the app got.
 func (m *Machine) Summary() string {
-	return fmt.Sprintf("%s; %d imports called, %d not implemented", m.Halt, len(m.calls), len(m.missing))
+	return fmt.Sprintf("%s; %d imports called, %d not implemented", m.Halt, len(m.callCounts()), len(m.missing))
 }
 
 // runTimers fires due timers and delayed messages once.

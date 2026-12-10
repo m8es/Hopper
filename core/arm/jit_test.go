@@ -350,6 +350,19 @@ func TestJITForms(t *testing.T) {
 		0xf3bb0742, // vcvt.s32.f32 q0, q1
 		0xf3bb0701, // vcvt.s32.f32 d0, d1
 		0xf3ba0081, // vtrn.32 d0, d1
+		0xf26326b2, // vmin.s32 d18, d19, d18
+		0xf26316a1, // vmax.s32 d17, d19, d17
+		0xf2220644, // vmax.s32 q0, q1, q2
+		0xf2220654, // vmin.s32 q0, q1, q2
+		0xf3f622a2, // vqmovn.s32 d18, q9
+		0xf3b202a2, // vqmovn.s16 d0, q9
+		0xf3b20262, // vqmovun.s16 d0, q9
+		0xeefd0ac0, // vcvt.s32.f32 s1, s0
+		0xeef80ae0, // vcvt.f32.s32 s1, s1
+		0xee110a21, // vnmls.f32 s0, s2, s3
+		0xee110a61, // vnmla.f32 s0, s2, s3
+		0xee512ba3, // vnmls.f64 d18, d17, d19
+		0xee512be3, // vnmla.f64 d18, d17, d19
 	}
 	for _, f := range forms {
 		seed := uint32(0x9e3779b9)
@@ -455,4 +468,294 @@ func TestJITGetter(t *testing.T) {
 			t.Errorf("check %v: after the function changed r4 is %d, want 1100", check, c.R[4])
 		}
 	}
+}
+
+// Code written anew on one page is translated anew, and the jumps linked
+// into it from blocks on other pages are undone; those blocks and the jumps
+// between them that go elsewhere keep running.
+func TestJITInvalidatePage(t *testing.T) {
+	setFn := func(ram []byte, at, add uint32) {
+		binary.LittleEndian.PutUint32(ram[at:], 0xe52de004)       // push {lr}
+		binary.LittleEndian.PutUint32(ram[at+4:], 0xe2800000|add) // add r0, r0, #add
+		binary.LittleEndian.PutUint32(ram[at+8:], 0xe49df004)     // pop {pc}
+	}
+	for _, check := range []bool{true, false} {
+		c := jitProgram(t, check, 40000, func(c *CPU) {
+			setFn(c.Ram, 0x3000, 1)
+			setFn(c.Ram, 0x5000, 0x10)
+			c.R[13] = 0x80000
+		},
+			0xe3a00000, // 1000 mov r0, #0
+			0xe3a05064, // 1004 mov r5, #100
+			0xeb0007fc, // 1008 bl 3000
+			0xeb000ffb, // 100c bl 5000
+			0xe2555001, // 1010 subs r5, r5, #1
+			0x1afffffb, // 1014 bne 1008
+			0xeafffffe, // 1018 b .
+		)
+		if c.R[0] != 100*0x11 {
+			t.Fatalf("check %v: r0 %#x, want %#x", check, c.R[0], 100*0x11)
+		}
+		setFn(c.Ram, 0x3000, 2)
+		c.JITInvalidate(0x3000, 0x300c)
+		c.R[13] = 0x80000
+		c.Enter(0x1000)
+		c.Run(40000)
+		if c.R[0] != 100*0x12 {
+			t.Errorf("check %v: after the function at 0x3000 changed r0 is %#x, want %#x", check, c.R[0], 100*0x12)
+		}
+		setFn(c.Ram, 0x5000, 0x20)
+		c.JITInvalidate(0x5000, 0x500c)
+		c.R[13] = 0x80000
+		c.Enter(0x1000)
+		c.Run(40000)
+		if c.R[0] != 100*0x22 {
+			t.Errorf("check %v: after the function at 0x5000 changed r0 is %#x, want %#x", check, c.R[0], 100*0x22)
+		}
+		c.JITInvalidate(0x9000, 0xa000) // nothing there
+		c.R[13] = 0x80000
+		c.Enter(0x1000)
+		c.Run(40000)
+		if c.R[0] != 100*0x22 {
+			t.Errorf("check %v: after an empty page was invalidated r0 is %#x", check, c.R[0])
+		}
+	}
+}
+
+// The narrowing moves that saturate set FPSCR.QC when a lane did not fit
+// (the flag is cleared at each turn, so the translated code must set it).
+func TestJITSaturationFlag(t *testing.T) {
+	for _, f := range []struct {
+		insn       uint32
+		fit0, fit1 uint64 // q9's lanes, all of which fit
+	}{
+		{0xf3f642a2, 0x0000007f00001234, 0xffffff80ffffedcb}, // vqmovn.s32 d20, q9
+		{0xf3b202a2, 0x007f0001ff80fffe, 0x0010002000300040}, // vqmovn.s16 d0, q9
+		{0xf3b20262, 0x00ff000100800002, 0x0010002000300040}, // vqmovun.s16 d0, q9
+	} {
+		for _, big := range []bool{false, true} {
+			c := jitProgram(t, true, 4000, func(c *CPU) {
+				c.CPACR, c.FPEXC = 0xf00000, 1<<30
+				c.D[18], c.D[19] = f.fit0, f.fit1
+				if big {
+					c.D[19] = 0x00012345ffff0000
+				}
+			},
+				0xeee17a10, // vmsr fpscr, r7 (0: the flag cleared)
+				f.insn,
+				0xe2855001, // add r5, r5, #1
+				0xeafffffb, // b back
+			)
+			if qc := c.FPSCR>>27&1 != 0; qc != big {
+				t.Errorf("%08x with lanes that fit %v: QC is %v", f.insn, !big, qc)
+			}
+		}
+	}
+}
+
+// A float too small to be normal goes to a double and back whole, also
+// in translated code run with such numbers flushed (Mono keeps floats as
+// doubles; a float field may hold an integer's bits).
+func TestJITTinyFloatConversions(t *testing.T) {
+	for _, check := range []bool{true, false} {
+		c := jitProgram(t, check, 20000, func(c *CPU) {
+			c.CPACR = 0xf << 20
+			c.FPEXC = 1 << 30
+			c.D[0] = 0x00000123       // s0: an integer's bits
+			c.D[6] = 0x00000100 << 32 // s13: a smaller one
+		},
+			0xe3a05064, // 1000 mov r5, #100
+			0xeeb71ac0, // 1004 vcvt.f64.f32 d1, s0
+			0xeeb72bc1, // 1008 vcvt.f32.f64 s4, d1
+			0xeeb50a40, // 100c vcmp.f32 s0, #0
+			0xeef1fa10, // 1010 vmrs APSR_nzcv, fpscr
+			0xc3a06001, // 1014 movgt r6, #1
+			0xeeb40a66, // 1018 vcmp.f32 s0, s13
+			0xeef1fa10, // 101c vmrs APSR_nzcv, fpscr
+			0xc3a07001, // 1020 movgt r7, #1
+			0xeeb51b40, // 1024 vcmp.f64 d1, #0
+			0xeef1fa10, // 1028 vmrs APSR_nzcv, fpscr
+			0xc3a08001, // 102c movgt r8, #1
+			0xe2555001, // 1030 subs r5, r5, #1
+			0x1afffff2, // 1034 bne 1004
+			0xeafffffe, // 1038 b .
+		)
+		if c.R[6] != 1 || c.R[7] != 1 || c.R[8] != 1 {
+			t.Errorf("check %v: tiny > 0 gave %d, tiny > tinier %d, as a double %d: want 1 each", check, c.R[6], c.R[7], c.R[8])
+		}
+		if want := math.Float64bits(float64(math.Float32frombits(0x123))); c.D[1] != want {
+			t.Errorf("check %v: the double is %016x, want %016x", check, c.D[1], want)
+		}
+		if got := uint32(c.D[2]); got != 0x123 {
+			t.Errorf("check %v: back as a single %08x, want 00000123", check, got)
+		}
+	}
+}
+
+// A short function with stores and floats, called in a loop: done in
+// place in linked code, it must leave what the interpreter leaves.
+func TestJITLeaf(t *testing.T) {
+	prog := []uint32{
+		0xe3a05064, // 1000 mov r5, #100
+		0xe3a00a05, // 1004 mov r0, #0x5000
+		0xe3a0da06, // 1008 mov sp, #0x6000
+		0xe2851007, // 100c add r1, r5, #7
+		0xe0812005, // 1010 add r2, r1, r5
+		0xe0823001, // 1014 add r3, r2, r1
+		0xeb0007f9, // 1018 bl 3000
+		0xe0800105, // 101c add r0, r0, r5, lsl #2
+		0xe5904000, // 1020 ldr r4, [r0]
+		0xe0866004, // 1024 add r6, r6, r4
+		0xe2555001, // 1028 subs r5, r5, #1
+		0x1afffff4, // 102c bne 1004
+		0xeafffffe, // 1030 b .
+	}
+	leaf := []uint32{
+		0xed9d0a00, // 3000 vldr s0, [sp]
+		0xed800a03, // 3004 vstr s0, [r0, #12]
+		0xe880000e, // 3008 stm r0, {r1, r2, r3}
+		0xe2800004, // 300c add r0, r0, #4
+		0xe12fff1e, // 3010 bx lr
+	}
+	run := func(jit bool) *CPU {
+		ram := make([]byte, 2<<20)
+		c := New(ram, 0, nil)
+		c.Reset()
+		c.SetCPSR(ModeUSR, 0x1f)
+		c.CPACR = 0xf << 20
+		c.FPEXC = 1 << 30
+		for i, w := range prog {
+			binary.LittleEndian.PutUint32(ram[0x1000+4*i:], w)
+		}
+		for i, w := range leaf {
+			binary.LittleEndian.PutUint32(ram[0x3000+4*i:], w)
+		}
+		binary.LittleEndian.PutUint32(ram[0x6000:], 0x40490fdb)
+		if jit && !c.EnableJIT() {
+			t.Skip("no translator here")
+		}
+		c.Enter(0x1000)
+		c.Run(20000)
+		return c
+	}
+	a, b := run(true), run(false)
+	if a.R[6] != b.R[6] || a.R[0] != b.R[0] || a.R[14] != b.R[14] || string(a.Ram[0x5000:0x5400]) != string(b.Ram[0x5000:0x5400]) {
+		t.Errorf("translated r6 %#x r0 %#x lr %#x, interpreted r6 %#x r0 %#x lr %#x (or the stores differ)", a.R[6], a.R[0], a.R[14], b.R[6], b.R[0], b.R[14])
+	}
+	if b.R[6] == 0 {
+		t.Error("the program summed nothing")
+	}
+}
+
+// Every condition straight after each kind of flag-setting instruction
+// (the translator reads the PC's own flags there) against the interpreter.
+func TestJITConditionsAfterFlags(t *testing.T) {
+	var prog []uint32
+	for _, op := range []uint32{
+		0xe1510002, // cmp r1, r2
+		0xe1710002, // cmn r1, r2
+		0xe1110002, // tst r1, r2
+		0xe0913002, // adds r3, r1, r2
+		0xe0513002, // subs r3, r1, r2
+		0xe0713002, // rsbs r3, r1, r2
+		0xe2513001, // subs r3, r1, #1
+		0xe3510005, // cmp r1, #5
+		0xe1b03001, // movs r3, r1
+		0xe0313002, // eors r3, r1, r2
+		0xe1510082, // cmp r1, r2, lsl #1
+	} {
+		for cond := uint32(0); cond < 14; cond++ {
+			prog = append(prog, op,
+				cond<<28|0x02877001, // add<cond> r7, r7, #1
+				0xe1a07fe7)          // mov r7, r7, ror #31
+		}
+	}
+	prog = append(prog, 0xeafffffe) // b .
+	vals := [][2]uint32{{0, 0}, {1, 2}, {2, 1}, {5, 5}, {0x7fffffff, 1}, {0x80000000, 1}, {0xffffffff, 1}, {0x80000000, 0x80000000}, {0x7fffffff, 0x80000000}, {3, 0xfffffffd}}
+	for _, v := range vals {
+		var got [2]uint32
+		for i, jit := range []bool{true, false} {
+			ram := make([]byte, 2<<20)
+			c := New(ram, 0, nil)
+			c.Reset()
+			c.SetCPSR(ModeUSR, 0x1f)
+			for k, w := range prog {
+				binary.LittleEndian.PutUint32(ram[0x1000+4*k:], w)
+			}
+			if jit && !c.EnableJIT() {
+				t.Skip("no translator here")
+			}
+			c.R[1], c.R[2] = v[0], v[1]
+			c.Enter(0x1000)
+			for n := 0; n < 40; n++ { // (again and again, so that the blocks are translated and linked)
+				c.Run(2000)
+				if n < 39 {
+					c.R[7] = 0
+					c.Enter(0x1000)
+				}
+			}
+			got[i] = c.R[7]
+		}
+		if got[0] != got[1] {
+			t.Errorf("r1 %#x r2 %#x: translated %#x, interpreted %#x", v[0], v[1], got[0], got[1])
+		}
+	}
+}
+
+// Jumps through a pointer that go to one place, and to two by turns:
+// each remembers the first, and must still reach the other.
+func TestJITPointerJumps(t *testing.T) {
+	prog := []uint32{
+		0xe3a05f7d, // 1000 mov r5, #500
+		0xe3a04a02, // 1004 mov r4, #0x2000: the table
+		0xe2051001, // 1008 and r1, r5, #1
+		0xe7943101, // 100c ldr r3, [r4, r1, lsl #2]
+		0xe1a0e00f, // 1010 mov lr, pc
+		0xe12fff13, // 1014 bx r3
+		0xe5943008, // 1018 ldr r3, [r4, #8]
+		0xe1a0e00f, // 101c mov lr, pc
+		0xe12fff13, // 1020 bx r3
+		0xe2051001, // 1024 and r1, r5, #1
+		0xe7943101, // 1028 ldr r3, [r4, r1, lsl #2]
+		0xe12fff33, // 102c blx r3
+		0xe5943008, // 1030 ldr r3, [r4, #8]
+		0xe12fff33, // 1034 blx r3
+		0xe2055003, // 1038 (and r5, r5, #3 would end it early: not run) -> replaced below
+		0xe2555001, // 103c subs r5, r5, #1
+		0x1afffff0, // 1040 bne 1008
+		0xeafffffe, // 1044 b .
+	}
+	prog[14] = 0xe1a00000 // 1038 nop
+	run := func(jit bool) *CPU {
+		ram := make([]byte, 2<<20)
+		c := New(ram, 0, nil)
+		c.Reset()
+		c.SetCPSR(ModeUSR, 0x1f)
+		for i, w := range prog {
+			binary.LittleEndian.PutUint32(ram[0x1000+4*i:], w)
+		}
+		for i, w := range []uint32{0xe2800001, 0xe12fff1e} { // 3000: add r0, r0, #1; bx lr
+			binary.LittleEndian.PutUint32(ram[0x3000+4*i:], w)
+		}
+		for i, w := range []uint32{0xe2800801, 0xe1a0f00e} { // 3100: add r0, r0, #0x10000; mov pc, lr
+			binary.LittleEndian.PutUint32(ram[0x3100+4*i:], w)
+		}
+		for i, w := range []uint32{0xe0800080, 0xe12fff1e} { // 3200: add r0, r0, r0, lsl #1; bx lr
+			binary.LittleEndian.PutUint32(ram[0x3200+4*i:], w)
+		}
+		for i, w := range []uint32{0x3000, 0x3100, 0x3200} {
+			binary.LittleEndian.PutUint32(ram[0x2000+4*i:], w)
+		}
+		if jit && !c.EnableJIT() {
+			t.Skip("no translator here")
+		}
+		c.Enter(0x1000)
+		c.Run(40000)
+		return c
+	}
+	a, b := run(true), run(false)
+	if a.R[0] != b.R[0] || a.R[5] != 0 || b.R[5] != 0 {
+		t.Errorf("translated r0 %#x r5 %d, interpreted r0 %#x r5 %d", a.R[0], a.R[5], b.R[0], b.R[5])
+	}
+	t.Log(a.JITStats())
 }

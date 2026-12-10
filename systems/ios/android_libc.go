@@ -244,12 +244,44 @@ func registerAndroid(m *Machine) {
 	reg("_pthread_attr_destroy", ret0)
 	// thread-specific values, each thread its own (Mono keeps the running
 	// thread's MonoThread there)
-	tls := map[uint64]uint32{}
-	reg("_pthread_getspecific", func(m *Machine) { m.Ret(tls[uint64(m.curThreadID())<<32|uint64(m.Arg(0))]) })
-	reg("_pthread_setspecific", func(m *Machine) {
-		tls[uint64(m.curThreadID())<<32|uint64(m.Arg(0))] = m.Arg(1)
+	// They live in the app's own memory, a table for each thread, with a
+	// cell that holds the running thread's table (androidThreadCells):
+	// Unity and Mono ask thousands of times a frame, so reading one is a
+	// few instructions of the app's own kind (which the translator does
+	// in place) rather than a call out to Hopper.
+	m.tlsCell = m.malloc(8)
+	m.w32(m.tlsCell+4, mainThreadID)
+	m.androidThreadCells()
+	inRange := func(k uint32) bool { return k < androidKeys }
+	reg("_pthread_getspecific", func(m *Machine) {
+		if k := m.Arg(0); inRange(k) {
+			m.Ret(m.r32(m.tlsTable(m.curThreadID()) + 4*k))
+			return
+		}
 		m.Ret(0)
 	})
+	reg("_pthread_setspecific", func(m *Machine) {
+		if k := m.Arg(0); inRange(k) {
+			m.w32(m.tlsTable(m.curThreadID())+4*k, m.Arg(1))
+			m.Ret(0)
+			return
+		}
+		m.Ret(22) // EINVAL
+	})
+	// pthread_getspecific(key): the table's entry
+	m.guestRoutine("_pthread_getspecific",
+		0xe59f1008, // ldr r1, [pc, #8]: the cell
+		0xe5911000, // ldr r1, [r1]: the running thread's table
+		0xe7910100, // ldr r0, [r1, r0, lsl #2]
+		0xe12fff1e, // bx lr
+		m.tlsCell)
+	// pthread_self()
+	m.guestRoutine("_pthread_self",
+		0xe59f0004, // ldr r0, [pc, #4]
+		0xe5900000, // ldr r0, [r0]
+		0xe12fff1e, // bx lr
+		m.tlsCell+4)
+	m.guestMem()
 	reg("_pthread_attr_setstacksize", func(m *Machine) { m.w32(m.Arg(0)+8, m.Arg(1)); m.Ret(0) })
 	reg("_pthread_attr_getstacksize", func(m *Machine) { m.w32(m.Arg(1), m.r32(m.Arg(0)+8)); m.Ret(0) })
 	reg("_pthread_attr_setstack", func(m *Machine) { m.w32(m.Arg(0)+4, m.Arg(1)); m.w32(m.Arg(0)+8, m.Arg(2)); m.Ret(0) })
@@ -1062,4 +1094,204 @@ func registerZlib(m *Machine) {
 		m.Ret(s2<<16 | s1)
 	})
 	_ = binary.LittleEndian
+}
+
+// androidKeys is how many thread-specific keys a thread's table holds.
+const androidKeys = 1024
+
+// tlsTable returns thread id's table of thread-specific values, in the
+// app's memory.
+func (m *Machine) tlsTable(id uint32) uint32 {
+	if t, ok := m.tlsTables[id]; ok {
+		return t
+	}
+	if m.tlsTables == nil {
+		m.tlsTables = map[uint32]uint32{}
+	}
+	t := m.malloc(4 * androidKeys)
+	clear(m.bytes(t, 4*androidKeys))
+	m.tlsTables[id] = t
+	return t
+}
+
+// androidThreadCells points the cells that the app's own code reads at
+// the running thread: its table of thread-specific values and its id.
+func (m *Machine) androidThreadCells() {
+	if m.tlsCell == 0 {
+		return
+	}
+	id := m.curThreadID()
+	m.w32(m.tlsCell, m.tlsTable(id))
+	m.w32(m.tlsCell+4, id)
+}
+
+// guestRoutine makes an import a short routine of the app's own kind
+// (the words given; they must not call anything): its stub jumps there.
+func (m *Machine) guestRoutine(name string, words ...uint32) uint32 {
+	i, ok := m.importIdx[name]
+	if !ok {
+		return 0
+	}
+	// (near the stubs, within a jump's reach: at the far end of their room)
+	if m.guestCode == 0 {
+		m.guestCode = stubLimit - 0x1000
+	}
+	at := m.guestCode
+	m.guestCode += uint32(4 * len(words))
+	stub := m.imports[i].stub
+	for k, w := range words {
+		if w == guestHost {
+			w = m.r32(stub)
+		}
+		m.w32(at+4*uint32(k), w)
+	}
+	m.w32(stub, 0xea000000|(at-(stub+8))>>2&0xffffff) // b at
+	return at
+}
+
+// guestHost, among a guest routine's words, stands for the call of the
+// import's function here (what its stub was), for the cases the routine
+// leaves to it.
+const guestHost = 0xef000000
+
+// guestSame gives import name the routine at (another import's, that does
+// the same).
+func (m *Machine) guestSame(name string, at uint32) {
+	if i, ok := m.importIdx[name]; ok && at != 0 {
+		stub := m.imports[i].stub
+		m.w32(stub, 0xea000000|(at-(stub+8))>>2&0xffffff)
+	}
+}
+
+// guestMem makes the copies and fills that compiled code asks for by
+// the thousand each frame (most of them of a few bytes, or none)
+// routines of the app's own kind: a call that leaves the translated
+// code costs more than these do. The largest are still done here. (By
+// the rules for these functions they use R0-R3, R12 and the flags only:
+// D0 and D1 are put back.)
+func (m *Machine) guestMem() {
+	at := m.guestRoutine("___aeabi_memcpy", guestMemcpy...)
+	m.guestSame("___aeabi_memcpy4", at)
+	m.guestSame("___aeabi_memcpy8", at)
+	at = m.guestRoutine("___aeabi_memset", guestMemset...)
+	m.guestSame("___aeabi_memset4", at)
+	m.guestSame("___aeabi_memset8", at)
+	m.guestRoutine("_strcmp", guestStrcmp...)
+	m.guestRoutine("_memcmp", guestMemcmp...)
+	m.guestRoutine("_modff", guestModff...)
+}
+
+// The routines: __aeabi_memcpy(dest, src, n), __aeabi_memset(dest, n, c),
+// strcmp, memcmp, and modff(x, whole), which takes the whole part by a
+// conversion when x is small enough to have a fraction at all (both
+// parts get x's sign).
+
+var guestMemcpy = []uint32{
+	0xe3520c02, // 00 cmp r2, #512
+	0x2a000015, // 04 bhs 60: the function here
+	0xe2522010, // 08 subs r2, r2, #16
+	0xba000005, // 0c blt 28
+	0xed2d0b04, // 10 vpush {d0-d1}
+	0xf4210a0d, // 14 vld1.8 {d0-d1}, [r1]!
+	0xf4000a0d, // 18 vst1.8 {d0-d1}, [r0]!
+	0xe2522010, // 1c subs r2, r2, #16
+	0xaafffffb, // 20 bge 14
+	0xecbd0b04, // 24 vpop {d0-d1}
+	0xe292200c, // 28 adds r2, r2, #12: a word at a time
+	0xba000003, // 2c blt 40
+	0xe4913004, // 30 ldr r3, [r1], #4
+	0xe4803004, // 34 str r3, [r0], #4
+	0xe2522004, // 38 subs r2, r2, #4
+	0xaafffffb, // 3c bge 30
+	0xe2922004, // 40 adds r2, r2, #4: a byte at a time
+	0x0a000003, // 44 beq 58
+	0xe4d13001, // 48 ldrb r3, [r1], #1
+	0xe4c03001, // 4c strb r3, [r0], #1
+	0xe2522001, // 50 subs r2, r2, #1
+	0x1afffffb, // 54 bne 48
+	0xe12fff1e, // 58 bx lr
+	0xe1a00000, // 5c
+	guestHost,  // 60
+	0xe12fff1e, // 64 bx lr
+}
+
+var guestMemset = []uint32{
+	0xe3510b01, // 00 cmp r1, #1024
+	0x2a000019, // 04 bhs 70
+	0xe20220ff, // 08 and r2, r2, #255
+	0xe1822402, // 0c orr r2, r2, r2, lsl #8
+	0xe1822802, // 10 orr r2, r2, r2, lsl #16
+	0xe2511010, // 14 subs r1, r1, #16
+	0xba000006, // 18 blt 38
+	0xed2d0b04, // 1c vpush {d0-d1}
+	0xec422b10, // 20 vmov d0, r2, r2
+	0xec422b11, // 24 vmov d1, r2, r2
+	0xf4000a0d, // 28 vst1.8 {d0-d1}, [r0]!
+	0xe2511010, // 2c subs r1, r1, #16
+	0xaafffffc, // 30 bge 28
+	0xecbd0b04, // 34 vpop {d0-d1}
+	0xe291100c, // 38 adds r1, r1, #12
+	0xba000002, // 3c blt 4c
+	0xe4802004, // 40 str r2, [r0], #4
+	0xe2511004, // 44 subs r1, r1, #4
+	0xaafffffc, // 48 bge 40
+	0xe2911004, // 4c adds r1, r1, #4
+	0x0a000002, // 50 beq 60
+	0xe4c02001, // 54 strb r2, [r0], #1
+	0xe2511001, // 58 subs r1, r1, #1
+	0x1afffffc, // 5c bne 54
+	0xe12fff1e, // 60 bx lr
+	0xe1a00000, // 64
+	0xe1a00000, // 68
+	0xe1a00000, // 6c
+	guestHost,  // 70
+	0xe12fff1e, // 74 bx lr
+}
+
+var guestStrcmp = []uint32{
+	0xe4d02001, // 00 ldrb r2, [r0], #1
+	0xe4d13001, // 04 ldrb r3, [r1], #1
+	0xe3520001, // 08 cmp r2, #1
+	0x21520003, // 0c cmpcs r2, r3
+	0x0afffffa, // 10 beq 00
+	0xe0420003, // 14 sub r0, r2, r3
+	0xe12fff1e, // 18 bx lr
+}
+
+var guestMemcmp = []uint32{
+	0xe2522001, // 00 subs r2, r2, #1
+	0xba000005, // 04 blt 20
+	0xe4d03001, // 08 ldrb r3, [r0], #1
+	0xe4d1c001, // 0c ldrb r12, [r1], #1
+	0xe153000c, // 10 cmp r3, r12
+	0x0afffff9, // 14 beq 00
+	0xe043000c, // 18 sub r0, r3, r12
+	0xe12fff1e, // 1c bx lr
+	0xe3a00000, // 20 mov r0, #0
+	0xe12fff1e, // 24 bx lr
+}
+
+var guestModff = []uint32{
+	0xe1a02080, // 00 mov r2, r0, lsl #1
+	0xe1b02c22, // 04 movs r2, r2, lsr #24: the exponent
+	0x0a00000d, // 08 beq 44: nothing, or too small to be a normal number
+	0xe3520096, // 0c cmp r2, #150
+	0x2a00000e, // 10 bhs 50: the function here
+	0xee000a10, // 14 vmov s0, r0
+	0xeefd0ac0, // 18 vcvt.s32.f32 s1, s0
+	0xeef80ae0, // 1c vcvt.f32.s32 s1, s1
+	0xee300a60, // 20 vsub.f32 s0, s0, s1
+	0xe2003102, // 24 and r3, r0, #0x80000000
+	0xee102a90, // 28 vmov r2, s1
+	0xe1822003, // 2c orr r2, r2, r3
+	0xe5812000, // 30 str r2, [r1]
+	0xee100a10, // 34 vmov r0, s0
+	0xe1800003, // 38 orr r0, r0, r3
+	0xe12fff1e, // 3c bx lr
+	0xe1a00000, // 40
+	0xe2003102, // 44 and r3, r0, #0x80000000: all of it is the fraction
+	0xe5813000, // 48 str r3, [r1]
+	0xe12fff1e, // 4c bx lr
+	guestHost,  // 50
+	0xe12fff1e, // 54 bx lr
 }

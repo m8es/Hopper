@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.33.27 (10 December 2026)
+- Smart Cycle: the player's kart and its driver are drawn again in the races of Tech City,
+  SpongeBob and Barbie Dreamtopia, and so is much of the scenery beside the track (trees,
+  houses, fences, other figures). In 0.33.25 and 0.33.26 only the kart's shadow was there. A
+  speed-up made the PC's processor take extremely small numbers for zero; the games' own
+  visibility test compares such numbers, and threw the kart and the scenery away. Comparisons
+  are now worked exactly as the tablet's processor does them.
+- Smart Cycle: with their whole scenes drawn the races take more of the processor than 0.33.26's
+  notes said, and most of this release's other work was to win that back. On the PC they were
+  measured on, with the processor's side alone timed: the SpongeBob race went from 15.5 to
+  13.2 ms a picture and Barbie Dreamtopia from 20.8 to 16.6. Barbie's rainbow ride, the heaviest
+  scene found so far, now holds 60 pictures a second there (it was 45 to 56).
+- Smart Cycle, what made them faster: calls to the games' short functions of a few instructions
+  are done in place; jumps and calls through a pointer remember where they went; the vector
+  registers a stretch of code is working with are kept at hand (this one helps older processors
+  most, about a fifth in Barbie); small copies, fills and compares, thousands of them a picture,
+  are done inside the game's own code and no longer leave it; and the translator knows a few
+  more vector instructions that Barbie and Blaze use.
+- Smart Cycle: levels load sooner (about 5 seconds sooner to the first race). While a level
+  loads, the game writes new program code dozens of times a picture, and each time Hopper's
+  translator forgot everything it had translated; it now forgets only the part that changed.
+- Smart Cycle: starting a game shows the bike's keys for a moment (Z, the handlebar button,
+  is what moves most menus on).
+- Smart Cycle: the bar under the game has the bike's buttons instead of the tablet's: Back,
+  Bike button (the handlebar button), Pause, Full screen and Controls. Back (also Backspace) is
+  now the tablet's Back key, which the games' information, EULA and settings screens answer to;
+  during a ride the joystick's press (Enter or Space) brings up the game's own menu.
+- Games page: what is typed in the search shows at once (it appeared only when the mouse
+  moved), and keys pressed in a game's window no longer end up in the search.
+
 ## 0.33.26 (10 December 2026)
 - Smart Cycle: voices no longer pop and crackle in Blaze and the Monster Machines. The game's
   sound engine stores its left and right sound with one processor instruction that Hopper's ARM

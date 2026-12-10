@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.33.26"
+const Version = "0.33.27"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -601,6 +601,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
+		a.toast("Smart Cycle: Up pedals (Shift harder, Down backwards), Left and Right steer, Z and X are the handlebar buttons (Z moves the menus on), W A S D the joystick, Enter its button, Backspace Back. On a controller: B pedals, the stick steers, the bumpers are the handlebar buttons.")
 	case "ios":
 		if cart == "" {
 			a.toast("Choose an app from the iOS list (put .ipa files in Cartridges\\iOS)")
@@ -982,6 +983,15 @@ func (a *App) Click(x, y int) {
 			h.fn()
 			return
 		}
+	}
+}
+
+// PlayChar receives the characters typed in the game's window: they are
+// the game's (an iOS app's text field), never the library's search, its
+// iXL name or the Console page's.
+func (a *App) PlayChar(r rune) {
+	if a.Sess != nil && a.PlayOpen && a.Sess.IOSEditing() {
+		a.Sess.IOSType(r)
 	}
 }
 
@@ -1723,6 +1733,20 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 	switches := map[string]bool{} // buttons that switch something: green on, grey off
 	bar := []barButton{{"Home", a.tapHome}, {"Shake", a.Shake}, {"Rotate", a.rotate}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
 		{"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+	if a.Sess.IsSmartCycle() {
+		// a bike, not a tablet: its Back button and the handlebar button
+		// that moves most of the games' menus on (no save states here: the
+		// games keep their own progress)
+		sess := a.Sess
+		tap := func(name string) func() {
+			return func() {
+				sess.SmartCycleButton(name, true)
+				time.AfterFunc(150*time.Millisecond, func() { sess.SmartCycleButton(name, false) })
+			}
+		}
+		bar = []barButton{{"Back", tap("cancel")}, {"Bike button", tap("hleft")}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
+			{"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+	}
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 		if a.Sess.IsMobiGo() { // back to the console's menu: it starts again, the cartridge still in

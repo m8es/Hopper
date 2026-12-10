@@ -371,7 +371,7 @@ const (
 // and runs their initialisers. storage is where the app's own files go.
 func NewAndroidMachine(app *AndroidApp, storage string) (*Machine, error) {
 	m := &Machine{Android: app, RAM: make([]byte, androidRAM), importIdx: map[string]int{}, StorageDir: storage,
-		calls: map[string]int{}, missing: map[string]int{}, Log: func(string, ...any) {}, App: &App{byName: map[string]*zip.File{}}}
+		missing: map[string]int{}, Log: func(string, ...any) {}, App: &App{byName: map[string]*zip.File{}}}
 	m.start = time.Now()
 	dropDoubledCopies(storage)
 	m.heap.init(androidHeapBase, androidRAM)

@@ -43,19 +43,42 @@ type jitEnt struct {
 	code uintptr
 }
 
+// jitCopy: a NEON register (doubleword d, or the quadword d and d+1)
+// that one of XMM8 to XMM15 also holds.
+type jitCopy struct {
+	d     uint32
+	q, on bool
+}
+
 type jit struct {
+	xq    [8]jitCopy
+	xnext int
+	xcond bool // in an instruction that runs on a condition
 	tab   []jitEnt
 	pages map[uint32]bool // pages with translated code
+	// blocksOn: the blocks begun on a page (a block may be listed twice:
+	// translated again); linksTo: the jumps linked into the blocks begun
+	// on a page. JITInvalidate goes by these and not the whole table.
+	blocksOn map[uint32][]uint32
+	linksTo  map[uint32][]jitLink
 	// deps: the blocks (by address) that hold a copy of something on
 	// another page (getter); inlined: those pages, for the block in hand
 	deps    map[uint32][]uint32
 	inlined []uint32
-	ram     []byte
-	mem     []byte
-	used    int
-	lim     uint32
-	buf     []byte
-	fix     []jitFix
+	xbails  []jitXBail // leaf's instructions' ways out to the interpreter
+	// ics: the jumps (where their targets are written) that remember
+	// where a jump through a pointer went (exitInterwork); icOffs: those
+	// of the block in hand
+	ics    map[uintptr]bool
+	icOffs []int
+	icCold []int    // the second ones, in the seldom-run code
+	ccabs  [][2]int // addresses within the seldom-run code, to be written into it
+	ram    []byte
+	mem    []byte
+	used   int
+	lim    uint32
+	buf    []byte
+	fix    []jitFix
 	// What a block seldom runs (its ways out while it isn't linked, when
 	// the budget is spent, or to the interpreter) is kept apart from what
 	// it always runs, at the arena's far end, so that the code that does
@@ -65,8 +88,7 @@ type jit struct {
 	cfix   []jitCFix // jumps from buf to places in cbuf
 	cabs   [][2]int  // where cbuf needs an address in buf: at, of what offset
 	inCold bool
-	vcmpAt int       // the block's instruction that was a VCMP, for a VMRS after it
-	links  []jitLink // the jumps linked to other blocks
+	vcmpAt int // the block's instruction that was a VCMP, for a VMRS after it
 	stats  struct{ blocks, insns, bails, flushes, ran, cold, none int }
 	fault  string // what went wrong in translated code, when something did
 	// measuring: how often each block ran (JITCount)
@@ -87,6 +109,7 @@ type jitCFix struct{ at, to int }
 type jitLink struct {
 	site uintptr
 	home int32
+	to   uint32 // the block it now goes to
 }
 
 type jitFix struct {
@@ -151,11 +174,14 @@ func (c *CPU) JITInvalidate(lo, hi uint32) {
 	hi = (hi + 0xfff) &^ 0xfff // whole pages
 	any := false
 	var also map[uint32]bool // blocks elsewhere holding copies from these pages
+	var gone []uint32        // the blocks forgotten
 	for p := lo >> 12; p <= (hi-1)>>12; p++ {
 		if j.pages[p] {
 			any = true
 			delete(j.pages, p)
 		}
+		gone = append(gone, j.blocksOn[p]...)
+		delete(j.blocksOn, p)
 		for _, at := range j.deps[p] {
 			if also == nil {
 				also = map[uint32]bool{}
@@ -168,17 +194,52 @@ func (c *CPU) JITInvalidate(lo, hi uint32) {
 		return
 	}
 	j.stats.flushes++
-	// no block goes straight on into another until linked again (one of
-	// them may be among those forgotten)
-	for _, l := range j.links {
-		*(*int32)(unsafe.Pointer(l.site)) = l.home
+	for at := range also {
+		gone = append(gone, at)
 	}
-	j.links = j.links[:0]
-	for i := range j.tab {
-		if e := &j.tab[i]; e.tag != 0 && (e.tag-1 >= lo && e.tag-1 < hi || also[e.tag-1]) {
+	dead := make(map[uint32]bool, len(gone))
+	for _, pc := range gone {
+		dead[pc] = true
+		if e := j.peek(pc); e != nil {
 			*e = jitEnt{}
 		}
 	}
+	// no block goes straight on into one of them until linked again
+	// (the jumps into the others stay linked)
+	seen := map[uint32]bool{}
+	for _, pc := range gone {
+		p := pc >> 12
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		ls := j.linksTo[p]
+		keep := ls[:0]
+		for _, l := range ls {
+			if dead[l.to] {
+				*(*int32)(unsafe.Pointer(l.site)) = l.home
+			} else {
+				keep = append(keep, l)
+			}
+		}
+		if len(keep) == 0 {
+			delete(j.linksTo, p)
+		} else {
+			j.linksTo[p] = keep
+		}
+	}
+}
+
+// peek is the table's entry for the block at pc, or nil (find without
+// making room for one).
+func (j *jit) peek(pc uint32) *jitEnt {
+	b := j.tab[jitIdx(pc):][:4]
+	for i := range b {
+		if b[i].tag == pc+1 {
+			return &b[i]
+		}
+	}
+	return nil
 }
 
 // JITStats describes what the translator has done.
@@ -250,8 +311,18 @@ func (j *jit) run(c *CPU, budget int) int {
 			if site != 0 {
 				// straight on from that block to this one from now on
 				to := (*int32)(unsafe.Pointer(site))
-				j.links = append(j.links, jitLink{site, *to})
+				if j.linksTo == nil {
+					j.linksTo = map[uint32][]jitLink{}
+				}
+				j.linksTo[pc>>12] = append(j.linksTo[pc>>12], jitLink{site, *to, pc})
 				*to = int32(int64(e.code) - int64(site+4))
+				if j.ics[site] {
+					// a jump through a pointer: it remembers this target
+					if at := (*uint32)(unsafe.Pointer(site - 11)); *at == 0xffffffff {
+						*(*int32)(unsafe.Pointer(site - 5)) += jitICStub
+					}
+					*(*uint32)(unsafe.Pointer(site - 11)) = pc
+				}
 			}
 			var k uint32
 			k, site = jitCall(e.code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim, uint32(max(budget-total, 1)), &c.R[15], &c.T, unsafe.Pointer(&j.tab[0]))
@@ -325,7 +396,12 @@ func (j *jit) js(cc byte) int {
 	return len(j.buf)
 }
 
-func (j *jit) land(at int) { j.buf[at-1] = byte(len(j.buf) - at) }
+func (j *jit) land(at int) {
+	if len(j.buf)-at > 127 {
+		panic("jit: a short jump too far")
+	}
+	j.buf[at-1] = byte(len(j.buf) - at)
+}
 
 func rOff(r uint32) uint32 { return uint32(offR) + 4*r }
 
@@ -458,26 +534,163 @@ func (j *jit) call(target, back uint32, count int) {
 	j.cold(func() { j.linkMe(back, site2) }, unl2)
 }
 
-// getter does a call to a function that is only "ldr rd, [rn, #n]; bx lr"
-// in place: the load, and straight on (LR is set already). C++ is full of
-// such functions, and a call and return cost several times the load. The
-// block then also hangs on the callee's page (deps). Not under the
-// checker, which follows the interpreter an instruction at a time.
-func (j *jit) getter(target uint32, k int) bool {
-	if j.verify != nil || j.ram == nil || target&3 != 0 || target+8 > j.lim || target+8 > uint32(len(j.ram)) {
+// leaf does a call to a short function with no calls or jumps of its own
+// in place: its instructions, and straight on (LR is set already). C++
+// is full of such functions (a field read, a few stores), and a call and
+// return cost as much as they do. Each instruction can still hand over
+// to the interpreter where it stands (xbails). The block then also hangs
+// on the callee's page (deps). Not under the checker, which follows the
+// interpreter an instruction at a time.
+func (j *jit) leaf(target uint32, k int) bool {
+	const most = 8
+	if j.verify != nil || j.ram == nil || target&3 != 0 || target+4*(most+1) > j.lim || target+4*(most+1) > uint32(len(j.ram)) || (target+4*most)>>12 != target>>12 {
 		return false
 	}
-	w := binary.LittleEndian.Uint32(j.ram[target:])
-	if w&0xfff00000 != 0xe5900000 || w>>16&15 >= 13 || w>>12&15 >= 13 || binary.LittleEndian.Uint32(j.ram[target+4:]) != 0xe12fff1e {
+	stub := target
+	if w := binary.LittleEndian.Uint32(j.ram[target:]); w>>24 == 0xea {
+		// a stub that only jumps on (an import that is a routine of the
+		// app's own kind): the routine is what is done in place
+		target += 8 + uint32(int32(w<<8)>>6)
+		if target&3 != 0 || target+4*(most+1) > j.lim || target+4*(most+1) > uint32(len(j.ram)) || (target+4*most)>>12 != target>>12 {
+			return false
+		}
+	}
+	n := 0
+	for ; ; n++ {
+		w := binary.LittleEndian.Uint32(j.ram[target+4*uint32(n):])
+		if w == 0xe12fff1e { // bx lr
+			break
+		}
+		if n == most || !leafInsn(w) {
+			return false
+		}
+	}
+	if n == 0 {
 		return false
 	}
-	nbuf, nfix, ncbuf, ncfix, ncabs := len(j.buf), len(j.fix), len(j.cbuf), len(j.cfix), len(j.cabs)
-	if ok, end := j.insn(w, target, k); !ok || end {
-		j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:nbuf], j.fix[:nfix], j.cbuf[:ncbuf], j.cfix[:ncfix], j.cabs[:ncabs]
-		return false
+	nbuf, nfix, ncbuf, ncfix, ncabs, nx := len(j.buf), len(j.fix), len(j.cbuf), len(j.cfix), len(j.cabs), len(j.xbails)
+	xq := j.xq
+	for i := 0; i < n; i++ {
+		at := target + 4*uint32(i)
+		kk := jitLeafK + len(j.xbails)
+		j.xbails = append(j.xbails, jitXBail{kk, at, k + 1})
+		if ok, end := j.insn(binary.LittleEndian.Uint32(j.ram[at:]), at, kk); !ok || end {
+			j.buf, j.fix, j.cbuf, j.cfix, j.cabs, j.xbails = j.buf[:nbuf], j.fix[:nfix], j.cbuf[:ncbuf], j.cfix[:ncfix], j.cabs[:ncabs], j.xbails[:nx]
+			j.xq = xq
+			return false
+		}
 	}
-	j.inlined = append(j.inlined, target>>12)
+	j.vcmpAt = -2
+	j.inlined = append(j.inlined, target>>12, stub>>12)
 	return true
+}
+
+// jitLeafK and up number the instructions leaf writes, in place of their
+// place in the block (which is what tells a bail exit where to resume).
+const jitLeafK = 1000
+
+// jitICStub is the length of the first of the two pieces of seldom-run
+// code behind a remembering jump (mov r10, imm64; mov rsp, r15; ret).
+const jitICStub = 14
+
+type jitXBail struct {
+	k     int
+	pc    uint32
+	count int
+}
+
+// leafInsn: may leaf take this instruction? Nothing that jumps, calls,
+// writes the PC or traps.
+func leafInsn(w uint32) bool {
+	if w>>28 != 0xe {
+		return false // (conditional ones would be fine; kept simple)
+	}
+	rd := w >> 12 & 15
+	if rd == 14 && w>>25&7 != 4 {
+		return false // (LR is where it returns to)
+	}
+	switch w >> 25 & 7 {
+	case 0, 1:
+		if w&0x0ff000d0 == 0x01200010 || w&0x0fb00000 == 0x03200000 || w&0x0f900ff0 == 0x01000000 {
+			return false // BX, BLX, MSR, MRS
+		}
+		if w&0x0e000090 == 0x00000090 && w&0x60 == 0 {
+			// multiplies and the exclusive loads and stores
+			return w&0x0f000000 == 0 && w>>16&15 != 15 && rd != 15
+		}
+		return rd != 15
+	case 2, 3:
+		return rd != 15 && !(w>>25&7 == 3 && w&0x10 != 0)
+	case 4:
+		return w&0xc000 == 0 && w&(1<<22) == 0
+	case 6, 7:
+		cp := w >> 8 & 15
+		return (cp == 10 || cp == 11) && w&0x0f000000 != 0x0f000000
+	}
+	return false
+}
+
+// remember writes, in the seldom-run code, a jump to where the address
+// in EDX led the first time it came here: a compare with that address
+// (none yet), the jump, and the request to jit.run to set them, which an
+// unset jump falls through to. What is written next is where a miss goes
+// once they are set. (Laid out as exitInterwork's first is, so that
+// jit.run sets both kinds alike.)
+func (j *jit) remember() {
+	j.b(0x81, 0xFA) // cmp edx, the place (none yet)
+	j.d32(0xffffffff)
+	j.b(0x0F, 0x85, 5, 0, 0, 0) // jne: past the jump
+	j.b(0xE9)
+	site := len(j.buf)
+	j.d32(0)
+	j.icCold = append(j.icCold, site)
+	j.b(0x49, 0xBA) // mov r10, where that jump's target is written
+	j.ccabs = append(j.ccabs, [2]int{len(j.buf), site})
+	j.buf = append(j.buf, 0, 0, 0, 0, 0, 0, 0, 0)
+	j.leave()
+}
+
+// callInterwork leaves for the function whose address is in EDX, as BLX
+// does (LR is set): as call does for a known function, so that its
+// return comes straight back, with the function itself found by
+// remember.
+func (j *jit) callInterwork(back uint32, count int) {
+	j.b(0xF6, 0xC2, 0x01) // test dl, 1
+	thumb, _ := j.toCold(0x0F, 0x85)
+	j.b(0x83, 0xE2, 0xFC) // and edx, ^3
+	j.b(0x89, 0x93)       // mov [R15], edx
+	j.m(rOff(15))
+	j.spend(count)
+	out, _ := j.toCold(0x0F, 0x8E)
+	j.b(0x49, 0x8D, 0x87) // lea rax, [r15 - the depth]
+	j.d32(^uint32(8*jitDepth - 1))
+	j.b(0x48, 0x39, 0xC4)           // cmp rsp, rax
+	deep, _ := j.toCold(0x0F, 0x86) // jbe: too deep, no call
+	find, _ := j.toCold(0xE8)       // call: to the remembered function
+	j.b(0x81, 0x7B, byte(rOff(15))) // back from it: cmp dword [R15], back
+	j.d32(back)
+	miss, _ := j.toCold(0x0F, 0x85) // jne: it returned somewhere else
+	unl, site := j.toCold(0xE9)
+	j.cold(func() {
+		j.remember()
+		j.remember()
+		j.b(0x45, 0x31, 0xD2) // neither: wherever that is (the call is given up)
+		j.leave()
+	}, find)
+	j.cold(func() {
+		j.b(0x45, 0x31, 0xD2)
+		j.leave()
+	}, out, deep, miss)
+	j.cold(func() { j.linkMe(back, site) }, unl)
+	j.cold(func() {
+		j.flagImm(offT, 1)
+		j.b(0x83, 0xE2, 0xFE) // and edx, ^1
+		j.b(0x89, 0x93)
+		j.m(rOff(15))
+		j.spend(count)
+		j.b(0x45, 0x31, 0xD2)
+		j.leave()
+	}, thumb)
 }
 
 // exitBack (seldom-run code) leaves the block before instruction k, for
@@ -499,14 +712,42 @@ func (j *jit) exitInterwork(count int, ret bool) {
 	j.b(0x89, 0x93)       // mov [R15], edx
 	j.m(rOff(15))
 	j.spend(count)
+	out, _ := j.toCold(0x0F, 0x8E) // jle: the budget is spent
 	if ret {
 		j.b(0x4C, 0x39, 0xFC) // cmp rsp, r15: is a call waiting?
 		no := j.js(0x74)
 		j.b(0xC3) // ret
 		j.land(no)
 	}
-	j.b(0x45, 0x31, 0xD2) // xor r10d, r10d: wherever that is
-	j.leave()
+	// Where it went the first time is remembered here (jit.run writes
+	// the address into the compare and the block into the jump): a jump
+	// through a pointer mostly goes to one place, and the PC predicts
+	// this jump of its own, where the one at the end of jitCall's table
+	// stands for them all.
+	j.b(0x81, 0xFA) // cmp edx, the place it went (none yet)
+	j.d32(0xffffffff)
+	miss, _ := j.toCold(0x0F, 0x85)
+	unl, site := j.toCold(0xE9)
+	j.icOffs = append(j.icOffs, site)
+	j.cold(func() {
+		// (jitICStub bytes: asks jit.run to remember this jump's target...)
+		j.b(0x49, 0xBA) // mov r10, where the jump's target is written
+		j.cabs = append(j.cabs, [2]int{len(j.buf), site})
+		j.buf = append(j.buf, 0, 0, 0, 0, 0, 0, 0, 0)
+		j.leave()
+		// (...and, once it has, a miss comes here: to a second such
+		// jump, for the place it went the second time. It is laid out as
+		// the first is, so jit.run sets it the same way; unset, its jump
+		// falls through to its own request.)
+		j.remember()
+		// (a miss of both: wherever that is)
+		j.b(0x45, 0x31, 0xD2) // xor r10d, r10d
+		j.leave()
+	}, miss, unl)
+	j.cold(func() {
+		j.b(0x45, 0x31, 0xD2)
+		j.leave()
+	}, out)
 	j.cold(func() {
 		j.flagImm(offT, 1)
 		j.b(0x83, 0xE2, 0xFE) // and edx, ^1
@@ -923,7 +1164,7 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 			j.b(0xC7, 0x83)
 			j.m(rOff(14))
 			j.d32(pc + 4)
-			if j.getter(pc+8+off, k) {
+			if j.leaf(pc+8+off, k) {
 				return true, false
 			}
 			j.call(pc+8+off, pc+4, k+1)
@@ -1364,7 +1605,11 @@ func (j *jit) misc(insn, pc uint32, k int) (ok, end bool) {
 		j.b(0xC7, 0x83)
 		j.m(rOff(14))
 		j.d32(pc + 4)
-		j.exitInterwork(k+1, false)
+		if j.verify != nil {
+			j.exitInterwork(k+1, false)
+		} else {
+			j.callInterwork(pc+4, k+1)
+		}
 		return true, insn>>28 == 0xe
 	case insn&0x0fff0ff0 == 0x016f0f10 && rd != 15 && insn&15 != 15: // CLZ
 		j.load(1, insn&15, pc)
@@ -1536,7 +1781,9 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	}
 	j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:0], j.fix[:0], j.cbuf[:0], j.cfix[:0], j.cabs[:0]
 	j.vcmpAt = -2
-	j.inlined, j.ram = j.inlined[:0], c.Ram
+	j.inlined, j.ram, j.xbails = j.inlined[:0], c.Ram, j.xbails[:0]
+	j.icOffs, j.icCold, j.ccabs = j.icOffs[:0], j.icCold[:0], j.ccabs[:0]
+	j.xq = [8]jitCopy{}
 	var starts [jitMaxLen + 1]int
 	var bails []int // instruction numbers with a bail exit
 	n := 0
@@ -1552,10 +1799,13 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 			j.countOf = append(j.countOf, pc)
 		}
 		nfix, ncbuf, ncfix, ncabs := len(j.fix), len(j.cbuf), len(j.cfix), len(j.cabs)
+		nic, nicc, nccabs := len(j.icOffs), len(j.icCold), len(j.ccabs)
+		j.xcond = insn>>28 < 0xe
 		ok, end := j.insn(insn, a, n)
 		if !ok {
 			// take back what was written of it; the block stops here
 			j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:starts[n]], j.fix[:nfix], j.cbuf[:ncbuf], j.cfix[:ncfix], j.cabs[:ncabs]
+			j.icOffs, j.icCold, j.ccabs = j.icOffs[:nic], j.icCold[:nicc], j.ccabs[:nccabs]
 			if j.Bailed != nil {
 				j.Bailed[insn&0x0ff000f0]++
 			}
@@ -1588,12 +1838,18 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 		bailAt[k] = len(j.cbuf)
 		j.cold(func() { j.exitBack(pc+4*uint32(k), k) })
 	}
+	for _, x := range j.xbails {
+		bailAt[x.k] = len(j.cbuf)
+		j.cold(func() { j.exitBack(x.pc, x.count) })
+	}
 	if j.used+len(j.buf) > j.coldAt-len(j.cbuf) {
 		// the arena is full: start again
 		j.used, j.coldAt = jitConsts, len(j.mem)
-		j.links = j.links[:0]
+		clear(j.linksTo)
+		clear(j.blocksOn)
 		clear(j.pages)
 		clear(j.deps)
+		clear(j.ics)
 		for i := range j.tab {
 			j.tab[i] = jitEnt{}
 		}
@@ -1618,10 +1874,27 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	for _, a := range j.cabs { // the addresses of this block's own jumps
 		binary.LittleEndian.PutUint64(j.cbuf[a[0]:], uint64(base)+uint64(a[1]))
 	}
+	cbase := uintptr(unsafe.Pointer(&j.mem[cold]))
+	for _, a := range j.ccabs {
+		binary.LittleEndian.PutUint64(j.cbuf[a[0]:], uint64(cbase)+uint64(a[1]))
+	}
 	copy(j.mem[hot:], j.buf)
 	copy(j.mem[cold:], j.cbuf)
 	j.used += (len(j.buf) + 15) &^ 15
 	j.pages[pc>>12] = true
+	if j.blocksOn == nil {
+		j.blocksOn = map[uint32][]uint32{}
+	}
+	j.blocksOn[pc>>12] = append(j.blocksOn[pc>>12], pc)
+	for _, off := range j.icOffs {
+		if j.ics == nil {
+			j.ics = map[uintptr]bool{}
+		}
+		j.ics[base+uintptr(off)] = true
+	}
+	for _, off := range j.icCold {
+		j.ics[cbase+uintptr(off)] = true
+	}
 	for _, p := range j.inlined {
 		if j.deps == nil {
 			j.deps = map[uint32][]uint32{}
@@ -1758,8 +2031,11 @@ func (c *CPU) JITCount() {
 		j := c.jit
 		j.counts = make([]uint64, 1<<20)
 		j.used, j.coldAt = jitConsts, len(j.mem)
-		j.links = j.links[:0]
+		clear(j.linksTo)
+		clear(j.blocksOn)
 		clear(j.pages)
+		clear(j.deps)
+		clear(j.ics)
 		clear(j.tab)
 	}
 }
@@ -1838,7 +2114,7 @@ func (j *jit) fpLoad(x byte, dbl bool, n uint32) {
 
 func (j *jit) fpStore(x byte, dbl bool, n uint32) {
 	j.b(fpPrefix(dbl), 0x0F, 0x11, 0x83|x<<3)
-	j.m(fpOff(dbl, n))
+	j.m(j.fo(dbl, n))
 }
 
 // fpOp: dst = dst op src (0x58 add, 0x59 mul, 0x5C sub, 0x5E div, 0x51 sqrt).
@@ -1876,18 +2152,18 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 			}
 			if l {
 				j.b(0x8B, 0x83)
-				j.m(fpOff(true, dm))
+				j.m(j.fo(true, dm))
 				j.b(0x8B, 0x93)
-				j.m(fpOff(true, dm) + 4)
+				j.m(j.fo(true, dm) + 4)
 				j.store(0, rt)
 				j.store(2, rt2)
 			} else {
 				j.load(0, rt, pc)
 				j.load(2, rt2, pc)
 				j.b(0x89, 0x83)
-				j.m(fpOff(true, dm))
+				j.m(j.fo(true, dm))
 				j.b(0x89, 0x93)
-				j.m(fpOff(true, dm) + 4)
+				j.m(j.fo(true, dm) + 4)
 			}
 			return true, false
 		case p && !w: // VLDR, VSTR
@@ -1911,11 +2187,11 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 				j.b(0x8B, 0x14, 0x06) // mov (r/e)dx, [rsi+rax]
 				j.b(rex...)
 				j.b(0x89, 0x93) // mov [reg], (r/e)dx
-				j.m(fpOff(dbl, d))
+				j.m(j.fo(dbl, d))
 			} else {
 				j.b(rex...)
 				j.b(0x8B, 0x93)
-				j.m(fpOff(dbl, d))
+				j.m(j.fo(dbl, d))
 				j.b(rex...)
 				j.b(0x89, 0x14, 0x06)
 			}
@@ -1958,10 +2234,10 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 						j.b(0x48, 0x8B, 0x94, 0x06)
 						j.d32(8 * i)
 						j.b(0x48, 0x89, 0x93)
-						j.m(fpOff(true, d+i))
+						j.m(j.fo(true, d+i))
 					} else {
 						j.b(0x48, 0x8B, 0x93)
-						j.m(fpOff(true, d+i))
+						j.m(j.fo(true, d+i))
 						j.b(0x48, 0x89, 0x94, 0x06)
 						j.d32(8 * i)
 					}
@@ -1970,10 +2246,10 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 						j.b(0x8B, 0x94, 0x06)
 						j.d32(4 * i)
 						j.b(0x89, 0x93)
-						j.m(fpOff(false, d+i))
+						j.m(j.fo(false, d+i))
 					} else {
 						j.b(0x8B, 0x93)
-						j.m(fpOff(false, d+i))
+						j.m(j.fo(false, d+i))
 						j.b(0x89, 0x94, 0x06)
 						j.d32(4 * i)
 					}
@@ -1988,7 +2264,7 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 		rt := vd
 		switch {
 		case insn&0x0fc00f7f == 0x0e000b10 && rt != 15: // VMOV.32 Dn[x] <-> Rt
-			at := fpOff(true, N<<4|vn) + 4*(insn>>21&1)
+			at := j.fo(true, N<<4|vn) + 4*(insn>>21&1)
 			if insn&(1<<20) != 0 {
 				j.b(0x8B, 0x83)
 				j.m(at)
@@ -2024,12 +2300,12 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 			sn := vn<<1 | N
 			if insn&(1<<20) != 0 {
 				j.b(0x8B, 0x83)
-				j.m(fpOff(false, sn))
+				j.m(j.fo(false, sn))
 				j.store(0, rt)
 			} else {
 				j.load(0, rt, pc)
 				j.b(0x89, 0x83)
-				j.m(fpOff(false, sn))
+				j.m(j.fo(false, sn))
 			}
 			return true, false
 		case insn == 0xeef1fa10 && k > 0 && j.vcmpAt == k-1:
@@ -2065,9 +2341,9 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 	negate := func() { // flip the sign of the result register
 		j.b(0x81, 0xB3)
 		if dbl {
-			j.d32(fpOff(true, d) + 4)
+			j.d32(j.fo(true, d) + 4)
 		} else {
-			j.d32(fpOff(false, d))
+			j.d32(j.fo(false, d))
 		}
 		j.d32(0x80000000)
 	}
@@ -2076,6 +2352,27 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 		j.fpLoad(0, dbl, n)
 		j.fpOpM(0x59, dbl, 0, m)
 		j.fpLoad(2, dbl, d)
+		if s {
+			j.fpOp(0x5C, dbl, 2, 0)
+		} else {
+			j.fpOp(0x58, dbl, 2, 0)
+		}
+		j.fpStore(2, dbl, d)
+		return true, false
+	case 1: // VNMLS, VNMLA: the product added to, or taken from, the register negated
+		j.fpLoad(0, dbl, n)
+		j.fpOpM(0x59, dbl, 0, m)
+		j.fpLoad(2, dbl, d)
+		if dbl {
+			j.b(0x66, 0x48, 0x0F, 0x7E, 0xD0) // movq rax, xmm2
+			j.b(0x48, 0x0F, 0xBA, 0xF8, 0x3F) // btc rax, 63
+			j.b(0x66, 0x48, 0x0F, 0x6E, 0xD0) // movq xmm2, rax
+		} else {
+			j.b(0x66, 0x0F, 0x7E, 0xD0) // movd eax, xmm2
+			j.b(0x35)                   // xor eax, the sign
+			j.d32(0x80000000)
+			j.b(0x66, 0x0F, 0x6E, 0xD0) // movd xmm2, eax
+		}
 		if s {
 			j.fpOp(0x5C, dbl, 2, 0)
 		} else {
@@ -2117,10 +2414,10 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 					v |= 0xff << 54
 				}
 				j.b(0xC7, 0x83)
-				j.m(fpOff(true, d))
+				j.m(j.fo(true, d))
 				j.d32(uint32(v))
 				j.b(0xC7, 0x83)
-				j.m(fpOff(true, d) + 4)
+				j.m(j.fo(true, d) + 4)
 				j.d32(uint32(v >> 32))
 			} else {
 				v := (imm>>7)<<31 | (^imm>>6&1)<<30 | (imm&0x3f)<<19
@@ -2128,7 +2425,7 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 					v |= 0x1f << 25
 				}
 				j.b(0xC7, 0x83)
-				j.m(fpOff(false, d))
+				j.m(j.fo(false, d))
 				j.d32(v)
 			}
 			return true, false
@@ -2146,9 +2443,9 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 			} else {
 				j.b(0x81, 0xA3) // and dword [..], 0x7fffffff
 				if dbl {
-					j.d32(fpOff(true, d) + 4)
+					j.d32(j.fo(true, d) + 4)
 				} else {
-					j.d32(fpOff(false, d))
+					j.d32(j.fo(false, d))
 				}
 				j.d32(0x7fffffff)
 			}
@@ -2159,52 +2456,146 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 			j.fpStore(0, dbl, d)
 			return true, false
 		case opc2 == 4 || opc2 == 5: // VCMP, with zero
-			j.fpLoad(0, dbl, d)
-			if opc2 == 4 {
-				j.fpLoad(1, dbl, m)
-			} else {
-				j.b(0x0F, 0x57, 0xC9) // xorps xmm1, xmm1
+			// (a number too small to be normal is not zero to the console's
+			// scalar compare, whatever jitFlush says: Unity's culling
+			// compares such numbers, and the player's kart was never drawn.
+			// With one, the compare runs with the PC's floating point set
+			// as the console's.)
+			var rare []int
+			tiny := func(r uint32) {
+				if dbl {
+					j.b(0x8B, 0x83) // mov eax, the upper half
+					j.m(j.fo(true, r) + 4)
+					j.b(0x01, 0xC0) // add eax, eax: without the sign
+					j.b(0x3D)       // cmp eax, the smallest exponent
+					j.d32(0x00200000)
+					normal := j.js(0x73) // jae
+					j.b(0x0B, 0x83)      // or eax, the lower half
+					j.m(j.fo(true, r))
+					rare = append(rare, j.js(0x75)) // jnz: not zero either
+					j.land(normal)
+					return
+				}
+				j.b(0x8B, 0x83) // mov eax, the single
+				j.m(j.fo(false, r))
+				j.b(0x01, 0xC0) // add eax, eax: without the sign
+				j.b(0xFF, 0xC8) // dec eax
+				j.b(0x3D)       // cmp eax, the largest of them
+				j.d32(0x00ffffff)
+				rare = append(rare, j.js(0x72)) // jb
 			}
-			// the four flags, each 0 or 1 in a register of its own, with no
-			// jumps (how floats compare is not to be predicted): from the
-			// PC's flags, where unordered sets parity, carry and zero
-			j.b(0x31, 0xC0)       // xor eax, eax
-			j.b(0x31, 0xC9)       // xor ecx, ecx
-			j.b(0x31, 0xD2)       // xor edx, edx
-			j.b(0x45, 0x31, 0xC0) // xor r8d, r8d
+			// (the PC's compare can only be wrong where it says equal: a
+			// tiny number against zero or another tiny one. So the
+			// operands are looked at only then.)
+			pre := func() {
+				j.fpLoad(0, dbl, d)
+				if opc2 == 4 {
+					j.fpLoad(1, dbl, m)
+				} else {
+					j.b(0x0F, 0x57, 0xC9) // xorps xmm1, xmm1
+				}
+				// the four flags, each 0 or 1 in a register of its own, with no
+				// jumps (how floats compare is not to be predicted): from the
+				// PC's flags, where unordered sets parity, carry and zero
+				j.b(0x31, 0xC0)       // xor eax, eax
+				j.b(0x31, 0xC9)       // xor ecx, ecx
+				j.b(0x31, 0xD2)       // xor edx, edx
+				j.b(0x45, 0x31, 0xC0) // xor r8d, r8d
+				if dbl {
+					j.b(0x66)
+				}
+				j.b(0x0F, 0x2E, 0xC1) // ucomis xmm0, xmm1
+			}
+			post := func() {
+				j.b(0x0F, 0x9A, 0xC2)       // setp dl: V, unordered
+				j.b(0x0F, 0x93, 0xC0)       // setae al
+				j.b(0x0F, 0x94, 0xC1)       // sete cl
+				j.b(0x41, 0x0F, 0x92, 0xC0) // setb r8b
+				j.b(0x09, 0xD0)             // or eax, edx: C, not less or unordered
+				j.b(0x29, 0xD1)             // sub ecx, edx: Z, equal and not unordered
+				j.b(0x41, 0x29, 0xD0)       // sub r8d, edx: N, less and not unordered
+				j.b(0x46, 0x8D, 0x14, 0x41) // lea r10d, [rcx+r8*2]
+				j.b(0x46, 0x8D, 0x14, 0x50) // lea r10d, [rax+r10*2]
+				j.b(0x46, 0x8D, 0x14, 0x52) // lea r10d, [rdx+r10*2]
+				j.b(0x41, 0xC1, 0xE2, 28)   // shl r10d, 28
+				j.b(0x81, 0xA3)             // and dword [FPSCR], the rest
+				j.m(uint32(offFP))
+				j.d32(0x0fffffff)
+				j.b(0x44, 0x09, 0x93) // or [FPSCR], r10d
+				j.m(uint32(offFP))
+			}
+			pre()
+			maybe := j.js(0x74) // je: equal (or unordered)
+			cont := len(j.buf)
+			post()
+			j.b(0xE9) // jmp done
+			done := len(j.buf)
+			j.d32(0)
+			j.land(maybe)
+			tiny(d)
+			if opc2 == 4 {
+				tiny(m)
+			}
+			j.b(0x31, 0xC0) // xor eax, eax, and the compare again for its flags
 			if dbl {
 				j.b(0x66)
 			}
-			j.b(0x0F, 0x2E, 0xC1)       // ucomis xmm0, xmm1
-			j.b(0x0F, 0x9A, 0xC2)       // setp dl: V, unordered
-			j.b(0x0F, 0x93, 0xC0)       // setae al
-			j.b(0x0F, 0x94, 0xC1)       // sete cl
-			j.b(0x41, 0x0F, 0x92, 0xC0) // setb r8b
-			j.b(0x09, 0xD0)             // or eax, edx: C, not less or unordered
-			j.b(0x29, 0xD1)             // sub ecx, edx: Z, equal and not unordered
-			j.b(0x41, 0x29, 0xD0)       // sub r8d, edx: N, less and not unordered
-			j.b(0x46, 0x8D, 0x14, 0x41) // lea r10d, [rcx+r8*2]
-			j.b(0x46, 0x8D, 0x14, 0x50) // lea r10d, [rax+r10*2]
-			j.b(0x46, 0x8D, 0x14, 0x52) // lea r10d, [rdx+r10*2]
-			j.b(0x41, 0xC1, 0xE2, 28)   // shl r10d, 28
-			j.b(0x81, 0xA3)             // and dword [FPSCR], the rest
-			j.m(uint32(offFP))
-			j.d32(0x0fffffff)
-			j.b(0x44, 0x09, 0x93) // or [FPSCR], r10d
-			j.m(uint32(offFP))
+			j.b(0x0F, 0x2E, 0xC1)
+			if back := cont - (len(j.buf) + 2); back >= -128 {
+				j.b(0xEB, byte(back))
+			} else {
+				panic("jit: a short jump too far")
+			}
+			for _, r := range rare {
+				j.land(r)
+			}
+			j.exactly(func() { pre(); post() })
+			binary.LittleEndian.PutUint32(j.buf[done:], uint32(len(j.buf)-(done+4)))
 			if insn>>28 == 0xe {
 				j.vcmpAt = k // (VMRS next can take the flags as they stand)
 			}
 			return true, false
 		case opc2 == 7 && o7 == 1: // VCVT between single and double
+			// (numbers too small to be normal must come through whole
+			// here, whatever jitFlush says: Mono keeps every float as a
+			// double, converting at each load and store, and a float
+			// field may hold any bits. With such a number the conversion
+			// is done with the PC's floating point set as the console's.)
 			if dbl { // double to single
+				j.b(0x8B, 0x83) // mov eax, the double's upper half
+				j.m(j.fo(true, m) + 4)
+				j.b(0x25) // and eax, the exponent
+				j.d32(0x7ff00000)
+				j.b(0x3D) // cmp eax, the exponent of 2^-126
+				j.d32(0x38100000)
+				usual := j.js(0x73) // jae
+				j.exactly(func() {
+					j.fpLoad(0, true, m)
+					j.b(0xF2, 0x0F, 0x5A, 0xC0)
+					j.fpStore(0, false, vd<<1|D)
+				})
+				done := j.js(0xEB)
+				j.land(usual)
 				j.fpLoad(0, true, m)
 				j.b(0xF2, 0x0F, 0x5A, 0xC0) // cvtsd2ss xmm0, xmm0
 				j.fpStore(0, false, vd<<1|D)
+				j.land(done)
 			} else {
+				j.b(0xF7, 0x83) // test dword [the single], the exponent
+				j.m(j.fo(false, m))
+				j.d32(0x7f800000)
+				usual := j.js(0x75) // jnz
+				j.exactly(func() {
+					j.fpLoad(0, false, m)
+					j.b(0xF3, 0x0F, 0x5A, 0xC0)
+					j.fpStore(0, true, D<<4|vd)
+				})
+				done := j.js(0xEB)
+				j.land(usual)
 				j.fpLoad(0, false, m)
 				j.b(0xF3, 0x0F, 0x5A, 0xC0) // cvtss2sd
 				j.fpStore(0, true, D<<4|vd)
+				j.land(done)
 			}
 			return true, false
 		case opc2 == 8: // VCVT from an integer in Sm
@@ -2214,7 +2605,7 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 			} else {
 				j.b(0x8B, 0x83) // mov eax, [Sm]
 			}
-			j.d32(fpOff(false, sm))
+			j.d32(j.fo(false, sm))
 			j.b(fpPrefix(dbl), 0x48, 0x0F, 0x2A, 0xC0) // cvtsi2s xmm0, rax
 			j.fpStore(0, dbl, d)
 			return true, false
@@ -2248,7 +2639,7 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 			j.b(0x7B, 2)          // jnp +2
 			j.b(0x31, 0xC0)       // xor eax, eax (not a number gives 0)
 			j.b(0x89, 0x83)
-			j.m(fpOff(false, vd<<1|D))
+			j.m(j.fo(false, vd<<1|D))
 			return true, false
 		}
 	}
@@ -2260,12 +2651,35 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 // qLoad and qStore move a NEON register (a quadword, or a doubleword with
 // the upper half of the XMM register zero) to or from XMM x.
 func (j *jit) qLoad(x byte, q bool, d uint32) {
+	lo, hi := j.xFind(d), -1
+	if q {
+		hi = j.xFind(d + 1)
+	}
+	switch {
+	case lo >= 0 && j.xq[lo].q == q && j.xq[lo].d == d:
+		j.b(0x41, 0x0F, 0x28, 0xC0|x<<3|byte(lo)) // movaps x, the copy
+		return
+	case !q && lo >= 0 && j.xq[lo].d == d: // the lower half of a quadword
+		j.b(0xF3, 0x41, 0x0F, 0x7E, 0xC0|x<<3|byte(lo)) // movq
+		return
+	case !q && lo >= 0: // the upper half
+		j.b(0x66, 0x41, 0x0F, 0x70, 0xC0|x<<3|byte(lo), 0xEE) // pshufd x, the copy: its upper half
+		j.b(0xF3, 0x0F, 0x7E, 0xC0|x<<3|x)                    // movq x, x
+		return
+	case q && lo >= 0 && hi >= 0 && lo != hi && !j.xq[lo].q && !j.xq[hi].q: // two doublewords
+		j.b(0x41, 0x0F, 0x28, 0xC0|x<<3|byte(lo))
+		j.b(0x66, 0x41, 0x0F, 0x6C, 0xC0|x<<3|byte(hi)) // punpcklqdq
+		return
+	}
 	if q {
 		j.b(0x0F, 0x10, 0x83|x<<3) // movups
 	} else {
 		j.b(0xF3, 0x0F, 0x7E, 0x83|x<<3) // movq
 	}
 	j.d32(fpOff(true, d))
+	if lo < 0 && hi < 0 {
+		j.xKeep(x, q, d)
+	}
 }
 
 func (j *jit) qStore(x byte, q bool, d uint32) {
@@ -2275,6 +2689,85 @@ func (j *jit) qStore(x byte, q bool, d uint32) {
 		j.b(0x66, 0x0F, 0xD6, 0x83|x<<3)
 	}
 	j.d32(fpOff(true, d))
+	j.xDrop(d)
+	if q {
+		j.xDrop(d + 1)
+	}
+	j.xKeep(x, q, d)
+}
+
+// The NEON registers a block has lately read or written whole are also
+// kept in XMM8 to XMM15 (xq says which), so that what uses one next
+// does not wait for it to come back from memory: a register's place in
+// the CPU is always written too, and is what everything else reads, so
+// nothing has to be put back when the block is left. xFind is the copy
+// holding doubleword register d, or -1; xDrop forgets it (d's place
+// is being written some other way); xKeep notes XMM x as register d's
+// value (not in an instruction that may be skipped: its copy would not
+// be made).
+func (j *jit) xFind(d uint32) int {
+	for i, e := range j.xq {
+		if e.on && (e.d == d || e.q && e.d+1 == d) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (j *jit) xDrop(d uint32) {
+	for i, e := range j.xq {
+		if e.on && (e.d == d || e.q && e.d+1 == d) {
+			j.xq[i].on = false
+		}
+	}
+}
+
+func (j *jit) xKeep(x byte, q bool, d uint32) {
+	if j.xcond || q && d&1 != 0 {
+		return
+	}
+	s := -1
+	for i, e := range j.xq {
+		if !e.on {
+			s = i
+			break
+		}
+	}
+	if s < 0 {
+		s = j.xnext
+		j.xnext = (j.xnext + 1) % len(j.xq)
+	}
+	if q {
+		j.b(0x44, 0x0F, 0x28, 0xC0|byte(s)<<3|x) // movaps the copy, x
+	} else {
+		j.b(0xF3, 0x44, 0x0F, 0x7E, 0xC0|byte(s)<<3|x) // movq: its upper half zero
+	}
+	j.xq[s] = jitCopy{d: d, q: q, on: true}
+}
+
+// fo is fpOff for code that may write the register there.
+func (j *jit) fo(dbl bool, n uint32) uint32 {
+	if dbl {
+		j.xDrop(n)
+	} else {
+		j.xDrop(n >> 1)
+	}
+	return fpOff(dbl, n)
+}
+
+// exactly writes f's code to run with the PC's floating point as it was
+// before jitFlush (numbers too small to be normal worked out in full).
+func (j *jit) exactly(f func()) {
+	j.b(0x48, 0x83, 0xEC, 0x10) // sub rsp, 16
+	j.b(0x0F, 0xAE, 0x1C, 0x24) // stmxcsr [rsp]
+	j.b(0x8B, 0x04, 0x24)       // mov eax, [rsp]
+	j.b(0x25)                   // and eax, not flush-to-zero, not denormals-are-zero
+	j.d32(0xffff7fbf)
+	j.b(0x89, 0x44, 0x24, 0x04)       // mov [rsp+4], eax
+	j.b(0x0F, 0xAE, 0x54, 0x24, 0x04) // ldmxcsr [rsp+4]
+	f()
+	j.b(0x0F, 0xAE, 0x14, 0x24) // ldmxcsr [rsp]
+	j.b(0x48, 0x83, 0xC4, 0x10) // add rsp, 16
 }
 
 // flushDenormals makes zero (keeping the sign) of the floats in XMM0 that
@@ -2325,6 +2818,47 @@ func (j *jit) neonMisc(insn uint32) bool {
 		j.qStore(0, false, d)
 		return true
 	}
+	if a == 2 && (b == 10 && size < 2 || b == 9 && size == 0) && m&1 == 0 {
+		// VQMOVN of signed lanes, VQMOVUN to bytes: each lane of Qm in half
+		// the room, the nearest value that fits
+		j.qLoad(0, true, m)
+		j.b(0x0F, 0x28, 0xC8) // movaps xmm1, xmm0: the lanes as they were
+		switch {
+		case b == 9:
+			j.b(0x66, 0x0F, 0x67, 0xC0) // packuswb xmm0, xmm0
+		case size == 0:
+			j.b(0x66, 0x0F, 0x63, 0xC0) // packsswb
+		default:
+			j.b(0x66, 0x0F, 0x6B, 0xC0) // packssdw
+		}
+		// a lane that did not fit sets FPSCR.QC (saturation), as on the
+		// console: widened back, the lanes differ from what they were
+		j.b(0x0F, 0x28, 0xD0) // movaps xmm2, xmm0
+		switch {
+		case b == 9:
+			j.b(0x66, 0x0F, 0xEF, 0xDB) // pxor xmm3, xmm3
+			j.b(0x66, 0x0F, 0x60, 0xD3) // punpcklbw xmm2, xmm3
+			j.b(0x66, 0x0F, 0x75, 0xD1) // pcmpeqw xmm2, xmm1
+		case size == 0:
+			j.b(0x66, 0x0F, 0x60, 0xD2)    // punpcklbw xmm2, xmm2
+			j.b(0x66, 0x0F, 0x71, 0xE2, 8) // psraw xmm2, 8
+			j.b(0x66, 0x0F, 0x75, 0xD1)    // pcmpeqw xmm2, xmm1
+		default:
+			j.b(0x66, 0x0F, 0x61, 0xD2)     // punpcklwd xmm2, xmm2
+			j.b(0x66, 0x0F, 0x72, 0xE2, 16) // psrad xmm2, 16
+			j.b(0x66, 0x0F, 0x76, 0xD1)     // pcmpeqd xmm2, xmm1
+		}
+		j.b(0x66, 0x0F, 0xD7, 0xC2) // pmovmskb eax, xmm2
+		j.b(0x3D)                   // cmp eax, all of them the same
+		j.d32(0xffff)
+		j.b(0x0F, 0x95, 0xC0) // setne al
+		j.b(0x0F, 0xB6, 0xC0) // movzx eax, al
+		j.b(0xC1, 0xE0, 27)   // shl eax, 27
+		j.b(0x09, 0x83)       // or [FPSCR], eax
+		j.m(uint32(offFP))
+		j.qStore(0, false, d)
+		return true
+	}
 	if q && (d|m)&1 != 0 {
 		return false
 	}
@@ -2335,10 +2869,10 @@ func (j *jit) neonMisc(insn uint32) bool {
 	each := func(f func()) bool { // every double of m through RAX to d
 		for r := uint32(0); r < regs; r++ {
 			j.b(0x48, 0x8B, 0x83)
-			j.m(fpOff(true, m+r))
+			j.m(j.fo(true, m+r))
 			f()
 			j.b(0x48, 0x89, 0x83)
-			j.m(fpOff(true, d+r))
+			j.m(j.fo(true, d+r))
 		}
 		return true
 	}
@@ -2451,13 +2985,13 @@ func (j *jit) neonMisc(insn uint32) bool {
 		return true
 	case a == 2 && op == 1 && !q && size == 2 && d != m: // VTRN of two and two
 		j.b(0x8B, 0x83) // mov eax, [d's second]
-		j.m(fpOff(true, d) + 4)
+		j.m(j.fo(true, d) + 4)
 		j.b(0x8B, 0x93) // mov edx, [m's first]
-		j.m(fpOff(true, m))
+		j.m(j.fo(true, m))
 		j.b(0x89, 0x93)
-		j.m(fpOff(true, d) + 4)
+		j.m(j.fo(true, d) + 4)
 		j.b(0x89, 0x83)
-		j.m(fpOff(true, m))
+		j.m(j.fo(true, m))
 		return true
 	case a == 2 && op == 0: // VSWP
 		j.qLoad(0, q, d)
@@ -2536,7 +3070,7 @@ func (j *jit) neonLane(insn, pc uint32, k int) bool {
 	} else {
 		ia := insn >> 4 & 15
 		bytes = 1 << size
-		at := fpOff(true, d) + (ia>>(size+1))*bytes
+		at := j.fo(true, d) + (ia>>(size+1))*bytes
 		j.load(0, rn, pc)
 		j.boundsCheck(k)
 		pre := []byte{}
@@ -2608,10 +3142,10 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 						j.b(0x8B, 0x94, 0x06) // mov edx, [rsi+rax+..]
 						j.d32(4 * (4*e + r))
 						j.b(0x89, 0x93)
-						j.m(fpOff(true, d+r*inc) + 4*e)
+						j.m(j.fo(true, d+r*inc) + 4*e)
 					} else {
 						j.b(0x8B, 0x93)
-						j.m(fpOff(true, d+r*inc) + 4*e)
+						j.m(j.fo(true, d+r*inc) + 4*e)
 						j.b(0x89, 0x94, 0x06)
 						j.d32(4 * (4*e + r))
 					}
@@ -2751,21 +3285,38 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 				cc = 0x42 // cmovb
 			}
 			j.b(0x8B, 0x83) // mov eax, [n]
-			j.m(fpOff(true, n))
+			j.m(j.fo(true, n))
 			j.b(0x8B, 0x93) // mov edx, [n's second]
-			j.m(fpOff(true, n) + 4)
+			j.m(j.fo(true, n) + 4)
 			j.b(0x39, 0xD0)     // cmp eax, edx
 			j.b(0x0F, cc, 0xC2) // cmov eax, edx
 			j.b(0x8B, 0x8B)     // mov ecx, [m]
-			j.m(fpOff(true, m))
+			j.m(j.fo(true, m))
 			j.b(0x8B, 0x93)
-			j.m(fpOff(true, m) + 4)
+			j.m(j.fo(true, m) + 4)
 			j.b(0x39, 0xD1)     // cmp ecx, edx
 			j.b(0x0F, cc, 0xCA) // cmov ecx, edx
 			j.b(0x89, 0x83)
-			j.m(fpOff(true, d))
+			j.m(j.fo(true, d))
 			j.b(0x89, 0x8B)
-			j.m(fpOff(true, d) + 4)
+			j.m(j.fo(true, d) + 4)
+			return true
+		case opc == 6 && !u && size == 2: // VMAX, VMIN of signed 32-bit integers
+			j.qLoad(0, q, n)
+			j.qLoad(1, q, m)
+			j.b(0x0F, 0x28, 0xD0)       // movaps xmm2, xmm0
+			j.b(0x66, 0x0F, 0x66, 0xD1) // pcmpgtd xmm2, xmm1: ones where n is the greater
+			if bb {                     // VMIN: m there, n elsewhere
+				j.b(0x66, 0x0F, 0xDB, 0xCA) // pand xmm1, xmm2
+				j.b(0x66, 0x0F, 0xDF, 0xD0) // pandn xmm2, xmm0
+			} else {
+				j.b(0x66, 0x0F, 0xDB, 0xC2) // pand xmm0, xmm2
+				j.b(0x66, 0x0F, 0xDF, 0xD1) // pandn xmm2, xmm1
+				j.b(0x0F, 0x28, 0xC8)       // movaps xmm1, xmm0
+			}
+			j.b(0x0F, 0x28, 0xC1)       // movaps xmm0, xmm1
+			j.b(0x66, 0x0F, 0xEB, 0xC2) // por xmm0, xmm2
+			j.qStore(0, q, d)
 			return true
 		case opc == 8 && !bb: // VADD, VSUB of integers
 			j.qLoad(0, q, n)
@@ -2959,14 +3510,14 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 			return false
 		}
 		j.b(0x48, 0x8B, 0x83) // mov rax, [n]
-		j.m(fpOff(true, n))
+		j.m(j.fo(true, n))
 		if imm != 0 {
 			j.b(0x48, 0x8B, 0x93) // mov rdx, [m]
-			j.m(fpOff(true, m))
+			j.m(j.fo(true, m))
 			j.b(0x48, 0x0F, 0xAC, 0xD0, byte(8*imm)) // shrd rax, rdx
 		}
 		j.b(0x48, 0x89, 0x83)
-		j.m(fpOff(true, d))
+		j.m(j.fo(true, d))
 		return true
 	case insn&0xffb00f90 == 0xf3b00c00: // VDUP of one lane of Dm
 		imm4 := insn >> 16 & 15
@@ -2976,17 +3527,17 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 		switch {
 		case imm4&1 != 0:
 			j.b(0x0F, 0xB6, 0x83) // movzx eax, byte
-			j.m(fpOff(true, m) + imm4>>1)
+			j.m(j.fo(true, m) + imm4>>1)
 			j.b(0x69, 0xC0)
 			j.d32(0x01010101)
 		case imm4&2 != 0:
 			j.b(0x0F, 0xB7, 0x83) // movzx eax, word
-			j.m(fpOff(true, m) + 2*(imm4>>2))
+			j.m(j.fo(true, m) + 2*(imm4>>2))
 			j.b(0x69, 0xC0)
 			j.d32(0x10001)
 		default:
 			j.b(0x8B, 0x83)
-			j.m(fpOff(true, m) + 4*(imm4>>3))
+			j.m(j.fo(true, m) + 4*(imm4>>3))
 		}
 		j.b(0x66, 0x0F, 0x6E, 0xC0)
 		j.b(0x66, 0x0F, 0x70, 0xC0, 0x00)
@@ -3031,9 +3582,17 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 		if qq && (d|n)&1 != 0 {
 			return false
 		}
-		j.b(0xF3, 0x0F, 0x10, 0x8B) // movss xmm1, the scalar
-		j.m(fpOff(true, dm) + 4*idx)
-		j.b(0x0F, 0xC6, 0xC9, 0x00) // shufps xmm1, xmm1, 0
+		if s := j.xFind(dm); s >= 0 {
+			lane := idx
+			if j.xq[s].d != dm {
+				lane += 2
+			}
+			j.b(0x66, 0x41, 0x0F, 0x70, 0xC8|byte(s), byte(lane*0x55)) // pshufd xmm1, the copy: the scalar, four times
+		} else {
+			j.b(0xF3, 0x0F, 0x10, 0x8B) // movss xmm1, the scalar
+			j.m(fpOff(true, dm) + 4*idx)
+			j.b(0x0F, 0xC6, 0xC9, 0x00) // shufps xmm1, xmm1, 0
+		}
 		j.qLoad(0, qq, n)
 		j.b(0x0F, 0x59, 0xC1) // mulps xmm0, xmm1
 		if opc != 9 {
