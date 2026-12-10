@@ -124,6 +124,7 @@ func (m *Machine) runSlice(t *gThread, budget int) {
 		defer func() { m.mainSaved = nil }()
 	}
 	m.curThread = t
+	m.androidThreadCells()
 	m.threadDepth = m.depth
 	t.started = true
 	m.deliverSignal(t)
@@ -146,6 +147,7 @@ func (m *Machine) runSlice(t *gThread, budget int) {
 	t.d, t.fpscr = c.D, c.FPSCR
 	m.yielded = false
 	m.curThread = prev
+	m.androidThreadCells()
 	m.threadDepth = prevDepth
 	c.Restore(saved)
 	c.D, c.FPSCR = savedD, savedFPSCR

@@ -77,7 +77,13 @@ type Machine struct {
 	Log            func(format string, a ...any)
 	Halt           string // set when the app stops: why
 
-	imports   []importSlot
+	imports []importSlot
+	// Android: the cell that holds the running thread's table of
+	// thread-specific values (and, after it, its id), and each thread's
+	// table
+	tlsCell   uint32
+	tlsTables map[uint32]uint32
+	guestCode uint32 // where the next routine of guestRoutine goes
 	importIdx map[string]int
 	heap      allocator
 	retHit    int    // return traps seen

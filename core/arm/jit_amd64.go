@@ -476,6 +476,15 @@ func (j *jit) leaf(target uint32, k int) bool {
 	if j.verify != nil || j.ram == nil || target&3 != 0 || target+4*(most+1) > j.lim || target+4*(most+1) > uint32(len(j.ram)) || (target+4*most)>>12 != target>>12 {
 		return false
 	}
+	stub := target
+	if w := binary.LittleEndian.Uint32(j.ram[target:]); w>>24 == 0xea {
+		// a stub that only jumps on (an import that is a routine of the
+		// app's own kind): the routine is what is done in place
+		target += 8 + uint32(int32(w<<8)>>6)
+		if target&3 != 0 || target+4*(most+1) > j.lim || target+4*(most+1) > uint32(len(j.ram)) || (target+4*most)>>12 != target>>12 {
+			return false
+		}
+	}
 	n := 0
 	for ; ; n++ {
 		w := binary.LittleEndian.Uint32(j.ram[target+4*uint32(n):])
@@ -500,7 +509,7 @@ func (j *jit) leaf(target uint32, k int) bool {
 		}
 	}
 	j.vcmpAt = -2
-	j.inlined = append(j.inlined, target>>12)
+	j.inlined = append(j.inlined, target>>12, stub>>12)
 	return true
 }
 

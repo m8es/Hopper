@@ -244,12 +244,43 @@ func registerAndroid(m *Machine) {
 	reg("_pthread_attr_destroy", ret0)
 	// thread-specific values, each thread its own (Mono keeps the running
 	// thread's MonoThread there)
-	tls := map[uint64]uint32{}
-	reg("_pthread_getspecific", func(m *Machine) { m.Ret(tls[uint64(m.curThreadID())<<32|uint64(m.Arg(0))]) })
-	reg("_pthread_setspecific", func(m *Machine) {
-		tls[uint64(m.curThreadID())<<32|uint64(m.Arg(0))] = m.Arg(1)
+	// They live in the app's own memory, a table for each thread, with a
+	// cell that holds the running thread's table (androidThreadCells):
+	// Unity and Mono ask thousands of times a frame, so reading one is a
+	// few instructions of the app's own kind (which the translator does
+	// in place) rather than a call out to Hopper.
+	m.tlsCell = m.malloc(8)
+	m.w32(m.tlsCell+4, mainThreadID)
+	m.androidThreadCells()
+	inRange := func(k uint32) bool { return k < androidKeys }
+	reg("_pthread_getspecific", func(m *Machine) {
+		if k := m.Arg(0); inRange(k) {
+			m.Ret(m.r32(m.tlsTable(m.curThreadID()) + 4*k))
+			return
+		}
 		m.Ret(0)
 	})
+	reg("_pthread_setspecific", func(m *Machine) {
+		if k := m.Arg(0); inRange(k) {
+			m.w32(m.tlsTable(m.curThreadID())+4*k, m.Arg(1))
+			m.Ret(0)
+			return
+		}
+		m.Ret(22) // EINVAL
+	})
+	// pthread_getspecific(key): the table's entry
+	m.guestRoutine("_pthread_getspecific",
+		0xe59f1008, // ldr r1, [pc, #8]: the cell
+		0xe5911000, // ldr r1, [r1]: the running thread's table
+		0xe7910100, // ldr r0, [r1, r0, lsl #2]
+		0xe12fff1e, // bx lr
+		m.tlsCell)
+	// pthread_self()
+	m.guestRoutine("_pthread_self",
+		0xe59f0004, // ldr r0, [pc, #4]
+		0xe5900000, // ldr r0, [r0]
+		0xe12fff1e, // bx lr
+		m.tlsCell+4)
 	reg("_pthread_attr_setstacksize", func(m *Machine) { m.w32(m.Arg(0)+8, m.Arg(1)); m.Ret(0) })
 	reg("_pthread_attr_getstacksize", func(m *Machine) { m.w32(m.Arg(1), m.r32(m.Arg(0)+8)); m.Ret(0) })
 	reg("_pthread_attr_setstack", func(m *Machine) { m.w32(m.Arg(0)+4, m.Arg(1)); m.w32(m.Arg(0)+8, m.Arg(2)); m.Ret(0) })
@@ -1062,4 +1093,53 @@ func registerZlib(m *Machine) {
 		m.Ret(s2<<16 | s1)
 	})
 	_ = binary.LittleEndian
+}
+
+// androidKeys is how many thread-specific keys a thread's table holds.
+const androidKeys = 1024
+
+// tlsTable returns thread id's table of thread-specific values, in the
+// app's memory.
+func (m *Machine) tlsTable(id uint32) uint32 {
+	if t, ok := m.tlsTables[id]; ok {
+		return t
+	}
+	if m.tlsTables == nil {
+		m.tlsTables = map[uint32]uint32{}
+	}
+	t := m.malloc(4 * androidKeys)
+	clear(m.bytes(t, 4*androidKeys))
+	m.tlsTables[id] = t
+	return t
+}
+
+// androidThreadCells points the cells that the app's own code reads at
+// the running thread: its table of thread-specific values and its id.
+func (m *Machine) androidThreadCells() {
+	if m.tlsCell == 0 {
+		return
+	}
+	id := m.curThreadID()
+	m.w32(m.tlsCell, m.tlsTable(id))
+	m.w32(m.tlsCell+4, id)
+}
+
+// guestRoutine makes an import a short routine of the app's own kind
+// (the words given; they must not call anything): its stub jumps there.
+func (m *Machine) guestRoutine(name string, words ...uint32) {
+	i, ok := m.importIdx[name]
+	if !ok {
+		return
+	}
+	// (near the stubs, within a jump's reach: at the far end of their room)
+	if m.guestCode == 0 {
+		m.guestCode = stubLimit - 0x1000
+	}
+	at := m.guestCode
+	m.guestCode += uint32(4 * len(words))
+	for k, w := range words {
+		m.w32(at+4*uint32(k), w)
+	}
+	stub := m.imports[i].stub
+	m.w32(stub, 0xea000000|(at-(stub+8))>>2&0xffffff) // b at
 }
