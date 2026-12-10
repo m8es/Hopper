@@ -24,3 +24,6 @@ func (c *CPU) JITVerify(report func(string)) {}
 func (c *CPU) JITBailed() map[uint32]int { return nil }
 
 func (c *CPU) JITFault() string { return "" }
+
+// JITKeepDenormals does nothing here.
+func JITKeepDenormals(keep bool) {}

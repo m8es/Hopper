@@ -14,7 +14,7 @@
 // table, four entries of 16 bytes to a set: nil to run one block only),
 // without going back to Go, while the budget lasts and the CPU stays in
 // ARM state.
-TEXT ·jitCall(SB), NOSPLIT, $0-72
+TEXT ·jitCall(SB), NOSPLIT, $16-72
 	MOVQ code+0(FP), AX
 	MOVQ cpu+8(FP), BX
 	MOVQ ram+16(FP), SI
@@ -23,6 +23,18 @@ TEXT ·jitCall(SB), NOSPLIT, $0-72
 	MOVQ pc15+32(FP), R11
 	MOVQ thumb+40(FP), R12
 	MOVQ tab+48(FP), R13
+	// (see jitFlush; not when blocks run singly, for the checker, whose
+	// interpreter works such numbers out)
+	STMXCSR 0(SP)
+	CMPB ·jitFlush(SB), $0
+	JEQ  nodaz
+	TESTQ R13, R13
+	JEQ  nodaz
+	MOVL 0(SP), CX
+	ORL  $0x8040, CX
+	MOVL CX, 4(SP)
+	LDMXCSR 4(SP)
+nodaz:
 	LEAQ -8(SP), R15
 again:
 	XORL R10, R10
@@ -60,6 +72,7 @@ hit:
 	CMPQ AX, $1
 	JHI  again
 out:
+	LDMXCSR 0(SP)
 	MOVL budget+28(FP), AX
 	SUBL R9, AX
 	MOVL AX, n+56(FP)

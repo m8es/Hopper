@@ -60,6 +60,7 @@ type jit struct {
 	cfix   []jitCFix // jumps from buf to places in cbuf
 	cabs   [][2]int  // where cbuf needs an address in buf: at, of what offset
 	inCold bool
+	vcmpAt int       // the block's instruction that was a VCMP, for a VMRS after it
 	links  []jitLink // the jumps linked to other blocks
 	stats  struct{ blocks, insns, bails, flushes, ran, cold, none int }
 	fault  string // what went wrong in translated code, when something did
@@ -173,6 +174,21 @@ func (c *CPU) JITStats() string {
 	s := &c.jit.stats
 	return fmt.Sprintf("%d blocks of %d instructions, %d kB of code, %d flushes; ran %dM, turned away %dM cold and %dM it can't take", s.blocks, s.insns, (c.jit.used+len(c.jit.mem)-c.jit.coldAt)>>10, s.flushes, s.ran>>20, s.cold>>20, s.none>>20)
 }
+
+// jitFlush has translated code run with the PC's floating point set to
+// take numbers too small to be normal as zero, and to give zero for
+// results that small. The PC otherwise stops to work each such number out
+// in microcode, a hundred times slower than ordinary arithmetic, and a
+// game's sound (filters dying away into silence) and physics are full of
+// them: a quarter of a SpongeBob race's time went there. An ARM processor
+// takes them in its stride, and NEON gives zero for them anyway; only
+// scalar results below about 1e-38 differ. JITKeepDenormals(true) has
+// them worked out exactly, slowly.
+var jitFlush = true
+
+// JITKeepDenormals says whether translated code works out numbers too
+// small to be normal exactly (slow on a PC) or takes them as zero.
+func JITKeepDenormals(keep bool) { jitFlush = !keep }
 
 func jitCall(code uintptr, cpu, ram unsafe.Pointer, lim, budget uint32, pc15 *uint32, thumb *bool, tab unsafe.Pointer) (n uint32, site uintptr)
 
@@ -582,6 +598,103 @@ func (j *jit) operand2(insn, pc uint32, carry bool) bool {
 	return j.shifted(insn, pc, carry)
 }
 
+// plain writes the commonest data-processing forms in fewer steps than
+// the general way: the second operand a constant, or a register as it
+// stands, worked straight into the x86 instruction. False (nothing
+// written) for the forms it leaves to the general way.
+func (j *jit) plain(insn, pc, op uint32, s bool) bool {
+	rn, rd, rm := insn>>16&15, insn>>12&15, insn&15
+	imm := insn&(1<<25) != 0
+	if !imm && (insn&0xff0 != 0 || rm == 15) {
+		return false
+	}
+	var v uint32
+	if imm {
+		rot := insn >> 8 & 15 * 2
+		v = bits.RotateLeft32(insn&0xff, -int(rot))
+		if s && rot != 0 && (op == 0 || op == 1 || op == 8 || op == 9 || op >= 12) {
+			j.flagImm(offC, byte(v>>31))
+		}
+	}
+	nz := func() {
+		j.setcc(0x98, offN)
+		j.setcc(0x94, offZ)
+	}
+	switch op {
+	case 13, 15: // MOV, MVN
+		if imm {
+			if op == 15 {
+				v = ^v
+			}
+			j.b(0xC7, 0x83) // mov dword [rd], v
+			j.m(rOff(rd))
+			j.d32(v)
+			if s {
+				j.flagImm(offN, byte(v>>31))
+				j.flagImm(offZ, b2u8(v == 0))
+			}
+			return true
+		}
+		if op == 15 {
+			return false
+		}
+		j.load(0, rm, pc)
+		if s {
+			j.b(0x85, 0xC0) // test eax, eax
+			nz()
+		}
+		j.store(0, rd)
+		return true
+	case 3, 5, 6, 7:
+		return false // RSB and the ones with carry
+	case 14:
+		if !imm {
+			return false
+		}
+		v = ^v // BIC: AND with the rest
+	}
+	x := map[uint32]byte{0: 4, 1: 6, 2: 5, 4: 0, 8: 4, 9: 6, 10: 7, 11: 0, 12: 1, 14: 4}[op] // the x86 operation
+	j.load(0, rn, pc)
+	switch {
+	case op == 8 && imm:
+		j.b(0xA9) // test eax, v
+		j.d32(v)
+	case op == 8:
+		j.b(0x85, 0x83) // test [rm], eax
+		j.m(rOff(rm))
+	case imm && int32(v) >= -128 && int32(v) < 128:
+		j.b(0x83, 0xC0|x<<3, byte(v))
+	case imm:
+		j.b(0x81, 0xC0|x<<3)
+		j.d32(v)
+	default:
+		j.b(x<<3|3, 0x83) // op eax, [rm]
+		j.m(rOff(rm))
+	}
+	if s {
+		nz()
+		switch op {
+		case 4, 11:
+			j.setcc(0x92, offC)
+			j.setcc(0x90, offV)
+		case 2, 10:
+			j.setcc(0x93, offC) // ARM's carry is no borrow
+			j.setcc(0x90, offV)
+		}
+	}
+	if op < 8 || op > 11 {
+		j.store(0, rd)
+	}
+	return true
+}
+
+func b2u8(b bool) byte {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 // shifted puts Rm shifted by an immediate (bits 11-5) in ECX.
 func (j *jit) shifted(insn, pc uint32, carry bool) bool {
 	rm, typ, amt := insn&15, insn>>5&3, insn>>7&31
@@ -664,6 +777,9 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 		toPC := rd == 15 && (op < 8 || op > 11)
 		if toPC && s {
 			return false, false // an exception return
+		}
+		if !toPC && j.plain(insn, pc, op, s) {
+			return true, false
 		}
 		logical := op == 0 || op == 1 || op == 8 || op == 9 || op >= 12
 		if !j.operand2(insn, pc, s && logical) {
@@ -788,28 +904,40 @@ func (j *jit) loadStore(insn, pc uint32, k int, kind int) (ok, end bool) {
 	if (w || !p) && rn == rd {
 		return false, false
 	}
-	// the offset in ECX
+	// the offset: a constant, or in ECX
+	off, inECX := uint32(0), false
 	switch {
 	case kind == 0 && insn&(1<<25) == 0:
-		j.movImm(1, insn&0xfff)
+		off = insn & 0xfff
 	case kind == 0:
 		if !j.shifted(insn, pc, false) {
 			return false, false
 		}
+		inECX = true
 	case insn&(1<<22) != 0:
-		j.movImm(1, insn>>4&0xf0|insn&15)
+		off = insn>>4&0xf0 | insn&15
 	default:
 		if insn&15 == 15 {
 			return false, false
 		}
 		j.load(1, insn&15, pc)
+		inECX = true
 	}
 	j.load(0, rn, pc)
 	addsub := func() {
-		if u {
-			j.b(0x01, 0xC8)
-		} else {
-			j.b(0x29, 0xC8)
+		x := byte(0xC0) // add eax
+		if !u {
+			x = 0xE8 // sub eax
+		}
+		switch {
+		case inECX:
+			j.b(x&0x28|0x01, 0xC8) // add / sub eax, ecx
+		case off == 0:
+		case off < 128:
+			j.b(0x83, x, byte(off))
+		default:
+			j.b(0x81, x)
+			j.d32(off)
 		}
 	}
 	if p {
@@ -1360,6 +1488,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 		return jitNone, 0
 	}
 	j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:0], j.fix[:0], j.cbuf[:0], j.cfix[:0], j.cabs[:0]
+	j.vcmpAt = -2
 	var starts [jitMaxLen + 1]int
 	var bails []int // instruction numbers with a bail exit
 	n := 0
@@ -1657,6 +1786,12 @@ func (j *jit) fpStore(x byte, dbl bool, n uint32) {
 }
 
 // fpOp: dst = dst op src (0x58 add, 0x59 mul, 0x5C sub, 0x5E div, 0x51 sqrt).
+// fpOpM is fpOp with VFP register m, where it is kept, as the source.
+func (j *jit) fpOpM(op byte, dbl bool, dst byte, m uint32) {
+	j.b(fpPrefix(dbl), 0x0F, op, 0x83|dst<<3)
+	j.m(fpOff(dbl, m))
+}
+
 func (j *jit) fpOp(op byte, dbl bool, dst, src byte) {
 	j.b(fpPrefix(dbl), 0x0F, op, 0xC0|dst<<3|src)
 }
@@ -1846,6 +1981,18 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 				j.m(fpOff(false, sn))
 			}
 			return true, false
+		case insn == 0xeef1fa10 && k > 0 && j.vcmpAt == k-1:
+			// VMRS to the flags straight after a VCMP: they are still in
+			// the registers it left them in
+			j.b(0x44, 0x88, 0x83) // mov [N], r8b
+			j.m(uint32(offN))
+			j.b(0x88, 0x8B) // mov [Z], cl
+			j.m(uint32(offZ))
+			j.b(0x88, 0x83) // mov [C], al
+			j.m(uint32(offC))
+			j.b(0x88, 0x93) // mov [V], dl
+			j.m(uint32(offV))
+			return true, false
 		case insn&0x0fff0fff == 0x0ef10a10: // VMRS
 			j.b(0x8B, 0x83)
 			j.m(uint32(offFP))
@@ -1876,8 +2023,7 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 	switch op {
 	case 0: // VMLA, VMLS
 		j.fpLoad(0, dbl, n)
-		j.fpLoad(1, dbl, m)
-		j.fpOp(0x59, dbl, 0, 1)
+		j.fpOpM(0x59, dbl, 0, m)
 		j.fpLoad(2, dbl, d)
 		if s {
 			j.fpOp(0x5C, dbl, 2, 0)
@@ -1888,8 +2034,7 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 		return true, false
 	case 2: // VMUL, VNMUL
 		j.fpLoad(0, dbl, n)
-		j.fpLoad(1, dbl, m)
-		j.fpOp(0x59, dbl, 0, 1)
+		j.fpOpM(0x59, dbl, 0, m)
 		j.fpStore(0, dbl, d)
 		if s {
 			negate()
@@ -1897,11 +2042,10 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 		return true, false
 	case 3: // VADD, VSUB
 		j.fpLoad(0, dbl, n)
-		j.fpLoad(1, dbl, m)
 		if s {
-			j.fpOp(0x5C, dbl, 0, 1)
+			j.fpOpM(0x5C, dbl, 0, m)
 		} else {
-			j.fpOp(0x58, dbl, 0, 1)
+			j.fpOpM(0x58, dbl, 0, m)
 		}
 		j.fpStore(0, dbl, d)
 		return true, false
@@ -1910,8 +2054,7 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 			return false, false
 		}
 		j.fpLoad(0, dbl, n)
-		j.fpLoad(1, dbl, m)
-		j.fpOp(0x5E, dbl, 0, 1)
+		j.fpOpM(0x5E, dbl, 0, m)
 		j.fpStore(0, dbl, d)
 		return true, false
 	case 11:
@@ -1971,25 +2114,36 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 			} else {
 				j.b(0x0F, 0x57, 0xC9) // xorps xmm1, xmm1
 			}
+			// the four flags, each 0 or 1 in a register of its own, with no
+			// jumps (how floats compare is not to be predicted): from the
+			// PC's flags, where unordered sets parity, carry and zero
+			j.b(0x31, 0xC0)       // xor eax, eax
+			j.b(0x31, 0xC9)       // xor ecx, ecx
+			j.b(0x31, 0xD2)       // xor edx, edx
+			j.b(0x45, 0x31, 0xC0) // xor r8d, r8d
 			if dbl {
 				j.b(0x66)
 			}
-			j.b(0x0F, 0x2E, 0xC1) // ucomis xmm0, xmm1
-			j.movImm(2, 3)        // unordered: C and V
-			j.b(0x7A, 19)         // jp done
-			j.movImm(2, 6)        // equal: Z and C
-			j.b(0x74, 12)         // je done
-			j.movImm(2, 8)        // less: N
-			j.b(0x72, 5)          // jb done
-			j.movImm(2, 2)        // greater: C
-			j.b(0x8B, 0x83)       // done: mov eax, [FPSCR]
+			j.b(0x0F, 0x2E, 0xC1)       // ucomis xmm0, xmm1
+			j.b(0x0F, 0x9A, 0xC2)       // setp dl: V, unordered
+			j.b(0x0F, 0x93, 0xC0)       // setae al
+			j.b(0x0F, 0x94, 0xC1)       // sete cl
+			j.b(0x41, 0x0F, 0x92, 0xC0) // setb r8b
+			j.b(0x09, 0xD0)             // or eax, edx: C, not less or unordered
+			j.b(0x29, 0xD1)             // sub ecx, edx: Z, equal and not unordered
+			j.b(0x41, 0x29, 0xD0)       // sub r8d, edx: N, less and not unordered
+			j.b(0x46, 0x8D, 0x14, 0x41) // lea r10d, [rcx+r8*2]
+			j.b(0x46, 0x8D, 0x14, 0x50) // lea r10d, [rax+r10*2]
+			j.b(0x46, 0x8D, 0x14, 0x52) // lea r10d, [rdx+r10*2]
+			j.b(0x41, 0xC1, 0xE2, 28)   // shl r10d, 28
+			j.b(0x81, 0xA3)             // and dword [FPSCR], the rest
 			j.m(uint32(offFP))
-			j.b(0x25)
 			j.d32(0x0fffffff)
-			j.b(0xC1, 0xE2, 28) // shl edx, 28
-			j.b(0x09, 0xD0)     // or eax, edx
-			j.b(0x89, 0x83)
+			j.b(0x44, 0x09, 0x93) // or [FPSCR], r10d
 			j.m(uint32(offFP))
+			if insn>>28 == 0xe {
+				j.vcmpAt = k // (VMRS next can take the flags as they stand)
+			}
 			return true, false
 		case opc2 == 7 && o7 == 1: // VCVT between single and double
 			if dbl { // double to single

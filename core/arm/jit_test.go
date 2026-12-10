@@ -215,6 +215,79 @@ func TestJITForms(t *testing.T) {
 		0xf3a00a12, // vmovl.u32
 		0xf2880a12, // vmovl.s8
 		0xf2900a12, // vmovl.s16
+		0xe3a00005, // mov r0, #5
+		0xe3b00000, // movs r0, #0
+		0xe3f004ff, // mvns r0, #0xff000000
+		0xe3e00000, // mvn r0, #0
+		0xe1a00001, // mov r0, r1
+		0xe1b00001, // movs r0, r1
+		0xe2810001, // add r0, r1, #1
+		0xe2910c01, // adds r0, r1, #0x100
+		0xe0910002, // adds r0, r1, r2
+		0xe0800001, // add r0, r0, r1
+		0xe2510003, // subs r0, r1, #3
+		0xe0510002, // subs r0, r1, r2
+		0xe3510e7d, // cmp r1, #2000
+		0xe1510002, // cmp r1, r2
+		0xe3710001, // cmn r1, #1
+		0xe1710002, // cmn r1, r2
+		0xe3110001, // tst r1, #1
+		0xe31104ff, // tst r1, #0xff000000
+		0xe1110002, // tst r1, r2
+		0xe3310001, // teq r1, #1
+		0xe1310002, // teq r1, r2
+		0xe2010cff, // and r0, r1, #0xff00
+		0xe21104ff, // ands r0, r1, #0xff000000
+		0xe0110002, // ands r0, r1, r2
+		0xe2210001, // eor r0, r1, #1
+		0xe0310002, // eors r0, r1, r2
+		0xe3810001, // orr r0, r1, #1
+		0xe1910002, // orrs r0, r1, r2
+		0xe3c100ff, // bic r0, r1, #0xff
+		0xe3d104ff, // bics r0, r1, #0xff000000
+		0xe28f0008, // add r0, pc, #8
+		0xe5980000, // ldr r0, [r8]
+		0xe5980004, // ldr r0, [r8, #4]
+		0xe5180004, // ldr r0, [r8, #-4]
+		0xe5980200, // ldr r0, [r8, #0x200]
+		0xe5d80003, // ldrb r0, [r8, #3]
+		0xe1d800b2, // ldrh r0, [r8, #2]
+		0xe1d800f2, // ldrsh r0, [r8, #2]
+		0xe1d800d1, // ldrsb r0, [r8, #1]
+		0xe5881008, // str r1, [r8, #8]
+		0xe5c81005, // strb r1, [r8, #5]
+		0xe1c810b6, // strh r1, [r8, #6]
+		0xe7980009, // ldr r0, [r8, r9]
+		0xe7980109, // ldr r0, [r8, r9, lsl #2]
+		0xe49a0004, // ldr r0, [r10], #4
+		0xe5ba0004, // ldr r0, [r10, #4]!
+		0xe48a1004, // str r1, [r10], #4
+		0xe0da00b2, // ldrh r0, [r10], #2
+		0xee310a02, // vadd.f32 s0, s2, s4
+		0xee310a42, // vsub.f32
+		0xee210a02, // vmul.f32
+		0xee810a02, // vdiv.f32
+		0xee010a02, // vmla.f32
+		0xee010a42, // vmls.f32
+		0xee210a42, // vnmul.f32
+		0xee310b02, // vadd.f64 d0, d1, d2
+		0xee210b02, // vmul.f64
+		0xee810b02, // vdiv.f64
+		0xee310b42, // vsub.f64
+		0xeeb10ac1, // vsqrt.f32 s0, s2
+		0xeeb00ac1, // vabs.f32
+		0xeeb10a41, // vneg.f32
+		0xeeb40a41, // vcmp.f32 s0, s2
+		0xeeb50a40, // vcmp.f32 s0, #0
+		0xeef1fa10, // vmrs APSR_nzcv, fpscr
+		0xeeb80a41, // vcvt.f32.s32 s0, s2
+		0xeebd0ac1, // vcvt.s32.f32 s0, s2
+		0xeeb70ac1, // vcvt.f64.f32 d0, s2
+		0xee001a10, // vmov s0, r1
+		0xee110a10, // vmov r0, s2
+		0xed980a01, // vldr s0, [r8, #4]
+		0xedc80a02, // vstr s1, [r8, #8]
+		0xed980b00, // vldr d0, [r8]
 		0xe1be2f9f, // ldrexd r2, r3, [lr]
 		0xe1c820d8, // ldrd r2, r3, [r8, #8]
 		0xe14820d4, // ldrd r2, r3, [r8, #-4]
@@ -249,7 +322,7 @@ func TestJITForms(t *testing.T) {
 				seed = seed*1664525 + 1013904223
 				c.R[i] = seed
 			}
-			c.R[8], c.R[9], c.R[14] = 0x8000, 4, 0x8100
+			c.R[8], c.R[9], c.R[10], c.R[14] = 0x8000, 4, 0x9000, 0x8100
 			c.CPACR, c.FPEXC = 0xf00000, 1<<30
 			vals := []float32{0, 1, -1, 2.5, 1e-40, -3e-39, 7e20, -1e30, 0.33, 123456, float32(math.Inf(1)), 42, -0.5, 1e-20, 3, -7}
 			for i := range c.D {
@@ -273,6 +346,45 @@ func TestJITForms(t *testing.T) {
 		)
 		if n := c.jit.Bailed[f&0x0ff000f0]; n != 0 || len(c.jit.Bailed) != 0 {
 			t.Errorf("%08x was not translated (%v)", f, c.jit.Bailed)
+		}
+	}
+}
+
+// TestJITCompare is VCMP with VMRS straight after it (the translator
+// hands the flags over without going through FPSCR's bits), checked.
+func TestJITCompare(t *testing.T) {
+	for _, cmp := range []uint32{0xeeb40a41 /* vcmp.f32 s0, s2 */, 0xeeb40b41 /* vcmp.f64 d0, d1 */, 0xeeb50a40 /* vcmp.f32 s0, #0 */, 0xeeb40ac1 /* vcmpe.f32 s0, s2 */} {
+		c := jitProgram(t, true, 6000, func(c *CPU) {
+			c.CPACR, c.FPEXC = 0xf00000, 1<<30
+			vals := []float32{0, 1, -1, 2.5, float32(math.Inf(1)), float32(math.NaN()), -0.5, 3}
+			for i := range c.D {
+				c.D[i] = uint64(math.Float32bits(vals[(i*5+1)&7]))<<32 | uint64(math.Float32bits(vals[i&7]))
+			}
+		},
+			cmp,
+			0xeef1fa10, // vmrs APSR_nzcv, fpscr
+			0xc3a00001, // movgt r0, #1
+			0x43a01002, // movmi r1, #2
+			0x03a02003, // moveq r2, #3
+			0x63a03004, // movvs r3, #4
+			0x22844001, // addcs r4, r4, #1
+			0xeeb00a61, // vmov.f32 s0, s3
+			0xeef01a42, // vmov.f32 s3, s4
+			0xeeb02a62, // vmov.f32 s4, s5
+			0xeef02a43, // vmov.f32 s5, s6
+			0xeeb03a63, // vmov.f32 s6, s7
+			0xeef03a44, // vmov.f32 s7, s8
+			0xeeb04a64, // vmov.f32 s8, s9
+			0xeef04a45, // vmov.f32 s9, s10
+			0xeeb05a65, // vmov.f32 s10, s11
+			0xeef05a46, // vmov.f32 s11, s12
+			0xeeb06a66, // vmov.f32 s12, s13
+			0xeef06a47, // vmov.f32 s13, s14
+			0xeeb07a67, // vmov.f32 s14, s15
+			0xeaffffea, // b back
+		)
+		if len(c.jit.Bailed) != 0 {
+			t.Errorf("%08x: not all translated (%v)", cmp, c.jit.Bailed)
 		}
 	}
 }

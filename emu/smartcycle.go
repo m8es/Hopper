@@ -3,6 +3,7 @@ package emu
 import (
 	"errors"
 	"fmt"
+	"leapemu/core/arm"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -100,7 +101,10 @@ func StartSmartCycle(path, storageDir string) (*Session, error) {
 	// written to hopper-gpu.log beside the program.
 	// The game's processor code is translated to the PC's own where the
 	// PC can (HOPPER_JIT=0 keeps the interpreter alone).
+	// (HOPPER_DENORMALS=1: numbers too small to be normal are worked out
+	// exactly, as the console's processor does, at a quarter less speed.)
 	if os.Getenv("HOPPER_JIT") != "0" {
+		arm.JITKeepDenormals(os.Getenv("HOPPER_DENORMALS") == "1")
 		m.CPU.EnableJIT()
 	}
 	if os.Getenv("HOPPER_GPU") != "0" {
