@@ -275,7 +275,7 @@ func init() {
 		return c.Str2(v)
 	}
 	jm["java/lang/Runtime.getRuntime()Ljava/lang/Runtime;"] = obj("java/lang/Runtime")
-	jm["java/lang/Runtime.availableProcessors()I"] = func(c *jcall) uint64 { return 2 }
+	jm["java/lang/Runtime.availableProcessors()I"] = func(c *jcall) uint64 { return uint64(c.m.cpus()) }
 	jm["java/lang/Runtime.maxMemory()J"] = func(c *jcall) uint64 { return 512 << 20 }
 	jm["java/lang/Runtime.totalMemory()J"] = func(c *jcall) uint64 { return 256 << 20 }
 	jm["java/lang/Runtime.freeMemory()J"] = func(c *jcall) uint64 { return 128 << 20 }

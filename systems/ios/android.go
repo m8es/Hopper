@@ -310,6 +310,9 @@ func (m *Machine) androidFile(p string) ([]byte, bool) {
 	if p == a.apkPath() {
 		return a.apkData, true
 	}
+	if b := m.cpuFile(p); b != "" {
+		return []byte(b), true
+	}
 	if b := androidProc[p]; b != "" {
 		return []byte(b), true
 	}
@@ -763,4 +766,40 @@ func dropDoubledCopies(storage string) {
 		}
 		return nil
 	})
+}
+
+// cpus is how many processors an Android app is told the device has
+// (AndroidCPUs; 2 when unset). Unity makes one job worker fewer.
+func (m *Machine) cpus() int {
+	if m.AndroidCPUs > 0 {
+		return m.AndroidCPUs
+	}
+	return 2
+}
+
+// cpuFile is the text of a system file that tells of the processors, or "".
+func (m *Machine) cpuFile(p string) string {
+	n := m.cpus()
+	switch p {
+	case "/sys/devices/system/cpu/present", "/sys/devices/system/cpu/possible":
+		return fmt.Sprintf("0-%d\n", n-1)
+	case "/proc/cpuinfo":
+		var b strings.Builder
+		b.WriteString("Processor\t: ARMv7 Processor rev 0 (v7l)\n")
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&b, "processor\t: %d\nBogoMIPS\t: 13.53\n\n", i)
+		}
+		b.WriteString("Features\t: swp half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt\n" +
+			"CPU implementer\t: 0x51\nCPU architecture: 7\nCPU variant\t: 0x1\nCPU part\t: 0x06f\nCPU revision\t: 0\n\n" +
+			"Hardware\t: QCT APQ8064 FLO\nRevision\t: 0000\nSerial\t\t: 0000000000000000\n")
+		return b.String()
+	case "/proc/stat":
+		var b strings.Builder
+		fmt.Fprintf(&b, "cpu  %d 0 %d %d 0 0 0 0 0 0\n", 500*n, 500*n, 50000*n)
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&b, "cpu%d 500 0 500 50000 0 0 0 0 0 0\n", i)
+		}
+		return b.String()
+	}
+	return ""
 }

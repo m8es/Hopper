@@ -39,7 +39,10 @@ type Machine struct {
 	bike bikeState // the Smart Cycle's bike (smartcycle.go)
 	// AndroidTV makes an Android app see a TV box (a remote, no touch
 	// screen): set before AndroidStart
-	AndroidTV   bool
+	AndroidTV bool
+	// AndroidCPUs is how many processors an Android app is told of (set
+	// before AndroidStart; 0: 2)
+	AndroidCPUs int
 	fontsByName map[string]*ttf.Font                   // the app's own fonts (fonts.go)
 	mkFont      func(name uint32, size float32) uint32 // makes a UIFont (widgets.go)
 	mixr        *mixer                                 // sound output (mixer.go)
