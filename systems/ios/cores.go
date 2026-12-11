@@ -49,6 +49,10 @@ type helperCore struct {
 	// is worth as much work as it was on one processor). Both hold at most one
 	// signal: no sleeping on timers, whose steps are coarse on Windows.
 	wake, moved chan struct{}
+	// where the main side's time goes (the log's per-frame lines): its
+	// turns waiting for the helper, and waiting for the Machine at a call
+	waitT, lockT time.Duration
+	waits        int
 }
 
 func signal(ch chan struct{}) {
@@ -105,7 +109,13 @@ func (m *Machine) runCPU(c *arm.CPU, n int) {
 // taken for the system call.
 func (m *Machine) svcOn(helper bool) arm.SVCHook {
 	return func(c *arm.CPU, imm uint32) {
-		m.big.Lock()
+		if helper {
+			m.big.Lock()
+		} else {
+			t0 := time.Now()
+			m.big.Lock()
+			m.helper.lockT += time.Since(t0)
+		}
 		st := &m.helper.mainSt
 		if helper {
 			st = &m.helper.st
@@ -332,12 +342,15 @@ func (m *Machine) mainWaits() {
 		case <-h.moved:
 		default:
 		}
+		t0 := time.Now()
 		m.big.Unlock()
 		select {
 		case <-h.moved:
 		case <-time.After(time.Millisecond):
 		}
 		m.big.Lock()
+		h.waitT += time.Since(t0)
+		h.waits++
 		m.loadCore(st)
 	}
 }
