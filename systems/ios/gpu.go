@@ -491,6 +491,29 @@ func (m *Machine) registerGPU() {
 			}
 		})
 	}
+	// half-float textures as OpenGL ES 2 names them (OES_texture_half_float,
+	// which androidGLExtensions lists when the card draws): the card takes
+	// the type as GL_HALF_FLOAT, with a sized internal format
+	half := func(internal, typ uint32) (uintptr, uintptr) {
+		if typ == 0x8D61 { // HALF_FLOAT_OES
+			typ = 0x140B
+			switch internal {
+			case 0x1908: // RGBA
+				internal = 0x881A // RGBA16F
+			case 0x1907: // RGB
+				internal = 0x881B // RGB16F
+			}
+		}
+		return uintptr(internal), uintptr(typ)
+	}
+	reg("glTexImage2D", func(m *Machine) {
+		in, typ := half(m.Arg(2), m.Arg(7))
+		s.call("glTexImage2D", "iiiiiiiip", uintptr(m.Arg(0)), uintptr(m.Arg(1)), in, uintptr(m.Arg(3)), uintptr(m.Arg(4)), uintptr(m.Arg(5)), uintptr(m.Arg(6)), typ, m.hostPtr(m.Arg(8)))
+	})
+	reg("glTexSubImage2D", func(m *Machine) {
+		_, typ := half(0, m.Arg(7))
+		s.call("glTexSubImage2D", "iiiiiiiip", uintptr(m.Arg(0)), uintptr(m.Arg(1)), uintptr(m.Arg(2)), uintptr(m.Arg(3)), uintptr(m.Arg(4)), uintptr(m.Arg(5)), uintptr(m.Arg(6)), typ, m.hostPtr(m.Arg(8)))
+	})
 	sx := func(v uint32) uintptr { return uintptr(int(int32(v))) } // a size or offset
 	bindFBO := func(id uint32) uintptr {
 		if id == 0 {

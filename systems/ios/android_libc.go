@@ -930,7 +930,13 @@ func androidGLExtensions(m *Machine) {
 			return
 		}
 		if ext == 0 {
-			ext = m.newCString(m.cstring(m.CPU.R[0]) + androidExtraGL)
+			extra := androidExtraGL
+			if m.gpu != nil {
+				// half-float textures, which the card takes (see
+				// registerGPU); Blaze's truck shadows are drawn into one
+				extra += " GL_OES_texture_half_float GL_EXT_color_buffer_half_float"
+			}
+			ext = m.newCString(m.cstring(m.CPU.R[0]) + extra)
 		}
 		m.Ret(ext)
 	})
