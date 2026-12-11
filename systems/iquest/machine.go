@@ -14,8 +14,12 @@
 //   - Keyboard: FC49 low selects one of 6 rows, FC1F reads 8 columns, low
 //     while pressed. Enter and Del are outside the matrix: FC48 bits 0 and
 //     1, low while pressed.
-//   - Timer 0 counts a 160 kHz pin (a 1 ms tick), timer 1 an 8 kHz pin
-//     (the keyboard scan), as on the LeapPad.
+//   - Timer 0 counts a 32768 Hz pin (a tick every 160 counts, about 205 a
+//     second: animation scripts and countdowns), timer 1 an 8 kHz pin (the
+//     keyboard scan).
+//   - The sound unit is the LeapPad's: FC1C takes a command, acknowledged
+//     by FC00 bit 4 and INT1, whose handler runs the sound engine and the
+//     software timers. Hopper plays no sound yet: FC1E says nothing plays.
 package iquest
 
 import "leapemu/core/mcs51"
@@ -34,10 +38,13 @@ const (
 )
 
 // DefaultClock is the iQuest's CPU speed against CPUHz. Its system
-// software draws its pictures in software against a 1 ms timer tick: at the
-// LeapPad's speed its animation scripts fall behind and stop with "Bad GCS
-// Data". From 12 times on they keep time.
-const DefaultClock = 12
+// software draws its pictures in software against the timer 0 tick: too
+// slow, and its animation scripts fall behind and stop with "Bad GCS Data"
+// (2 times fails, 4 keeps time; 6 leaves room).
+const DefaultClock = 6
+
+// DefaultT0Hz is the rate of timer 0's pin.
+const DefaultT0Hz = 32768
 
 const (
 	ramBank   = 0x80  // work RAM starts at 0x400000
@@ -78,6 +85,9 @@ type Machine struct {
 	// fast); the pins and the clock keep real time.
 	Clock int
 
+	// T0Hz is the rate of the pin timer 0 counts (DefaultT0Hz).
+	T0Hz uint64
+
 	// Off is set once the console has powered itself down.
 	Off bool
 	// FlashDirty is set when the storage flash changes.
@@ -87,6 +97,7 @@ type Machine struct {
 	Debug func(c byte)
 
 	delayAt    uint64
+	ackAt      uint64 // when the sound unit acknowledges its last command
 	t0acc      uint64
 	t1acc      uint64
 	clockStart uint64 // CPU cycles at power-on
@@ -99,9 +110,35 @@ type flashState struct {
 	ID    bool
 }
 
+// Apps of the system ROM's base software, as its app number (the start app
+// is field 0x21 of the default record).
+const (
+	AppMenu  = 0x08
+	AppTryMe = 0x0F
+)
+
+// StartAt makes the console start app instead of the one its system ROM
+// chooses. This ROM's default record starts the store demo (Try Me), which
+// plays once and switches the console off; AppMenu starts the main menu. It
+// changes the machine's own copy of the ROM and returns false when the
+// default record is not found.
+func (m *Machine) StartAt(app byte) bool {
+	if len(m.ROM) < 0x10140 {
+		return false
+	}
+	p := uint32(m.ROM[0x1013C])<<24 | uint32(m.ROM[0x1013D])<<16 | uint32(m.ROM[0x1013E])<<8 | uint32(m.ROM[0x1013F])
+	if p+0x22 > uint32(len(m.ROM)) || m.ROM[p+0x21] != AppTryMe && m.ROM[p+0x21] != AppMenu {
+		return false
+	}
+	rom := append([]byte(nil), m.ROM...)
+	rom[p+0x21] = app
+	m.ROM = rom
+	return true
+}
+
 // New makes an iQuest with the system ROM rom and a blank storage flash.
 func New(rom []byte) *Machine {
-	m := &Machine{ROM: rom, RAM: make([]byte, 0x400000), Flash: make([]byte, 0x80000), Clock: DefaultClock}
+	m := &Machine{ROM: rom, RAM: make([]byte, 0x400000), Flash: make([]byte, 0x80000), Clock: DefaultClock, T0Hz: DefaultT0Hz}
 	for i := range m.Flash {
 		m.Flash[i] = 0xFF
 	}
@@ -193,7 +230,11 @@ func (m *Machine) XWrite(a uint16, v byte) {
 
 func (m *Machine) readReg(r byte) byte {
 	switch r {
-	case 0x00, 0x2F, 0x3F: // interrupt status and busy flags: never busy
+	case 0x00: // interrupt status: b4 the sound unit took a command
+		return m.Reg[0] & 0x10
+	case 0x1E: // sound channels still playing: none (no sound yet)
+		return 0
+	case 0x2F, 0x3F: // busy flags: never busy
 		return 0
 	case 0x01, 0x02, 0x03, 0x04: // the clock, big-endian seconds
 		t := uint32(clockBase + (m.CPU.Cycles-m.clockStart)/m.hz())
@@ -231,8 +272,14 @@ func (m *Machine) readReg(r byte) byte {
 }
 
 func (m *Machine) writeReg(r byte, v byte) {
+	if r == 0x00 { // interrupt status: write 1 to clear
+		m.Reg[0] &^= v
+		return
+	}
 	m.Reg[r] = v
 	switch {
+	case r == 0x1C: // sound unit command: acknowledged by status bit 4 and INT1, as on the LeapPad
+		m.ackAt = m.CPU.Cycles + 50*uint64(m.clock())
 	case r >= 0x06 && r <= 0x0B:
 		i := (r - 6) / 2
 		m.Bank[i] = uint16(m.Reg[6+2*i]&3)<<8 | uint16(m.Reg[7+2*i])
@@ -305,10 +352,15 @@ func (m *Machine) Run(n uint64) {
 	for !m.Off && m.CPU.Cycles < end {
 		k := uint64(m.CPU.Step())
 		hz := m.hz()
-		m.t0acc += k * T0PinHz
+		m.t0acc += k * m.T0Hz
 		if m.t0acc >= hz {
 			m.CPU.Pulse(0, int(m.t0acc/hz))
 			m.t0acc %= hz
+		}
+		if m.ackAt != 0 && m.CPU.Cycles >= m.ackAt {
+			m.ackAt = 0
+			m.Reg[0] |= 0x10
+			m.CPU.SFR[mcs51.TCON-0x80] |= 0x08 // INT1
 		}
 		m.t1acc += k * T1PinHz
 		if m.t1acc >= hz {

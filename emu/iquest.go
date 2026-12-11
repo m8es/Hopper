@@ -56,6 +56,7 @@ func StartIQuest(fwDir, storeDir, cart string) (*Session, error) {
 		return nil, err
 	}
 	c := &iquestCore{m: iquest.New(rom), saved: time.Now()}
+	c.m.StartAt(iquest.AppMenu) // its own choice is the store demo, which only plays once
 	if cart != "" {
 		if c.m.Cart, err = os.ReadFile(cart); err != nil {
 			return nil, err

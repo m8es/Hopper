@@ -85,3 +85,13 @@ func TestEnterDel(t *testing.T) {
 		t.Fatalf("Del: FC48 %02x", v)
 	}
 }
+
+func TestStartAt(t *testing.T) {
+	rom := make([]byte, 0x140000)
+	rom[0x1013D] = 0x13 // the default record at 0x130000
+	rom[0x130021] = AppTryMe
+	m := New(rom)
+	if !m.StartAt(AppMenu) || m.ROM[0x130021] != AppMenu || rom[0x130021] != AppTryMe {
+		t.Fatal("StartAt")
+	}
+}
