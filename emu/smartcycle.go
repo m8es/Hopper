@@ -126,6 +126,10 @@ type bikeKeys struct {
 	steerL, steerR    bool
 	joy               [4]bool // up, right, down, left
 	left, right, nav  bool
+	// pressed since the bike's state was last taken: a key pressed and let
+	// go between two frames still counts, for a frame
+	tapLeft, tapRight, tapNav bool
+	tapJoy                    [4]bool
 	// a controller's triggers and stick, as a racing game reads them:
 	// how far the right trigger (pedal) and left trigger (pedal
 	// backwards) are pressed, 0 to 1, and the stick's lean, -1 to 1
@@ -172,8 +176,9 @@ func (k *bikeKeys) state(now time.Time) ios.Bike {
 		steerT = 4 * k.lean // the stick turns the handlebar as far as it leans
 	}
 	k.steer = approach(k.steer, steerT, 16*dt)
-	b := ios.Bike{Pedal: int(k.speed), Steer: int(k.steer + 0.5*sign(k.steer)), Left: k.left, Right: k.right, Nav: k.nav}
-	up, rt, dn, lf := k.joy[0], k.joy[1], k.joy[2], k.joy[3]
+	b := ios.Bike{Pedal: int(k.speed), Steer: int(k.steer + 0.5*sign(k.steer)), Left: k.left || k.tapLeft, Right: k.right || k.tapRight, Nav: k.nav || k.tapNav}
+	up, rt, dn, lf := k.joy[0] || k.tapJoy[0], k.joy[1] || k.tapJoy[1], k.joy[2] || k.tapJoy[2], k.joy[3] || k.tapJoy[3]
+	k.tapLeft, k.tapRight, k.tapNav, k.tapJoy = false, false, false, [4]bool{}
 	switch {
 	case up && lf:
 		b.Joy = "UP_LEFT"
@@ -249,18 +254,25 @@ func (s *Session) SmartCycleButton(name string, down bool) {
 		k.steerR = down
 	case "up":
 		k.joy[0] = down
+		k.tapJoy[0] = k.tapJoy[0] || down
 	case "right":
 		k.joy[1] = down
+		k.tapJoy[1] = k.tapJoy[1] || down
 	case "down":
 		k.joy[2] = down
+		k.tapJoy[2] = k.tapJoy[2] || down
 	case "left":
 		k.joy[3] = down
+		k.tapJoy[3] = k.tapJoy[3] || down
 	case "ok":
 		k.nav = down
+		k.tapNav = k.tapNav || down
 	case "hleft":
 		k.left = down
+		k.tapLeft = k.tapLeft || down
 	case "hright":
 		k.right = down
+		k.tapRight = k.tapRight || down
 	}
 }
 

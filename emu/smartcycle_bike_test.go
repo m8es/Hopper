@@ -36,3 +36,19 @@ func TestBikeAnalog(t *testing.T) {
 		}
 	}
 }
+
+// A button pressed and let go between two frames still reaches the game,
+// for one frame.
+func TestBikeTap(t *testing.T) {
+	var k bikeKeys
+	now := time.Now()
+	k.state(now)
+	k.left, k.tapLeft = true, true // as SmartCycleButton("hleft", true)
+	k.left = false                 // and let go before the frame
+	if b := k.state(now.Add(time.Second / 60)); !b.Left {
+		t.Fatal("a tap of the handlebar button was lost")
+	}
+	if b := k.state(now.Add(2 * time.Second / 60)); b.Left {
+		t.Fatal("a tap lasted more than a frame")
+	}
+}
