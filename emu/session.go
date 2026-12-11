@@ -162,7 +162,8 @@ type Session struct {
 	tiltWant  [2]float64 // lean asked for (right, toward), as sines
 	tilt      [2]float64 // lean in force, eased toward tiltWant
 	nativeW   int
-	exWin     [4]int // the Leapster Explorer game's window on a LeapPad2 (x, y, w, h), w 0 when none; under fmu
+	exWin     [4]int          // the Leapster Explorer game's window on a LeapPad2 (x, y, w, h), w 0 when none; under fmu
+	exHeld    map[string]bool // the Explorer buttons ExplorerButton is holding down; under fmu
 	nativeH   int
 	frameOwn  bool      // s.frame is our own buffer (not the 3D renderer's)
 	ring      [3][]byte // pictures composed at the tablet's vertical syncs

@@ -70,6 +70,7 @@ var actions = []action{
 	{"btn_r", "Right shoulder", "Didj and Explorer", 'E', padRB, true},
 	{"btn_hint", "Hint", "Didj and Explorer", 'H', -1, true},
 	{"btn_pause", "Pause button", "Didj and Explorer", 'P', padStart, true},
+	{"btn_back", "Back arrow", "Explorer games on the LeapPad2", 0x08, -1, true},
 	{"quicksave", "Quick save", "Emulator", 0x74, -1, false},
 	{"quickload", "Quick load", "Emulator", 0x76, -1, false},
 	{"pause", "Pause / resume", "Emulator", 0x75, -1, false},
@@ -374,6 +375,11 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 			// a Leapster Explorer game on the LeapPad2: the buttons it
 			// draws beside the game
 			s.ExplorerButton(map[string]string{"btn_a": "A", "btn_b": "B", "btn_l": "L", "btn_r": "R", "btn_hint": "Hint", "btn_pause": "Pause"}[ac.id], down)
+		}
+		return
+	case "btn_back":
+		if s != nil && (playing || !down) {
+			s.ExplorerButton("Back", down)
 		}
 		return
 	case "home", "volup", "voldown":
@@ -935,7 +941,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.",
 		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc, F3 or * is Exit (back to the game's menu; F3 also in full screen, where Esc leaves full screen), F2 is Help, [ and ] are its arrow keys, / is ?. The tilt keys above (W, A, S, D unless changed), Home, End, Page Up and Page Down tilt it; the tilt keys do not type. On a game controller the pad or left stick is its arrows, B is Exit (back), Start is OK, Y is Help and A touches at the pointer (moved with the right stick).",
 		"V.Reader: click or drag to touch; letters, digits, Space and Backspace type; Enter is OK, the arrows are its arrows, Esc or * is Exit (back to the game's menu), F2 Help, = and - volume, F3 brightness, F4 music, Insert Backpack, Home Game; hold End for power.",
-		"Didj and Leapster Explorer: the arrows are the direction pad, Z and X are A and B, Q and E the shoulder buttons, P Pause, H Hint, Home the Home button, Page Up and Page Down volume. A Leapster Explorer game on the LeapPad2 takes the same A, B, shoulder, Pause and Hint keys (they press the buttons the tablet draws beside the game), and full screen shows the game alone.",
+		"Didj and Leapster Explorer: the arrows are the direction pad, Z and X are A and B, Q and E the shoulder buttons, P Pause, H Hint, Home the Home button, Page Up and Page Down volume. A Leapster Explorer game on the LeapPad2 takes the same A, B, shoulder, Pause and Hint keys, and Backspace for its Back arrow (they press the buttons the tablet draws beside the game), and full screen shows the game alone.",
 		"InnoTab 2: click or drag to touch; Esc or Home is its Home button, F1 Help, = and - volume, F3 and F4 brightness, F5 the camera's shutter, End power. Its menus are drawn for holding it upright: Rotate (F9) turns the picture.",
 		"iXL: click or drag to touch; Home is its Home button, Page Up and Page Down its volume. Stories are read with the iXL on its side: Rotate (F9) turns the picture.",
 		"LeapPad: click the page pictures to touch them with the pen; Left and Right (or Page Up and Page Down) turn the pictures, G touches GO for the page shown, End is the power button.",

@@ -44,9 +44,21 @@ func (s *Session) ExplorerButton(name string, down bool) bool {
 	if !known {
 		return false
 	}
+	s.fmu.Lock()
+	was := s.exHeld[name]
+	s.fmu.Unlock()
+	if !down && !was {
+		return false // not pressed here: nothing to let go of
+	}
 	if _, _, _, _, ok := s.ExplorerWindow(); !ok && down {
 		return false
 	}
+	s.fmu.Lock()
+	if s.exHeld == nil {
+		s.exHeld = map[string]bool{}
+	}
+	s.exHeld[name] = down
+	s.fmu.Unlock()
 	s.Touch(p[0], p[1], down)
 	return true
 }
