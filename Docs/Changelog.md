@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.33.30 (11 December 2026)
+- Smart Cycle: four processors by default (HOPPER_CORES still sets 1 to 8; Hopper uses at most
+  one fewer than the PC has). On a test PC the busiest stretch of Barbie Dreamtopia took 12.1 ms
+  a frame with four, against 15.3 ms with two.
+- MobiGo: Jake and the Never Land Pirates no longer loses parts of the picture: the forest
+  platforms Cubby walks on and the deck of the ship vanished whenever the game moved that layer
+  down the screen.
+
 ## 0.33.29 (11 December 2026)
 - Smart Cycle: a game no longer sometimes stops just as it starts ("the app aborted", Mono's
   generic-sharing assertion) or freezes in its first seconds. In tests about one start in fifteen
