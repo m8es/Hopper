@@ -901,6 +901,16 @@ func registerAndroid(m *Machine) {
 		reg("_pwrite64", off64(pwrite))
 	}
 
+	// bionic's number classes (a double in r0:r1, a float in r0)
+	for name, f := range map[string]func(float64) bool{"isnan": math.IsNaN,
+		"isinf":  func(v float64) bool { return math.IsInf(v, 0) },
+		"finite": func(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }} {
+		reg("_"+name, func(m *Machine) { m.Ret(b2u(f(m.ArgD(0)))) })
+		reg("___"+name, func(m *Machine) { m.Ret(b2u(f(m.ArgD(0)))) })
+		reg("_"+name+"f", func(m *Machine) { m.Ret(b2u(f(float64(m.ArgF(0))))) })
+		reg("___"+name+"f", func(m *Machine) { m.Ret(b2u(f(float64(m.ArgF(0))))) })
+	}
+
 	registerZlib(m)
 	registerSignals(m)
 	registerOpenSL(m)
