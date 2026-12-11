@@ -98,6 +98,8 @@ func TestJITForms(t *testing.T) {
 	forms := []uint32{
 		0xe6ef0071, // uxtb r0, r1
 		0xe6ef0c71, // uxtb r0, r1, ror #24
+		0xe6cf0071, // uxtb16 r0, r1
+		0xe6cf0471, // uxtb16 r0, r1, ror #8
 		0xe6e20471, // uxtab r0, r2, r1, ror #8
 		0xe6f20071, // uxtah r0, r2, r1
 		0xe6a20871, // sxtab r0, r2, r1, ror #16

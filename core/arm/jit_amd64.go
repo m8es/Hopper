@@ -1820,6 +1820,13 @@ func (j *jit) media(insn, pc uint32, k int) (ok, end bool) {
 		j.b(0x81, 0xE1)
 		j.d32(^keep)
 		j.b(0x09, 0xC8)
+	case insn&0x0fff03f0 == 0x06cf0070: // UXTB16: bytes 0 and 2 of rm turned right
+		j.load(0, rm, pc)
+		if rot := insn >> 10 & 3 * 8; rot != 0 {
+			j.b(0xC1, 0xC8, byte(rot)) // ror eax
+		}
+		j.b(0x25) // and eax, 0x00ff00ff
+		j.d32(0x00ff00ff)
 	case insn&0x0fa003f0 == 0x06a00070:
 		// SXTB, SXTH (bit 20), UXTB, UXTH (bit 22) of rm turned right by
 		// 0, 8, 16 or 24, and SXTAB and the rest that add rn to it
