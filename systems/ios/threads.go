@@ -194,10 +194,15 @@ func (m *Machine) waitOn(addr uint32, timeout float64) bool {
 
 // wakeWaiters lets the threads waiting on addr run again.
 func (m *Machine) wakeWaiters(addr uint32) {
+	woke := false
 	for _, t := range m.threads {
 		if t.waitAddr == addr {
 			t.waitAddr = 0
+			woke = true
 		}
+	}
+	if woke {
+		m.kickHelper()
 	}
 }
 
@@ -255,6 +260,7 @@ func (m *Machine) newThreadStack(fn, arg, size uint32) *gThread {
 		t.run.CPSR |= 1 << 5 // Thumb
 	}
 	m.threads = append(m.threads, t)
+	m.kickHelper()
 	return t
 }
 

@@ -109,12 +109,12 @@ func (m *Machine) runCPU(c *arm.CPU, n int) {
 // taken for the system call.
 func (m *Machine) svcOn(helper bool) arm.SVCHook {
 	return func(c *arm.CPU, imm uint32) {
-		if helper {
-			m.big.Lock()
-		} else {
+		if !m.big.TryLock() {
 			t0 := time.Now()
 			m.big.Lock()
-			m.helper.lockT += time.Since(t0)
+			if !helper {
+				m.helper.lockT += time.Since(t0)
+			}
 		}
 		st := &m.helper.mainSt
 		if helper {
@@ -135,9 +135,15 @@ func (m *Machine) svcOn(helper bool) arm.SVCHook {
 		}
 		m.saveCore(st)
 		m.big.Unlock()
-		if !helper {
-			signal(m.helper.wake)
-		}
+	}
+}
+
+// kickHelper tells an idle helper processor that a thread may have become
+// runnable (a post, an unlock, a new thread, a signal). Threads waiting
+// on the app's clock are looked at by its millisecond tick instead.
+func (m *Machine) kickHelper() {
+	if h := m.helper; h != nil {
+		signal(h.wake)
 	}
 }
 
@@ -290,10 +296,12 @@ func (m *Machine) helperLoop(h *helperCore) {
 			idle = 0
 			continue
 		}
-		// nothing to run: wait for the main side's next system call (a
-		// post that wakes a worker is one); a thread sleeping on the app's
-		// clock is looked at again within a millisecond regardless
-		if idle++; idle < 20 {
+		// nothing to run: wait to be told a thread may run (kickHelper);
+		// a thread sleeping on the app's clock is looked at again within
+		// a millisecond regardless. (Looking again at once, or at every
+		// system call, took the Machine from the main side about as often
+		// as it made calls: a third of each call's cost.)
+		if idle++; idle < 3 {
 			runtime.Gosched()
 			continue
 		}
