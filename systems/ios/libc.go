@@ -28,6 +28,7 @@ type cFile struct {
 	ungot int
 	std   int  // 1 stdout, 2 stderr
 	udp   bool // a datagram socket
+	null  bool // /dev/null: writes vanish
 }
 
 func registerLibc(m *Machine) {

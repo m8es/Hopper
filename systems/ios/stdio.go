@@ -478,6 +478,10 @@ func registerStdio(m *Machine) {
 	// POSIX file descriptors share the FILE table: fd = id + 2, as fileno gives
 	reg("_open", func(m *Machine) {
 		p, flags := m.cstring(m.Arg(0)), m.Arg(1)
+		if p == "/dev/null" {
+			m.Ret(m.fileID(&cFile{null: true}) + 2)
+			return
+		}
 		f := &cFile{}
 		if flags&3 != 0 || flags&0x200 != 0 { // O_WRONLY/O_RDWR or O_CREAT
 			hp, ok := m.hostPath(p)
@@ -537,6 +541,10 @@ func registerStdio(m *Machine) {
 			return
 		}
 		f := fdFile(fd)
+		if f != nil && f.null {
+			m.Ret(n)
+			return
+		}
 		if f == nil || f.write == "" {
 			m.Ret(0xffffffff)
 			return
