@@ -300,6 +300,11 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.readable = true
+			} else if sys.ID == "iquest" {
+				if !emu.IQuestCartOK(p) {
+					continue
+				}
+				g.readable = true
 			} else if sys.ID == "clickstart" {
 				if ext != ".zip" && ext != ".bin" {
 					continue

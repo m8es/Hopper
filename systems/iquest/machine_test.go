@@ -67,7 +67,7 @@ func TestScreenLayout(t *testing.T) {
 
 func TestClockSeconds(t *testing.T) {
 	m := New(make([]byte, 0x8000))
-	m.CPU.Cycles += 5 * CPUHz
+	m.CPU.Cycles += 5 * m.hz()
 	if v := uint32(m.readReg(1))<<24 | uint32(m.readReg(2))<<16 | uint32(m.readReg(3))<<8 | uint32(m.readReg(4)); v != clockBase+5 {
 		t.Fatalf("clock %d", v)
 	}

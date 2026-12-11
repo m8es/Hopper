@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"leapemu/systems/iquest"
@@ -33,9 +34,19 @@ func IQuestFirmware(dir string) (string, error) {
 	return "", errors.New("no iQuest system ROM (a 4 MB .bin file) was found in " + dir)
 }
 
+// IQuestCartOK checks that a file looks like an iQuest cartridge dump: a
+// .bin of 1 to 8 MB.
+func IQuestCartOK(path string) bool {
+	if !strings.EqualFold(filepath.Ext(path), ".bin") {
+		return false
+	}
+	fi, err := os.Stat(path)
+	return err == nil && fi.Size() >= 1<<20 && fi.Size() <= 8<<20
+}
+
 // StartIQuest turns on an iQuest with the system ROM in fwDir, its storage
-// flash kept in storeDir.
-func StartIQuest(fwDir, storeDir string) (*Session, error) {
+// flash kept in storeDir, and the cartridge at cart (or none).
+func StartIQuest(fwDir, storeDir, cart string) (*Session, error) {
 	p, err := IQuestFirmware(fwDir)
 	if err != nil {
 		return nil, err
@@ -45,6 +56,12 @@ func StartIQuest(fwDir, storeDir string) (*Session, error) {
 		return nil, err
 	}
 	c := &iquestCore{m: iquest.New(rom), saved: time.Now()}
+	if cart != "" {
+		if c.m.Cart, err = os.ReadFile(cart); err != nil {
+			return nil, err
+		}
+		c.m.Reset()
+	}
 	if storeDir != "" {
 		os.MkdirAll(storeDir, 0o755)
 		c.flash = filepath.Join(storeDir, "Flash.bin")
@@ -55,6 +72,9 @@ func StartIQuest(fwDir, storeDir string) (*Session, error) {
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: iquest.ScreenW, nativeH: iquest.ScreenH}
 	s.iq = c
+	if cart != "" {
+		s.cartName = filepath.Base(cart)
+	}
 	go s.iquestLoop()
 	return s, nil
 }

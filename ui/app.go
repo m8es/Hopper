@@ -768,7 +768,11 @@ func (a *App) Launch(sysID, cart, title string) {
 		a.Sess = s
 		a.toast("Pixter: the mouse is the stylus; the dark strip under the screen is the row of printed buttons")
 	case "iquest":
-		s, err := emu.StartIQuest(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder))
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartIQuest(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path)
 		if err != nil {
 			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
 			a.page = pgFirmware

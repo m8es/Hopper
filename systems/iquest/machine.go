@@ -6,6 +6,8 @@
 // What is known of the hardware, all from the console's own software:
 //   - System ROM (4 MB) at address 0, work RAM from 0x400000.
 //   - A 512 KB SST39VF040 storage flash in the data window from bank 0x200.
+//   - The cartridge from bank 0x280 (20 MB), as on the LeapPad; FC2A bit 6
+//     is set while one is in.
 //   - The picture: 720 bytes, 90 columns by 8 pages of 8 rows, the top row
 //     of each byte in bit 7; drawn at 0xC260 and copied to 0xC530 to show.
 //   - FC01-FC04: a 32-bit clock in seconds (the auto power-off counts 180).
@@ -30,9 +32,16 @@ const (
 	T1PinHz = 8000
 )
 
+// DefaultClock is the iQuest's CPU speed against CPUHz. Its system
+// software draws its pictures in software against a 1 ms timer tick: at the
+// LeapPad's speed its animation scripts fall behind and stop with "Bad GCS
+// Data". From 12 times on they keep time.
+const DefaultClock = 12
+
 const (
 	ramBank   = 0x80  // work RAM starts at 0x400000
 	flashBank = 0x200 // storage flash starts at 16 MB
+	cartBank  = 0x280 // the cartridge starts at 20 MB (as on the LeapPad)
 	delayStep = 4     // machine cycles per count of the FCE5 delay counter (a guess)
 	frontBuf  = 0xC530
 	clockBase = 1000 // seconds on the clock at power-on
@@ -49,6 +58,7 @@ var rowBits = [6]byte{0x01, 0x02, 0x04, 0x08, 0x10, 0x80}
 type Machine struct {
 	CPU   mcs51.CPU
 	ROM   []byte
+	Cart  []byte // the cartridge in the slot, or nil
 	RAM   []byte
 	XRAM  [0x10000]byte
 	Reg   [0x100]byte
@@ -61,10 +71,17 @@ type Machine struct {
 	// Switch holds FC48's two switches: bit set while closed.
 	Switch byte
 
+	// Clock is how many times faster than CPUHz the CPU runs (0 or 1: as
+	// fast); the pins and the clock keep real time.
+	Clock int
+
 	// Off is set once the console has powered itself down.
 	Off bool
 	// FlashDirty is set when the storage flash changes.
 	FlashDirty bool
+	// Debug, when set, gets the characters the system software prints on
+	// its debug port (FF91-FF93: a pointer's space, high and low byte).
+	Debug func(c byte)
 
 	delayAt    uint64
 	t0acc      uint64
@@ -81,7 +98,7 @@ type flashState struct {
 
 // New makes an iQuest with the system ROM rom and a blank storage flash.
 func New(rom []byte) *Machine {
-	m := &Machine{ROM: rom, RAM: make([]byte, 0x400000), Flash: make([]byte, 0x80000)}
+	m := &Machine{ROM: rom, RAM: make([]byte, 0x400000), Flash: make([]byte, 0x80000), Clock: DefaultClock}
 	for i := range m.Flash {
 		m.Flash[i] = 0xFF
 	}
@@ -102,6 +119,12 @@ func (m *Machine) Reset() {
 }
 
 func (m *Machine) phys(bank uint16, off uint16) byte {
+	if bank >= cartBank {
+		if len(m.Cart) == 0 {
+			return 0xFF
+		}
+		return m.Cart[(uint32(bank-cartBank)*0x8000+uint32(off&0x7FFF))%uint32(len(m.Cart))]
+	}
 	a := (uint32(bank)*0x8000 + uint32(off&0x7FFF)) & 0x7FFFFF
 	if a < 0x400000 {
 		if a < uint32(len(m.ROM)) {
@@ -124,7 +147,7 @@ func (m *Machine) Code(a uint16) byte {
 func (m *Machine) XRead(a uint16) byte {
 	switch {
 	case a < 0x8000:
-		if b := m.Bank[2]; b >= flashBank {
+		if b := m.Bank[2]; b >= flashBank && b < cartBank {
 			return m.flashRead((uint32(b-flashBank)*0x8000 + uint32(a)) & 0x7FFFF)
 		}
 		return m.phys(m.Bank[2], a)
@@ -139,6 +162,9 @@ func (m *Machine) XWrite(a uint16, v byte) {
 	switch {
 	case a < 0x8000:
 		b := m.Bank[2]
+		if b >= cartBank {
+			return // the cartridge is read-only
+		}
 		if b >= flashBank {
 			m.flashWrite((uint32(b-flashBank)*0x8000+uint32(a))&0x7FFFF, v)
 			return
@@ -150,6 +176,14 @@ func (m *Machine) XWrite(a uint16, v byte) {
 	case a >= 0xFC00 && a < 0xFD00:
 		m.writeReg(byte(a), v)
 		return
+	case a == 0xFF93 && m.Debug != nil:
+		p := uint16(m.XRAM[0xFF92])<<8 | uint16(v)
+		switch m.XRAM[0xFF91] {
+		case 0xFF:
+			m.Debug(m.Code(p))
+		case 0x01:
+			m.Debug(m.XRAM[p])
+		}
 	}
 	m.XRAM[a] = v
 }
@@ -159,14 +193,14 @@ func (m *Machine) readReg(r byte) byte {
 	case 0x00, 0x2F, 0x3F: // interrupt status and busy flags: never busy
 		return 0
 	case 0x01, 0x02, 0x03, 0x04: // the clock, big-endian seconds
-		t := uint32(clockBase + (m.CPU.Cycles-m.clockStart)/CPUHz)
+		t := uint32(clockBase + (m.CPU.Cycles-m.clockStart)/m.hz())
 		return byte(t >> (8 * (4 - uint(r))))
-	case 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B:
-		b := m.Bank[(r-6)/2]
-		if r&1 == 0 {
-			return byte(b >> 8)
-		}
-		return byte(b)
+	case 0x06: // high bits of the lower (0-1) and upper (2-3) code windows
+		return byte(m.Bank[0]>>8)&3 | byte(m.Bank[1]>>8)&3<<2
+	case 0x08, 0x0A:
+		return byte(m.Bank[(r-6)/2]>>8) & 3
+	case 0x07, 0x09, 0x0B:
+		return byte(m.Bank[(r-6)/2])
 	case 0x1F: // keyboard columns of the selected rows, low while pressed
 		v := byte(0xFF)
 		sel := ^m.Reg[0x49]
@@ -178,8 +212,13 @@ func (m *Machine) readReg(r byte) byte {
 		return v
 	case 0x48:
 		return ^(m.Switch & 3)
+	case 0x2A: // b6: a cartridge is in
+		if len(m.Cart) > 0 {
+			return m.Reg[r] | 0x40
+		}
+		return m.Reg[r] &^ 0x40
 	case 0xE5: // delay counter: counts down to zero
-		d := (m.CPU.Cycles - m.delayAt) / delayStep
+		d := (m.CPU.Cycles - m.delayAt) / (delayStep * uint64(m.clock()))
 		if d >= uint64(m.Reg[r]) {
 			return 0
 		}
@@ -193,7 +232,7 @@ func (m *Machine) writeReg(r byte, v byte) {
 	switch {
 	case r >= 0x06 && r <= 0x0B:
 		i := (r - 6) / 2
-		m.Bank[i] = uint16(m.Reg[6+2*i])<<8 | uint16(m.Reg[7+2*i])
+		m.Bank[i] = uint16(m.Reg[6+2*i]&3)<<8 | uint16(m.Reg[7+2*i])
 	case r == 0xE5:
 		m.delayAt = m.CPU.Cycles
 	}
@@ -262,15 +301,16 @@ func (m *Machine) Run(n uint64) {
 	end := m.CPU.Cycles + n
 	for !m.Off && m.CPU.Cycles < end {
 		k := uint64(m.CPU.Step())
+		hz := m.hz()
 		m.t0acc += k * T0PinHz
-		if m.t0acc >= CPUHz {
-			m.CPU.Pulse(0, int(m.t0acc/CPUHz))
-			m.t0acc %= CPUHz
+		if m.t0acc >= hz {
+			m.CPU.Pulse(0, int(m.t0acc/hz))
+			m.t0acc %= hz
 		}
 		m.t1acc += k * T1PinHz
-		if m.t1acc >= CPUHz {
-			m.CPU.Pulse(1, int(m.t1acc/CPUHz))
-			m.t1acc %= CPUHz
+		if m.t1acc >= hz {
+			m.CPU.Pulse(1, int(m.t1acc/hz))
+			m.t1acc %= hz
 		}
 		if m.CPU.SFR[mcs51.PCON-0x80]&0x02 != 0 { // power down
 			m.Off = true
@@ -279,7 +319,17 @@ func (m *Machine) Run(n uint64) {
 }
 
 // RunFrame runs one sixtieth of a second.
-func (m *Machine) RunFrame() { m.Run(CPUHz / 60) }
+func (m *Machine) RunFrame() { m.Run(m.hz() / 60) }
+
+func (m *Machine) clock() int {
+	if m.Clock > 1 {
+		return m.Clock
+	}
+	return 1
+}
+
+// hz is the CPU's machine cycles per second.
+func (m *Machine) hz() uint64 { return CPUHz * uint64(m.clock()) }
 
 // Pixel reports whether the LCD pixel at x, y is dark.
 func (m *Machine) Pixel(x, y int) bool {

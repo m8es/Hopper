@@ -1212,7 +1212,7 @@ func (s *Session) InsertCart(path string) error {
 		return errors.New("a Beena cartridge is started from the library, not swapped in while one runs")
 	}
 	if s.iq != nil {
-		return errors.New("the iQuest has no cartridges in Hopper yet")
+		return errors.New("an iQuest cartridge is started from the library, not swapped in while one runs")
 	}
 	if s.vf != nil {
 		return errors.New("a V.Flash disc is started from the library, not swapped in while one runs")
