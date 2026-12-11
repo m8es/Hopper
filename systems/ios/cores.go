@@ -38,26 +38,67 @@ type coreState struct {
 	parkNow     bool
 }
 
+// helperCore is the helper processors (one or more) and what they share
+// with the main side.
 type helperCore struct {
-	c          *arm.CPU
-	st, mainSt coreState
-	stop       chan struct{}
-	done       chan struct{}
-	mainHeld   int      // MainEnter's nesting
-	running    *gThread // the thread the helper runs now
-	// wake tells an idle helper the main side made a system call (which
-	// may have made a thread runnable); moved tells a waiting main side
-	// the helper finished a slice (so a turn of the main thread's wait
-	// is worth as much work as it was on one processor). Both hold at most one
-	// signal: no sleeping on timers, whose steps are coarse on Windows.
-	wake, moved chan struct{}
+	procs    []*helperProc
+	mainC    *arm.CPU // the main processor
+	mainSt   coreState
+	stop     chan struct{}
+	mainHeld int // MainEnter's nesting
+	// moved tells a waiting main side a helper finished a slice (so a
+	// turn of the main thread's wait is worth as much work as it was on
+	// one processor). It holds at most one signal: no sleeping on timers,
+	// whose steps are coarse on Windows.
+	moved chan struct{}
 	// where the main side's time goes (the log's per-frame lines): its
-	// turns waiting for the helper, and waiting for the Machine at a call
+	// turns waiting for the helpers, and waiting for the Machine at a call
 	waitT, lockT time.Duration
 	waits        int
-	// holds: the helper's goroutine has the Machine (so that a panic on
-	// it can be turned into the app's stop without a lock left wrong)
+}
+
+// helperProc is one helper processor.
+type helperProc struct {
+	c       *arm.CPU
+	st      coreState
+	done    chan struct{}
+	running *gThread // the thread it runs now
+	// wake tells it, idle, that the main side made a system call (which
+	// may have made a thread runnable); at most one signal
+	wake chan struct{}
+	// holds: its goroutine has the Machine (so that a panic on it can be
+	// turned into the app's stop without a lock left wrong)
 	holds bool
+}
+
+// procOf is the helper processor c is, or nil (the main one).
+func (h *helperCore) procOf(c *arm.CPU) *helperProc {
+	for _, p := range h.procs {
+		if p.c == c {
+			return p
+		}
+	}
+	return nil
+}
+
+// busy: a helper processor is running a thread.
+func (h *helperCore) busy() bool {
+	for _, p := range h.procs {
+		if p.running != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// helperInsns is how many instructions the helper processors have run.
+func (m *Machine) helperInsns() (n uint64) {
+	if h := m.helper; h != nil {
+		for _, p := range h.procs {
+			n += p.c.Insns
+		}
+	}
+	return n
 }
 
 func signal(ch chan struct{}) {
@@ -80,16 +121,16 @@ func (m *Machine) loadCore(st *coreState) {
 // mainCPU is the main thread's processor (the app's clock counts its
 // instructions).
 func (m *Machine) mainCPU() *arm.CPU {
-	if h := m.helper; h != nil && m.CPU == h.c {
-		return h.mainSt.cpu
+	if h := m.helper; h != nil {
+		return h.mainC
 	}
 	return m.CPU
 }
 
 // stateOf is the core state of the side running c.
 func (m *Machine) stateOf(c *arm.CPU) *coreState {
-	if m.helper.c == c {
-		return &m.helper.st
+	if p := m.helper.procOf(c); p != nil {
+		return &p.st
 	}
 	return &m.helper.mainSt
 }
@@ -104,21 +145,24 @@ func (m *Machine) runCPU(c *arm.CPU, n int) {
 	}
 	st := m.stateOf(c)
 	m.saveCore(st)
-	if c == h.c {
-		h.holds = false
+	p := h.procOf(c)
+	if p != nil {
+		p.holds = false
 	}
 	m.big.Unlock()
 	c.Run(n)
 	m.big.Lock()
-	if c == h.c {
-		h.holds = true
+	if p != nil {
+		p.holds = true
 	}
 	m.loadCore(st)
 }
 
-// svcOn is a processor's SVC hook with the helper core on: the Machine is
-// taken for the system call.
-func (m *Machine) svcOn(helper bool) arm.SVCHook {
+// svcOn is a processor's SVC hook with the helper core on (p: the helper
+// processor, or nil for the main one): the Machine is taken for the
+// system call.
+func (m *Machine) svcOn(p *helperProc) arm.SVCHook {
+	helper := p != nil
 	return func(c *arm.CPU, imm uint32) {
 		if !m.big.TryLock() {
 			t0 := time.Now()
@@ -127,12 +171,10 @@ func (m *Machine) svcOn(helper bool) arm.SVCHook {
 				m.helper.lockT += time.Since(t0)
 			}
 		}
-		if helper {
-			m.helper.holds = true
-		}
 		st := &m.helper.mainSt
 		if helper {
-			st = &m.helper.st
+			p.holds = true
+			st = &p.st
 		}
 		m.loadCore(st)
 		if helper && m.mainOnlyCall(imm) {
@@ -149,7 +191,7 @@ func (m *Machine) svcOn(helper bool) arm.SVCHook {
 		}
 		m.saveCore(st)
 		if helper {
-			m.helper.holds = false
+			p.holds = false
 		}
 		m.big.Unlock()
 	}
@@ -160,26 +202,30 @@ func (m *Machine) svcOn(helper bool) arm.SVCHook {
 // on the app's clock are looked at by its millisecond tick instead.
 func (m *Machine) kickHelper() {
 	if h := m.helper; h != nil {
-		signal(h.wake)
+		for _, p := range h.procs {
+			if p.running == nil {
+				signal(p.wake)
+			}
+		}
 	}
 }
 
 // undefOn is a processor's undefined-instruction handler with the helper
 // core on: like a system call, it takes the Machine (the handler may stop
 // the app, or finish a call that returned in Thumb state).
-func (m *Machine) undefOn(helper bool, f func(c *arm.CPU, pc, insn uint32) bool) func(c *arm.CPU, pc, insn uint32) bool {
+func (m *Machine) undefOn(p *helperProc, f func(c *arm.CPU, pc, insn uint32) bool) func(c *arm.CPU, pc, insn uint32) bool {
 	return func(c *arm.CPU, pc, insn uint32) bool {
 		m.big.Lock()
 		st := &m.helper.mainSt
-		if helper {
-			st = &m.helper.st
-			m.helper.holds = true
+		if p != nil {
+			st = &p.st
+			p.holds = true
 		}
 		m.loadCore(st)
 		ok := f(c, pc, insn)
 		m.saveCore(st)
-		if helper {
-			m.helper.holds = false
+		if p != nil {
+			p.holds = false
 		}
 		m.big.Unlock()
 		return ok
@@ -201,46 +247,61 @@ func (m *Machine) mainOnlyCall(imm uint32) bool {
 func (m *Machine) codeWritten(lo, hi uint32) {
 	m.CPU.JITInvalidate(lo, hi)
 	if h := m.helper; h != nil {
-		other := h.c
-		if m.CPU == h.c {
-			other = h.mainSt.cpu
+		if h.mainC != m.CPU {
+			h.mainC.JITInvalidateLater(lo, hi)
 		}
-		other.JITInvalidateLater(lo, hi)
+		for _, p := range h.procs {
+			if p.c != m.CPU {
+				p.c.JITInvalidateLater(lo, hi)
+			}
+		}
 	}
 }
 
 // StartHelperCore gives the app a second processor for its helper
 // threads; jit says whether it translates (as the main one does). Call it
 // from the main side, outside any frame, once.
-func (m *Machine) StartHelperCore(jit bool) {
-	if m.helper != nil || m.Android == nil {
+func (m *Machine) StartHelperCore(jit bool) { m.StartHelperCores(1, jit) }
+
+// StartHelperCores gives the app n processors besides the main one for
+// its helper threads (as StartHelperCore).
+func (m *Machine) StartHelperCores(n int, jit bool) {
+	if m.helper != nil || m.Android == nil || n < 1 {
 		return
 	}
 	main := m.CPU
-	c := arm.New(m.RAM, 0, nullBus{})
-	c.Reset()
-	c.SetCPSR(arm.ModeUSR, 0x1f)
-	c.CPACR, c.FPEXC = main.CPACR, main.FPEXC
 	undef := main.OnUndef
 	main.SetSharedMemory(true)
-	c.SetSharedMemory(true)
-	if jit {
-		c.EnableJIT()
+	h := &helperCore{mainC: main, stop: make(chan struct{}), moved: make(chan struct{}, 1)}
+	for i := 0; i < n; i++ {
+		c := arm.New(m.RAM, 0, nullBus{})
+		c.Reset()
+		c.SetCPSR(arm.ModeUSR, 0x1f)
+		c.CPACR, c.FPEXC = main.CPACR, main.FPEXC
+		c.SetSharedMemory(true)
+		if jit {
+			c.EnableJIT()
+			c.JITBackground(main.JITBackgroundOn())
+		}
+		p := &helperProc{c: c, done: make(chan struct{}), wake: make(chan struct{}, 1)}
+		p.st.cpu = c
+		c.SetSVCHook(m.svcOn(p))
+		if undef != nil {
+			c.OnUndef = m.undefOn(p, undef)
+		}
+		h.procs = append(h.procs, p)
 	}
-	h := &helperCore{c: c, stop: make(chan struct{}), done: make(chan struct{}),
-		wake: make(chan struct{}, 1), moved: make(chan struct{}, 1)}
-	h.st.cpu = c
 	m.saveCore(&h.mainSt)
 	m.helper = h
-	main.SetSVCHook(m.svcOn(false))
-	c.SetSVCHook(m.svcOn(true))
+	main.SetSVCHook(m.svcOn(nil))
 	if undef != nil {
-		main.OnUndef = m.undefOn(false, undef)
-		c.OnUndef = m.undefOn(true, undef)
+		main.OnUndef = m.undefOn(nil, undef)
 	}
 	m.big.Lock()
 	h.mainHeld = 1 // the main side holds it until it next lets go
-	go m.helperLoop(h)
+	for _, p := range h.procs {
+		go m.helperLoop(h, p)
+	}
 }
 
 // MainEnter and MainLeave bracket the emulator's own calls into the
@@ -282,15 +343,17 @@ func (m *Machine) StopHelperCore() {
 		m.saveCore(&h.mainSt)
 		m.big.Unlock()
 	}
-	<-h.done
+	for _, p := range h.procs {
+		<-p.done
+	}
 	if held {
 		m.big.Lock()
 		m.loadCore(&h.mainSt)
 	}
 }
 
-func (m *Machine) helperLoop(h *helperCore) {
-	defer close(h.done)
+func (m *Machine) helperLoop(h *helperCore, p *helperProc) {
+	defer close(p.done)
 	idle := 0
 	var tick *time.Ticker
 	for {
@@ -299,7 +362,7 @@ func (m *Machine) helperLoop(h *helperCore) {
 			return
 		default:
 		}
-		ran, ok := m.helperTurn(h)
+		ran, ok := m.helperTurn(p)
 		if !ok {
 			return
 		}
@@ -324,7 +387,7 @@ func (m *Machine) helperLoop(h *helperCore) {
 		select {
 		case <-h.stop:
 			return
-		case <-h.wake:
+		case <-p.wake:
 		case <-tick.C:
 		}
 	}
@@ -333,34 +396,36 @@ func (m *Machine) helperLoop(h *helperCore) {
 // helperTurn is one turn of the helper processor: a slice of a thread,
 // if one may run. A panic in it (a bug in Hopper) stops the app with a
 // reason, as one on the main side does, rather than ending the program.
-func (m *Machine) helperTurn(h *helperCore) (ran, ok bool) {
+func (m *Machine) helperTurn(p *helperProc) (ran, ok bool) {
 	defer func() {
 		if r := recover(); r != nil {
-			if !h.holds {
+			if !p.holds {
 				m.big.Lock()
 			}
-			m.Halt = fmt.Sprintf("Hopper hit an internal error on the second processor (%v)", r)
+			if m.Halt == "" {
+				m.Halt = fmt.Sprintf("Hopper hit an internal error on the second processor (%v)", r)
+			}
 			if m.Log != nil {
 				m.Log("%s\n%s", m.Halt, debug.Stack())
 			}
-			h.holds, h.running = false, nil
+			p.holds, p.running = false, nil
 			m.big.Unlock()
 			ran, ok = false, false
 		}
 	}()
 	m.big.Lock()
-	h.holds = true
-	m.loadCore(&h.st)
+	p.holds = true
+	m.loadCore(&p.st)
 	if m.Halt == "" {
 		if t := m.helperPick(); t != nil {
 			ran = true
-			h.running = t
+			p.running = t
 			m.runSlice(t, 200000)
-			h.running = nil
+			p.running = nil
 		}
 	}
-	m.saveCore(&h.st)
-	h.holds = false
+	m.saveCore(&p.st)
+	p.holds = false
 	m.big.Unlock()
 	return ran, true
 }
@@ -391,7 +456,7 @@ func (m *Machine) helperPick() *gThread {
 // on by as long as that took.
 func (m *Machine) mainWaits() {
 	h := m.helper
-	if h == nil || h.running == nil || m.CPU == h.c {
+	if h == nil || m.CPU != h.mainC || !h.busy() {
 		m.skew += 0.001
 		return
 	}
@@ -436,11 +501,14 @@ func (m *Machine) HangReport() (out string) {
 	c := m.mainCPU()
 	fmt.Fprintf(&b, "halt %q; clock %.3f; main processor pc %#x lr %#x sp %#x\n", m.Halt, m.clock(), c.R[15], c.R[14], c.R[13])
 	if h := m.helper; h != nil {
-		fmt.Fprintf(&b, "second processor pc %#x lr %#x; main side holds the Machine %d deep", h.c.R[15], h.c.R[14], h.mainHeld)
-		if t := h.running; t != nil {
-			fmt.Fprintf(&b, "; it runs thread %#x %q", t.id, t.name)
+		fmt.Fprintf(&b, "main side holds the Machine %d deep\n", h.mainHeld)
+		for i, p := range h.procs {
+			fmt.Fprintf(&b, "helper processor %d pc %#x lr %#x", i+1, p.c.R[15], p.c.R[14])
+			if t := p.running; t != nil {
+				fmt.Fprintf(&b, "; it runs thread %#x %q", t.id, t.name)
+			}
+			b.WriteString("\n")
 		}
-		b.WriteString("\n")
 	}
 	for _, t := range m.threads {
 		fmt.Fprintf(&b, "thread %#x %q done %v started %v on a processor %v main-only %v wake %.3f waits at %#x until %.3f; pc %#x lr %#x; %dM instructions\n",

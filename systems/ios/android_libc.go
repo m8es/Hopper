@@ -191,7 +191,7 @@ func registerAndroid(m *Machine) {
 	reg("_madvise", ret0)
 	// sysconf with bionic's numbering
 	reg("_sysconf", func(m *Machine) {
-		v, ok := map[uint32]uint32{0x06: 100, 0x07: 1024, 0x27: 4096, 0x28: 4096, 0x0b: 1024, 0x60: 2, 0x61: 2,
+		v, ok := map[uint32]uint32{0x06: 100, 0x07: 1024, 0x27: 4096, 0x28: 4096, 0x0b: 1024, 0x60: uint32(m.cpus()), 0x61: uint32(m.cpus()),
 			0x62: 1856000 / 4, 0x63: 600000 / 4, 0x00: 0x20000, 0x01: 256, 0x02: 100, 0x03: 0x40000}[m.Arg(0)]
 		if !ok {
 			m.w32(m.errnoP, 22)

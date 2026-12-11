@@ -37,3 +37,12 @@ func JITKeepDenormals(keep bool) {}
 func (c *CPU) JITWork() (int, time.Duration) { return 0, 0 }
 
 func (c *CPU) jitForget() {}
+
+// JITBackground does nothing here.
+func (c *CPU) JITBackground(on bool) {}
+
+// JITBackgroundOn is false here.
+func (c *CPU) JITBackgroundOn() bool { return false }
+
+// JITBackgroundWork is nothing here.
+func (c *CPU) JITBackgroundWork() (int, time.Duration) { return 0, 0 }

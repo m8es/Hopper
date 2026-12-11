@@ -5,6 +5,8 @@ package arm
 import (
 	"encoding/binary"
 	"math"
+	"strings"
+	"time"
 	"testing"
 )
 
@@ -98,6 +100,8 @@ func TestJITForms(t *testing.T) {
 	forms := []uint32{
 		0xe6ef0071, // uxtb r0, r1
 		0xe6ef0c71, // uxtb r0, r1, ror #24
+		0xe6cf0071, // uxtb16 r0, r1
+		0xe6cf0471, // uxtb16 r0, r1, ror #8
 		0xe6e20471, // uxtab r0, r2, r1, ror #8
 		0xe6f20071, // uxtah r0, r2, r1
 		0xe6a20871, // sxtab r0, r2, r1, ror #16
@@ -872,4 +876,65 @@ func TestJITPointerJumps(t *testing.T) {
 		t.Errorf("translated r0 %#x r5 %d, interpreted r0 %#x r5 %d", a.R[0], a.R[5], b.R[0], b.R[5])
 	}
 	t.Log(a.JITStats())
+}
+
+// Blocks translated on the helper goroutine: the program gives what the
+// interpreter gives, the blocks do get translated there, and a block whose
+// code is written while it is being translated is not placed.
+func TestJITBackground(t *testing.T) {
+	prog := []uint32{
+		0xe3a00000, // 1000 mov r0, #0
+		0xe3a01901, // 1004 mov r1, #0x4000
+		0xe3a02c02, // 1008 mov r2, #512
+		0xe4913004, // 100c ldr r3, [r1], #4
+		0xe0800003, // 1010 add r0, r0, r3
+		0xe0200363, // 1014 eor r0, r0, r3, ror #6
+		0xe2522001, // 1018 subs r2, r2, #1
+		0x1afffffa, // 101c bne 100c
+		0xeafffffe, // 1020 b .
+	}
+	setup := func(ram []byte) {
+		for i := 0; i < 512; i++ {
+			binary.LittleEndian.PutUint32(ram[0x4000+4*i:], uint32(i*2654435761))
+		}
+	}
+	ram := make([]byte, 2<<20)
+	c := New(ram, 0, nil)
+	c.Reset()
+	c.SetCPSR(ModeUSR, 0x1f)
+	for i, w := range prog {
+		binary.LittleEndian.PutUint32(ram[0x1000+4*i:], w)
+	}
+	setup(ram)
+	if !c.EnableJIT() {
+		t.Skip("no translator here")
+	}
+	c.JITBackground(true)
+	c.Enter(0x1000)
+	for k := 0; k < 200 && c.R[15] != 0x1020; k++ {
+		c.Run(40) // small steps, with time for the helper between them
+		time.Sleep(200 * time.Microsecond)
+	}
+	ref := New(append([]byte(nil), ram...), 0, nil)
+	ref.Reset()
+	ref.SetCPSR(ModeUSR, 0x1f)
+	ref.Enter(0x1000)
+	ref.Run(100000)
+	if c.R[0] != ref.R[0] || c.R[2] != 0 {
+		t.Fatalf("r0 %#x r2 %d, want r0 %#x r2 0", c.R[0], c.R[2], ref.R[0])
+	}
+	if n, _ := c.JITBackgroundWork(); n == 0 {
+		t.Error("nothing was translated on the helper")
+	}
+	if !strings.Contains(c.JITStats(), "blocks") || c.jit.stats.blocks == 0 {
+		t.Error("nothing was placed")
+	}
+	// a result for code written since it was asked for is dropped
+	j := c.jit
+	j.bg.asked = map[uint32]bool{}
+	r := &jitResult{pc: 0x8000, n: 1, submit: j.writes}
+	c.JITInvalidate(0x8000, 0x8004)
+	if !j.stale(r) {
+		t.Error("a result for code written since is not taken as stale")
+	}
 }

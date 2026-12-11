@@ -100,6 +100,33 @@ func (m *Machine) mutexFree(p uint32) bool {
 	}
 }
 
+// mainRetake takes the mutex at p again for the main thread after a
+// condition wait: as pthread_mutex_lock does, waiting while another
+// thread has it. (It took it outright, and with a second processor the
+// thread that had it could be inside it on the other one at that moment:
+// two threads in Mono's loader at once.)
+func (m *Machine) mainRetake(p uint32) {
+	me := uint32(mainThreadID)
+	for tries := 0; tries < 20000 && m.Halt == ""; tries++ {
+		w := m.r32(p)
+		switch owner := w >> 16 << 8; {
+		case owner == 0:
+			if m.casWord(p, w, w&(mxKeep|mxWaiters)|me>>8<<16|1) {
+				return
+			}
+			continue
+		case owner == me>>8<<8:
+			return
+		}
+		if w&mxWaiters == 0 && !m.casWord(p, w, w|mxWaiters) {
+			continue
+		}
+		m.mainWaits()
+		m.runThreads(100000)
+	}
+	m.mutexTake(p, me) // (rather than hang)
+}
+
 func (m *Machine) curThreadID() uint32 {
 	if m.curThread == nil {
 		return mainThreadID
@@ -726,7 +753,7 @@ func registerThreads(m *Machine) {
 			s.owner, s.count = m.curThreadID(), 1
 		}
 		if m.tlsOn {
-			m.mutexTake(mu, m.curThreadID())
+			m.mainRetake(mu)
 		}
 		if conds[cv] == start && timeout > 0 {
 			m.Ret(60) // ETIMEDOUT

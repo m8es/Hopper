@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/bits"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 )
@@ -103,6 +105,13 @@ type jit struct {
 	verify func(string)
 	// Bailed counts what ended blocks, by instruction pattern (tests)
 	Bailed map[uint32]int
+	// writes counts the times code was forgotten; pageGen is its value when
+	// each page's code last was, allGen when all of it was (a block
+	// translated in the background from code since written is dropped)
+	writes  uint64
+	allGen  uint64
+	pageGen map[uint32]uint64
+	bg      *jitBG // translating on another goroutine, when on
 }
 
 // jitCFix is a jump in buf (its rel32 at at) to cbuf's offset to.
@@ -206,7 +215,12 @@ func (c *CPU) JITInvalidate(lo, hi uint32) {
 	any := false
 	var also map[uint32]bool // blocks elsewhere holding copies from these pages
 	var gone []uint32        // the blocks forgotten
+	j.writes++
+	if j.pageGen == nil {
+		j.pageGen = map[uint32]uint64{}
+	}
 	for p := lo >> 12; p <= (hi-1)>>12; p++ {
+		j.pageGen[p] = j.writes
 		if j.pages[p] {
 			any = true
 			delete(j.pages, p)
@@ -319,6 +333,11 @@ func (j *jit) run(c *CPU, budget int) int {
 			c.jitTakeInvalidations()
 			site = 0
 		}
+		if j.bg != nil && j.bg.ready.Load() {
+			if j.bgTake() {
+				site = 0
+			}
+		}
 		pc := c.R[15]
 		e := j.find(pc)
 		if e == nil {
@@ -329,6 +348,17 @@ func (j *jit) run(c *CPU, budget int) int {
 			if e.hits++; e.hits < jitHot {
 				j.stats.cold++
 				break
+			}
+			if j.bg != nil && j.verify == nil {
+				// the helper translates it while the interpreter runs it
+				// (unless that takes long: then it is done here)
+				if e.hits == jitHot {
+					j.bgAsk(c, pc)
+				}
+				if e.hits < jitHot+jitPatience {
+					j.stats.cold++
+					break
+				}
 			}
 			was := j.stats.flushes
 			t0 := time.Now()
@@ -1820,6 +1850,13 @@ func (j *jit) media(insn, pc uint32, k int) (ok, end bool) {
 		j.b(0x81, 0xE1)
 		j.d32(^keep)
 		j.b(0x09, 0xC8)
+	case insn&0x0fff03f0 == 0x06cf0070: // UXTB16: bytes 0 and 2 of rm turned right
+		j.load(0, rm, pc)
+		if rot := insn >> 10 & 3 * 8; rot != 0 {
+			j.b(0xC1, 0xC8, byte(rot)) // ror eax
+		}
+		j.b(0x25) // and eax, 0x00ff00ff
+		j.d32(0x00ff00ff)
 	case insn&0x0fa003f0 == 0x06a00070:
 		// SXTB, SXTH (bit 20), UXTB, UXTH (bit 22) of rm turned right by
 		// 0, 8, 16 or 24, and SXTAB and the rest that add rn to it
@@ -1925,6 +1962,8 @@ func (j *jit) media(insn, pc uint32, k int) (ok, end bool) {
 // compile translates the block at pc and returns its code, or jitNone.
 // forgetAll forgets every translation (the arena starts again).
 func (j *jit) forgetAll() {
+	j.writes++
+	j.allGen = j.writes
 	j.used, j.coldAt = jitConsts, len(j.mem)
 	clear(j.linksTo)
 	clear(j.blocksOn)
@@ -1938,13 +1977,43 @@ func (j *jit) forgetAll() {
 }
 
 func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
-	if pc&3 != 0 || pc >= j.lim {
+	r := j.gen(c.Ram, pc, c.sharedMem)
+	if r == nil {
 		return jitNone, 0
 	}
-	j.shared = c.sharedMem
+	return j.install(r)
+}
+
+// jitResult is a block translated but not yet placed in the arena: its
+// code and the jumps and addresses still to be filled in (gen writes it,
+// install places it; the translator's helper does the first on another
+// goroutine, see jitBG).
+type jitResult struct {
+	pc           uint32
+	n            int
+	buf, cbuf    []byte
+	fix          []jitFix
+	cfix         []jitCFix
+	cabs, ccabs  [][2]int
+	icOffs       []int
+	icCold       []int
+	inlined      []uint32
+	starts       []int
+	bailAt       map[int]int
+	submit       uint64 // j.writes when it was asked for (jitBG)
+	bails, insns int
+}
+
+// gen translates the block at pc from ram (shared: another processor
+// runs on the same memory): nil when its first instruction can't be.
+func (j *jit) gen(ram []byte, pc uint32, shared bool) *jitResult {
+	if pc&3 != 0 || pc >= j.lim {
+		return nil
+	}
+	j.shared = shared
 	j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:0], j.fix[:0], j.cbuf[:0], j.cfix[:0], j.cabs[:0]
 	j.vcmpAt = -2
-	j.inlined, j.ram, j.xbails = j.inlined[:0], c.Ram, j.xbails[:0]
+	j.inlined, j.ram, j.xbails = j.inlined[:0], ram, j.xbails[:0]
 	j.icOffs, j.icCold, j.ccabs = j.icOffs[:0], j.icCold[:0], j.ccabs[:0]
 	j.xq = [8]jitCopy{}
 	j.lastSt = jitLastStore{}
@@ -1953,7 +2022,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	n := 0
 	ended := false
 	for a := pc; n < jitMaxLen; a += 4 {
-		insn := binary.LittleEndian.Uint32(c.Ram[a:])
+		insn := binary.LittleEndian.Uint32(ram[a:])
 		starts[n] = len(j.buf)
 		if n == 0 && j.counts != nil && len(j.countOf) < len(j.counts) {
 			// measuring: count this block's runs
@@ -1998,7 +2067,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	}
 	if n == 0 {
 		j.stats.bails++
-		return jitNone, 0
+		return nil
 	}
 	starts[n] = len(j.buf)
 	if !ended {
@@ -2013,50 +2082,66 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 		bailAt[x.k] = len(j.cbuf)
 		j.cold(func() { j.exitBack(x.pc, x.count) })
 	}
-	if j.used+len(j.buf) > j.coldAt-len(j.cbuf) {
+	return &jitResult{
+		pc: pc, n: n,
+		buf: append([]byte(nil), j.buf...), cbuf: append([]byte(nil), j.cbuf...),
+		fix: append([]jitFix(nil), j.fix...), cfix: append([]jitCFix(nil), j.cfix...),
+		cabs: append([][2]int(nil), j.cabs...), ccabs: append([][2]int(nil), j.ccabs...),
+		icOffs: append([]int(nil), j.icOffs...), icCold: append([]int(nil), j.icCold...),
+		inlined: append([]uint32(nil), j.inlined...),
+		starts:  append([]int(nil), starts[:n+1]...),
+		bailAt:  bailAt,
+	}
+}
+
+// install places a translated block in the arena: its address and length.
+func (j *jit) install(r *jitResult) (uintptr, int) {
+	pc, n := r.pc, r.n
+	if j.used+len(r.buf) > j.coldAt-len(r.cbuf) {
 		j.forgetAll() // the arena is full: start again
 	}
-	j.coldAt -= len(j.cbuf)
+	j.coldAt -= len(r.cbuf)
 	hot, cold := j.used, j.coldAt
-	for _, f := range j.fix {
+	buf, cbuf := r.buf, r.cbuf
+	for _, f := range r.fix {
 		if f.label >= 0 {
-			binary.LittleEndian.PutUint32(j.buf[f.at:], uint32(starts[f.label]-(f.at+4)))
+			binary.LittleEndian.PutUint32(buf[f.at:], uint32(r.starts[f.label]-(f.at+4)))
 		} else {
-			binary.LittleEndian.PutUint32(j.buf[f.at:], uint32(cold+bailAt[-1-f.label]-(hot+f.at+4)))
+			binary.LittleEndian.PutUint32(buf[f.at:], uint32(cold+r.bailAt[-1-f.label]-(hot+f.at+4)))
 		}
 	}
-	for _, f := range j.cfix {
+	for _, f := range r.cfix {
 		if f.to < 0 {
 			panic("jit: a jump to nowhere")
 		}
-		binary.LittleEndian.PutUint32(j.buf[f.at:], uint32(cold+f.to-(hot+f.at+4)))
+		binary.LittleEndian.PutUint32(buf[f.at:], uint32(cold+f.to-(hot+f.at+4)))
 	}
 	base := uintptr(unsafe.Pointer(&j.mem[hot]))
-	for _, a := range j.cabs { // the addresses of this block's own jumps
-		binary.LittleEndian.PutUint64(j.cbuf[a[0]:], uint64(base)+uint64(a[1]))
+	for _, a := range r.cabs { // the addresses of this block's own jumps
+		binary.LittleEndian.PutUint64(cbuf[a[0]:], uint64(base)+uint64(a[1]))
 	}
 	cbase := uintptr(unsafe.Pointer(&j.mem[0])) + uintptr(cold) // (cold may be the arena's end: a block with no seldom-run code)
-	for _, a := range j.ccabs {
-		binary.LittleEndian.PutUint64(j.cbuf[a[0]:], uint64(cbase)+uint64(a[1]))
+	for _, a := range r.ccabs {
+		binary.LittleEndian.PutUint64(cbuf[a[0]:], uint64(cbase)+uint64(a[1]))
 	}
-	copy(j.mem[hot:], j.buf)
-	copy(j.mem[cold:], j.cbuf)
-	j.used += (len(j.buf) + 15) &^ 15
+	copy(j.mem[hot:], buf)
+	copy(j.mem[cold:], cbuf)
+	j.used += (len(buf) + 15) &^ 15
 	j.pages[pc>>12] = true
 	if j.blocksOn == nil {
 		j.blocksOn = map[uint32][]uint32{}
 	}
 	j.blocksOn[pc>>12] = append(j.blocksOn[pc>>12], pc)
-	if j.ics == nil && len(j.icOffs)+len(j.icCold) > 0 {
+	if j.ics == nil && len(r.icOffs)+len(r.icCold) > 0 {
 		j.ics = map[uintptr]bool{}
 	}
-	for _, off := range j.icOffs {
+	for _, off := range r.icOffs {
 		j.ics[base+uintptr(off)] = true
 	}
-	for _, off := range j.icCold {
+	for _, off := range r.icCold {
 		j.ics[cbase+uintptr(off)] = true
 	}
-	for _, p := range j.inlined {
+	for _, p := range r.inlined {
 		if j.deps == nil {
 			j.deps = map[uint32][]uint32{}
 		}
@@ -3911,4 +3996,172 @@ func (c *CPU) jitForget() {
 	if c.jit != nil {
 		c.jit.forgetAll()
 	}
+}
+
+// jitPatience is how many more times the interpreter runs a block's start
+// while the helper translates it, before it is translated in place.
+const jitPatience = 64
+
+// jitBG translates blocks on another goroutine (another of the PC's
+// processors), so that a game's first run of new code (a level loading)
+// does not wait for it: the interpreter runs the code meanwhile. Only the
+// translating is done there, into the helper's own buffers; placing the
+// result in the arena, the block table and the links stays with the
+// processor's own goroutine (bgTake), which drops a result if the code
+// was written since it was asked for.
+type jitBG struct {
+	w      *jit // the helper's translator (its buffers; the arena's constants)
+	mu     sync.Mutex
+	jobs   []jitJob
+	done   []*jitResult
+	ready  atomic.Bool // done has something
+	asked  map[uint32]bool
+	alive  bool // the goroutine is running (under mu)
+	wake   chan struct{}
+	ttook  time.Duration // spent translating there (under mu)
+	tcount int
+}
+
+type jitJob struct {
+	pc     uint32
+	shared bool
+	submit uint64
+}
+
+// JITBackground has this CPU's blocks translated on another goroutine
+// (see jitBG). Off by default; not with the checker.
+func (c *CPU) JITBackground(on bool) {
+	j := c.jit
+	if j == nil {
+		return
+	}
+	if !on {
+		j.bg = nil
+		return
+	}
+	if j.bg == nil {
+		j.bg = &jitBG{w: &jit{mem: j.mem, lim: j.lim}, asked: map[uint32]bool{}, wake: make(chan struct{}, 1)}
+	}
+}
+
+// JITBackgroundOn says whether JITBackground is on.
+func (c *CPU) JITBackgroundOn() bool { return c.jit != nil && c.jit.bg != nil }
+
+// JITBackgroundWork is how many blocks the helper translated and how long
+// that took.
+func (c *CPU) JITBackgroundWork() (int, time.Duration) {
+	if c.jit == nil || c.jit.bg == nil {
+		return 0, 0
+	}
+	b := c.jit.bg
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.tcount, b.ttook
+}
+
+func (j *jit) bgAsk(c *CPU, pc uint32) {
+	b := j.bg
+	if b.asked[pc] {
+		return
+	}
+	b.asked[pc] = true
+	b.mu.Lock()
+	b.jobs = append(b.jobs, jitJob{pc, c.sharedMem, j.writes})
+	start := !b.alive
+	b.alive = true
+	b.mu.Unlock()
+	if start {
+		go b.loop(c.Ram)
+	} else {
+		select {
+		case b.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// loop is the helper goroutine: it translates what is asked, and ends
+// after a while with nothing to do.
+func (b *jitBG) loop(ram []byte) {
+	for {
+		b.mu.Lock()
+		if len(b.jobs) == 0 {
+			b.mu.Unlock()
+			select {
+			case <-b.wake:
+				continue
+			case <-time.After(2 * time.Second):
+			}
+			b.mu.Lock()
+			if len(b.jobs) == 0 {
+				b.alive = false
+				b.mu.Unlock()
+				return
+			}
+		}
+		job := b.jobs[0]
+		b.jobs = b.jobs[1:]
+		b.mu.Unlock()
+		t0 := time.Now()
+		r := b.w.gen(ram, job.pc, job.shared)
+		d := time.Since(t0)
+		if r == nil {
+			r = &jitResult{pc: job.pc, n: -1}
+		}
+		r.submit = job.submit
+		b.mu.Lock()
+		b.done = append(b.done, r)
+		b.ttook += d
+		b.tcount++
+		b.ready.Store(true)
+		b.mu.Unlock()
+	}
+}
+
+// bgTake places what the helper has translated; it reports whether it
+// placed anything (a link the caller was about to make may be gone).
+func (j *jit) bgTake() bool {
+	b := j.bg
+	b.mu.Lock()
+	done := b.done
+	b.done = nil
+	b.ready.Store(false)
+	b.mu.Unlock()
+	placed := false
+	for _, r := range done {
+		delete(b.asked, r.pc)
+		if r.n < 0 || j.stale(r) {
+			continue
+		}
+		if e := j.peek(r.pc); e == nil || e.code != 0 {
+			continue // forgotten meanwhile, or translated here already
+		}
+		code, n := j.install(r)
+		placed = true
+		e := j.peek(r.pc)
+		if e == nil {
+			j.find(r.pc)
+			e = j.peek(r.pc)
+		}
+		if e != nil {
+			e.tag, e.code, e.n = r.pc+1, code, uint16(n)
+		}
+	}
+	return placed
+}
+
+// stale: code the result was translated from may have been written since.
+func (j *jit) stale(r *jitResult) bool {
+	if j.allGen > r.submit {
+		return true
+	}
+	if j.pageGen[r.pc>>12] > r.submit {
+		return true
+	}
+	for _, p := range r.inlined {
+		if j.pageGen[p] > r.submit {
+			return true
+		}
+	}
+	return false
 }

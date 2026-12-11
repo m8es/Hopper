@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.33.29 (11 December 2026)
+- Smart Cycle: a game no longer sometimes stops just as it starts ("the app aborted", Mono's
+  generic-sharing assertion) or freezes in its first seconds. In tests about one start in fifteen
+  did, when the second processor for Unity's helper threads ran from the very first frame. The
+  second processor now starts ten seconds into the game, and none of the test starts since has
+  stopped or frozen.
+- Smart Cycle: after waiting on a condition, the game's main thread took its lock back even while
+  a helper thread still had it, which with two processors let both into the same work at once.
+  It now waits for the lock.
+- Smart Cycle, for trying out (both off unless set before starting Hopper):
+  - HOPPER_CORES=3 or 4 tells the game of more processors and runs Unity's helper threads on two
+    or three helper processors (2, the default, is as before; 1 turns the helper off).
+  - HOPPER_SMOOTH=1 or 2 holds the picture back one or two frames, so that a frame that runs a
+    little long is made up before it reaches the screen instead of showing as a stutter; it adds
+    17 ms of delay to the controls per frame held.
+- Smart Cycle: "Reset progress" works for the Smart Cycle games (it found nothing to reset: the
+  games keep their saves in a folder named after the game's package, which it did not look in).
+- Translator: one more instruction (UXTB16) translated.
+
 ## 0.33.28 (11 December 2026)
 - Smart Cycle: the games' clock keeps real time. Hopper counted the game's own work on top of
   the time between pictures, so a game saw about two seconds pass for every real one (Barbie
