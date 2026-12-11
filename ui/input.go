@@ -292,14 +292,13 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 		}
 	}
 	if fromPad && s != nil && s.IsSmartCycle() {
-		// the stick and pad steer and work the joystick at once (the game
-		// listens to whichever it needs)
+		// the direction pad is the bike's joystick (menus); the left stick
+		// only steers (SmartCycleAnalog), since a game can take the
+		// joystick in a race too: Hot Wheels starts its race again on
+		// joystick right
 		if i, ok := map[string]int{"up": 0, "right": 1, "down": 2, "left": 3}[ac.id]; ok {
 			if playing || !down {
 				s.SmartCycleButton([]string{"up", "right", "down", "left"}[i], down)
-				if i == 1 || i == 3 {
-					s.SmartCycleButton(map[int]string{1: "steerright", 3: "steerleft"}[i], down)
-				}
 			}
 			return
 		}
@@ -686,11 +685,12 @@ func (a *App) PadState(in PadInput) {
 			a.applyTilt()
 		}
 	}
+	smartCycle := a.Sess != nil && a.Sess.IsSmartCycle() // the stick steers it (SmartCycleAnalog)
 	for _, ac := range actions {
 		b := a.padFor(ac.id)
 		down := b >= 0 && bits&(1<<uint(b)) != 0
 		was := b >= 0 && a.padBits&(1<<uint(b)) != 0
-		if i, ok := map[string]int{"up": 0, "right": 1, "down": 2, "left": 3}[ac.id]; ok {
+		if i, ok := map[string]int{"up": 0, "right": 1, "down": 2, "left": 3}[ac.id]; ok && !smartCycle {
 			down = down || stick[i]
 			was = was || a.padStick[i]
 		}
@@ -924,7 +924,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"V.Flash: the arrows are the joystick, Enter or Space Enter, Z X C V the red, yellow, green and blue buttons, H Help, Esc or Backspace Exit, A the L/R button. On a controller: A Enter, B Exit, X Y and the bumpers red, yellow, green, blue. There is no sound yet.",
 		"V.Smile Baby: Z X C V B are the yellow, blue, orange, green and red keys, N the cloud, Space or Enter the ball, Esc Exit, 1 2 3 the mode switch.",
 		"Telestory: Left and Right turn the page, Z X C V are the red, blue, yellow and green buttons, R Read To Me, Enter or Esc Menu. On a controller: A B X Y red, blue, yellow, green; the bumpers turn the page. On the headphones screen, red (TV) shows the pictures; green (No TV) is the toy's listen-only mode, with a blank screen: Ctrl+R (or Restart rather than Continue) brings the choice back.",
-		"Smart Cycle: the keyboard is the bike. Up pedals (hold Shift as well to pedal hard), Down pedals backwards, Left and Right turn the handlebar. W A S D are the joystick and Enter or Space its button (Select in the menus); Backspace is Back; Z and X are the left and right handlebar buttons, and the mouse touches the screen. Where a menu waits on a picture of the bike, press Z (or pedal). On a controller, as in a racing game: the right trigger pedals (the further it is pressed, the faster), the left trigger pedals backwards, and the left stick steers as far as it leans; the stick and pad are also the joystick and A its button; the bumpers are the handlebar buttons and Start is Back. B, Y and X pedal too (normal, hard, backwards).",
+		"Smart Cycle: the keyboard is the bike. Up pedals (hold Shift as well to pedal hard), Down pedals backwards, Left and Right turn the handlebar. W A S D are the joystick and Enter or Space its button (Select in the menus); Backspace is Back; Z and X are the left and right handlebar buttons, and the mouse touches the screen. Where a menu waits on a picture of the bike, press Z (or pedal). On a controller, as in a racing game: the right trigger pedals (the further it is pressed, the faster), the left trigger pedals backwards, and the left stick steers as far as it leans; the direction pad is the joystick (for menus) and A its button; the bumpers are the handlebar buttons and Start is Back. B, Y and X pedal too (normal, hard, backwards).",
 		"Plug & Play: the arrows are the joystick, Space A, Backspace B, C the C button, Enter or Esc Menu; the blaster games aim with the mouse.",
 		"SmarTV Adventures: the arrows move, Space or Z is OK, Enter or Esc pauses, X (or Backspace), C and D the other buttons. On a controller: A OK, B and the bumpers the others, Start pause.",
 		"Pixter, Pixter Color and Pixter Multimedia: click or drag to touch with the stylus; the dark strip under the Pixter and Pixter Color screens is the row of printed buttons. The Multimedia's pad is the arrows, A is Space or Z and B Backspace or X (A and B on a controller).",
