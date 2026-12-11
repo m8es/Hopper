@@ -584,7 +584,7 @@ func (m *Machine) AndroidStepFor(dt time.Duration) bool {
 	if m.Halt != "" {
 		return false
 	}
-	m.ticks += min(max(int64(dt.Seconds()*tickRate+0.5), tickRate/240), tickRate/15)
+	m.advance(min(max(int64(dt.Seconds()*tickRate+0.5), tickRate/240), tickRate/15))
 	m.AndroidVsync()
 	m.runJavaQueue()
 	t0 := time.Now()

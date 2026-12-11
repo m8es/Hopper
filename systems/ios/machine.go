@@ -39,31 +39,36 @@ type Machine struct {
 	bike bikeState // the Smart Cycle's bike (smartcycle.go)
 	// AndroidTV makes an Android app see a TV box (a remote, no touch
 	// screen): set before AndroidStart
-	AndroidTV     bool
-	fontsByName   map[string]*ttf.Font                   // the app's own fonts (fonts.go)
-	mkFont        func(name uint32, size float32) uint32 // makes a UIFont (widgets.go)
-	mixr          *mixer                                 // sound output (mixer.go)
-	inDisplay     map[uint32]bool                        // layers whose -display is running
-	caAnims       map[uint32][]*runningAnim              // layer -> its running animations
-	audioEnds     []audioEnd
-	finishAudio   func()
-	appeared      map[uint32]bool // view controllers that have had viewDidAppear:
-	loadNib       func(name string, owner, ext uint32) uint32
-	skew          float64 // emulated time a nested run loop let pass
-	touchEndHooks []func(t *touchState)
-	glCrop        func(t *glTex) ([4]float32, bool)
-	logged        map[string]bool
-	CPU           *arm.CPU
-	helper        *helperCore // the second processor, when on (cores.go)
-	big           sync.Mutex  // the Machine, with the helper on (cores.go)
-	RAM           []byte
-	App           *App
-	Android       *AndroidApp // set when running an Android app (android.go)
-	libs          []*ELFLib   // its libraries
-	jni           *jniState   // its Java (jni.go)
-	glSetCurrent  func(g *glCtx)
-	rq            *rasterQueue // triangles waiting to be drawn (glfast.go)
-	gpu           *gpuState    // the PC's OpenGL, when it draws (gpu.go)
+	AndroidTV   bool
+	fontsByName map[string]*ttf.Font                   // the app's own fonts (fonts.go)
+	mkFont      func(name uint32, size float32) uint32 // makes a UIFont (widgets.go)
+	mixr        *mixer                                 // sound output (mixer.go)
+	inDisplay   map[uint32]bool                        // layers whose -display is running
+	caAnims     map[uint32][]*runningAnim              // layer -> its running animations
+	audioEnds   []audioEnd
+	finishAudio func()
+	appeared    map[uint32]bool // view controllers that have had viewDidAppear:
+	loadNib     func(name string, owner, ext uint32) uint32
+	skew        float64 // emulated time a nested run loop let pass
+	// the clock (clock, advance): where it stood when this frame began
+	// (clockAt and clockFrame alike), and the instructions and skew then
+	clockAt, clockFrame float64
+	clockIns            uint64
+	clockSkew           float64
+	touchEndHooks       []func(t *touchState)
+	glCrop              func(t *glTex) ([4]float32, bool)
+	logged              map[string]bool
+	CPU                 *arm.CPU
+	helper              *helperCore // the second processor, when on (cores.go)
+	big                 sync.Mutex  // the Machine, with the helper on (cores.go)
+	RAM                 []byte
+	App                 *App
+	Android             *AndroidApp // set when running an Android app (android.go)
+	libs                []*ELFLib   // its libraries
+	jni                 *jniState   // its Java (jni.go)
+	glSetCurrent        func(g *glCtx)
+	rq                  *rasterQueue // triangles waiting to be drawn (glfast.go)
+	gpu                 *gpuState    // the PC's OpenGL, when it draws (gpu.go)
 	// UseGPU asks for an Android game to be drawn by the PC's graphics
 	// card (set before AndroidStart; Hopper's own drawing stays if the
 	// card can't be used). GPULog is told what came of it.
@@ -150,7 +155,20 @@ const tickRate = 960000
 // clock is seconds since the app started: emulated time, advanced by
 // each frame, so runs repeat exactly and timers keep pace with frames.
 func (m *Machine) clock() float64 {
-	return float64(m.ticks)/tickRate + float64(m.mainCPU().Insns)*1e-9 + m.skew
+	return m.clockAt + float64(m.mainCPU().Insns-m.clockIns)*1e-9 + m.skew - m.clockSkew
+}
+
+// advance lets dt (in ticks) of the app's time pass at the start of a
+// frame. Within a frame the clock moves on with the instructions run and
+// the waits (skew); a frame begins dt after the one before, or where the
+// clock already is when the work in between took longer, so that the
+// clock keeps real pace and never goes back. (It added the instructions
+// on top of the frames' time, which ran it at about twice real time in
+// a Unity game: 12 million instructions a frame are 12 ms more.)
+func (m *Machine) advance(dt int64) {
+	m.ticks += dt
+	at := max(m.clockFrame+float64(dt)/tickRate, m.clock())
+	m.clockAt, m.clockFrame, m.clockIns, m.clockSkew = at, at, m.mainCPU().Insns, m.skew
 }
 
 // Now is the emulated wall clock: the start time plus emulated time, so
