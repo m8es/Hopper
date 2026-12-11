@@ -203,3 +203,16 @@ func decodeETC(data []byte, w, h int, fmt uint32) (pix []byte, ok bool) {
 	}
 	return pix, true
 }
+
+// etcSize is the byte size of an ETC texture of w×h texels in GL format f,
+// or 0 for a format that isn't ETC.
+func etcSize(w, h int, f uint32) int {
+	blocks := ((w + 3) / 4) * ((h + 3) / 4)
+	switch f {
+	case 0x8D64, 0x9274, 0x9275, 0x9276, 0x9277:
+		return blocks * 8
+	case 0x9278, 0x9279:
+		return blocks * 16
+	}
+	return 0
+}

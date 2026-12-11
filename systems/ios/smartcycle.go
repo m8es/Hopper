@@ -9,6 +9,7 @@ package ios
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -16,9 +17,7 @@ import (
 // Bike is the bike's state.
 type Bike struct {
 	// Pedal is the pedalling speed, 0 (stopped) to 30 (as hard as a child
-	// pedals), negative backwards. The games read the bike's PEDAL_SPEED
-	// as a fraction, -1 to 1 (float.Parse, then clamped), so it is sent
-	// as Pedal/30.
+	// pedals), negative backwards; sent as PEDAL_SPEED by pedalFraction.
 	Pedal int
 	// Steer is the handlebar, -4 (full left) .. 4 (full right).
 	Steer int
@@ -111,11 +110,22 @@ func (m *Machine) AndroidSendMessage(obj, method, msg string) {
 	m.CallNative(up+"[B)V", 0, j.newString(obj), j.newString(method), arr)
 }
 
-// pedalFraction is the bike's PEDAL_SPEED for a pedalling speed: the
-// games clamp it to -1..1 (so anything over 1 was full speed), and Hot
-// Wheels' car takes it unclamped as its throttle.
+// pedalFraction is the bike's PEDAL_SPEED for a pedalling speed. The
+// games read it two ways: most clamp it to -1..1 (ApiEvents'
+// PedalSpeedUpdate: Barbie, SpongeBob and Tech City drive by that), while
+// Hot Wheels' and Blaze's cars divide the raw value by 3.5 and Blaze's
+// mini-games take 1.6 times it, up to 4 (its "pedal fast" ramp needs
+// about 2.5). So a real bike pedalled hard sends about 3.5. The first half
+// of Hopper's range (0-15) goes to 0..1, where the clamped games feel it
+// all, and the second half on to 3.5.
 func pedalFraction(p int) string {
-	return strconv.FormatFloat(min(max(float64(p)/30, -1), 1), 'f', 2, 64)
+	t := min(max(float64(p)/30, -1), 1)
+	a := math.Abs(t)
+	r := 2 * a
+	if a > 0.5 {
+		r = 1 + 5*(a-0.5)
+	}
+	return strconv.FormatFloat(math.Copysign(r, t), 'f', 2, 64)
 }
 
 // AndroidBike passes the bike's state to a Smart Cycle game: what changed

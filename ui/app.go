@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -13,7 +14,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.33.30"
+const Version = "0.33.31"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -96,6 +97,9 @@ type Settings struct {
 	// LeapPad without its base ROM: play the books' speech with Hopper's
 	// stand-in codebook (0 off, 1 on)
 	PadVoice int `json:"leappadVoice"`
+	// Smart Cycle: pictures held back so a slow frame is made up before
+	// it shows (0-2; emu.SmoothFrames)
+	SmartSmooth int `json:"smartCycleSmoothFrames"`
 	// Updates
 	NoUpdateCheck   bool              `json:"noUpdateCheck"`
 	LastUpdateCheck time.Time         `json:"lastUpdateCheck"`
@@ -282,6 +286,8 @@ func NewApp(dir string, scale float64) *App {
 	if a.Set.HD < 1 || a.Set.HD > 4 {
 		a.Set.HD = 1
 	}
+	a.Set.SmartSmooth = max(0, min(a.Set.SmartSmooth, 2))
+	emu.SmoothFrames = strconv.Itoa(a.Set.SmartSmooth)
 	a.baseScale = scale
 	a.applyLook()
 	for _, sys := range emu.Systems {
@@ -1997,6 +2003,11 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	y += a.choice(c, x2, y, half, "Size", "Text and buttons.", []string{"Normal", "Large", "Largest"}, a.Set.TextSize, func(i int) { a.Set.TextSize = i; a.save(); a.applyLook() })
 	a.toggle(c, x, y, half, "Keep my place", "Closing a game saves the moment for \"Continue\".", !a.Set.NoResume, func() { a.Set.NoResume = !a.Set.NoResume; a.save() })
 	y += a.toggle(c, x2, y, half, "Use the PC's microphone", "Only while the LeapPad2 records your voice.", !a.Set.NoMic, func() { a.Set.NoMic = !a.Set.NoMic; a.save() })
+	y += a.choice(c, x, y, w, "Smart Cycle smoothness", "Hides stutters; adds a little delay to the controls. From the next game.", []string{"Off", "1 frame", "2 frames"}, a.Set.SmartSmooth, func(i int) {
+		a.Set.SmartSmooth = i
+		emu.SmoothFrames = strconv.Itoa(i)
+		a.save()
+	})
 	y += a.choice(c, x, y, w, "Volume", "Every console's sound. Each console's own volume is on the play window's bar.", volumeNames(), volumeIndex(a.masterVolume()), func(i int) {
 		a.Set.Volume = volumeSteps[i]
 		a.save()

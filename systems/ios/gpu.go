@@ -41,6 +41,7 @@ type gpuState struct {
 	elems     map[uint32][]byte
 	tmp       []byte
 	es        bool
+	etc       bool // the card takes ETC1/ETC2 textures compressed
 	missing   map[string]bool
 	errs      map[string]int
 	src       map[uint32]string // shaders' sources, for the log
@@ -414,6 +415,8 @@ func (m *Machine) startGPU() error {
 		return string(b)
 	}
 	log("gpu: %s; %s; %s; %s", h.Info(), str(0x1F00), str(0x1F01), str(0x1F02))
+	// OpenGL ES 3 takes ETC1 and ETC2 textures as they are
+	s.etc = s.es && strings.HasPrefix(str(0x1F02), "OpenGL ES 3") && os.Getenv("HOPPER_ETC") != "decode"
 	// (HOPPER_READBACK=now: wait for each frame's picture as before)
 	s.pboOK = s.proc("glMapBufferRange") != 0 && s.proc("glUnmapBuffer") != 0 && s.proc("glBufferData") != 0 && os.Getenv("HOPPER_READBACK") != "now"
 	// the window: colour, and depth with stencil
@@ -783,6 +786,26 @@ func (m *Machine) registerGPU() {
 		target, level, f, w, h, size, data := m.Arg(0), m.Arg(1), m.Arg(2), int(int32(m.Arg(3))), int(int32(m.Arg(4))), m.Arg(6), m.Arg(7)
 		if w <= 0 || h <= 0 || w > 1<<14 || h > 1<<14 || uint64(data)+uint64(size) > uint64(len(m.RAM)) {
 			return
+		}
+		if s.etc && etcSize(w, h, f) == int(size) {
+			// handed over compressed: no decoding here, a quarter or
+			// less of the data to the card (ETC2's RGB8 reads ETC1 too)
+			f2 := f
+			if f == 0x8D64 {
+				f2 = 0x9274
+			}
+			for s.h.Call(s.proc("glGetError"), "") != 0 { // older errors are not ours
+			}
+			b := m.bytes(data, size)
+			s.call("glCompressedTexImage2D", "iiiiiiip", uintptr(target), uintptr(level), uintptr(f2), uintptr(w), uintptr(h), 0, uintptr(size), uintptr(unsafe.Pointer(&b[0])))
+			if s.h.Call(s.proc("glGetError"), "") == 0 {
+				return
+			}
+			if !s.missing["etc"] {
+				s.missing["etc"] = true
+				s.log("gpu: the card refused an ETC texture (format %#x); decoding them", f)
+			}
+			s.etc = false
 		}
 		var pix []byte
 		switch f {
