@@ -105,3 +105,33 @@ func TestAllocOddRun(t *testing.T) {
 		t.Fatalf("the 12 KB run is lost (%#x %v)", p, ok)
 	}
 }
+
+// memalign: a wide alignment is honoured, free and realloc of the address
+// it gave work, and 16 (every block's own) costs nothing extra.
+func TestMemalign(t *testing.T) {
+	m := &Machine{RAM: make([]byte, 0x100000+8<<20)}
+	m.heap.init(0x100000, 0x100000+8<<20)
+	p := m.memalign(16, 100)
+	if p&15 != 0 || m.blockSize(p) != 112 {
+		t.Fatalf("memalign(16, 100) gave %#x of %d bytes", p, m.blockSize(p))
+	}
+	m.free(p)
+	for k := 0; k < 8; k++ {
+		used := m.heap.used
+		q := m.memalign(256, 1000)
+		if q&255 != 0 {
+			t.Fatalf("memalign(256) gave %#x", q)
+		}
+		m.RAM[q] = 7
+		r := m.realloc(q, 3000)
+		if r == 0 || m.RAM[r] != 7 {
+			t.Fatalf("realloc of %#x gave %#x holding %d", q, r, m.RAM[r])
+		}
+		m.free(r)
+		q = m.memalign(64, 50)
+		m.free(q)
+		if m.heap.used != used || len(m.aligned) != 0 {
+			t.Fatalf("round %d: %d bytes still used (%d before), %d aligned left", k, m.heap.used, used, len(m.aligned))
+		}
+	}
+}

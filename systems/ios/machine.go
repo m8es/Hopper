@@ -94,9 +94,10 @@ type Machine struct {
 	guestCode uint32 // where the next routine of guestRoutine goes
 	importIdx map[string]int
 	heap      allocator
-	retHit    int    // return traps seen
-	retDone   []bool // per active Call: its return trap was hit
-	depth     int    // nested calls from Go into guest code
+	aligned   map[uint32]uint32 // memalign's addresses past the start of their block: the block
+	retHit    int               // return traps seen
+	retDone   []bool            // per active Call: its return trap was hit
+	depth     int               // nested calls from Go into guest code
 	Trace     bool
 	Lenient   bool           // unimplemented calls return 0 instead of stopping (for surveying an app)
 	missing   map[string]int // imports called that have no implementation

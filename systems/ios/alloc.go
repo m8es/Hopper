@@ -261,9 +261,33 @@ func (m *Machine) malloc(n uint32) uint32 {
 }
 
 func (m *Machine) free(p uint32) {
-	if p != 0 {
-		m.heap.release(p)
+	if p != 0 && !m.heap.release(p) {
+		if raw, ok := m.aligned[p]; ok {
+			delete(m.aligned, p)
+			m.heap.release(raw)
+		}
 	}
+}
+
+// memalign allocates n bytes at a multiple of al (a power of two). Every
+// block starts at a multiple of 16; a wider alignment takes a block al
+// bytes larger, and free finds the block from the address given out.
+func (m *Machine) memalign(al, n uint32) uint32 {
+	if al <= 16 || al&(al-1) != 0 {
+		return m.malloc(n)
+	}
+	p := m.malloc(n + al)
+	if p == 0 {
+		return 0
+	}
+	q := (p + al - 1) &^ (al - 1)
+	if q != p {
+		if m.aligned == nil {
+			m.aligned = map[uint32]uint32{}
+		}
+		m.aligned[q] = p
+	}
+	return q
 }
 
 func (m *Machine) realloc(p, n uint32) uint32 {
@@ -271,6 +295,10 @@ func (m *Machine) realloc(p, n uint32) uint32 {
 		return m.malloc(n)
 	}
 	old, ok := m.heap.size(p)
+	if raw, al := m.aligned[p]; !ok && al {
+		old, ok = m.heap.size(raw)
+		old -= p - raw
+	}
 	if !ok {
 		m.stop(fmt.Sprintf("realloc of %#x, which isn't a heap block", p))
 		return 0

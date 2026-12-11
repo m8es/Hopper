@@ -155,11 +155,7 @@ func registerAndroid(m *Machine) {
 		m.stop("assertion failed: " + m.cstring(m.Arg(3)) + " (" + m.cstring(m.Arg(0)) + ")")
 	})
 	reg("_bsd_signal", ret0)
-	reg("_memalign", func(m *Machine) {
-		al, n := max(m.Arg(0), 16), m.Arg(1)
-		p := m.malloc(n + al)
-		m.Ret((p + al - 1) &^ (al - 1))
-	})
+	reg("_memalign", func(m *Machine) { m.Ret(m.memalign(m.Arg(0), m.Arg(1))) })
 	alias("dlmalloc", "malloc")
 	reg("_gettid", func(m *Machine) { m.Ret(1000 + m.curThreadID()) })
 	reg("_getpriority", ret0)

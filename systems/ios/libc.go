@@ -42,8 +42,7 @@ func registerLibc(m *Machine) {
 	reg("_free", func(m *Machine) { m.free(m.Arg(0)) })
 	reg("_malloc_size", func(m *Machine) { m.Ret(m.blockSize(m.Arg(0))) })
 	reg("_posix_memalign", func(m *Machine) {
-		p := m.malloc(max(m.Arg(2), m.Arg(1)))
-		m.w32(m.Arg(0), p)
+		m.w32(m.Arg(0), m.memalign(m.Arg(1), m.Arg(2)))
 		m.Ret(0)
 	})
 	mmove := func(m *Machine) {
