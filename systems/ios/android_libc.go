@@ -1176,6 +1176,15 @@ func (m *Machine) guestMem() {
 	at := m.guestRoutine("___aeabi_memcpy", guestMemcpy...)
 	m.guestSame("___aeabi_memcpy4", at)
 	m.guestSame("___aeabi_memcpy8", at)
+	if at != 0 && m.guestCode != 0 {
+		// C's memcpy(dest, src, n) is the same but for returning dest
+		here := m.guestCode
+		m.guestRoutine("_memcpy",
+			0xe92d4001, // push {r0, lr}
+			0xeb000000|(at-(here+4+8))>>2&0xffffff, // bl __aeabi_memcpy's
+			0xe8bd8001, // pop {r0, pc}
+		)
+	}
 	at = m.guestRoutine("___aeabi_memset", guestMemset...)
 	m.guestSame("___aeabi_memset4", at)
 	m.guestSame("___aeabi_memset8", at)
