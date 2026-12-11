@@ -194,7 +194,8 @@ func (s *Session) IsIQuest() bool { return s.iq != nil }
 
 // IQuestKey presses or lets go of an iQuest key: a character of
 // iquest.Keys ('A'-'Z' upper case, '0'-'9', '.', ' ', '-', '+'), or "up",
-// "down", "left", "right", "answer" or "menu". After the console has
+// "down", "left", "right", "enter", "del", "a" (the matrix key the console
+// calls a) or "menu". After the console has
 // switched itself off, any key turns it on again.
 func (s *Session) IQuestKey(name string, down bool) {
 	if s.iq == nil {
@@ -208,7 +209,7 @@ func (s *Session) IQuestKey(name string, down bool) {
 		m.Reset()
 		return
 	}
-	if ch, ok := map[string]byte{"up": 'u', "down": 'd', "left": 'l', "right": 'r', "answer": 'a', "menu": 'm'}[name]; ok {
+	if ch, ok := map[string]byte{"up": 'u', "down": 'd', "left": 'l', "right": 'r', "enter": '\n', "del": '\b', "a": 'a', "menu": 'm'}[name]; ok {
 		m.SetKey(ch, down)
 		return
 	}

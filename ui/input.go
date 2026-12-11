@@ -1682,8 +1682,8 @@ func explorerOn(s *emu.Session) (x, y, w, h int, ok bool) {
 
 // iquestKey passes the PC keyboard to a running iQuest, which has a keyboard
 // of its own: letters, digits, the arrows, space, '.', '-' and '+' (its
-// volume), Enter for its Answer key and Esc for Menu. Other keys keep their
-// Hopper meaning.
+// volume), Enter, Backspace or Delete for Del, Esc for Menu and Tab for the
+// key its software calls "a". Other keys keep their Hopper meaning.
 func (a *App) iquestKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsIQuest() || !a.PlayOpen {
 		return false
@@ -1697,7 +1697,7 @@ func (a *App) iquestKey(vk uint32, down bool) bool {
 	default:
 		name = map[uint32]string{
 			0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
-			0x0d: "answer", 0x1b: "menu", 0xbe: ".", 0x6e: ".",
+			0x0d: "enter", 0x08: "del", 0x2e: "del", 0x1b: "menu", 0x09: "a", 0xbe: ".", 0x6e: ".",
 			0xbd: "-", 0x6d: "-", 0xbb: "+", 0x6b: "+",
 		}[vk]
 	}

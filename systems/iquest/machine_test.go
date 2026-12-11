@@ -72,3 +72,16 @@ func TestClockSeconds(t *testing.T) {
 		t.Fatalf("clock %d", v)
 	}
 }
+
+func TestEnterDel(t *testing.T) {
+	m := New(make([]byte, 0x8000))
+	m.SetKey('\n', true)
+	if v := m.readReg(0x48); v&3 != 2 {
+		t.Fatalf("Enter: FC48 %02x", v)
+	}
+	m.SetKey('\b', true)
+	m.SetKey('\n', false)
+	if v := m.readReg(0x48); v&3 != 1 {
+		t.Fatalf("Del: FC48 %02x", v)
+	}
+}

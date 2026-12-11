@@ -780,7 +780,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
-		a.toast("iQuest: the PC keyboard is its keyboard; Enter is Answer and Esc is Menu. When it switches itself off, any key turns it on again")
+		a.toast("iQuest: the PC keyboard is its keyboard; Backspace is Del and Esc is Menu. When it switches itself off, any key turns it on again")
 	case "vreader":
 		path := ""
 		if cart != "" {

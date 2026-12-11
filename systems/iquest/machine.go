@@ -12,7 +12,8 @@
 //     of each byte in bit 7; drawn at 0xC260 and copied to 0xC530 to show.
 //   - FC01-FC04: a 32-bit clock in seconds (the auto power-off counts 180).
 //   - Keyboard: FC49 low selects one of 6 rows, FC1F reads 8 columns, low
-//     while pressed. FC48 bits 0-1 are two more switches, low when closed.
+//     while pressed. Enter and Del are outside the matrix: FC48 bits 0 and
+//     1, low while pressed.
 //   - Timer 0 counts a 160 kHz pin (a 1 ms tick), timer 1 an 8 kHz pin
 //     (the keyboard scan), as on the LeapPad.
 package iquest
@@ -49,7 +50,8 @@ const (
 
 // Keys is the keyboard, row by row (row r, column c is Keys[r*8+c]), as the
 // console's own character table has it. Lower-case letters are the special
-// keys: d u r l the arrows, a Answer, m Menu; '-' and '+' are the volume.
+// keys: d u r l the arrows, m Menu; '-' and '+' are the volume. Enter and
+// Del are not in the matrix (see SetKey).
 const Keys = "12345678" + "QWERTYUI" + "ASDFGHJK" + "ZXCVBNM." + "  aLPO09" + "durl-+m "
 
 // rowBits is the FC49 pattern (inverted) that selects each keyboard row.
@@ -68,7 +70,8 @@ type Machine struct {
 
 	// Down holds the keys pressed: bit c of Down[r] is row r, column c.
 	Down [6]byte
-	// Switch holds FC48's two switches: bit set while closed.
+	// Switch holds the keys on FC48: bit 0 Enter, bit 1 Del, set while
+	// pressed.
 	Switch byte
 
 	// Clock is how many times faster than CPUHz the CPU runs (0 or 1: as
@@ -359,8 +362,16 @@ func (m *Machine) Screen(pix []byte) {
 }
 
 // SetKey presses or lets go of the key with character ch in Keys (for a
-// repeated character, the first).
+// repeated character, the first), or Enter ('\n') or Del ('\b').
 func (m *Machine) SetKey(ch byte, down bool) {
+	if bit := map[byte]byte{'\n': 1, '\b': 2}[ch]; bit != 0 {
+		if down {
+			m.Switch |= bit
+		} else {
+			m.Switch &^= bit
+		}
+		return
+	}
 	for i := 0; i < len(Keys); i++ {
 		if Keys[i] == ch {
 			m.SetKeyAt(i/8, i%8, down)
