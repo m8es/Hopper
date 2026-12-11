@@ -2035,10 +2035,10 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 		j.blocksOn = map[uint32][]uint32{}
 	}
 	j.blocksOn[pc>>12] = append(j.blocksOn[pc>>12], pc)
+	if j.ics == nil && len(j.icOffs)+len(j.icCold) > 0 {
+		j.ics = map[uintptr]bool{}
+	}
 	for _, off := range j.icOffs {
-		if j.ics == nil {
-			j.ics = map[uintptr]bool{}
-		}
 		j.ics[base+uintptr(off)] = true
 	}
 	for _, off := range j.icCold {
