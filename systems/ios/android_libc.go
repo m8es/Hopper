@@ -11,6 +11,7 @@ import (
 	"hash/crc32"
 	"io"
 	"math"
+	"os"
 	"strings"
 	"unicode"
 )
@@ -903,12 +904,19 @@ func registerAndroid(m *Machine) {
 	androidGLExtensions(m)
 }
 
+// androidExtraGL is what androidGLExtensions adds: ETC1, and (Unity's test
+// for ETC2 and EAC on a card that isn't OpenGL ES 3) GL_ARB_ES3_compatibility.
+var androidExtraGL = " GL_OES_compressed_ETC1_RGB8_texture GL_ARB_ES3_compatibility"
+
 // androidGLExtensions adds to the graphics card's extensions what an
 // Android phone's card says it takes: ETC1 textures. Without it Unity
 // unpacks every ETC texture in its own ARM code (about half of Barbie's
 // loading time); with it the textures go to the card as they are
 // (glCompressedTexImage2D).
 func androidGLExtensions(m *Machine) {
+	if os.Getenv("HOPPER_NOETC2") != "" {
+		androidExtraGL = " GL_OES_compressed_ETC1_RGB8_texture"
+	}
 	i, ok := m.importIdx["_glGetString"]
 	if !ok || m.imports[i].fn == nil {
 		return
@@ -922,7 +930,7 @@ func androidGLExtensions(m *Machine) {
 			return
 		}
 		if ext == 0 {
-			ext = m.newCString(m.cstring(m.CPU.R[0]) + " GL_OES_compressed_ETC1_RGB8_texture")
+			ext = m.newCString(m.cstring(m.CPU.R[0]) + androidExtraGL)
 		}
 		m.Ret(ext)
 	})
