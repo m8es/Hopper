@@ -705,6 +705,62 @@ func TestJITLeaf(t *testing.T) {
 	}
 }
 
+// A NEON copy and sum done in place: VLD1/VST1 that move their base and
+// NEON arithmetic, as the interpreter leaves them.
+func TestJITLeafNEON(t *testing.T) {
+	prog := []uint32{
+		0xe3a05040, // 1000 mov r5, #64
+		0xe3a00a05, // 1004 mov r0, #0x5000
+		0xe3a01a07, // 1008 mov r1, #0x7000
+		0xe0800205, // 100c add r0, r0, r5, lsl #4
+		0xe0811205, // 1010 add r1, r1, r5, lsl #4
+		0xeb0007fa, // 1014 bl 3004
+		0xe5914000, // 1018 ldr r4, [r1]
+		0xe0866004, // 101c add r6, r6, r4
+		0xe2555001, // 1020 subs r5, r5, #1
+		0x1afffff6, // 1024 bne 1004
+		0xeafffffe, // 1028 b .
+	}
+	leaf := []uint32{
+		0,
+		0xf420028d, // 3004 vld1.32 {d0-d3}, [r0]!
+		0xf2200840, // 3008 vadd.i32 q0, q0, q0
+		0xf2222842, // 300c vadd.i32 q1, q1, q1
+		0xf401028d, // 3010 vst1.32 {d0-d3}, [r1]!
+		0xe12fff1e, // 3014 bx lr
+	}
+	run := func(jit bool) *CPU {
+		ram := make([]byte, 2<<20)
+		c := New(ram, 0, nil)
+		c.Reset()
+		c.SetCPSR(ModeUSR, 0x1f)
+		c.CPACR = 0xf << 20
+		c.FPEXC = 1 << 30
+		for i, w := range prog {
+			binary.LittleEndian.PutUint32(ram[0x1000+4*i:], w)
+		}
+		for i, w := range leaf {
+			binary.LittleEndian.PutUint32(ram[0x3000+4*i:], w)
+		}
+		for i := 0x5000; i < 0x5800; i++ {
+			ram[i] = byte(i * 7)
+		}
+		if jit && !c.EnableJIT() {
+			t.Skip("no translator here")
+		}
+		c.Enter(0x1000)
+		c.Run(20000)
+		return c
+	}
+	a, b := run(true), run(false)
+	if a.R[6] != b.R[6] || a.R[0] != b.R[0] || a.R[1] != b.R[1] || a.R[14] != b.R[14] || string(a.Ram[0x7000:0x7800]) != string(b.Ram[0x7000:0x7800]) {
+		t.Errorf("translated r6 %#x r0 %#x r1 %#x lr %#x, interpreted r6 %#x r0 %#x r1 %#x lr %#x (or the stores differ)", a.R[6], a.R[0], a.R[1], a.R[14], b.R[6], b.R[0], b.R[1], b.R[14])
+	}
+	if b.R[6] == 0 || b.R[1] != 0x7000+16+32 {
+		t.Errorf("the program did not run as meant: r6 %#x r1 %#x", b.R[6], b.R[1])
+	}
+}
+
 // Every condition straight after each kind of flag-setting instruction
 // (the translator reads the PC's own flags there) against the interpreter.
 func TestJITConditionsAfterFlags(t *testing.T) {

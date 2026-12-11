@@ -695,6 +695,14 @@ type jitXBail struct {
 // leafInsn: may leaf take this instruction? Nothing that jumps, calls,
 // writes the PC or traps.
 func leafInsn(w uint32) bool {
+	if w>>25 == 0x79 {
+		return true // NEON's arithmetic: only its own registers
+	}
+	if w>>24 == 0xf4 {
+		// VLD and VST: the base may move, but not LR or PC
+		rn := w >> 16 & 15
+		return rn != 14 && rn != 15
+	}
 	if w>>28 != 0xe {
 		return false // (conditional ones would be fine; kept simple)
 	}
