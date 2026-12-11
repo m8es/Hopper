@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.33.31 (11 December 2026)
+- Smart Cycle: the pedal speed reaches the games on the bike's own scale. Blaze's "pedal fast"
+  challenges could not be passed: even a fully pressed trigger left the speedometer's needle
+  short of the green. Hot Wheels' and Blaze's cars only ever got about a third of their power,
+  so a light and a full press felt the same. Now a full press (or Shift) is full speed in every
+  game; Barbie, SpongeBob and Tech City reach their top speed from about half the trigger.
+- Smart Cycle: Settings has "Smart Cycle smoothness" (Off, 1 frame, 2 frames). It holds the
+  picture back that many frames, so a frame that runs a little long is made up before it shows
+  instead of showing as a stutter; each frame held adds about 17 ms between the controls and the
+  screen. It takes effect when the next game starts.
+- Smart Cycle: the games' compressed textures go to the graphics card as they are, instead of
+  being unpacked by Hopper first (10 to 20 ms for each large one), so new scenes and pop-ups load
+  with shorter pauses.
+- Hopper's frog now holds a potato.
+
 ## 0.33.30 (11 December 2026)
 - Smart Cycle: four processors by default (HOPPER_CORES still sets 1 to 8; Hopper uses at most
   one fewer than the PC has). On a test PC the busiest stretch of Barbie Dreamtopia took 12.1 ms

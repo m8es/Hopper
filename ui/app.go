@@ -14,7 +14,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.33.30"
+const Version = "0.33.31"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
