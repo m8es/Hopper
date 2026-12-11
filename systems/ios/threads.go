@@ -11,7 +11,9 @@ package ios
 
 import (
 	"math"
+	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"leapemu/core/arm"
 )
@@ -47,6 +49,55 @@ type mutexState struct {
 	owner   uint32 // thread id holding it, 0 free
 	count   int    // for recursive mutexes
 	waiting bool   // another thread is waiting to take it
+}
+
+// Android's mutexes keep their state in their own word (a bionic
+// pthread_mutex_t is one int), so that taking a free one, and letting go
+// of one taken once, are done by a few instructions of the app's own kind
+// (guestMutexLock, guestMutexUnlock) without leaving the translated code.
+// The word: the owner's thread id >> 8 in bits 16-31 (0: free), bits
+// 13-15 bionic's (the type and shared flags, kept as found), bit 12 set
+// while another thread waits for it, and the times taken in bits 0-11.
+const (
+	mxCount   = 0xfff
+	mxWaiters = 0x1000
+	mxKeep    = 0xe000
+)
+
+// casWord changes the word at a from old to new if it is still old (the
+// other processor's own code may change it meanwhile).
+func (m *Machine) casWord(a, old, new uint32) bool {
+	if !m.ok(a, 4) || a&3 != 0 {
+		m.w32(a, new)
+		return true
+	}
+	return atomic.CompareAndSwapUint32((*uint32)(unsafe.Pointer(&m.RAM[a])), old, new)
+}
+
+// mutexTake makes thread me the owner of the mutex at p, taken once,
+// whatever it was (a wait given up on, or a condition's wait ending).
+func (m *Machine) mutexTake(p, me uint32) {
+	for {
+		w := m.r32(p)
+		if m.casWord(p, w, w&(mxKeep|mxWaiters)|me>>8<<16|1) {
+			return
+		}
+	}
+}
+
+// mutexFree lets go of the mutex at p altogether, and wakes the threads
+// that wait for it; it reports whether there were any.
+func (m *Machine) mutexFree(p uint32) bool {
+	for {
+		w := m.r32(p)
+		if m.casWord(p, w, w&mxKeep) {
+			if w&mxWaiters != 0 {
+				m.wakeWaiters(p)
+				return true
+			}
+			return false
+		}
+	}
 }
 
 func (m *Machine) curThreadID() uint32 {
@@ -459,7 +510,57 @@ func registerThreads(m *Machine) {
 
 	// mutexes, with owners
 	mtx := map[uint32]*mutexState{}
+	// lockWord is lock for a mutex kept in its word (Android): what the
+	// guest routine leaves here, a mutex taken already (by this thread or
+	// another) or a contended change
+	lockWord := func(m *Machine, try bool) {
+		p := m.Arg(0)
+		me := m.curThreadID()
+		for tries := 0; ; tries++ {
+			w := m.r32(p)
+			switch owner := w >> 16 << 8; {
+			case owner == 0:
+				if m.casWord(p, w, w&(mxKeep|mxWaiters)|me>>8<<16|1) {
+					m.Ret(0)
+					return
+				}
+				continue
+			case owner == me>>8<<8:
+				if m.casWord(p, w, w&^mxCount|min(w&mxCount+1, mxCount)) {
+					m.Ret(0)
+					return
+				}
+				continue
+			}
+			if try {
+				m.Ret(16) // EBUSY
+				return
+			}
+			if w&mxWaiters == 0 && !m.casWord(p, w, w|mxWaiters) {
+				continue
+			}
+			if tries > 2000 || m.Halt != "" {
+				m.Log("threads: thread %#x takes mutex %#x from %#x after waiting", me, p, w>>16<<8)
+				break
+			}
+			if m.curThread != nil {
+				if m.waitOn(p, 0.05) {
+					return
+				}
+				m.Log("threads: thread %#x takes mutex %#x from %#x inside a host callback", me, p, w>>16<<8)
+				break
+			}
+			m.mainWaits()
+			m.runThreads(100000)
+		}
+		m.mutexTake(p, me)
+		m.Ret(0)
+	}
 	lock := func(m *Machine, try bool) {
+		if m.tlsOn {
+			lockWord(m, try)
+			return
+		}
 		p := m.Arg(0)
 		s := mtx[p]
 		if s == nil {
@@ -497,6 +598,26 @@ func registerThreads(m *Machine) {
 	reg("_pthread_mutex_lock", func(m *Machine) { lock(m, false) })
 	reg("_pthread_mutex_trylock", func(m *Machine) { lock(m, true) })
 	reg("_pthread_mutex_unlock", func(m *Machine) {
+		if m.tlsOn {
+			p := m.Arg(0)
+			for {
+				w := m.r32(p)
+				if w&mxCount > 1 {
+					if m.casWord(p, w, w-1) {
+						break
+					}
+					continue
+				}
+				if m.mutexFree(p) && m.curThread == nil {
+					m.Ret(0)
+					m.runThreads(20000) // (as below)
+					return
+				}
+				break
+			}
+			m.Ret(0)
+			return
+		}
 		s := mtx[m.Arg(0)]
 		if s != nil {
 			s.count--
@@ -544,6 +665,12 @@ func registerThreads(m *Machine) {
 	reg("_OSSpinLockTry", func(m *Machine) { spin(m, true) })
 	reg("_OSSpinLockUnlock", func(m *Machine) { m.w32(m.Arg(0), 0); m.Ret(0) })
 	reg("_pthread_mutex_destroy", func(m *Machine) { delete(mtx, m.Arg(0)); m.Ret(0) })
+	reg("_pthread_mutex_init", func(m *Machine) {
+		if m.tlsOn {
+			m.w32(m.Arg(0), 0)
+		}
+		m.Ret(0)
+	})
 
 	// condition variables: a counter of signals
 	conds := map[uint32]int{}
@@ -554,13 +681,17 @@ func registerThreads(m *Machine) {
 		if s := mtx[mu]; s != nil {
 			s.owner, s.count = 0, 0
 		}
+		woken := false
+		if m.tlsOn {
+			woken = m.mutexFree(mu)
+		}
 		if m.curThread != nil {
 			m.Ret(0)
 			if m.Android != nil && m.depth == m.threadDepth && !m.CPU.T {
 				// it sleeps without the mutex, and takes it again when it
 				// wakes: it resumes at pthread_mutex_lock(mu), which
 				// returns 0 to the caller as pthread_cond_wait does
-				if s := mtx[mu]; s != nil && s.waiting {
+				if s := mtx[mu]; s != nil && s.waiting && !woken {
 					m.wakeWaiters(mu) // the mutex it let go of
 				}
 				m.CPU.R[0] = mu
@@ -578,6 +709,9 @@ func registerThreads(m *Machine) {
 			if s := mtx[mu]; s != nil {
 				s.owner, s.count = m.curThreadID(), 1
 			}
+			if m.tlsOn {
+				m.mutexTake(mu, m.curThreadID())
+			}
 			return
 		}
 		deadline := m.clock() + timeout
@@ -590,6 +724,9 @@ func registerThreads(m *Machine) {
 		}
 		if s := mtx[mu]; s != nil {
 			s.owner, s.count = m.curThreadID(), 1
+		}
+		if m.tlsOn {
+			m.mutexTake(mu, m.curThreadID())
 		}
 		if conds[cv] == start && timeout > 0 {
 			m.Ret(60) // ETIMEDOUT

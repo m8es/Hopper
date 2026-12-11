@@ -282,6 +282,10 @@ func registerAndroid(m *Machine) {
 		0xe12fff1e, // bx lr
 	)
 	m.guestMem()
+	// mutexes: free ones taken and ones taken once let go of here (see
+	// mxCount in threads.go); the rest in Hopper
+	m.guestRoutine("_pthread_mutex_lock", guestMutexLock...)
+	m.guestRoutine("_pthread_mutex_unlock", guestMutexUnlock...)
 	reg("_pthread_attr_setstacksize", func(m *Machine) { m.w32(m.Arg(0)+8, m.Arg(1)); m.Ret(0) })
 	reg("_pthread_attr_getstacksize", func(m *Machine) { m.w32(m.Arg(1), m.r32(m.Arg(0)+8)); m.Ret(0) })
 	reg("_pthread_attr_setstack", func(m *Machine) { m.w32(m.Arg(0)+4, m.Arg(1)); m.w32(m.Arg(0)+8, m.Arg(2)); m.Ret(0) })
@@ -1175,7 +1179,10 @@ func (m *Machine) guestMem() {
 	at = m.guestRoutine("___aeabi_memset", guestMemset...)
 	m.guestSame("___aeabi_memset4", at)
 	m.guestSame("___aeabi_memset8", at)
+	m.guestRoutine("_memset", guestCMemset...)
 	m.guestRoutine("_strcmp", guestStrcmp...)
+	m.guestRoutine("_strncmp", guestStrncmp...)
+	m.guestRoutine("_strlen", guestStrlen...)
 	m.guestRoutine("_memcmp", guestMemcmp...)
 	m.guestRoutine("_modff", guestModff...)
 }
@@ -1245,6 +1252,106 @@ var guestMemset = []uint32{
 	0xe1a00000, // 6c
 	guestHost,  // 70
 	0xe12fff1e, // 74 bx lr
+}
+
+// pthread_mutex_lock(mu): a free mutex is taken here (its word becomes
+// the thread's id >> 8 << 16 | 1, the bits 12-15 kept); any other, and a
+// change another processor beat, go to Hopper.
+var guestMutexLock = []uint32{
+	0xee1d3f70, // 00 mrc p15, 0, r3, c13, c0, 3: the thread's table
+	0xe5133004, // 04 ldr r3, [r3, #-4]: its id
+	0xe1a03423, // 08 lsr r3, r3, #8
+	0xe1a03803, // 0c lsl r3, r3, #16
+	0xe1901f9f, // 10 ldrex r1, [r0]
+	0xe1b02821, // 14 movs r2, r1, lsr #16: taken?
+	0x1a000008, // 18 bne 40
+	0xe1812003, // 1c orr r2, r1, r3
+	0xe3822001, // 20 orr r2, r2, #1
+	0xe180cf92, // 24 strex r12, r2, [r0]
+	0xe35c0000, // 28 cmp r12, #0
+	0x1afffff7, // 2c bne 10
+	0xf57ff05b, // 30 dmb ish
+	0xe3a00000, // 34 mov r0, #0
+	0xe12fff1e, // 38 bx lr
+	0xe1a00000, // 3c
+	0xf57ff01f, // 40 clrex
+	guestHost,  // 44
+	0xe12fff1e, // 48 bx lr
+}
+
+// pthread_mutex_unlock(mu): one this thread took once, with nobody
+// waiting, is let go of here; the rest go to Hopper.
+var guestMutexUnlock = []uint32{
+	0xee1d3f70, // 00 mrc p15, 0, r3, c13, c0, 3
+	0xe5133004, // 04 ldr r3, [r3, #-4]
+	0xe1a03423, // 08 lsr r3, r3, #8
+	0xe1a03803, // 0c lsl r3, r3, #16
+	0xf57ff05b, // 10 dmb ish
+	0xe1901f9f, // 14 ldrex r1, [r0]
+	0xe0212003, // 18 eor r2, r1, r3
+	0xe3c22a0e, // 1c bic r2, r2, #0xe000
+	0xe3520001, // 20 cmp r2, #1: this thread's, once, nobody waiting?
+	0x1a000005, // 24 bne 40
+	0xe2012a0e, // 28 and r2, r1, #0xe000
+	0xe180cf92, // 2c strex r12, r2, [r0]
+	0xe35c0000, // 30 cmp r12, #0
+	0x1afffff6, // 34 bne 14
+	0xe3a00000, // 38 mov r0, #0
+	0xe12fff1e, // 3c bx lr
+	0xf57ff01f, // 40 clrex
+	guestHost,  // 44
+	0xe12fff1e, // 48 bx lr
+}
+
+// memset(s, c, n), C's (it returns s; the largest are done here)
+var guestCMemset = []uint32{
+	0xe3520b01, // 00 cmp r2, #1024
+	0x2a00000e, // 04 bhs 44
+	0xe1a03000, // 08 mov r3, r0
+	0xe20110ff, // 0c and r1, r1, #255
+	0xe1811401, // 10 orr r1, r1, r1, lsl #8
+	0xe1811801, // 14 orr r1, r1, r1, lsl #16
+	0xe2522004, // 18 subs r2, r2, #4
+	0xba000002, // 1c blt 2c
+	0xe4831004, // 20 str r1, [r3], #4
+	0xe2522004, // 24 subs r2, r2, #4
+	0xaafffffc, // 28 bge 20
+	0xe2922004, // 2c adds r2, r2, #4
+	0x012fff1e, // 30 bxeq lr
+	0xe4c31001, // 34 strb r1, [r3], #1
+	0xe2522001, // 38 subs r2, r2, #1
+	0x1afffffc, // 3c bne 34
+	0xe12fff1e, // 40 bx lr
+	guestHost,  // 44
+	0xe12fff1e, // 48 bx lr
+}
+
+var guestStrlen = []uint32{
+	0xe1a01000, // 00 mov r1, r0
+	0xe4d12001, // 04 ldrb r2, [r1], #1
+	0xe3520000, // 08 cmp r2, #0
+	0x1afffffc, // 0c bne 04
+	0xe0410000, // 10 sub r0, r1, r0
+	0xe2400001, // 14 sub r0, r0, #1
+	0xe12fff1e, // 18 bx lr
+}
+
+var guestStrncmp = []uint32{
+	0xe3520000, // 00 cmp r2, #0
+	0x03a00000, // 04 moveq r0, #0
+	0x012fff1e, // 08 bxeq lr
+	0xe4d03001, // 0c ldrb r3, [r0], #1
+	0xe4d1c001, // 10 ldrb r12, [r1], #1
+	0xe153000c, // 14 cmp r3, r12
+	0x1a000005, // 18 bne 34
+	0xe3530000, // 1c cmp r3, #0
+	0x0a000003, // 20 beq 34
+	0xe2522001, // 24 subs r2, r2, #1
+	0x1afffff7, // 28 bne 0c
+	0xe3a00000, // 2c mov r0, #0
+	0xe12fff1e, // 30 bx lr
+	0xe043000c, // 34 sub r0, r3, r12
+	0xe12fff1e, // 38 bx lr
 }
 
 var guestStrcmp = []uint32{
