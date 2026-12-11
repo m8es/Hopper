@@ -156,8 +156,14 @@ const tickRate = 960000
 // clock is seconds since the app started: emulated time, advanced by
 // each frame, so runs repeat exactly and timers keep pace with frames.
 func (m *Machine) clock() float64 {
-	return m.clockAt + float64(m.mainCPU().Insns-m.clockIns)*1e-9 + m.skew - m.clockSkew
+	return m.clockAt + float64(m.mainCPU().Insns-m.clockIns)*insnTime + m.skew - m.clockSkew
 }
+
+// insnTime is how long an instruction takes on the app's clock within a
+// frame: about what a PC's translated code takes (a nanosecond each ran a
+// frame of Barbie's heaviest ride past its sixtieth of a second, and the
+// clock a fifth fast there).
+const insnTime = 0.4e-9
 
 // advance lets dt (in ticks) of the app's time pass at the start of a
 // frame. Within a frame the clock moves on with the instructions run and
