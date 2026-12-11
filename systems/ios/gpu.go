@@ -67,6 +67,8 @@ type gpuState struct {
 	fImp       []int // each import's call count at the last frame's end
 	fHelper    uint64
 	stHelper   uint64
+	stClock    float64
+	stSkew     float64
 	fBlocks    int
 	fTook      time.Duration
 }
@@ -276,6 +278,8 @@ func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 		wall := time.Since(s.stAt)
 		s.log("gpu: 300 frames in %.1fs (%.0f a second): per frame %.1f ms, the game's frame %.1f (the card's calls %.1f in %d calls, picture back %.1f), threads %.1f; %dM instructions; translator: "+m.CPU.JITStats(),
 			wall.Seconds(), 300/wall.Seconds(), ms(s.stAll), ms(s.stMain), ms(s.glTime), s.glCalls/300, ms(s.readTime), ms(s.stAll-s.stMain), (m.CPU.Insns-s.stInsns)/300/1e6)
+		s.log("gpu:   the app's clock went on %.1fs (skew %.1fs of it)", m.clock()-s.stClock, m.skew-s.stSkew)
+		s.stClock, s.stSkew = m.clock(), m.skew
 		if h := m.helper; h != nil {
 			s.log("gpu:   second processor: %dM instructions a frame; the main thread waited for it %.1f ms a frame (%d turns) and for the Machine %.1f ms",
 				(h.c.Insns-s.stHelper)/300/1e6, ms(h.waitT), h.waits/300, ms(h.lockT))

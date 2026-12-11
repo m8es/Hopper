@@ -1,6 +1,7 @@
 package ios
 
 import (
+	"fmt"
 	"runtime"
 	"strings"
 	"sync"
@@ -339,11 +340,16 @@ func (m *Machine) helperPick() *gThread {
 // (a lock, a semaphore, a condition): a millisecond of the app's time
 // passes, so a thread that sleeps meanwhile wakes (Unity's loader polls
 // with nanosleep while it holds a lock the main thread wants). With the
-// helper core running a thread, the main side also lets it have the
-// Machine until it next moves (or a millisecond of real time).
+// helper core running a thread, the main side lets it have the Machine
+// until it finishes its slice (or a millisecond), and the app's time goes
+// on by as long as that took.
 func (m *Machine) mainWaits() {
-	m.skew += 0.001
-	if h := m.helper; h != nil && h.running != nil && m.CPU != h.c {
+	h := m.helper
+	if h == nil || h.running == nil || m.CPU == h.c {
+		m.skew += 0.001
+		return
+	}
+	{
 		st := &h.mainSt
 		m.saveCore(st)
 		select { // an old signal says nothing about this wait
@@ -357,10 +363,42 @@ func (m *Machine) mainWaits() {
 		case <-time.After(time.Millisecond):
 		}
 		m.big.Lock()
-		h.waitT += time.Since(t0)
+		d := time.Since(t0)
+		h.waitT += d
 		h.waits++
+		// the app's time goes on as long as the wait really took (a
+		// millisecond a turn, as on one processor, ran its clock at
+		// several times real speed)
+		m.skew += d.Seconds()
 		m.loadCore(st)
 	}
 }
 
 var _ sync.Locker = (*sync.Mutex)(nil)
+
+// HangReport says where the processors and threads stand, for a report
+// written when the app seems frozen. It reads without taking the Machine
+// (whoever holds it may be what is stuck), so what it says may be a
+// moment out of step.
+func (m *Machine) HangReport() (out string) {
+	defer func() {
+		if r := recover(); r != nil {
+			out += fmt.Sprintf("\n(report cut short: %v)", r)
+		}
+	}()
+	var b strings.Builder
+	c := m.mainCPU()
+	fmt.Fprintf(&b, "halt %q; clock %.3f; main processor pc %#x lr %#x sp %#x\n", m.Halt, m.clock(), c.R[15], c.R[14], c.R[13])
+	if h := m.helper; h != nil {
+		fmt.Fprintf(&b, "second processor pc %#x lr %#x; main side holds the Machine %d deep", h.c.R[15], h.c.R[14], h.mainHeld)
+		if t := h.running; t != nil {
+			fmt.Fprintf(&b, "; it runs thread %#x %q", t.id, t.name)
+		}
+		b.WriteString("\n")
+	}
+	for _, t := range m.threads {
+		fmt.Fprintf(&b, "thread %#x %q done %v started %v on a processor %v main-only %v wake %.3f waits at %#x until %.3f; pc %#x lr %#x; %dM instructions\n",
+			t.id, t.name, t.done, t.started, t.onCore, t.mainOnly, t.wake, t.waitAddr, t.waitUntil, t.run.R[15], t.run.R[14], t.insns>>20)
+	}
+	return b.String()
+}
