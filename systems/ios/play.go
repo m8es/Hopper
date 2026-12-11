@@ -1,6 +1,7 @@
 package ios
 
 import (
+	"math"
 	"strings"
 )
 
@@ -94,4 +95,26 @@ func NormalPNG(b []byte) []byte {
 		return p
 	}
 	return b
+}
+
+// SetTilt leans the tablet: right and toward (the bottom edge going
+// down) are the sines of the lean, as the upright picture is seen.
+func (m *Machine) SetTilt(right, toward float64) { m.tilt = [2]float64{right, toward} }
+
+// gravity is what the accelerometer reads, in g along the device's own
+// axes (portrait: x to the right, y up, z out of the screen): -1 on z
+// when flat, turned by the lean and by the way the app's picture is
+// turned upright.
+func (m *Machine) gravity() (x, y, z float64) {
+	r, d := m.tilt[0], m.tilt[1]
+	switch m.Landscape() {
+	case 0:
+		x, y = r, -d
+	case -1: // upright right is the device's up, upright down its right
+		x, y = d, r
+	default:
+		x, y = -d, -r
+	}
+	z = -math.Sqrt(max(0, 1-x*x-y*y))
+	return x, y, z
 }

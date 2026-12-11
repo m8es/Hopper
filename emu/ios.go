@@ -265,6 +265,7 @@ func (s *Session) iosLoop() {
 					m.AndroidBike(c.bike.state(iterAt))
 					m.AndroidStepFor(dt)
 				} else {
+					m.SetTilt(s.tiltWant[0], s.tiltWant[1]) // the tablet's lean, for its accelerometer
 					m.RunFrameFor(dt)
 				}
 			})

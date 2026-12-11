@@ -464,7 +464,7 @@ func registerWidgets(m *Machine) {
 	sv.inst["isDecelerating"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	sv.inst["isTracking"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 
-	// the accelerometer: flat on a table, as CMMotionManager reports too.
+	// the accelerometer: flat on a table unless leaned (SetTilt).
 	// Its delegate hears it at the interval asked.
 	acc := o.hosts["UIAccelerometer"]
 	accel := o.defineHost("UIAcceleration", "NSObject", 4)
@@ -504,7 +504,8 @@ func registerWidgets(m *Machine) {
 		}
 		accNext = m.clock() + accEvery
 		p := o.alloc(accel.cls)
-		o.state[p] = &accState{z: -1, t: m.clock()}
+		x, y, z := m.gravity()
+		o.state[p] = &accState{x: x, y: y, z: z, t: m.clock()}
 		o.msgSend(d, "accelerometer:didAccelerate:", sharedAcc, p)
 		o.release(p)
 	})
