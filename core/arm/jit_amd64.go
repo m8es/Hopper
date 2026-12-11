@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/bits"
+	"time"
 	"unsafe"
 )
 
@@ -91,7 +92,8 @@ type jit struct {
 	inCold bool
 	vcmpAt int // the block's instruction that was a VCMP, for a VMRS after it
 	stats  struct{ blocks, insns, bails, flushes, ran, cold, none int }
-	fault  string // what went wrong in translated code, when something did
+	took   time.Duration // spent translating
+	fault  string        // what went wrong in translated code, when something did
 	// measuring: how often each block ran (JITCount)
 	counts  []uint64
 	countOf []uint32
@@ -279,6 +281,15 @@ func (c *CPU) JITStats() string {
 	return fmt.Sprintf("%d blocks of %d instructions, %d kB of code, %d flushes; ran %dM, turned away %dM cold and %dM it can't take", s.blocks, s.insns, (c.jit.used+len(c.jit.mem)-c.jit.coldAt)>>10, s.flushes, s.ran>>20, s.cold>>20, s.none>>20)
 }
 
+// JITWork is how many blocks have been translated and how long that took
+// (for finding what makes a frame slow).
+func (c *CPU) JITWork() (int, time.Duration) {
+	if c.jit == nil {
+		return 0, 0
+	}
+	return c.jit.stats.blocks, c.jit.took
+}
+
 // jitFlush has translated code run with the PC's floating point set to
 // take numbers too small to be normal as zero, and to give zero for
 // results that small. The PC otherwise stops to work each such number out
@@ -319,7 +330,9 @@ func (j *jit) run(c *CPU, budget int) int {
 				break
 			}
 			was := j.stats.flushes
+			t0 := time.Now()
 			code, n := j.compile(c, pc)
+			j.took += time.Since(t0)
 			if j.stats.flushes != was {
 				site = 0 // the arena began again: the jump is gone
 			}
