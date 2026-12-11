@@ -57,6 +57,7 @@ type jit struct {
 	xnext  int
 	xcond  bool // in an instruction that runs on a condition
 	tab    []jitEnt
+	shared bool            // the CPU shares its memory with another (its barriers fence)
 	pages  map[uint32]bool // pages with translated code
 	// blocksOn: the blocks begun on a page (a block may be listed twice:
 	// translated again); linksTo: the jumps linked into the blocks begun
@@ -1133,8 +1134,14 @@ func (j *jit) boundsCheck(k int) {
 func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 	cond := insn >> 28
 	if cond == 0xf {
-		// memory barriers and preload hints do nothing here
+		// memory barriers and preload hints do nothing here, but for
+		// DMB and DSB with another processor on the same memory: the PC
+		// keeps stores in order with stores and loads with loads, not a
+		// load after a store, which they promise too (and Mono counts on)
 		if insn&0xffffffc0 == 0xf57ff040 && insn&0x30 != 0x30 || insn&0xff30f000 == 0xf510f000 || insn&0xff30f010 == 0xf710f000 {
+			if j.shared && insn&0xffffffe0 == 0xf57ff040 {
+				j.b(0xF0, 0x83, 0x0C, 0x24, 0x00) // lock or dword [rsp], 0
+			}
 			return true, false
 		}
 		if insn == 0xf57ff01f { // CLREX
@@ -1916,10 +1923,25 @@ func (j *jit) media(insn, pc uint32, k int) (ok, end bool) {
 }
 
 // compile translates the block at pc and returns its code, or jitNone.
+// forgetAll forgets every translation (the arena starts again).
+func (j *jit) forgetAll() {
+	j.used, j.coldAt = jitConsts, len(j.mem)
+	clear(j.linksTo)
+	clear(j.blocksOn)
+	clear(j.pages)
+	clear(j.deps)
+	clear(j.ics)
+	for i := range j.tab {
+		j.tab[i] = jitEnt{}
+	}
+	j.stats.flushes++
+}
+
 func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	if pc&3 != 0 || pc >= j.lim {
 		return jitNone, 0
 	}
+	j.shared = c.sharedMem
 	j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:0], j.fix[:0], j.cbuf[:0], j.cfix[:0], j.cabs[:0]
 	j.vcmpAt = -2
 	j.inlined, j.ram, j.xbails = j.inlined[:0], c.Ram, j.xbails[:0]
@@ -1992,17 +2014,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 		j.cold(func() { j.exitBack(x.pc, x.count) })
 	}
 	if j.used+len(j.buf) > j.coldAt-len(j.cbuf) {
-		// the arena is full: start again
-		j.used, j.coldAt = jitConsts, len(j.mem)
-		clear(j.linksTo)
-		clear(j.blocksOn)
-		clear(j.pages)
-		clear(j.deps)
-		clear(j.ics)
-		for i := range j.tab {
-			j.tab[i] = jitEnt{}
-		}
-		j.stats.flushes++
+		j.forgetAll() // the arena is full: start again
 	}
 	j.coldAt -= len(j.cbuf)
 	hot, cold := j.used, j.coldAt
@@ -3892,4 +3904,11 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 		return true
 	}
 	return false
+}
+
+// jitForget drops every translation, if the CPU translates.
+func (c *CPU) jitForget() {
+	if c.jit != nil {
+		c.jit.forgetAll()
+	}
 }

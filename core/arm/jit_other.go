@@ -35,3 +35,5 @@ func JITKeepDenormals(keep bool) {}
 
 // JITWork: no translator here.
 func (c *CPU) JITWork() (int, time.Duration) { return 0, 0 }
+
+func (c *CPU) jitForget() {}

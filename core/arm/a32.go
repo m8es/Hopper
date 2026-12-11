@@ -319,7 +319,17 @@ func (c *CPU) casExclusive(size, addr uint32, rt, rt2 int) bool {
 
 // SetSharedMemory says whether another CPU runs on this one's RAM at the
 // same time: then the exclusive stores are atomic against it.
-func (c *CPU) SetSharedMemory(on bool) { c.sharedMem = on }
+func (c *CPU) SetSharedMemory(on bool) {
+	if on != c.sharedMem {
+		c.jitForget() // its barriers are translated anew
+	}
+	c.sharedMem = on
+}
+
+// fenceWord is what a barrier's atomic operation works on (a locked
+// operation keeps a load after it from being done before the stores
+// ahead of it, as DMB does).
+var fenceWord atomic.Int32
 
 func (c *CPU) armExtraLS(insn uint32) {
 	p := insn&(1<<24) != 0
@@ -1004,7 +1014,10 @@ func (c *CPU) execARMUncond(insn uint32) {
 		if insn == 0xf57ff01f {
 			c.exclValid = false
 		}
-		// PLD/PLI/barriers: nop
+		if c.sharedMem && insn&0xffffffe0 == 0xf57ff040 {
+			fenceWord.Add(1) // DMB, DSB with another processor on: a fence
+		}
+		// PLD/PLI/other barriers: nop
 	default:
 		c.undef(insn)
 	}
