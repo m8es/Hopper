@@ -900,6 +900,32 @@ func registerAndroid(m *Machine) {
 	registerSignals(m)
 	registerOpenSL(m)
 	registerAssets(m)
+	androidGLExtensions(m)
+}
+
+// androidGLExtensions adds to the graphics card's extensions what an
+// Android phone's card says it takes: ETC1 textures. Without it Unity
+// unpacks every ETC texture in its own ARM code (about half of Barbie's
+// loading time); with it the textures go to the card as they are
+// (glCompressedTexImage2D).
+func androidGLExtensions(m *Machine) {
+	i, ok := m.importIdx["_glGetString"]
+	if !ok || m.imports[i].fn == nil {
+		return
+	}
+	orig := m.imports[i].fn
+	var ext uint32
+	m.Register("_glGetString", func(m *Machine) {
+		name := m.Arg(0)
+		orig(m)
+		if name != 0x1F03 || m.CPU.R[0] == 0 {
+			return
+		}
+		if ext == 0 {
+			ext = m.newCString(m.cstring(m.CPU.R[0]) + " GL_OES_compressed_ETC1_RGB8_texture")
+		}
+		m.Ret(ext)
+	})
 }
 
 func b2u(b bool) uint32 {
