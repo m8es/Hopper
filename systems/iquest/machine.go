@@ -17,12 +17,16 @@
 //   - Timer 0 counts a 32768 Hz pin (a tick every 160 counts, about 205 a
 //     second: animation scripts and countdowns), timer 1 an 8 kHz pin (the
 //     keyboard scan).
-//   - The sound unit is the LeapPad's: FC1C takes a command, acknowledged
-//     by FC00 bit 4 and INT1, whose handler runs the sound engine and the
-//     software timers. Hopper plays no sound yet: FC1E says nothing plays.
+//   - The sound unit is the LeapPad's (Hopper runs leappad's): FC1C takes a
+//     command, acknowledged by FC00 bit 4 and INT1, whose handler runs the
+//     sound engine and the software timers; FC1E reads the channels still
+//     playing. The ROM holds the speech codebook at 0x900, as the LeapPad's.
 package iquest
 
-import "leapemu/core/mcs51"
+import (
+	"leapemu/core/mcs51"
+	"leapemu/systems/leappad"
+)
 
 // Screen size in pixels.
 const (
@@ -92,9 +96,15 @@ type Machine struct {
 	Off bool
 	// FlashDirty is set when the storage flash changes.
 	FlashDirty bool
+	// SoundTrace, when set, sees each sound unit command and the parameter
+	// block (debugging).
+	SoundTrace func(cmd byte, block []byte)
 	// Debug, when set, gets the characters the system software prints on
 	// its debug port (FF91-FF93: a pointer's space, high and low byte).
 	Debug func(c byte)
+
+	snd    *leappad.Machine // the sound unit
+	sndAcc uint64           // CPU cycles not yet run on the sound unit
 
 	delayAt    uint64
 	ackAt      uint64 // when the sound unit acknowledges its last command
@@ -149,6 +159,8 @@ func New(rom []byte) *Machine {
 
 // Reset turns the console on again; the flash and RAM keep their contents.
 func (m *Machine) Reset() {
+	m.snd = leappad.NewSoundUnit(m.ROM, m.Cart)
+	m.sndAcc = 0
 	m.CPU.Reset()
 	m.Reg = [0x100]byte{}
 	m.Bank = [3]uint16{0, 1, 0}
@@ -232,8 +244,9 @@ func (m *Machine) readReg(r byte) byte {
 	switch r {
 	case 0x00: // interrupt status: b4 the sound unit took a command
 		return m.Reg[0] & 0x10
-	case 0x1E: // sound channels still playing: none (no sound yet)
-		return 0
+	case 0x1E: // sound channels still playing
+		m.soundCatchUp()
+		return m.snd.SoundActive()
 	case 0x2F, 0x3F: // busy flags: never busy
 		return 0
 	case 0x01, 0x02, 0x03, 0x04: // the clock, big-endian seconds
@@ -280,6 +293,11 @@ func (m *Machine) writeReg(r byte, v byte) {
 	switch {
 	case r == 0x1C: // sound unit command: acknowledged by status bit 4 and INT1, as on the LeapPad
 		m.ackAt = m.CPU.Cycles + 50*uint64(m.clock())
+		m.soundCatchUp()
+		m.snd.SoundCommand(v, m.XRAM[0xF400:0xF500])
+		if m.SoundTrace != nil {
+			m.SoundTrace(v, m.XRAM[0xF462:0xF4E4])
+		}
 	case r >= 0x06 && r <= 0x0B:
 		i := (r - 6) / 2
 		m.Bank[i] = uint16(m.Reg[6+2*i]&3)<<8 | uint16(m.Reg[7+2*i])
@@ -357,6 +375,9 @@ func (m *Machine) Run(n uint64) {
 			m.CPU.Pulse(0, int(m.t0acc/hz))
 			m.t0acc %= hz
 		}
+		if m.sndAcc += k; m.sndAcc >= 2000*uint64(m.clock()) {
+			m.soundCatchUp()
+		}
 		if m.ackAt != 0 && m.CPU.Cycles >= m.ackAt {
 			m.ackAt = 0
 			m.Reg[0] |= 0x10
@@ -372,6 +393,19 @@ func (m *Machine) Run(n uint64) {
 		}
 	}
 }
+
+// soundCatchUp runs the sound unit up to the CPU.
+func (m *Machine) soundCatchUp() {
+	c := uint64(m.clock())
+	if n := m.sndAcc / c; n > 0 {
+		m.snd.SoundRun(int(n), m.XRAM[0xF400:0xF500])
+		m.sndAcc -= n * c
+	}
+}
+
+// TakeAudio returns the 16-bit stereo sound at leappad.AudioRate made
+// since the last call.
+func (m *Machine) TakeAudio() []byte { return m.snd.TakeAudio() }
 
 // RunFrame runs one sixtieth of a second.
 func (m *Machine) RunFrame() { m.Run(m.hz() / 60) }

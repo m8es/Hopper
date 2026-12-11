@@ -98,6 +98,9 @@ func (s *Session) iquestLoop() {
 		if !paused && !s.off {
 			if s.guard(c.m.RunFrame) {
 				c.frames++
+				if pcm := c.m.TakeAudio(); len(pcm) > 0 && !turbo {
+					s.audioIn(pcm)
+				}
 				s.fmu.Lock()
 				c.draw()
 				s.fmu.Unlock()
