@@ -58,6 +58,19 @@ type gpuState struct {
 	stAt                 time.Time
 	stInsns              uint64
 	prof                 *os.File
+	// the last frame's end, for the slow-frame lines
+	fGL, fRead time.Duration
+	fCalls     int
+	fInsns     uint64
+	fSlow      int
+	compiles   int   // shaders compiled and programs linked by the card
+	fImp       []int // each import's call count at the last frame's end
+	fHelper    uint64
+	stHelper   uint64
+	stClock    float64
+	stSkew     float64
+	fBlocks    int
+	fTook      time.Duration
 }
 
 // gpuSpecs are the calls handed on as they are: name, a letter per
@@ -218,6 +231,9 @@ func (s *gpuState) call(name, sig string, args ...uintptr) uintptr {
 	r := s.h.Call(p, sig, args...)
 	s.glTime += time.Since(t0)
 	s.glCalls++
+	if name == "glCompileShader" || name == "glLinkProgram" {
+		s.compiles++
+	}
 	s.check(name, args)
 	return r
 }
@@ -228,6 +244,34 @@ func (s *gpuState) call(name, sig string, args ...uintptr) uintptr {
 func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 	s.stMain += main
 	s.stAll += all
+	// a frame much slower than a 60th of a second (a hitch) gets a line of
+	// its own, with where its time went
+	if all > 30*time.Millisecond && s.fSlow < 400 {
+		s.fSlow++
+		s.log("gpu: slow frame %.0f ms: the game's %.0f (the card's calls %.0f in %d calls, %d shader builds), picture back %.0f, threads %.0f; %dM instructions; most called: %s",
+			float64(all)/1e6, float64(main)/1e6, float64(s.glTime-s.fGL)/1e6, s.glCalls-s.fCalls, s.compiles, float64(s.readTime-s.fRead)/1e6, float64(all-main)/1e6, (m.CPU.Insns-s.fInsns)/1e6, s.topCalls(m))
+		if nb, took := m.jitWork(); nb > s.fBlocks {
+			s.log("gpu:   translating %d new blocks of code took %.0f ms of it", nb-s.fBlocks, float64(took-s.fTook)/1e6)
+		}
+		if h := m.helper; h != nil {
+			s.log("gpu:   the helper processor ran %dM instructions in it", (h.c.Insns-s.fHelper)/1e6)
+		}
+	}
+	if h := m.helper; h != nil {
+		s.fHelper = h.c.Insns
+	}
+	s.fBlocks, s.fTook = m.jitWork()
+	if len(s.fImp) != len(m.imports) {
+		s.fImp = make([]int, len(m.imports))
+	}
+	for i := range m.imports {
+		s.fImp[i] = m.imports[i].n
+	}
+	s.compiles = 0
+	s.fGL, s.fRead, s.fCalls, s.fInsns = s.glTime, s.readTime, s.glCalls, m.CPU.Insns
+	if s.stAt.IsZero() {
+		s.stAt = time.Now() // (the first 300 count from the first frame)
+	}
 	if s.stN++; s.stN < 300 {
 		return
 	}
@@ -237,6 +281,13 @@ func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 		wall := time.Since(s.stAt)
 		s.log("gpu: 300 frames in %.1fs (%.0f a second): per frame %.1f ms, the game's frame %.1f (the card's calls %.1f in %d calls, picture back %.1f), threads %.1f; %dM instructions; translator: "+m.CPU.JITStats(),
 			wall.Seconds(), 300/wall.Seconds(), ms(s.stAll), ms(s.stMain), ms(s.glTime), s.glCalls/300, ms(s.readTime), ms(s.stAll-s.stMain), (m.CPU.Insns-s.stInsns)/300/1e6)
+		s.log("gpu:   the app's clock went on %.1fs (skew %.1fs of it)", m.clock()-s.stClock, m.skew-s.stSkew)
+		s.stClock, s.stSkew = m.clock(), m.skew
+		if h := m.helper; h != nil {
+			s.log("gpu:   second processor: %dM instructions a frame; the main thread waited for it %.1f ms a frame (%d turns) and for the Machine %.1f ms",
+				(h.c.Insns-s.stHelper)/300/1e6, ms(h.waitT), h.waits/300, ms(h.lockT))
+			s.stHelper, h.waitT, h.lockT, h.waits = h.c.Insns, 0, 0, 0
+		}
 		if GPUProfile != "" {
 			// measuring builds: the instructions the translator most
 			// often had to leave to the interpreter in these frames
@@ -275,6 +326,31 @@ func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 	}
 	s.stN, s.stMain, s.stAll, s.glTime, s.glCalls, s.readTime = 0, 0, 0, 0, 0, 0
 	s.stAt, s.stInsns = time.Now(), m.CPU.Insns
+	s.fGL, s.fRead, s.fCalls = 0, 0, 0
+}
+
+// topCalls names the imports called most since the last frame's end.
+func (s *gpuState) topCalls(m *Machine) string {
+	type kc struct {
+		i, n int
+	}
+	var top []kc
+	for i := range m.imports {
+		if i < len(s.fImp) {
+			if d := m.imports[i].n - s.fImp[i]; d > 0 {
+				top = append(top, kc{i, d})
+			}
+		}
+	}
+	sort.Slice(top, func(a, b int) bool { return top[a].n > top[b].n })
+	var b strings.Builder
+	for k, t := range top[:min(8, len(top))] {
+		if k > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "%s %d", strings.TrimPrefix(m.imports[t.i].name, "_"), t.n)
+	}
+	return b.String()
 }
 
 // check, when checking is on (GPUCheck), logs the first few GL errors
@@ -886,3 +962,14 @@ func versionLine(src, after string) string {
 // GPUProfile, when set, is where CPU profiles of the game running are
 // written (test builds: finding what a frame's time goes on).
 var GPUProfile string
+
+// jitWork is the blocks translated so far and the time it took, on both
+// processors.
+func (m *Machine) jitWork() (int, time.Duration) {
+	n, d := m.mainCPU().JITWork()
+	if h := m.helper; h != nil {
+		n2, d2 := h.c.JITWork()
+		n, d = n+n2, d+d2
+	}
+	return n, d
+}

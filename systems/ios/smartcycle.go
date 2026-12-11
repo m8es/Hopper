@@ -9,13 +9,16 @@ package ios
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
 // Bike is the bike's state.
 type Bike struct {
-	// Pedal is the pedalling speed (0 stopped; the bike reports about
-	// 0..30, negative backwards).
+	// Pedal is the pedalling speed, 0 (stopped) to 30 (as hard as a child
+	// pedals), negative backwards. The games read the bike's PEDAL_SPEED
+	// as a fraction, -1 to 1 (float.Parse, then clamped), so it is sent
+	// as Pedal/30.
 	Pedal int
 	// Steer is the handlebar, -4 (full left) .. 4 (full right).
 	Steer int
@@ -108,6 +111,13 @@ func (m *Machine) AndroidSendMessage(obj, method, msg string) {
 	m.CallNative(up+"[B)V", 0, j.newString(obj), j.newString(method), arr)
 }
 
+// pedalFraction is the bike's PEDAL_SPEED for a pedalling speed: the
+// games clamp it to -1..1 (so anything over 1 was full speed), and Hot
+// Wheels' car takes it unclamped as its throttle.
+func pedalFraction(p int) string {
+	return strconv.FormatFloat(min(max(float64(p)/30, -1), 1), 'f', 2, 64)
+}
+
 // AndroidBike passes the bike's state to a Smart Cycle game: what changed
 // at once, and the pedalling speed and distance a few times a second
 // while pedalling (as the bike does).
@@ -145,7 +155,7 @@ func (m *Machine) AndroidBike(b Bike) {
 			s.distance += float64(abs(s.sent.Pedal)) * (now - s.lastPedal)
 		}
 		s.lastPedal = now
-		kv = append(kv, fmt.Sprintf("PEDAL_SPEED:%d", b.Pedal), fmt.Sprintf("PEDAL_DISTANCE:%d", int(s.distance)))
+		kv = append(kv, "PEDAL_SPEED:"+pedalFraction(b.Pedal), fmt.Sprintf("PEDAL_DISTANCE:%d", int(s.distance)))
 	}
 	s.sent = b
 	if len(kv) == 0 {

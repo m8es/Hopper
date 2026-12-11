@@ -363,6 +363,28 @@ func TestJITForms(t *testing.T) {
 		0xee110a61, // vnmla.f32 s0, s2, s3
 		0xee512ba3, // vnmls.f64 d18, d17, d19
 		0xee512be3, // vnmla.f64 d18, d17, d19
+		0xee1d1f70, // mrc p15, 0, r1, c13, c0, 3
+		0xee900bb0, // vmov.u16 r0, d16[0]
+		0xee110bf0, // vmov.s16 r0, d17[1]
+		0xeed10bb0, // vmov.u8 r0, d17[1]
+		0xee510b90, // vmov.s8 r0, d17[0]
+		0xeebc0bc2, // vcvt.u32.f64 s0, d2
+		0xeebc0ac0, // vcvt.u32.f32 s0, s0
+		0xf3600fa0, // vpmin.f32 d16, d16, d16
+		0xf3401fa0, // vpmax.f32 d17, d16, d16
+		0xf26008f2, // vtst.32 q8, q8, q9
+		0xf2100812, // vtst.16 d0, d0, d2
+		0xf268c9ea, // vmla.i32 q14, q12, q13
+		0xf3200944, // vmls.i32 q0, q0, q2
+		0xf2100902, // vmla.i16 d0, d0, d2
+		0xf3f86074, // vshr.u32 q11, q10, #8
+		0xf2e80050, // vshr.s32 q8, q0, #24
+		0xf2eb4576, // vshl.i32 q10, q11, #11
+		0xf2900050, // vshr.s16 q0, q0, #16
+		0xf3a00190, // vsra.u64 d0, d0, #32
+		0xf2c10590, // vshl.i64 d16, d0, #1
+		0xf3c10090, // vshr.u64 d16, d0, #63
+		0xf2910550, // vshl.i16 q0, q0, #1
 	}
 	for _, f := range forms {
 		seed := uint32(0x9e3779b9)
@@ -553,6 +575,42 @@ func TestJITSaturationFlag(t *testing.T) {
 	}
 }
 
+// A translated SVC goes to the SVC hook, and an import's stub (SVC, BX
+// LR) returns straight to its caller; a hook that sends the CPU elsewhere
+// is obeyed.
+func TestJITSystemCall(t *testing.T) {
+	for _, redirect := range []bool{false, true} {
+		calls := 0
+		c := jitProgram(t, false, 20000, func(c *CPU) {
+			binary.LittleEndian.PutUint32(c.Ram[0x3000:], 0xef000007) // svc #7
+			binary.LittleEndian.PutUint32(c.Ram[0x3004:], 0xe12fff1e) // bx lr
+			binary.LittleEndian.PutUint32(c.Ram[0x3100:], 0xe2800c01) // 3100: add r0, r0, #256
+			binary.LittleEndian.PutUint32(c.Ram[0x3104:], 0xe12fff1e) // bx lr
+			c.SetSVCHook(func(c *CPU, imm uint32) {
+				calls++
+				c.R[0] += imm
+				if redirect {
+					c.R[15] = 0x3100
+				}
+			})
+		},
+			0xe3a00000, // 1000 mov r0, #0
+			0xe3a05064, // 1004 mov r5, #100
+			0xeb0007fc, // 1008 bl 3000
+			0xe2555001, // 100c subs r5, r5, #1
+			0x1afffffc, // 1010 bne 1008
+			0xeafffffe, // 1014 b .
+		)
+		want := uint32(100 * 7)
+		if redirect {
+			want = 100 * (7 + 256)
+		}
+		if c.R[0] != want || calls != 100 || c.R[5] != 0 {
+			t.Errorf("redirect %v: r0 %d after %d calls (r5 %d), want %d after 100", redirect, c.R[0], calls, c.R[5], want)
+		}
+	}
+}
+
 // A float too small to be normal goes to a double and back whole, also
 // in translated code run with such numbers flushed (Mono keeps floats as
 // doubles; a float field may hold an integer's bits).
@@ -644,6 +702,62 @@ func TestJITLeaf(t *testing.T) {
 	}
 	if b.R[6] == 0 {
 		t.Error("the program summed nothing")
+	}
+}
+
+// A NEON copy and sum done in place: VLD1/VST1 that move their base and
+// NEON arithmetic, as the interpreter leaves them.
+func TestJITLeafNEON(t *testing.T) {
+	prog := []uint32{
+		0xe3a05040, // 1000 mov r5, #64
+		0xe3a00a05, // 1004 mov r0, #0x5000
+		0xe3a01a07, // 1008 mov r1, #0x7000
+		0xe0800205, // 100c add r0, r0, r5, lsl #4
+		0xe0811205, // 1010 add r1, r1, r5, lsl #4
+		0xeb0007fa, // 1014 bl 3004
+		0xe5914000, // 1018 ldr r4, [r1]
+		0xe0866004, // 101c add r6, r6, r4
+		0xe2555001, // 1020 subs r5, r5, #1
+		0x1afffff6, // 1024 bne 1004
+		0xeafffffe, // 1028 b .
+	}
+	leaf := []uint32{
+		0,
+		0xf420028d, // 3004 vld1.32 {d0-d3}, [r0]!
+		0xf2200840, // 3008 vadd.i32 q0, q0, q0
+		0xf2222842, // 300c vadd.i32 q1, q1, q1
+		0xf401028d, // 3010 vst1.32 {d0-d3}, [r1]!
+		0xe12fff1e, // 3014 bx lr
+	}
+	run := func(jit bool) *CPU {
+		ram := make([]byte, 2<<20)
+		c := New(ram, 0, nil)
+		c.Reset()
+		c.SetCPSR(ModeUSR, 0x1f)
+		c.CPACR = 0xf << 20
+		c.FPEXC = 1 << 30
+		for i, w := range prog {
+			binary.LittleEndian.PutUint32(ram[0x1000+4*i:], w)
+		}
+		for i, w := range leaf {
+			binary.LittleEndian.PutUint32(ram[0x3000+4*i:], w)
+		}
+		for i := 0x5000; i < 0x5800; i++ {
+			ram[i] = byte(i * 7)
+		}
+		if jit && !c.EnableJIT() {
+			t.Skip("no translator here")
+		}
+		c.Enter(0x1000)
+		c.Run(20000)
+		return c
+	}
+	a, b := run(true), run(false)
+	if a.R[6] != b.R[6] || a.R[0] != b.R[0] || a.R[1] != b.R[1] || a.R[14] != b.R[14] || string(a.Ram[0x7000:0x7800]) != string(b.Ram[0x7000:0x7800]) {
+		t.Errorf("translated r6 %#x r0 %#x r1 %#x lr %#x, interpreted r6 %#x r0 %#x r1 %#x lr %#x (or the stores differ)", a.R[6], a.R[0], a.R[1], a.R[14], b.R[6], b.R[0], b.R[1], b.R[14])
+	}
+	if b.R[6] == 0 || b.R[1] != 0x7000+16+32 {
+		t.Errorf("the program did not run as meant: r6 %#x r1 %#x", b.R[6], b.R[1])
 	}
 }
 

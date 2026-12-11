@@ -102,6 +102,7 @@ func registerSignals(m *Machine) {
 		for _, t := range m.threads {
 			if t.id == id && !t.done {
 				t.sigPending = append(t.sigPending, sig)
+				m.kickHelper()
 				m.Ret(0)
 				return
 			}

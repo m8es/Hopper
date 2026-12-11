@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"leapemu/systems/ios"
@@ -117,16 +119,25 @@ func safeName(s string) string {
 	}, s)
 }
 
+// DefaultCores is how many processors a Smart Cycle game gets ("2": its
+// helper threads run beside the main thread); HOPPER_CORES=1 or 2 overrides
+// it.
+var DefaultCores = "2"
+
 func (s *Session) iosLoop() {
 	defer close(s.done)
 	// the graphics card's context belongs to this goroutine's thread
 	// (AndroidStart locks it there): it ends here too
 	defer s.guard(func() { s.io.m.StopGPU() })
+	defer s.guard(func() { s.io.m.StopHelperCore() })
 	const frame = time.Second / 60
 	next := time.Now()
 	winStart, winFrames := time.Now(), 0
 	started := false
 	var lastStart time.Time // when the previous frame began
+	beat := new(atomic.Int64)
+	beat.Store(time.Now().UnixNano())
+	go hangWatch(s.stop, beat, s.io.m)
 	for {
 		select {
 		case <-s.stop:
@@ -134,6 +145,7 @@ func (s *Session) iosLoop() {
 		default:
 		}
 		iterAt := time.Now()
+		beat.Store(iterAt.UnixNano())
 		s.mu.Lock()
 		paused, turbo := s.paused, s.turbo
 		c := s.io
@@ -145,6 +157,14 @@ func (s *Session) iosLoop() {
 					if c.droid != nil {
 						if err := m.AndroidStart(); err != nil && m.Halt == "" {
 							m.Halt = err.Error()
+						}
+						cores := DefaultCores
+						if v := os.Getenv("HOPPER_CORES"); v == "1" || v == "2" {
+							cores = v
+						}
+						if cores == "2" && c.droid != nil && runtime.NumCPU() > 2 && m.Halt == "" {
+							// Unity's helper threads on a processor of their own
+							m.StartHelperCore(m.CPU.JITStats() != "")
 						}
 					} else {
 						m.Start()
@@ -159,17 +179,29 @@ func (s *Session) iosLoop() {
 				}
 				lastStart = iterAt
 				if c.droid != nil {
+					for _, k := range c.bike.takeKeys() {
+						m.AndroidKey(k.code, k.down, k.kb)
+					}
 					m.AndroidBike(c.bike.state(iterAt))
 					m.AndroidStepFor(dt)
 				} else {
 					m.RunFrameFor(dt)
 				}
 			})
-			if ok && m.Halt != "" && s.crash == "" {
-				s.crash = m.Halt
+			if ok && m.Halt != "" && s.crash == "" && !s.off {
+				// the app stopped: say so in the window (and, unless it
+				// closed itself normally, on the Problems page)
+				s.setOff(true)
+				if strings.HasPrefix(m.Halt, "the app exited (0)") {
+					s.offWhy, s.offFine = "The game closed itself. Start it again from Games.", true
+				} else {
+					s.offWhy = "The game stopped: it ran into something Hopper can't handle yet (" + m.Halt + ")."
+				}
 			}
 			if ok && s.crash == "" {
-				if pcm := m.TakeAudio(); len(pcm) > 0 && !turbo {
+				var pcm []byte
+				s.guard(func() { pcm = m.TakeAudio() })
+				if len(pcm) > 0 && !turbo {
 					s.audioIn(pcm)
 				}
 				s.fmu.Lock()
@@ -333,4 +365,32 @@ func IOSSaveDir(storageDir, appPath string) string {
 	}
 	defer a.Close()
 	return filepath.Join(storageDir, safeName(a.BundleID))
+}
+
+// hangWatch writes hopper-hang.log (beside the program) with where every
+// goroutine stands if the app's loop has not come round for 20 seconds:
+// a frozen game can then be told apart from a slow one, and its cause
+// found. Once a run.
+func hangWatch(stop chan struct{}, beat *atomic.Int64, m *ios.Machine) {
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+		if time.Since(time.Unix(0, beat.Load())) < 20*time.Second {
+			continue
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return
+		}
+		buf := make([]byte, 8<<20)
+		n := runtime.Stack(buf, true)
+		head := time.Now().Format("2006-01-02 15:04:05") + " the app's loop has not come round for 20 s\r\n\r\n" + m.HangReport() + "\r\nevery goroutine:\r\n\r\n"
+		os.WriteFile(filepath.Join(filepath.Dir(exe), "hopper-hang.log"), append([]byte(head), buf[:n]...), 0o644)
+		return
+	}
 }

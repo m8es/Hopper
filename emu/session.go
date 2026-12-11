@@ -89,6 +89,12 @@ func (s *Session) guard(f func()) (ok bool) {
 			ok = false
 		}
 	}()
+	if s.io != nil {
+		// with a second processor (Smart Cycle, cores.go there), the
+		// Machine is taken while the emulator works with it
+		s.io.m.MainEnter()
+		defer s.io.m.MainLeave()
+	}
 	f()
 	return true
 }
@@ -112,6 +118,7 @@ type Session struct {
 	px       *pixterCore  // set when the session is a Pixter
 	vf       *vflashCore  // set when the session is a V.Flash
 	offWhy   string       // why the console stopped by itself, when it says more than "switched itself off"
+	offFine  bool         // and that stop was a normal one (a game that closed itself): not a problem
 	m        *lf2000.Machine
 	fw       *firmware.Set
 	opt      Options
@@ -598,6 +605,10 @@ func (s *Session) SetupPart() (i, n int) {
 
 // OffReason says why the console stopped by itself ("" for a plain power-off).
 func (s *Session) OffReason() string { s.mu.Lock(); defer s.mu.Unlock(); return s.offWhy }
+
+// OffNormal says the console's stop was a normal one (a game that closed
+// itself), not one for the Problems page.
+func (s *Session) OffNormal() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.offFine }
 
 // PoweredOff is true once the tablet has switched itself off.
 func (s *Session) PoweredOff() bool { return s.quick.off.Load() }

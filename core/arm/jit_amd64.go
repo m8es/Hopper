@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/bits"
+	"time"
 	"unsafe"
 )
 
@@ -51,11 +52,13 @@ type jitCopy struct {
 }
 
 type jit struct {
-	xq    [8]jitCopy
-	xnext int
-	xcond bool // in an instruction that runs on a condition
-	tab   []jitEnt
-	pages map[uint32]bool // pages with translated code
+	lastSt jitLastStore
+	xq     [8]jitCopy
+	xnext  int
+	xcond  bool // in an instruction that runs on a condition
+	tab    []jitEnt
+	shared bool            // the CPU shares its memory with another (its barriers fence)
+	pages  map[uint32]bool // pages with translated code
 	// blocksOn: the blocks begun on a page (a block may be listed twice:
 	// translated again); linksTo: the jumps linked into the blocks begun
 	// on a page. JITInvalidate goes by these and not the whole table.
@@ -90,7 +93,8 @@ type jit struct {
 	inCold bool
 	vcmpAt int // the block's instruction that was a VCMP, for a VMRS after it
 	stats  struct{ blocks, insns, bails, flushes, ran, cold, none int }
-	fault  string // what went wrong in translated code, when something did
+	took   time.Duration // spent translating
+	fault  string        // what went wrong in translated code, when something did
 	// measuring: how often each block ran (JITCount)
 	counts  []uint64
 	countOf []uint32
@@ -129,6 +133,9 @@ var (
 	offXV = int32(unsafe.Offsetof(CPU{}.exclValid))
 	offXA = int32(unsafe.Offsetof(CPU{}.exclAddr))
 	offFP = int32(unsafe.Offsetof(CPU{}.FPSCR))
+	offSV = int32(unsafe.Offsetof(CPU{}.cpuExtra) + unsafe.Offsetof(cpuExtra{}.jitSVC))
+	offTP = int32(unsafe.Offsetof(CPU{}.TPIDRURO))
+	offEV = int32(unsafe.Offsetof(CPU{}.cpuExtra) + unsafe.Offsetof(cpuExtra{}.exclVal))
 	jitOK = unsafe.Offsetof(CPU{}.V) == unsafe.Offsetof(CPU{}.C)+1
 )
 
@@ -158,6 +165,30 @@ func (c *CPU) EnableJIT() bool {
 	jitWatchFaults(mem)
 	c.jit = &jit{mem: mem, used: jitConsts, coldAt: len(mem), lim: uint32(len(c.Ram) - 8), tab: make([]jitEnt, 1<<jitTabBits), pages: map[uint32]bool{}}
 	return true
+}
+
+// JITInvalidateLater asks for JITInvalidate(lo, hi) from another
+// goroutine than the one running c (another core wrote code): it is done
+// the next time c's translated code hands back to Go.
+func (c *CPU) JITInvalidateLater(lo, hi uint32) {
+	if c.jit == nil {
+		return
+	}
+	c.invMu.Lock()
+	c.invQ = append(c.invQ, [2]uint32{lo, hi})
+	c.invMu.Unlock()
+	c.invAny.Store(true)
+}
+
+func (c *CPU) jitTakeInvalidations() {
+	c.invMu.Lock()
+	q := c.invQ
+	c.invQ = nil
+	c.invAny.Store(false)
+	c.invMu.Unlock()
+	for _, r := range q {
+		c.JITInvalidate(r[0], r[1])
+	}
 }
 
 // JITInvalidate forgets the translations of code in [lo, hi): the app has
@@ -251,6 +282,15 @@ func (c *CPU) JITStats() string {
 	return fmt.Sprintf("%d blocks of %d instructions, %d kB of code, %d flushes; ran %dM, turned away %dM cold and %dM it can't take", s.blocks, s.insns, (c.jit.used+len(c.jit.mem)-c.jit.coldAt)>>10, s.flushes, s.ran>>20, s.cold>>20, s.none>>20)
 }
 
+// JITWork is how many blocks have been translated and how long that took
+// (for finding what makes a frame slow).
+func (c *CPU) JITWork() (int, time.Duration) {
+	if c.jit == nil {
+		return 0, 0
+	}
+	return c.jit.stats.blocks, c.jit.took
+}
+
 // jitFlush has translated code run with the PC's floating point set to
 // take numbers too small to be normal as zero, and to give zero for
 // results that small. The PC otherwise stops to work each such number out
@@ -275,6 +315,10 @@ func (j *jit) run(c *CPU, budget int) int {
 	total := 0
 	var site uintptr // the jump the last block left by, when it can be linked
 	for {
+		if c.invAny.Load() {
+			c.jitTakeInvalidations()
+			site = 0
+		}
 		pc := c.R[15]
 		e := j.find(pc)
 		if e == nil {
@@ -287,7 +331,9 @@ func (j *jit) run(c *CPU, budget int) int {
 				break
 			}
 			was := j.stats.flushes
+			t0 := time.Now()
 			code, n := j.compile(c, pc)
+			j.took += time.Since(t0)
 			if j.stats.flushes != was {
 				site = 0 // the arena began again: the jump is gone
 			}
@@ -351,6 +397,34 @@ func (j *jit) run(c *CPU, budget int) int {
 			c.Halted = true
 			break
 		}
+		if site == 3 {
+			// a system call: the hook does it here and now; with none, the
+			// interpreter takes the SVC (the exception) from the start
+			site = 0
+			h := c.svcFn
+			if h == nil {
+				c.R[15] -= 4
+				total--
+				j.stats.ran--
+				c.jitTries = max(c.jitTries, 1)
+				break
+			}
+			at := c.R[15]
+			h(c, c.jitSVC)
+			c.branch = false
+			// an import's stub is SVC, BX LR: the return too
+			if c.R[15] == at && at+4 <= j.lim && binary.LittleEndian.Uint32(c.Ram[at:]) == 0xe12fff1e {
+				if lr := c.R[14]; lr&1 == 0 {
+					c.R[15] = lr
+					total++
+					j.stats.ran++
+				}
+			}
+			if c.T || c.Halted || c.IRQLine || c.FIQLine || total >= budget {
+				break
+			}
+			continue
+		}
 		if site == 1 {
 			// the interpreter's turn, for the one instruction the block
 			// stopped at: here and now when it can be, and then on
@@ -401,6 +475,7 @@ func (j *jit) land(at int) {
 		panic("jit: a short jump too far")
 	}
 	j.buf[at-1] = byte(len(j.buf) - at)
+	j.lastSt = jitLastStore{} // (a jump lands here)
 }
 
 func rOff(r uint32) uint32 { return uint32(offR) + 4*r }
@@ -413,6 +488,14 @@ func (j *jit) load(x86 byte, r, pc uint32) {
 		j.d32(pc + 8)
 		return
 	}
+	if st := j.lastSt; st.at == len(j.buf) && st.at > 0 && st.r == r && st.cold == j.inCold && x86 < 8 {
+		// the register was stored from a host register just now, and no
+		// jump lands between: it is there still
+		if st.x86 != x86 {
+			j.b(0x89, 0xC0|st.x86<<3|x86) // mov x86, st.x86
+		}
+		return
+	}
 	j.b(0x8B, 0x83|x86<<3)
 	j.m(rOff(r))
 }
@@ -421,6 +504,16 @@ func (j *jit) load(x86 byte, r, pc uint32) {
 func (j *jit) store(x86 byte, r uint32) {
 	j.b(0x89, 0x83|x86<<3)
 	j.m(rOff(r))
+	j.lastSt = jitLastStore{at: len(j.buf), r: r, x86: x86, cold: j.inCold}
+}
+
+// jitLastStore: the core register the code just written ends by storing,
+// and from which host register (see load).
+type jitLastStore struct {
+	at   int
+	r    uint32
+	x86  byte
+	cold bool
 }
 
 func (j *jit) movImm(x86 byte, v uint32) { j.b(0xB8 + x86); j.d32(v) }
@@ -577,6 +670,7 @@ func (j *jit) leaf(target uint32, k int) bool {
 		if ok, end := j.insn(binary.LittleEndian.Uint32(j.ram[at:]), at, kk); !ok || end {
 			j.buf, j.fix, j.cbuf, j.cfix, j.cabs, j.xbails = j.buf[:nbuf], j.fix[:nfix], j.cbuf[:ncbuf], j.cfix[:ncfix], j.cabs[:ncabs], j.xbails[:nx]
 			j.xq = xq
+			j.lastSt = jitLastStore{}
 			return false
 		}
 	}
@@ -602,6 +696,14 @@ type jitXBail struct {
 // leafInsn: may leaf take this instruction? Nothing that jumps, calls,
 // writes the PC or traps.
 func leafInsn(w uint32) bool {
+	if w>>25 == 0x79 {
+		return true // NEON's arithmetic: only its own registers
+	}
+	if w>>24 == 0xf4 {
+		// VLD and VST: the base may move, but not LR or PC
+		rn := w >> 16 & 15
+		return rn != 14 && rn != 15
+	}
 	if w>>28 != 0xe {
 		return false // (conditional ones would be fine; kept simple)
 	}
@@ -1032,8 +1134,14 @@ func (j *jit) boundsCheck(k int) {
 func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 	cond := insn >> 28
 	if cond == 0xf {
-		// memory barriers and preload hints do nothing here
+		// memory barriers and preload hints do nothing here, but for
+		// DMB and DSB with another processor on the same memory: the PC
+		// keeps stores in order with stores and loads with loads, not a
+		// load after a store, which they promise too (and Mono counts on)
 		if insn&0xffffffc0 == 0xf57ff040 && insn&0x30 != 0x30 || insn&0xff30f000 == 0xf510f000 || insn&0xff30f010 == 0xf710f000 {
+			if j.shared && insn&0xffffffe0 == 0xf57ff040 {
+				j.b(0xF0, 0x83, 0x0C, 0x24, 0x00) // lock or dword [rsp], 0
+			}
 			return true, false
 		}
 		if insn == 0xf57ff01f { // CLREX
@@ -1041,6 +1149,18 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 			return true, false
 		}
 		return j.neon(insn, pc, k), false
+	}
+	if insn>>24 == 0xef && j.verify == nil {
+		// SVC: back to jitCall, which hands it to the SVC hook (when
+		// there is one) without the interpreter's exception path
+		j.setPC(pc + 4)
+		j.b(0xC7, 0x83) // mov dword [the SVC's number], imm
+		j.m(uint32(offSV))
+		j.d32(insn & 0xffffff)
+		j.spend(k + 1)
+		j.b(0x41, 0xBA, 3, 0, 0, 0) // mov r10d, 3: a system call
+		j.leave()
+		return true, true
 	}
 	if insn&0x0fffff00 == 0x0320f000 && insn&0xff != 3 {
 		return true, false // NOP, YIELD and the other hints but WFI
@@ -1175,6 +1295,12 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 	case 6, 7:
 		if cp := insn >> 8 & 15; (cp == 10 || cp == 11) && insn&0x0f000000 != 0x0f000000 {
 			return j.vfp(insn, pc, k)
+		}
+		if insn&0x0fff0fff == 0x0e1d0f70 && rd != 15 { // MRC p15, 0, Rt, c13, c0, 3: the thread register
+			j.b(0x8B, 0x83) // mov eax, [TPIDRURO]
+			j.m(uint32(offTP))
+			j.store(0, rd)
+			return true, false
 		}
 	}
 	return false, false
@@ -1400,6 +1526,8 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 		j.boundsCheck(k)
 		j.b(0x8B, 0x14, 0x06)
 		j.store(2, rt)
+		j.b(0x48, 0x89, 0x93) // mov [exclVal], rdx (the upper half zero)
+		j.m(uint32(offEV))
 		j.b(0x89, 0x83) // mov [exclAddr], eax
 		j.m(uint32(offXA))
 		j.flagImm(offXV, 1)
@@ -1419,14 +1547,21 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 		j.b(0x3B, 0x83)  // cmp eax, [exclAddr]
 		j.m(uint32(offXA))
 		f2 := j.js(0x75) // jne fail
-		j.load(2, rt, pc)
-		j.b(0x89, 0x14, 0x06)
-		j.b(0xC7, 0x83) // mov dword [rd], 0
+		// stored only if memory still holds what the load saw (another
+		// core may have written it since)
+		j.b(0x89, 0xC2)   // mov edx, eax
+		j.load(1, rt, pc) // ecx: the value
+		j.b(0x8B, 0x83)   // mov eax, [exclVal]
+		j.m(uint32(offEV))
+		j.b(0xF0, 0x0F, 0xB1, 0x0C, 0x16) // lock cmpxchg [rsi+rdx], ecx
+		f3 := j.js(0x75)                  // jne fail
+		j.b(0xC7, 0x83)                   // mov dword [rd], 0
 		j.m(rOff(rd))
 		j.d32(0)
 		done := j.js(0xEB)
 		j.land(f1)
 		j.land(f2)
+		j.land(f3)
 		j.b(0xC7, 0x83) // fail: mov dword [rd], 1
 		j.m(rOff(rd))
 		j.d32(1)
@@ -1445,6 +1580,10 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 		j.b(0x8B, 0x4C, 0x06, 4)
 		j.store(2, rt)
 		j.store(1, rt+1)
+		j.b(0x89, 0x93) // mov [exclVal], edx
+		j.m(uint32(offEV))
+		j.b(0x89, 0x8B) // mov [exclVal+4], ecx
+		j.m(uint32(offEV) + 4)
 		j.b(0x89, 0x83)
 		j.m(uint32(offXA))
 		j.flagImm(offXV, 1)
@@ -1463,17 +1602,26 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 		f1 := j.js(0x74) // je fail
 		j.b(0x3B, 0x83)  // cmp eax, [exclAddr]
 		j.m(uint32(offXA))
-		f2 := j.js(0x75) // jne fail
-		j.load(2, rt, pc)
-		j.b(0x89, 0x14, 0x06)
-		j.load(2, rt+1, pc)
-		j.b(0x89, 0x54, 0x06, 4)
-		j.b(0xC7, 0x83) // mov dword [rd], 0
+		f2 := j.js(0x75)          // jne fail
+		j.b(0xA8, 7)              // test al, 7: a doubleword's own alignment
+		f3 := j.js(0x75)          // jne fail
+		j.b(0x89, 0xC2)           // mov edx, eax
+		j.load(0, rt+1, pc)       // eax: the upper word
+		j.load(1, rt, pc)         // ecx: the lower
+		j.b(0x48, 0xC1, 0xE0, 32) // shl rax, 32
+		j.b(0x48, 0x09, 0xC1)     // or rcx, rax
+		j.b(0x48, 0x8B, 0x83)     // mov rax, [exclVal]
+		j.m(uint32(offEV))
+		j.b(0xF0, 0x48, 0x0F, 0xB1, 0x0C, 0x16) // lock cmpxchg [rsi+rdx], rcx
+		f4 := j.js(0x75)                        // jne fail
+		j.b(0xC7, 0x83)                         // mov dword [rd], 0
 		j.m(rOff(rd))
 		j.d32(0)
 		done := j.js(0xEB)
 		j.land(f1)
 		j.land(f2)
+		j.land(f3)
+		j.land(f4)
 		j.b(0xC7, 0x83) // fail: mov dword [rd], 1
 		j.m(rOff(rd))
 		j.d32(1)
@@ -1775,15 +1923,31 @@ func (j *jit) media(insn, pc uint32, k int) (ok, end bool) {
 }
 
 // compile translates the block at pc and returns its code, or jitNone.
+// forgetAll forgets every translation (the arena starts again).
+func (j *jit) forgetAll() {
+	j.used, j.coldAt = jitConsts, len(j.mem)
+	clear(j.linksTo)
+	clear(j.blocksOn)
+	clear(j.pages)
+	clear(j.deps)
+	clear(j.ics)
+	for i := range j.tab {
+		j.tab[i] = jitEnt{}
+	}
+	j.stats.flushes++
+}
+
 func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	if pc&3 != 0 || pc >= j.lim {
 		return jitNone, 0
 	}
+	j.shared = c.sharedMem
 	j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:0], j.fix[:0], j.cbuf[:0], j.cfix[:0], j.cabs[:0]
 	j.vcmpAt = -2
 	j.inlined, j.ram, j.xbails = j.inlined[:0], c.Ram, j.xbails[:0]
 	j.icOffs, j.icCold, j.ccabs = j.icOffs[:0], j.icCold[:0], j.ccabs[:0]
 	j.xq = [8]jitCopy{}
+	j.lastSt = jitLastStore{}
 	var starts [jitMaxLen + 1]int
 	var bails []int // instruction numbers with a bail exit
 	n := 0
@@ -1801,9 +1965,16 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 		nfix, ncbuf, ncfix, ncabs := len(j.fix), len(j.cbuf), len(j.cfix), len(j.cabs)
 		nic, nicc, nccabs := len(j.icOffs), len(j.icCold), len(j.ccabs)
 		j.xcond = insn>>28 < 0xe
+		for _, f := range j.fix { // a jump lands here: what a register held is not known
+			if f.label == n {
+				j.lastSt = jitLastStore{}
+				break
+			}
+		}
 		ok, end := j.insn(insn, a, n)
 		if !ok {
 			// take back what was written of it; the block stops here
+			j.lastSt = jitLastStore{}
 			j.buf, j.fix, j.cbuf, j.cfix, j.cabs = j.buf[:starts[n]], j.fix[:nfix], j.cbuf[:ncbuf], j.cfix[:ncfix], j.cabs[:ncabs]
 			j.icOffs, j.icCold, j.ccabs = j.icOffs[:nic], j.icCold[:nicc], j.ccabs[:nccabs]
 			if j.Bailed != nil {
@@ -1843,17 +2014,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 		j.cold(func() { j.exitBack(x.pc, x.count) })
 	}
 	if j.used+len(j.buf) > j.coldAt-len(j.cbuf) {
-		// the arena is full: start again
-		j.used, j.coldAt = jitConsts, len(j.mem)
-		clear(j.linksTo)
-		clear(j.blocksOn)
-		clear(j.pages)
-		clear(j.deps)
-		clear(j.ics)
-		for i := range j.tab {
-			j.tab[i] = jitEnt{}
-		}
-		j.stats.flushes++
+		j.forgetAll() // the arena is full: start again
 	}
 	j.coldAt -= len(j.cbuf)
 	hot, cold := j.used, j.coldAt
@@ -1874,7 +2035,7 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 	for _, a := range j.cabs { // the addresses of this block's own jumps
 		binary.LittleEndian.PutUint64(j.cbuf[a[0]:], uint64(base)+uint64(a[1]))
 	}
-	cbase := uintptr(unsafe.Pointer(&j.mem[cold]))
+	cbase := uintptr(unsafe.Pointer(&j.mem[0])) + uintptr(cold) // (cold may be the arena's end: a block with no seldom-run code)
 	for _, a := range j.ccabs {
 		binary.LittleEndian.PutUint64(j.cbuf[a[0]:], uint64(cbase)+uint64(a[1]))
 	}
@@ -1886,10 +2047,10 @@ func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
 		j.blocksOn = map[uint32][]uint32{}
 	}
 	j.blocksOn[pc>>12] = append(j.blocksOn[pc>>12], pc)
+	if j.ics == nil && len(j.icOffs)+len(j.icCold) > 0 {
+		j.ics = map[uintptr]bool{}
+	}
 	for _, off := range j.icOffs {
-		if j.ics == nil {
-			j.ics = map[uintptr]bool{}
-		}
 		j.ics[base+uintptr(off)] = true
 	}
 	for _, off := range j.icCold {
@@ -2263,6 +2424,23 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 		// ---- moves to and from the core registers ----
 		rt := vd
 		switch {
+		case insn&0x0f100f1f == 0x0e100b10 && insn&0x00400020 != 0 && rt != 15: // VMOV.U8/S8/U16/S16 Rt, Dn[x]
+			at := fpOff(true, N<<4|vn)
+			var op byte
+			if insn&(1<<22) != 0 { // a byte
+				at += insn>>19&4 | insn>>5&3
+				op = 0xB6
+			} else { // a halfword
+				at += 2 * (insn>>20&2 | insn>>6&1)
+				op = 0xB7
+			}
+			if insn&(1<<23) == 0 {
+				op += 8 // movsx
+			}
+			j.b(0x0F, op, 0x83) // movzx/movsx eax, [the lane]
+			j.m(at)
+			j.store(0, rt)
+			return true, false
 		case insn&0x0fc00f7f == 0x0e000b10 && rt != 15: // VMOV.32 Dn[x] <-> Rt
 			at := j.fo(true, N<<4|vn) + 4*(insn>>21&1)
 			if insn&(1<<20) != 0 {
@@ -2608,6 +2786,38 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 			j.d32(j.fo(false, sm))
 			j.b(fpPrefix(dbl), 0x48, 0x0F, 0x2A, 0xC0) // cvtsi2s xmm0, rax
 			j.fpStore(0, dbl, d)
+			return true, false
+		case opc2 == 12 && o7 == 1: // VCVT to an unsigned integer, towards zero
+			j.fpLoad(0, dbl, m)
+			j.b(fpPrefix(dbl), 0x48, 0x0F, 0x2C, 0xC0) // cvtts2si rax, xmm0
+			j.b(0x48, 0x83, 0xF8, 0x01)                // cmp rax, 1 (overflows for the lowest only: too big for 64 bits)
+			fits := j.js(0x71)                         // jno
+			if dbl {
+				j.b(0x66, 0x48, 0x0F, 0x7E, 0xC0) // movq rax, xmm0
+				j.b(0x48, 0xC1, 0xF8, 0x3F)       // sar rax, 63
+			} else {
+				j.b(0x66, 0x0F, 0x7E, 0xC0) // movd eax, xmm0
+				j.b(0xC1, 0xF8, 0x1F)       // sar eax, 31
+				j.b(0x48, 0x63, 0xC0)       // movsxd rax, eax
+			}
+			j.b(0x48, 0xBA) // mov rdx, the largest: positive gives that, negative the lowest
+			j.buf = binary.LittleEndian.AppendUint64(j.buf, 0x7fffffffffffffff)
+			j.b(0x48, 0x31, 0xD0) // xor rax, rdx
+			j.land(fits)
+			j.b(0xBA, 0xFF, 0xFF, 0xFF, 0xFF) // mov edx, 0xffffffff
+			j.b(0x48, 0x39, 0xD0)             // cmp rax, rdx
+			j.b(0x48, 0x0F, 0x4F, 0xC2)       // cmovg rax, rdx
+			j.b(0x31, 0xD2)                   // xor edx, edx
+			j.b(0x48, 0x39, 0xD0)
+			j.b(0x48, 0x0F, 0x4C, 0xC2) // cmovl rax, rdx: below zero gives 0
+			if dbl {
+				j.b(0x66)
+			}
+			j.b(0x0F, 0x2E, 0xC0) // ucomis xmm0, xmm0
+			j.b(0x7B, 2)          // jnp +2
+			j.b(0x31, 0xC0)       // xor eax, eax (not a number gives 0)
+			j.b(0x89, 0x83)
+			j.m(j.fo(false, vd<<1|D))
 			return true, false
 		case opc2 == 13 && o7 == 1: // VCVT to a signed integer, towards zero
 			j.fpLoad(0, dbl, m)
@@ -3109,6 +3319,22 @@ func (j *jit) neonLane(insn, pc uint32, k int) bool {
 	return true
 }
 
+// mulInts multiplies the 16-bit (size 1) or 32-bit (size 2) lanes of XMM0
+// by those of XMM1, into XMM0 (XMM2 and XMM3 are used).
+func (j *jit) mulInts(size uint32) {
+	if size == 1 {
+		j.b(0x66, 0x0F, 0xD5, 0xC1) // pmullw
+		return
+	}
+	j.b(0x66, 0x0F, 0x70, 0xD0, 0xF5) // pshufd xmm2, xmm0: the odd lanes
+	j.b(0x66, 0x0F, 0x70, 0xD9, 0xF5) // pshufd xmm3, xmm1
+	j.b(0x66, 0x0F, 0xF4, 0xC1)       // pmuludq xmm0, xmm1
+	j.b(0x66, 0x0F, 0xF4, 0xD3)       // pmuludq xmm2, xmm3
+	j.b(0x66, 0x0F, 0x70, 0xC0, 0x08) // pshufd xmm0, xmm0: the low halves
+	j.b(0x66, 0x0F, 0x70, 0xD2, 0x08)
+	j.b(0x66, 0x0F, 0x62, 0xC2) // punpckldq xmm0, xmm2
+}
+
 // neon translates the commonest Advanced SIMD instructions: float
 // arithmetic, the logical operations and whole-register loads and stores.
 func (j *jit) neon(insn, pc uint32, k int) bool {
@@ -3253,6 +3479,43 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 			j.flushDenormals()
 			j.qStore(0, q, d)
 			return true
+		case opc == 15 && u && !bb && size&1 == 0 && !q: // VPMAX, VPMIN .F32
+			j.qLoad(0, false, n)
+			j.qLoad(1, false, m)
+			j.b(0x66, 0x0F, 0x14, 0xC1) // unpcklpd xmm0, xmm1: n0 n1 m0 m1
+			j.b(0x0F, 0x28, 0xC8)       // movaps xmm1, xmm0
+			j.b(0x0F, 0xC6, 0xC0, 0x88) // shufps xmm0, xmm0: n0 m0
+			j.b(0x0F, 0xC6, 0xC9, 0xDD) // shufps xmm1, xmm1: n1 m1
+			if size == 0 {
+				j.b(0x0F, 0x5F, 0xC1) // maxps xmm0, xmm1
+			} else {
+				j.b(0x0F, 0x5D, 0xC1) // minps xmm0, xmm1
+			}
+			j.flushDenormals()
+			j.qStore(0, false, d)
+			return true
+		case opc == 8 && bb && !u && size != 3: // VTST: all ones where n and m share a bit
+			j.qLoad(0, q, n)
+			j.qLoad(1, q, m)
+			j.b(0x66, 0x0F, 0xDB, 0xC1)            // pand xmm0, xmm1
+			j.b(0x66, 0x0F, 0xEF, 0xC9)            // pxor xmm1, xmm1
+			j.b(0x66, 0x0F, 0x74+byte(size), 0xC1) // pcmpeq xmm0, xmm1: ones where none
+			j.b(0x66, 0x0F, 0x76, 0xC9)            // pcmpeqd xmm1, xmm1
+			j.b(0x66, 0x0F, 0xEF, 0xC1)            // pxor xmm0, xmm1
+			j.qStore(0, q, d)
+			return true
+		case opc == 9 && !bb && (size == 1 || size == 2): // VMLA, VMLS of integers
+			j.qLoad(0, q, n)
+			j.qLoad(1, q, m)
+			j.mulInts(size)
+			j.qLoad(1, q, d)
+			if u {
+				j.b(0x66, 0x0F, 0xF8+byte(size), 0xC8) // psub xmm1, xmm0
+			} else {
+				j.b(0x66, 0x0F, 0xFC+byte(size), 0xC8) // padd xmm1, xmm0
+			}
+			j.qStore(1, q, d)
+			return true
 		case opc == 13 && u && !bb && size&2 == 0 && !q: // VPADD .F32
 			j.qLoad(0, false, n)
 			j.qLoad(1, false, m)
@@ -3343,17 +3606,7 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 		case opc == 9 && bb && !u && (size == 1 || size == 2): // VMUL of integers
 			j.qLoad(0, q, n)
 			j.qLoad(1, q, m)
-			if size == 1 {
-				j.b(0x66, 0x0F, 0xD5, 0xC1) // pmullw
-			} else {
-				j.b(0x66, 0x0F, 0x70, 0xD0, 0xF5) // pshufd xmm2, xmm0: the odd lanes
-				j.b(0x66, 0x0F, 0x70, 0xD9, 0xF5) // pshufd xmm3, xmm1
-				j.b(0x66, 0x0F, 0xF4, 0xC1)       // pmuludq xmm0, xmm1
-				j.b(0x66, 0x0F, 0xF4, 0xD3)       // pmuludq xmm2, xmm3
-				j.b(0x66, 0x0F, 0x70, 0xC0, 0x08) // pshufd xmm0, xmm0: the low halves
-				j.b(0x66, 0x0F, 0x70, 0xD2, 0x08)
-				j.b(0x66, 0x0F, 0x62, 0xC2) // punpckldq xmm0, xmm2
-			}
+			j.mulInts(size)
 			j.qStore(0, q, d)
 			return true
 		case opc == 1 && bb && u && size != 0: // VBSL, VBIT, VBIF
@@ -3448,6 +3701,48 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 			return true
 		}
 		return false
+	}
+	if op := insn >> 8 & 15; insn&0x10 != 0 && (insn>>19&7 != 0 || insn&0x80 != 0) && (op == 0 || op == 1 || op == 5 && !u) {
+		// ---- two registers and a shift: VSHR, VSRA, VSHL by a number ----
+		imm6 := insn >> 16 & 63
+		esize := uint32(64)
+		switch {
+		case insn&0x80 != 0:
+		case imm6 >= 32:
+			esize = 32
+		case imm6 >= 16:
+			esize = 16
+		default:
+			return false // bytes: SSE has no such shift
+		}
+		if q && (d|m)&1 != 0 {
+			return false
+		}
+		var sh uint32
+		var reg byte
+		if op == 5 {
+			sh, reg = imm6-esize%64, 6 // psll
+		} else {
+			sh, reg = 2*esize-imm6, 2 // psrl
+			if esize == 64 {
+				sh = 64 - imm6
+			}
+			if !u {
+				if esize == 64 {
+					return false // (no 64-bit arithmetic shift in SSE2)
+				}
+				reg = 4 // psra
+			}
+		}
+		fam := map[uint32]byte{16: 0x71, 32: 0x72, 64: 0x73}[esize]
+		j.qLoad(0, q, m)
+		j.b(0x66, 0x0F, fam, 0xC0|reg<<3, byte(sh))
+		if op == 1 { // and add to what is there
+			j.qLoad(1, q, d)
+			j.b(0x66, 0x0F, map[uint32]byte{16: 0xFD, 32: 0xFE, 64: 0xD4}[esize], 0xC1)
+		}
+		j.qStore(0, q, d)
+		return true
 	}
 	switch {
 	case insn&0xffb00810 == 0xf3b00000:
@@ -3609,4 +3904,11 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 		return true
 	}
 	return false
+}
+
+// jitForget drops every translation, if the CPU translates.
+func (c *CPU) jitForget() {
+	if c.jit != nil {
+		c.jit.forgetAll()
+	}
 }

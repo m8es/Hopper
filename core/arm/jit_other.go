@@ -2,6 +2,8 @@
 
 package arm
 
+import "time"
+
 // No translator on this processor or system: the interpreter runs everything.
 
 type jit struct{}
@@ -13,6 +15,9 @@ func (c *CPU) EnableJIT() bool { return false }
 
 // JITInvalidate does nothing here.
 func (c *CPU) JITInvalidate(lo, hi uint32) {}
+
+// JITInvalidateLater does nothing here.
+func (c *CPU) JITInvalidateLater(lo, hi uint32) {}
 
 // JITStats is empty here.
 func (c *CPU) JITStats() string { return "" }
@@ -27,3 +32,8 @@ func (c *CPU) JITFault() string { return "" }
 
 // JITKeepDenormals does nothing here.
 func JITKeepDenormals(keep bool) {}
+
+// JITWork: no translator here.
+func (c *CPU) JITWork() (int, time.Duration) { return 0, 0 }
+
+func (c *CPU) jitForget() {}

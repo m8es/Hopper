@@ -155,11 +155,7 @@ func registerAndroid(m *Machine) {
 		m.stop("assertion failed: " + m.cstring(m.Arg(3)) + " (" + m.cstring(m.Arg(0)) + ")")
 	})
 	reg("_bsd_signal", ret0)
-	reg("_memalign", func(m *Machine) {
-		al, n := max(m.Arg(0), 16), m.Arg(1)
-		p := m.malloc(n + al)
-		m.Ret((p + al - 1) &^ (al - 1))
-	})
+	reg("_memalign", func(m *Machine) { m.Ret(m.memalign(m.Arg(0), m.Arg(1))) })
 	alias("dlmalloc", "malloc")
 	reg("_gettid", func(m *Machine) { m.Ret(1000 + m.curThreadID()) })
 	reg("_getpriority", ret0)
@@ -183,13 +179,13 @@ func registerAndroid(m *Machine) {
 		case 224: // gettid
 			m.Ret(1000 + m.curThreadID())
 		case 0xf0002: // cacheflush: new code was written
-			m.CPU.JITInvalidate(m.Arg(1), m.Arg(2))
+			m.codeWritten(m.Arg(1), m.Arg(2))
 			m.Ret(0)
 		default:
 			retM1(m)
 		}
 	})
-	flush := func(m *Machine) { m.CPU.JITInvalidate(m.Arg(0), m.Arg(1)); m.Ret(0) }
+	flush := func(m *Machine) { m.codeWritten(m.Arg(0), m.Arg(1)); m.Ret(0) }
 	reg("_cacheflush", flush)
 	reg("___clear_cache", flush)
 	reg("_madvise", ret0)
@@ -244,13 +240,14 @@ func registerAndroid(m *Machine) {
 	reg("_pthread_attr_destroy", ret0)
 	// thread-specific values, each thread its own (Mono keeps the running
 	// thread's MonoThread there)
-	// They live in the app's own memory, a table for each thread, with a
-	// cell that holds the running thread's table (androidThreadCells):
-	// Unity and Mono ask thousands of times a frame, so reading one is a
-	// few instructions of the app's own kind (which the translator does
-	// in place) rather than a call out to Hopper.
-	m.tlsCell = m.malloc(8)
-	m.w32(m.tlsCell+4, mainThreadID)
+	// They live in the app's own memory, a table for each thread (its id
+	// in the word before it), and the processor's thread register
+	// (TPIDRURO, as on Android) holds the running thread's table
+	// (androidThreadCells): Unity and Mono ask thousands of times a frame,
+	// so reading one is a few instructions of the app's own kind (which
+	// the translator does in place) rather than a call out to Hopper, and
+	// each processor has its own.
+	m.tlsOn = true
 	m.androidThreadCells()
 	inRange := func(k uint32) bool { return k < androidKeys }
 	reg("_pthread_getspecific", func(m *Machine) {
@@ -270,18 +267,21 @@ func registerAndroid(m *Machine) {
 	})
 	// pthread_getspecific(key): the table's entry
 	m.guestRoutine("_pthread_getspecific",
-		0xe59f1008, // ldr r1, [pc, #8]: the cell
-		0xe5911000, // ldr r1, [r1]: the running thread's table
+		0xee1d1f70, // mrc p15, 0, r1, c13, c0, 3: the running thread's table
 		0xe7910100, // ldr r0, [r1, r0, lsl #2]
 		0xe12fff1e, // bx lr
-		m.tlsCell)
+	)
 	// pthread_self()
 	m.guestRoutine("_pthread_self",
-		0xe59f0004, // ldr r0, [pc, #4]
-		0xe5900000, // ldr r0, [r0]
+		0xee1d0f70, // mrc p15, 0, r0, c13, c0, 3
+		0xe5100004, // ldr r0, [r0, #-4]: its id
 		0xe12fff1e, // bx lr
-		m.tlsCell+4)
+	)
 	m.guestMem()
+	// mutexes: free ones taken and ones taken once let go of here (see
+	// mxCount in threads.go); the rest in Hopper
+	m.guestRoutine("_pthread_mutex_lock", guestMutexLock...)
+	m.guestRoutine("_pthread_mutex_unlock", guestMutexUnlock...)
 	reg("_pthread_attr_setstacksize", func(m *Machine) { m.w32(m.Arg(0)+8, m.Arg(1)); m.Ret(0) })
 	reg("_pthread_attr_getstacksize", func(m *Machine) { m.w32(m.Arg(1), m.r32(m.Arg(0)+8)); m.Ret(0) })
 	reg("_pthread_attr_setstack", func(m *Machine) { m.w32(m.Arg(0)+4, m.Arg(1)); m.w32(m.Arg(0)+8, m.Arg(2)); m.Ret(0) })
@@ -602,7 +602,7 @@ func registerAndroid(m *Machine) {
 				}
 				break
 			}
-			m.skew += 0.001
+			m.mainWaits()
 			m.runThreads(100000)
 		}
 		m.w32(m.errnoP, 11) // EAGAIN (ETIMEDOUT for a timed wait: callers retry either way)
@@ -1108,21 +1108,20 @@ func (m *Machine) tlsTable(id uint32) uint32 {
 	if m.tlsTables == nil {
 		m.tlsTables = map[uint32]uint32{}
 	}
-	t := m.malloc(4 * androidKeys)
+	t := m.malloc(4*androidKeys+4) + 4 // (the thread's id before it)
 	clear(m.bytes(t, 4*androidKeys))
+	m.w32(t-4, id)
 	m.tlsTables[id] = t
 	return t
 }
 
-// androidThreadCells points the cells that the app's own code reads at
-// the running thread: its table of thread-specific values and its id.
+// androidThreadCells points the running processor's thread register at
+// the running thread's table of thread-specific values (its id before it).
 func (m *Machine) androidThreadCells() {
-	if m.tlsCell == 0 {
+	if !m.tlsOn {
 		return
 	}
-	id := m.curThreadID()
-	m.w32(m.tlsCell, m.tlsTable(id))
-	m.w32(m.tlsCell+4, id)
+	m.CPU.TPIDRURO = m.tlsTable(m.curThreadID())
 }
 
 // guestRoutine makes an import a short routine of the app's own kind
@@ -1173,10 +1172,22 @@ func (m *Machine) guestMem() {
 	at := m.guestRoutine("___aeabi_memcpy", guestMemcpy...)
 	m.guestSame("___aeabi_memcpy4", at)
 	m.guestSame("___aeabi_memcpy8", at)
+	if at != 0 && m.guestCode != 0 {
+		// C's memcpy(dest, src, n) is the same but for returning dest
+		here := m.guestCode
+		m.guestRoutine("_memcpy",
+			0xe92d4001,                             // push {r0, lr}
+			0xeb000000|(at-(here+4+8))>>2&0xffffff, // bl __aeabi_memcpy's
+			0xe8bd8001,                             // pop {r0, pc}
+		)
+	}
 	at = m.guestRoutine("___aeabi_memset", guestMemset...)
 	m.guestSame("___aeabi_memset4", at)
 	m.guestSame("___aeabi_memset8", at)
+	m.guestRoutine("_memset", guestCMemset...)
 	m.guestRoutine("_strcmp", guestStrcmp...)
+	m.guestRoutine("_strncmp", guestStrncmp...)
+	m.guestRoutine("_strlen", guestStrlen...)
 	m.guestRoutine("_memcmp", guestMemcmp...)
 	m.guestRoutine("_modff", guestModff...)
 }
@@ -1246,6 +1257,106 @@ var guestMemset = []uint32{
 	0xe1a00000, // 6c
 	guestHost,  // 70
 	0xe12fff1e, // 74 bx lr
+}
+
+// pthread_mutex_lock(mu): a free mutex is taken here (its word becomes
+// the thread's id >> 8 << 16 | 1, the bits 12-15 kept); any other, and a
+// change another processor beat, go to Hopper.
+var guestMutexLock = []uint32{
+	0xee1d3f70, // 00 mrc p15, 0, r3, c13, c0, 3: the thread's table
+	0xe5133004, // 04 ldr r3, [r3, #-4]: its id
+	0xe1a03423, // 08 lsr r3, r3, #8
+	0xe1a03803, // 0c lsl r3, r3, #16
+	0xe1901f9f, // 10 ldrex r1, [r0]
+	0xe1b02821, // 14 movs r2, r1, lsr #16: taken?
+	0x1a000008, // 18 bne 40
+	0xe1812003, // 1c orr r2, r1, r3
+	0xe3822001, // 20 orr r2, r2, #1
+	0xe180cf92, // 24 strex r12, r2, [r0]
+	0xe35c0000, // 28 cmp r12, #0
+	0x1afffff7, // 2c bne 10
+	0xf57ff05b, // 30 dmb ish
+	0xe3a00000, // 34 mov r0, #0
+	0xe12fff1e, // 38 bx lr
+	0xe1a00000, // 3c
+	0xf57ff01f, // 40 clrex
+	guestHost,  // 44
+	0xe12fff1e, // 48 bx lr
+}
+
+// pthread_mutex_unlock(mu): one this thread took once, with nobody
+// waiting, is let go of here; the rest go to Hopper.
+var guestMutexUnlock = []uint32{
+	0xee1d3f70, // 00 mrc p15, 0, r3, c13, c0, 3
+	0xe5133004, // 04 ldr r3, [r3, #-4]
+	0xe1a03423, // 08 lsr r3, r3, #8
+	0xe1a03803, // 0c lsl r3, r3, #16
+	0xf57ff05b, // 10 dmb ish
+	0xe1901f9f, // 14 ldrex r1, [r0]
+	0xe0212003, // 18 eor r2, r1, r3
+	0xe3c22a0e, // 1c bic r2, r2, #0xe000
+	0xe3520001, // 20 cmp r2, #1: this thread's, once, nobody waiting?
+	0x1a000005, // 24 bne 40
+	0xe2012a0e, // 28 and r2, r1, #0xe000
+	0xe180cf92, // 2c strex r12, r2, [r0]
+	0xe35c0000, // 30 cmp r12, #0
+	0x1afffff6, // 34 bne 14
+	0xe3a00000, // 38 mov r0, #0
+	0xe12fff1e, // 3c bx lr
+	0xf57ff01f, // 40 clrex
+	guestHost,  // 44
+	0xe12fff1e, // 48 bx lr
+}
+
+// memset(s, c, n), C's (it returns s; the largest are done here)
+var guestCMemset = []uint32{
+	0xe3520b01, // 00 cmp r2, #1024
+	0x2a00000e, // 04 bhs 44
+	0xe1a03000, // 08 mov r3, r0
+	0xe20110ff, // 0c and r1, r1, #255
+	0xe1811401, // 10 orr r1, r1, r1, lsl #8
+	0xe1811801, // 14 orr r1, r1, r1, lsl #16
+	0xe2522004, // 18 subs r2, r2, #4
+	0xba000002, // 1c blt 2c
+	0xe4831004, // 20 str r1, [r3], #4
+	0xe2522004, // 24 subs r2, r2, #4
+	0xaafffffc, // 28 bge 20
+	0xe2922004, // 2c adds r2, r2, #4
+	0x012fff1e, // 30 bxeq lr
+	0xe4c31001, // 34 strb r1, [r3], #1
+	0xe2522001, // 38 subs r2, r2, #1
+	0x1afffffc, // 3c bne 34
+	0xe12fff1e, // 40 bx lr
+	guestHost,  // 44
+	0xe12fff1e, // 48 bx lr
+}
+
+var guestStrlen = []uint32{
+	0xe1a01000, // 00 mov r1, r0
+	0xe4d12001, // 04 ldrb r2, [r1], #1
+	0xe3520000, // 08 cmp r2, #0
+	0x1afffffc, // 0c bne 04
+	0xe0410000, // 10 sub r0, r1, r0
+	0xe2400001, // 14 sub r0, r0, #1
+	0xe12fff1e, // 18 bx lr
+}
+
+var guestStrncmp = []uint32{
+	0xe3520000, // 00 cmp r2, #0
+	0x03a00000, // 04 moveq r0, #0
+	0x012fff1e, // 08 bxeq lr
+	0xe4d03001, // 0c ldrb r3, [r0], #1
+	0xe4d1c001, // 10 ldrb r12, [r1], #1
+	0xe153000c, // 14 cmp r3, r12
+	0x1a000005, // 18 bne 34
+	0xe3530000, // 1c cmp r3, #0
+	0x0a000003, // 20 beq 34
+	0xe2522001, // 24 subs r2, r2, #1
+	0x1afffff7, // 28 bne 0c
+	0xe3a00000, // 2c mov r0, #0
+	0xe12fff1e, // 30 bx lr
+	0xe043000c, // 34 sub r0, r3, r12
+	0xe12fff1e, // 38 bx lr
 }
 
 var guestStrcmp = []uint32{

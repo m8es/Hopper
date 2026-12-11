@@ -462,7 +462,7 @@ func (m *Machine) initCPU() {
 			m.svc(c, svcReturn)
 			return true
 		}
-		m.stop(fmt.Sprintf("unknown instruction %08x at %#x", insn, pc))
+		m.stop(fmt.Sprintf("unknown instruction %08x at %#x (lr %#x)", insn, pc, c.R[14]))
 		return true
 	}
 	m.CPU = c
@@ -521,7 +521,7 @@ func (m *Machine) androidDirExists(p string) bool {
 func (m *Machine) linuxSyscall(c *arm.CPU) {
 	switch c.R[7] {
 	case 0xf0002: // cacheflush: new code was written (the translator forgets the old)
-		c.JITInvalidate(c.R[0], c.R[1])
+		m.codeWritten(c.R[0], c.R[1])
 		c.R[0] = 0
 	case 224: // gettid
 		c.R[0] = 1000 + m.curThreadID()
@@ -584,7 +584,7 @@ func (m *Machine) AndroidStepFor(dt time.Duration) bool {
 	if m.Halt != "" {
 		return false
 	}
-	m.ticks += min(max(int64(dt.Seconds()*tickRate+0.5), tickRate/240), tickRate/15)
+	m.advance(min(max(int64(dt.Seconds()*tickRate+0.5), tickRate/240), tickRate/15))
 	m.AndroidVsync()
 	m.runJavaQueue()
 	t0 := time.Now()

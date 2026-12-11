@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.33.28 (11 December 2026)
+- Smart Cycle: the games' clock keeps real time. Hopper counted the game's own work on top of
+  the time between pictures, so a game saw about two seconds pass for every real one (Barbie
+  Dreamtopia: about 10 seconds every 5). Races started oddly (in SpongeBob you could set off
+  before the others) and everything ran rushed. The same goes for the iOS apps.
+- Smart Cycle on a controller works like a racing game: the right trigger pedals and the further
+  it is pressed the faster (lightly is slow, halfway is medium, fully is fast), the left trigger
+  pedals backwards the same way, and the left stick steers as far as it leans. The games read
+  the bike's speed as a fraction of full speed, and every press counted as full speed before.
+- Smart Cycle, Hot Wheels: the stick (and the D key) no longer restarts the race. Leaning the
+  bike's joystick right is the game's own "start again"; on a controller the stick now only
+  steers, and the direction pad is the bike's joystick for the menus.
+- Smart Cycle: a quick tap of a bike button is no longer lost between two pictures.
+- Smart Cycle: Unity's helper threads (sound, loading, physics jobs) run on a second emulated
+  processor on PCs with more than two cores, so the game's main work no longer waits for them.
+  On the PC it was measured on, Barbie's ride now takes about 12 to 14 ms a picture (it was 15 to
+  16.5 in 0.33.27) and the SpongeBob race 7 to 9 ms (13.4 to 14.4).
+- Smart Cycle: locks, memory fills, string lengths and compares and C's memory copies run inside
+  the game's own code (a lock taken and given back went from about 270 to 23 nanoseconds), and
+  the game's short functions that use the vector unit (Unity's matrix copies) are done in place.
+- Smart Cycle: the game's memory heap keeps track of its blocks more cheaply, which makes loading
+  quicker, and aligned blocks (memalign) no longer take more room than asked for; one aligned
+  more widely than usual is now freed when the game is done with it.
+- Smart Cycle: the controller and the window never wait for a picture to be finished, so input
+  reaches the game at once.
+- Smart Cycle: with the second processor, memory barriers now really keep the two processors'
+  memory in order (Mono's lock-free code needs it); a game could stop at its start with a Mono
+  assertion.
+- Smart Cycle: a rare stop with "Hopper hit an internal error" just as a game starts is fixed
+  (the translator wrote to a table it had not made yet).
+- Smart Cycle: a game that closes itself says so ("The game closed itself") instead of looking
+  like a crash; an internal error on the second processor stops the game with a message; and a
+  game that stops responding for 20 seconds leaves a report, hopper-hang.log, next to Hopper.
+
 ## 0.33.27 (10 December 2026)
 - Smart Cycle: the player's kart and its driver are drawn again in the races of Tech City,
   SpongeBob and Barbie Dreamtopia, and so is much of the scenery beside the track (trees,

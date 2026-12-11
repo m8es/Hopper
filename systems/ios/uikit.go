@@ -295,7 +295,7 @@ func (m *Machine) runFrame(dt int64) {
 	m.objc.popPool(tok)
 	m.rq.flush()
 	m.frames++
-	m.ticks += dt
+	m.advance(dt)
 	m.mixFrame()
 	m.runThreads(300000)
 }

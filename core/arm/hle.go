@@ -2,7 +2,6 @@ package arm
 
 import (
 	"encoding/binary"
-	"sync"
 )
 
 // High-level emulation support: a system that implements an operating
@@ -18,23 +17,17 @@ import (
 // elsewhere instead.
 type SVCHook func(c *CPU, imm uint32)
 
-var svcHooks sync.Map // *CPU -> SVCHook
-
 // SetSVCHook routes this CPU's SVC instructions to h (nil restores the
 // exception).
 func (c *CPU) SetSVCHook(h SVCHook) {
-	if h == nil {
-		svcHooks.Delete(c)
-		return
-	}
-	svcHooks.Store(c, h)
+	c.svcFn = h
 }
 
 // svcHook runs the hook for an SVC whose return address is next, if there
 // is one, and reports whether it did.
 func (c *CPU) svcHook(next uint32) bool {
-	h, ok := svcHooks.Load(c)
-	if !ok {
+	h := c.svcFn // (the field, not the map: one look-up a system call adds up)
+	if h == nil {
 		return false
 	}
 	var imm uint32
@@ -50,7 +43,7 @@ func (c *CPU) svcHook(next uint32) bool {
 	} else {
 		c.bxWrite(next)
 	}
-	h.(SVCHook)(c, imm)
+	h(c, imm)
 	c.branch = true
 	return true
 }
@@ -102,7 +95,7 @@ func (c *CPU) Enter(addr uint32) {
 // keyed by the CPU, so a machine that set any of them stays in memory until
 // it calls Release, typically when its session stops.
 func (c *CPU) Release() {
-	svcHooks.Delete(c)
+	c.svcFn = nil
 	pageMaps.Delete(c)
 	ramMirrors.Delete(c)
 	staleWindows.Delete(c)

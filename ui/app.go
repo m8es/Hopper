@@ -13,7 +13,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.33.27"
+const Version = "0.33.28"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -601,7 +601,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
-		a.toast("Smart Cycle: Up pedals (Shift harder, Down backwards), Left and Right steer, Z and X are the handlebar buttons (Z moves the menus on), W A S D the joystick, Enter its button, Backspace Back. On a controller: B pedals, the stick steers, the bumpers are the handlebar buttons.")
+		a.toast("Smart Cycle: Up pedals (Shift harder, Down backwards), Left and Right steer, Z and X are the handlebar buttons (Z moves the menus on), W A S D the joystick, Enter its button, Backspace Back. On a controller: the right trigger pedals, the stick steers, the direction pad is the joystick, the bumpers are the handlebar buttons.")
 	case "ios":
 		if cart == "" {
 			a.toast("Choose an app from the iOS list (put .ipa files in Cartridges\\iOS)")
@@ -1396,7 +1396,7 @@ func (a *App) Draw(c *Canvas) {
 			}
 			why += ", as it does when left alone for a while. Turn it on again from Games."
 		}
-		if a.Sess.OffReason() != "" {
+		if a.Sess.OffReason() != "" && !a.Sess.OffNormal() {
 			a.logProblem("while running", why)
 		}
 		a.PowerOff()

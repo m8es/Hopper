@@ -3,6 +3,8 @@ package arm
 import (
 	"encoding/binary"
 	"math/bits"
+	"sync/atomic"
+	"unsafe"
 )
 
 func (c *CPU) aluWritePC(v uint32) { c.bxWrite(v) }
@@ -227,6 +229,7 @@ func (c *CPU) exclusive(load bool, size uint32, addr uint32, rd, rt, rt2, lrt2 i
 				v2, ok = c.Read32(addr + 4)
 				if ok {
 					c.R[lrt2] = v2
+					c.exclVal = uint64(v) | uint64(v2)<<32
 				}
 			}
 		case 2:
@@ -238,6 +241,14 @@ func (c *CPU) exclusive(load bool, size uint32, addr uint32, rd, rt, rt2, lrt2 i
 			return
 		}
 		c.R[rd] = v
+		switch size {
+		case 0:
+			c.exclVal = uint64(v)
+		case 2, 3: // the whole word around it, for the store's compare
+			if w, ok := c.Read32(addr &^ 3); ok {
+				c.exclVal = uint64(w)
+			}
+		}
 		c.exclValid, c.exclAddr = true, addr
 		return
 	}
@@ -245,6 +256,16 @@ func (c *CPU) exclusive(load bool, size uint32, addr uint32, rd, rt, rt2, lrt2 i
 		// still must check write permission? keep simple
 		c.R[rd] = 1
 		c.exclValid = false
+		return
+	}
+	if c.sharedMem {
+		// another core may have written there since the load: the store
+		// happens only if memory still holds what was loaded
+		c.exclValid = false
+		c.R[rd] = 1
+		if c.casExclusive(size, addr, rt, rt2) {
+			c.R[rd] = 0
+		}
 		return
 	}
 	ok := false
@@ -264,6 +285,51 @@ func (c *CPU) exclusive(load bool, size uint32, addr uint32, rd, rt, rt2, lrt2 i
 	c.R[rd] = 0
 	c.exclValid = false
 }
+
+// casExclusive does a store-exclusive of a CPU that shares its memory
+// with another (see SetSharedMemory): a compare-and-swap of the RAM it
+// addresses directly, against the value its load-exclusive saw.
+func (c *CPU) casExclusive(size, addr uint32, rt, rt2 int) bool {
+	at := addr &^ 3
+	if size == 1 {
+		at = addr
+	}
+	if addr&^3 != at || uint64(at)+8 > uint64(len(c.Ram)) {
+		return false
+	}
+	p := unsafe.Pointer(&c.Ram[at])
+	switch size {
+	case 0:
+		return atomic.CompareAndSwapUint32((*uint32)(p), uint32(c.exclVal), c.R[rt])
+	case 1:
+		if addr&7 != 0 {
+			return false
+		}
+		return atomic.CompareAndSwapUint64((*uint64)(p), c.exclVal, uint64(c.R[rt])|uint64(c.R[rt2])<<32)
+	}
+	old := uint32(c.exclVal)
+	sh := (addr & 3) * 8
+	mask := uint32(0xff) << sh
+	if size == 3 {
+		mask = 0xffff << sh
+	}
+	nw := old&^mask | c.R[rt]<<sh&mask
+	return atomic.CompareAndSwapUint32((*uint32)(p), old, nw)
+}
+
+// SetSharedMemory says whether another CPU runs on this one's RAM at the
+// same time: then the exclusive stores are atomic against it.
+func (c *CPU) SetSharedMemory(on bool) {
+	if on != c.sharedMem {
+		c.jitForget() // its barriers are translated anew
+	}
+	c.sharedMem = on
+}
+
+// fenceWord is what a barrier's atomic operation works on (a locked
+// operation keeps a load after it from being done before the stores
+// ahead of it, as DMB does).
+var fenceWord atomic.Int32
 
 func (c *CPU) armExtraLS(insn uint32) {
 	p := insn&(1<<24) != 0
@@ -948,7 +1014,10 @@ func (c *CPU) execARMUncond(insn uint32) {
 		if insn == 0xf57ff01f {
 			c.exclValid = false
 		}
-		// PLD/PLI/barriers: nop
+		if c.sharedMem && insn&0xffffffe0 == 0xf57ff040 {
+			fenceWord.Add(1) // DMB, DSB with another processor on: a fence
+		}
+		// PLD/PLI/other barriers: nop
 	default:
 		c.undef(insn)
 	}

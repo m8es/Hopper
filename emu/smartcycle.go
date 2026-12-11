@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"leapemu/systems/ios"
@@ -126,13 +127,45 @@ type bikeKeys struct {
 	steerL, steerR    bool
 	joy               [4]bool // up, right, down, left
 	left, right, nav  bool
-	speed, steer      float64 // eased towards what the keys ask
-	lastEase          time.Time
+	// pressed since the bike's state was last taken: a key pressed and let
+	// go between two frames still counts, for a frame
+	tapLeft, tapRight, tapNav bool
+	tapJoy                    [4]bool
+	// a controller's triggers and stick, as a racing game reads them:
+	// how far the right trigger (pedal) and left trigger (pedal
+	// backwards) are pressed, 0 to 1, and the stick's lean, -1 to 1
+	throttle, reverse, lean float64
+	speed, steer            float64 // eased towards what the keys ask
+	lastEase                time.Time
+	// keys for the menus (the joystick, its button, Back), handed to the
+	// app at the next frame
+	keyQ []bikeKey
+	// mu guards all this: the window and controller threads change it
+	// without waiting for the session (a frame holds that for its whole
+	// length, and the controller thread waiting on it held up the window's
+	// drawing, a stutter while playing on a controller)
+	mu sync.Mutex
+}
+
+type bikeKey struct {
+	code     int
+	down, kb bool
+}
+
+// takeKeys hands over the menu keys pressed since the last frame.
+func (k *bikeKeys) takeKeys() []bikeKey {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	q := k.keyQ
+	k.keyQ = nil
+	return q
 }
 
 // state eases the pedalling and the handlebar towards the keys (a real
 // bike speeds up and turns over a moment) and gives the bike's state.
 func (k *bikeKeys) state(now time.Time) ios.Bike {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	dt := 1.0 / 60
 	if !k.lastEase.IsZero() {
 		dt = min(now.Sub(k.lastEase).Seconds(), 0.1)
@@ -143,9 +176,13 @@ func (k *bikeKeys) state(now time.Time) ios.Bike {
 	case k.pedal && k.fast:
 		target = 30
 	case k.pedal:
-		target = 16
+		target = 20
 	case k.back:
-		target = -10
+		target = -15
+	case k.throttle > 0:
+		target = 30 * k.throttle // a light press pedals gently, a full one as hard as Shift
+	case k.reverse > 0:
+		target = -15 * k.reverse
 	}
 	// about a second to reach speed, less to stop
 	rate := 25.0
@@ -160,9 +197,13 @@ func (k *bikeKeys) state(now time.Time) ios.Bike {
 	if k.steerR {
 		steerT += 4
 	}
+	if k.lean != 0 {
+		steerT = 4 * k.lean // the stick turns the handlebar as far as it leans
+	}
 	k.steer = approach(k.steer, steerT, 16*dt)
-	b := ios.Bike{Pedal: int(k.speed), Steer: int(k.steer + 0.5*sign(k.steer)), Left: k.left, Right: k.right, Nav: k.nav}
-	up, rt, dn, lf := k.joy[0], k.joy[1], k.joy[2], k.joy[3]
+	b := ios.Bike{Pedal: int(k.speed), Steer: int(k.steer + 0.5*sign(k.steer)), Left: k.left || k.tapLeft, Right: k.right || k.tapRight, Nav: k.nav || k.tapNav}
+	up, rt, dn, lf := k.joy[0] || k.tapJoy[0], k.joy[1] || k.tapJoy[1], k.joy[2] || k.tapJoy[2], k.joy[3] || k.tapJoy[3]
+	k.tapLeft, k.tapRight, k.tapNav, k.tapJoy = false, false, false, [4]bool{}
 	switch {
 	case up && lf:
 		b.Joy = "UP_LEFT"
@@ -210,20 +251,18 @@ func (s *Session) SmartCycleButton(name string, down bool) {
 	if !s.IsSmartCycle() {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	k := s.io.bike
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	// the menus' remote: the joystick is its D-pad and its button A;
 	// "cancel" is the tablet's (or the TV remote's) Back key, which the
 	// games' own Unity screens take as Escape: back one screen (a gamepad's
 	// B reaches them only when Android turns an unused B into Back)
-	if code := map[string]int{"up": 19, "down": 20, "left": 21, "right": 22, "ok": 96}[name]; code != 0 && s.io.m.Halt == "" {
-		m := s.io.m
-		s.guard(func() { m.AndroidKey(code, down, true) })
+	if code := map[string]int{"up": 19, "down": 20, "left": 21, "right": 22, "ok": 96}[name]; code != 0 {
+		k.keyQ = append(k.keyQ, bikeKey{code, down, true})
 	}
-	if name == "cancel" && s.io.m.Halt == "" {
-		m := s.io.m
-		s.guard(func() { m.AndroidKey(4, down, false) }) // KEYCODE_BACK
+	if name == "cancel" {
+		k.keyQ = append(k.keyQ, bikeKey{4, down, false}) // KEYCODE_BACK
 	}
 	switch name {
 	case "pedal":
@@ -238,19 +277,48 @@ func (s *Session) SmartCycleButton(name string, down bool) {
 		k.steerR = down
 	case "up":
 		k.joy[0] = down
+		k.tapJoy[0] = k.tapJoy[0] || down
 	case "right":
 		k.joy[1] = down
+		k.tapJoy[1] = k.tapJoy[1] || down
 	case "down":
 		k.joy[2] = down
+		k.tapJoy[2] = k.tapJoy[2] || down
 	case "left":
 		k.joy[3] = down
+		k.tapJoy[3] = k.tapJoy[3] || down
 	case "ok":
 		k.nav = down
+		k.tapNav = k.tapNav || down
 	case "hleft":
 		k.left = down
+		k.tapLeft = k.tapLeft || down
 	case "hright":
 		k.right = down
+		k.tapRight = k.tapRight || down
 	}
+}
+
+// SmartCycleAnalog takes a controller's triggers and left stick:
+// throttle and reverse (the right and left triggers) from 0 to 1, lean
+// from -1 (left) to 1 (right). Small values count as none.
+func (s *Session) SmartCycleAnalog(throttle, reverse, lean float64) {
+	if !s.IsSmartCycle() {
+		return
+	}
+	dead := func(v, d float64) float64 {
+		switch {
+		case v > d:
+			return min((v-d)/(1-d), 1)
+		case v < -d:
+			return max((v+d)/(1-d), -1)
+		}
+		return 0
+	}
+	k := s.io.bike
+	k.mu.Lock()
+	k.throttle, k.reverse, k.lean = dead(throttle, 0.08), dead(reverse, 0.08), dead(lean, 0.15)
+	k.mu.Unlock()
 }
 
 // SmartCycleSpeed is how fast the bike is being pedalled (for the play
@@ -259,9 +327,10 @@ func (s *Session) SmartCycleSpeed() int {
 	if !s.IsSmartCycle() {
 		return 0
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return int(s.io.bike.speed)
+	k := s.io.bike
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return int(k.speed)
 }
 
 // SmartCycleSaveDir is the folder that holds a game's saves under the
