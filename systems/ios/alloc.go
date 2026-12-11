@@ -45,13 +45,14 @@ func (h *allocator) init(base, limit uint32) {
 	h.largeFree = map[uint32][]uint32{}
 }
 
-// sizeCode is a rounded size's code: 1-32 for 16-512 bytes, 33-39 for
-// 1-64 KB, 255 for larger.
+// sizeCode is a size's code: 1-32 for 16-512 bytes in steps of 16, 33-39
+// for 1-64 KB powers of two, 255 for any other (larger ones, and runs of
+// freed blocks joined together, which can be of any size).
 func sizeCode(r uint32) uint8 {
 	switch {
-	case r <= 512:
+	case r <= 512 && r%16 == 0 && r > 0:
 		return uint8(r / 16)
-	case r <= 64<<10:
+	case r >= 1024 && r <= 64<<10 && r&(r-1) == 0:
 		c := uint8(33)
 		for v := uint32(1024); v < r; v <<= 1 {
 			c++

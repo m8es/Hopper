@@ -86,3 +86,22 @@ func TestAllocSizes(t *testing.T) {
 		delete(freed, p)
 	}
 }
+
+// A run of joined freed blocks that is no size class's own size stays
+// that size (a 12 KB run must not be given out as a 16 KB block).
+func TestAllocOddRun(t *testing.T) {
+	for _, r := range []uint32{12288, 3 << 12, 20480, 1000, 48} {
+		if c := sizeCode(r); c != 255 && codeSize(c) != r {
+			t.Errorf("size %d has code %d, which stands for %d", r, c, codeSize(c))
+		}
+	}
+	var h allocator
+	h.init(0x100000, 0x100000+64<<10)
+	h.pushFree(12288, 0x100000)
+	if p, ok := h.popFree(16384); ok {
+		t.Fatalf("a 12 KB run given out as 16 KB at %#x", p)
+	}
+	if p, ok := h.popFree(12288); !ok || p != 0x100000 {
+		t.Fatalf("the 12 KB run is lost (%#x %v)", p, ok)
+	}
+}

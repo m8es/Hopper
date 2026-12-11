@@ -3,6 +3,7 @@ package ios
 import (
 	"fmt"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +55,9 @@ type helperCore struct {
 	// turns waiting for the helper, and waiting for the Machine at a call
 	waitT, lockT time.Duration
 	waits        int
+	// holds: the helper's goroutine has the Machine (so that a panic on
+	// it can be turned into the app's stop without a lock left wrong)
+	holds bool
 }
 
 func signal(ch chan struct{}) {
@@ -100,9 +104,15 @@ func (m *Machine) runCPU(c *arm.CPU, n int) {
 	}
 	st := m.stateOf(c)
 	m.saveCore(st)
+	if c == h.c {
+		h.holds = false
+	}
 	m.big.Unlock()
 	c.Run(n)
 	m.big.Lock()
+	if c == h.c {
+		h.holds = true
+	}
 	m.loadCore(st)
 }
 
@@ -116,6 +126,9 @@ func (m *Machine) svcOn(helper bool) arm.SVCHook {
 			if !helper {
 				m.helper.lockT += time.Since(t0)
 			}
+		}
+		if helper {
+			m.helper.holds = true
 		}
 		st := &m.helper.mainSt
 		if helper {
@@ -135,6 +148,9 @@ func (m *Machine) svcOn(helper bool) arm.SVCHook {
 			m.svc(c, imm)
 		}
 		m.saveCore(st)
+		if helper {
+			m.helper.holds = false
+		}
 		m.big.Unlock()
 	}
 }
@@ -157,10 +173,14 @@ func (m *Machine) undefOn(helper bool, f func(c *arm.CPU, pc, insn uint32) bool)
 		st := &m.helper.mainSt
 		if helper {
 			st = &m.helper.st
+			m.helper.holds = true
 		}
 		m.loadCore(st)
 		ok := f(c, pc, insn)
 		m.saveCore(st)
+		if helper {
+			m.helper.holds = false
+		}
 		m.big.Unlock()
 		return ok
 	}
@@ -279,19 +299,10 @@ func (m *Machine) helperLoop(h *helperCore) {
 			return
 		default:
 		}
-		m.big.Lock()
-		m.loadCore(&h.st)
-		ran := false
-		if m.Halt == "" {
-			if t := m.helperPick(); t != nil {
-				ran = true
-				h.running = t
-				m.runSlice(t, 200000)
-				h.running = nil
-			}
+		ran, ok := m.helperTurn(h)
+		if !ok {
+			return
 		}
-		m.saveCore(&h.st)
-		m.big.Unlock()
 		if ran {
 			signal(h.moved)
 			idle = 0
@@ -317,6 +328,41 @@ func (m *Machine) helperLoop(h *helperCore) {
 		case <-tick.C:
 		}
 	}
+}
+
+// helperTurn is one turn of the helper processor: a slice of a thread,
+// if one may run. A panic in it (a bug in Hopper) stops the app with a
+// reason, as one on the main side does, rather than ending the program.
+func (m *Machine) helperTurn(h *helperCore) (ran, ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			if !h.holds {
+				m.big.Lock()
+			}
+			m.Halt = fmt.Sprintf("Hopper hit an internal error on the second processor (%v)", r)
+			if m.Log != nil {
+				m.Log("%s\n%s", m.Halt, debug.Stack())
+			}
+			h.holds, h.running = false, nil
+			m.big.Unlock()
+			ran, ok = false, false
+		}
+	}()
+	m.big.Lock()
+	h.holds = true
+	m.loadCore(&h.st)
+	if m.Halt == "" {
+		if t := m.helperPick(); t != nil {
+			ran = true
+			h.running = t
+			m.runSlice(t, 200000)
+			h.running = nil
+		}
+	}
+	m.saveCore(&h.st)
+	h.holds = false
+	m.big.Unlock()
+	return ran, true
 }
 
 // helperPick is a thread the helper may run now: runnable, not on the
