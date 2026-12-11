@@ -362,7 +362,13 @@ func (m *Machine) Render() *bitmap {
 	if m.screen == nil || m.screen.w != int(w) || m.screen.h != int(h) {
 		m.screen = newBitmap(int(w), int(h))
 	}
-	s := m.screen
+	m.renderInto(m.screen, identity)
+	return m.screen
+}
+
+// renderInto draws the windows into s, placed by t (the screen's own
+// coordinates when t is the identity).
+func (m *Machine) renderInto(s *bitmap, t Affine) {
 	// opaque black, by doubling copies
 	if len(s.pix) >= 4 {
 		s.pix[0], s.pix[1], s.pix[2], s.pix[3] = 0, 0, 0, 255
@@ -375,9 +381,8 @@ func (m *Machine) Render() *bitmap {
 		if l.hidden {
 			continue
 		}
-		m.renderLayer(s, l, identity, 1, Rect{})
+		m.renderLayer(s, l, t, 1, Rect{})
 	}
-	return s
 }
 
 func (m *Machine) renderLayer(dst *bitmap, l *layer, parent Affine, alpha float32, clip Rect) {

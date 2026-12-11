@@ -373,8 +373,14 @@ var GPUCheck bool
 // code then runs on (GL contexts belong to a thread). On an error
 // Hopper's own drawing stays.
 func (m *Machine) StartGPU() error {
+	e := m.egl
+	return m.startGPUSized(e.surfW, e.surfH)
+}
+
+// startGPUSized is StartGPU with a window of w by h (framebuffer 0).
+func (m *Machine) startGPUSized(w, h int) error {
 	runtime.LockOSThread()
-	err := m.startGPU()
+	err := m.startGPU(w, h)
 	if err != nil {
 		runtime.UnlockOSThread()
 	}
@@ -384,7 +390,7 @@ func (m *Machine) StartGPU() error {
 // startGPU makes the PC's context and takes the app's GL calls over; an
 // error leaves Hopper's own drawing in place. It must run on the thread
 // the app's code runs on, locked.
-func (m *Machine) startGPU() error {
+func (m *Machine) startGPU(w, h int) error {
 	if NewHostGL == nil {
 		return fmt.Errorf("no way to the graphics card on this system")
 	}
@@ -396,12 +402,11 @@ func (m *Machine) startGPU() error {
 			m.Log(f, a...)
 		}
 	}
-	h, err := NewHostGL(log)
+	host, err := NewHostGL(log)
 	if err != nil {
 		return err
 	}
-	e := m.egl
-	s := &gpuState{h: h, procs: map[string]uintptr{}, w: e.surfW, h0: e.surfH, es: h.ES(), missing: map[string]bool{}, errs: map[string]int{}, src: map[uint32]string{},
+	s := &gpuState{h: host, procs: map[string]uintptr{}, w: w, h0: h, es: host.ES(), missing: map[string]bool{}, errs: map[string]int{}, src: map[uint32]string{},
 		elems: map[uint32][]byte{}, log: log}
 	str := func(name uint32) string {
 		p := s.call("glGetString", "i", uintptr(name))
@@ -414,7 +419,7 @@ func (m *Machine) startGPU() error {
 		}
 		return string(b)
 	}
-	log("gpu: %s; %s; %s; %s", h.Info(), str(0x1F00), str(0x1F01), str(0x1F02))
+	log("gpu: %s; %s; %s; %s", host.Info(), str(0x1F00), str(0x1F01), str(0x1F02))
 	// OpenGL ES 3 takes ETC1 and ETC2 textures as they are
 	s.etc = s.es && strings.HasPrefix(str(0x1F02), "OpenGL ES 3") && os.Getenv("HOPPER_ETC") != "decode"
 	// (HOPPER_READBACK=now: wait for each frame's picture as before)
@@ -436,7 +441,7 @@ func (m *Machine) startGPU() error {
 	s.call("glFramebufferRenderbuffer", "iiii", 0x8D40, 0x8D00, 0x8D41, uintptr(s.depth))
 	s.call("glFramebufferRenderbuffer", "iiii", 0x8D40, 0x8D20, 0x8D41, uintptr(s.depth))
 	if st := s.call("glCheckFramebufferStatus", "i", 0x8D40); st != 0x8CD5 {
-		h.Close()
+		host.Close()
 		return fmt.Errorf("the graphics card wouldn't make the screen's framebuffer (status %#x)", st)
 	}
 	s.call("glViewport", "iiii", 0, 0, uintptr(s.w), uintptr(s.h0))
@@ -508,6 +513,12 @@ func (m *Machine) registerGPU() {
 	}
 	reg("glTexImage2D", func(m *Machine) {
 		in, typ := half(m.Arg(2), m.Arg(7))
+		if m.Arg(6) == 0x80E1 { // BGRA (an iPad's APPLE_texture_format_BGRA8888)
+			in = 0x1908 // desktop OpenGL: the picture is RGBA
+			if s.es {
+				in = 0x80E1 // OpenGL ES (EXT_texture_format_BGRA8888): named the same as the format
+			}
+		}
 		s.call("glTexImage2D", "iiiiiiiip", uintptr(m.Arg(0)), uintptr(m.Arg(1)), in, uintptr(m.Arg(3)), uintptr(m.Arg(4)), uintptr(m.Arg(5)), uintptr(m.Arg(6)), typ, m.hostPtr(m.Arg(8)))
 	})
 	reg("glTexSubImage2D", func(m *Machine) {
@@ -870,6 +881,9 @@ func (m *Machine) registerGPU() {
 		}
 	}
 	e := m.egl
+	if e == nil { // an iOS app: its pictures go out at presentRenderbuffer: (iosgpu.go)
+		return
+	}
 	m.Register("_eglSwapBuffers", func(m *Machine) {
 		n := s.w * s.h0 * 4
 		if len(s.frameRead) != n {

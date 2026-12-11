@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"leapemu/core/arm"
 	"leapemu/systems/ios"
 )
 
@@ -130,6 +131,18 @@ func StartIOS(path, storageDir string) (*Session, error) {
 	}
 	m.StorageDir = dir
 	m.Lenient = true // keep going past what isn't there yet
+	// as for the Smart Cycle games: the app's processor code translated to
+	// the PC's (HOPPER_JIT=0 keeps the interpreter), and an OpenGL ES 2
+	// app (the Unity books) drawn by the graphics card (HOPPER_GPU=0 keeps
+	// Hopper's own drawing; hopper-gpu.log says what came of it)
+	if os.Getenv("HOPPER_JIT") != "0" {
+		arm.JITKeepDenormals(os.Getenv("HOPPER_DENORMALS") == "1")
+		m.CPU.EnableJIT()
+	}
+	if os.Getenv("HOPPER_GPU") != "0" {
+		m.UseGPU = true
+		m.GPULog = gpuLogger("iOS app")
+	}
 	c := &iosCore{m: m, app: a}
 	w, h := m.UprightSize()
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,

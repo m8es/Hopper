@@ -1,7 +1,6 @@
 package ios
 
 import (
-	"encoding/binary"
 	"strings"
 )
 
@@ -24,45 +23,31 @@ func (m *Machine) Landscape() int {
 // Screen draws the app and returns its picture upright, as RGBA rows, with
 // its size. dst is reused when it is big enough.
 func (m *Machine) Screen(dst []byte) ([]byte, int, int) {
-	b := m.Render()
-	w, h := b.w, b.h
+	sw, sh := m.screenSize()
+	w, h := int(sw), int(sh)
 	turn := m.Landscape()
-	if turn == 0 {
-		if cap(dst) < len(b.pix) {
-			dst = make([]byte, len(b.pix))
-		}
-		dst = dst[:len(b.pix)]
-		copy(dst, b.pix)
-		return dst, w, h
+	if turn != 0 {
+		w, h = h, w
 	}
-	n := w * h * 4
-	if cap(dst) < n {
+	if n := w * h * 4; cap(dst) < n {
 		dst = make([]byte, n)
+	} else {
+		dst = dst[:n]
 	}
-	dst = dst[:n]
-	// the picture is w x h (portrait); upright it is h x w. Copy in
-	// 32 x 32 blocks so both pictures stay in the cache.
-	src := b.pix
-	const blk = 32
-	for by := 0; by < w; by += blk {
-		for bx := 0; bx < h; bx += blk {
-			for dy := by; dy < min(by+blk, w); dy++ {
-				row := dst[dy*h*4 : (dy+1)*h*4]
-				if turn < 0 { // clockwise: upright (dx, dy) = portrait (dy, h-1-dx)
-					for dx := bx; dx < min(bx+blk, h); dx++ {
-						o := ((h-1-dx)*w + dy) * 4
-						binary.LittleEndian.PutUint32(row[dx*4:], binary.LittleEndian.Uint32(src[o:]))
-					}
-				} else { // counter-clockwise: portrait (w-1-dy, dx)
-					for dx := bx; dx < min(bx+blk, h); dx++ {
-						o := (dx*w + w - 1 - dy) * 4
-						binary.LittleEndian.PutUint32(row[dx*4:], binary.LittleEndian.Uint32(src[o:]))
-					}
-				}
-			}
-		}
+	// the picture is drawn upright at once: a landscape app's views are
+	// turned by a quarter, so this turns them back, and a full-screen
+	// picture (an OpenGL app's) is copied as it is rather than turned twice
+	var t Affine
+	switch turn {
+	case 0:
+		t = identity
+	case -1: // clockwise: upright (dx, dy) = portrait (dy, h-1-dx)
+		t = Affine{A: 0, B: 1, C: -1, D: 0, TX: sh, TY: 0}
+	default: // counter-clockwise: upright (dx, dy) = portrait (w-1-dy, dx)
+		t = Affine{A: 0, B: -1, C: 1, D: 0, TX: 0, TY: sw}
 	}
-	return dst, h, w
+	m.renderInto(&bitmap{w: w, h: h, pix: dst}, t)
+	return dst, w, h
 }
 
 // TouchUpright sends a touch given in the upright picture's coordinates.
