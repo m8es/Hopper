@@ -1,7 +1,9 @@
 package emu
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -220,4 +222,62 @@ func (s *Session) IQuestKey(name string, down bool) {
 	if len(name) == 1 {
 		m.SetKey(name[0], down)
 	}
+}
+
+func (s *Session) iquestSave(path, version string, done func(error)) bool {
+	s.mu.Lock()
+	c := s.iq
+	st := c.m.CaptureState()
+	info := StateInfo{Version: version, Cart: s.cartName, Saved: time.Now(), Uptime: float64(c.frames) / 60}
+	s.mu.Unlock()
+	st.Meta, _ = json.Marshal(info)
+	go func() {
+		err := writeStateFile(path, func(f *os.File) error { _, err := st.WriteTo(f); return err })
+		if done != nil {
+			done(err)
+		}
+	}()
+	return true
+}
+
+func (s *Session) iquestLoad(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	st, err := iquest.ReadState(f)
+	if err != nil {
+		return "", err
+	}
+	var info StateInfo
+	json.Unmarshal(st.Meta, &info)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if info.Cart != s.cartName {
+		if info.Cart == "" {
+			return "", errors.New("this state was saved without a cartridge; start the iQuest on its own first")
+		}
+		return "", fmt.Errorf("this state belongs to %s; start that cartridge first", info.Cart)
+	}
+	if err := s.iq.m.RestoreState(st); err != nil {
+		return "", err
+	}
+	s.fmu.Lock()
+	s.iq.draw()
+	s.fmu.Unlock()
+	s.setOff(false)
+	return info.Cart, nil
+}
+
+// readIQuestStateInfo reads an iQuest save state's description and picture.
+func readIQuestStateInfo(f *os.File) (*StateInfo, bool) {
+	st, err := iquest.ReadState(f)
+	if err != nil {
+		return nil, false
+	}
+	info := &StateInfo{}
+	json.Unmarshal(st.Meta, info)
+	info.ThumbW, info.ThumbH, info.Thumb = st.ThumbW, st.ThumbH, st.Thumb
+	return info, true
 }

@@ -1,6 +1,9 @@
 package iquest
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+)
 
 func TestFlashCommands(t *testing.T) {
 	m := New(make([]byte, 0x8000))
@@ -93,5 +96,30 @@ func TestStartAt(t *testing.T) {
 	m := New(rom)
 	if !m.StartAt(AppMenu) || m.ROM[0x130021] != AppMenu || rom[0x130021] != AppTryMe {
 		t.Fatal("StartAt")
+	}
+}
+
+func TestStateRoundTrip(t *testing.T) {
+	rom := make([]byte, 0x8000)
+	// a loop that counts in XDATA 0x8000: MOV DPTR,#8000; MOVX A,@DPTR; INC A; MOVX @DPTR,A; SJMP back
+	copy(rom, []byte{0x90, 0x80, 0x00, 0xE0, 0x04, 0xF0, 0x80, 0xF8})
+	a := New(rom)
+	a.Run(12345)
+	var b bytes.Buffer
+	if _, err := a.CaptureState().WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
+	st, err := ReadState(&b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(rom)
+	if err := c.RestoreState(st); err != nil {
+		t.Fatal(err)
+	}
+	a.Run(5000)
+	c.Run(5000)
+	if a.XRAM != c.XRAM || a.CPU.PC != c.CPU.PC || a.CPU.Cycles != c.CPU.Cycles {
+		t.Fatalf("diverged: %02x vs %02x", a.XRAM[0x8000], c.XRAM[0x8000])
 	}
 }

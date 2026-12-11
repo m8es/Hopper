@@ -1427,7 +1427,7 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 		return s.beenaSave(path, version, done)
 	}
 	if s.iq != nil {
-		return false // not yet for the iQuest
+		return s.iquestSave(path, version, done)
 	}
 	if s.vf != nil {
 		return s.vflashSave(path, version, done)
@@ -1612,6 +1612,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 		return info, nil // a V.Flash state
 	}
 	f.Seek(0, 0)
+	if info, ok := readIQuestStateInfo(f); ok {
+		return info, nil // an iQuest state
+	}
+	f.Seek(0, 0)
 	if dst, err := lf1000.ReadState(f, true); err == nil {
 		info := &StateInfo{} // a Didj or Leapster Explorer state
 		json.Unmarshal(dst.Meta, info)
@@ -1683,7 +1687,7 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 		return s.beenaLoad(path)
 	}
 	if s.iq != nil {
-		return "", errors.New("save states are not available for the iQuest yet")
+		return s.iquestLoad(path)
 	}
 	if s.vf != nil {
 		return s.vflashLoad(path)
