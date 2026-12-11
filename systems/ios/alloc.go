@@ -16,12 +16,20 @@ import (
 // back; reusing the newest freed block first made them crash.
 type allocator struct {
 	next, limit uint32
-	sizes       map[uint32]uint32   // block -> rounded size
-	free        map[uint32][]uint32 // rounded size -> free blocks
-	used        uint32
-	quar        []freed // freed blocks not yet reusable, oldest first
-	quarHead    int
-	quarBytes   uint32
+	// each block's rounded size: a code a byte for each 16 bytes of the
+	// heap (at the block's start; see sizeCode), the large ones' sizes in
+	// a map (a map for every block cost a game's loading frames tens of
+	// thousands of map changes)
+	base      uint32
+	codes     []uint8
+	largeSize map[uint32]uint32
+	// free blocks, by size code; the large ones by size
+	free      [40][]uint32
+	largeFree map[uint32][]uint32
+	used      uint32
+	quar      []freed // freed blocks not yet reusable, oldest first
+	quarHead  int
+	quarBytes uint32
 }
 
 type freed struct{ p, size uint32 }
@@ -30,8 +38,89 @@ const quarantineBytes = 16 << 20
 
 func (h *allocator) init(base, limit uint32) {
 	h.next, h.limit = base, limit
-	h.sizes = map[uint32]uint32{}
-	h.free = map[uint32][]uint32{}
+	h.base = base
+	h.codes = make([]uint8, (limit-base+15)/16)
+	h.largeSize = map[uint32]uint32{}
+	h.free = [40][]uint32{}
+	h.largeFree = map[uint32][]uint32{}
+}
+
+// sizeCode is a rounded size's code: 1-32 for 16-512 bytes, 33-39 for
+// 1-64 KB, 255 for larger.
+func sizeCode(r uint32) uint8 {
+	switch {
+	case r <= 512:
+		return uint8(r / 16)
+	case r <= 64<<10:
+		c := uint8(33)
+		for v := uint32(1024); v < r; v <<= 1 {
+			c++
+		}
+		return c
+	}
+	return 255
+}
+
+func codeSize(c uint8) uint32 {
+	if c <= 32 {
+		return uint32(c) * 16
+	}
+	return 1024 << (c - 33)
+}
+
+// size is block p's rounded size (false if p is not a block's start).
+func (h *allocator) size(p uint32) (uint32, bool) {
+	if p < h.base || p&15 != 0 || int((p-h.base)/16) >= len(h.codes) {
+		return 0, false
+	}
+	switch c := h.codes[(p-h.base)/16]; c {
+	case 0:
+		return 0, false
+	case 255:
+		r, ok := h.largeSize[p]
+		return r, ok
+	default:
+		return codeSize(c), true
+	}
+}
+
+func (h *allocator) setSize(p, r uint32) {
+	c := sizeCode(r)
+	h.codes[(p-h.base)/16] = c
+	if c == 255 {
+		h.largeSize[p] = r
+	}
+}
+
+func (h *allocator) dropSize(p uint32) {
+	i := (p - h.base) / 16
+	if h.codes[i] == 255 {
+		delete(h.largeSize, p)
+	}
+	h.codes[i] = 0
+}
+
+func (h *allocator) pushFree(r, p uint32) {
+	if c := sizeCode(r); c != 255 {
+		h.free[c] = append(h.free[c], p)
+		return
+	}
+	h.largeFree[r] = append(h.largeFree[r], p)
+}
+
+func (h *allocator) popFree(r uint32) (uint32, bool) {
+	if c := sizeCode(r); c != 255 {
+		if l := h.free[c]; len(l) > 0 {
+			h.free[c] = l[:len(l)-1]
+			return l[len(l)-1], true
+		}
+		return 0, false
+	}
+	if l := h.largeFree[r]; len(l) > 0 {
+		h.largeFree[r] = l[:len(l)-1]
+		return l[len(l)-1], true
+	}
+	return 0, false
 }
 
 // round gives the block size used for a request: 16-byte steps up to 512,
@@ -55,10 +144,8 @@ func round(n uint32) uint32 {
 
 func (h *allocator) alloc(n uint32) uint32 {
 	r := round(n)
-	if l := h.free[r]; len(l) > 0 {
-		p := l[len(l)-1]
-		h.free[r] = l[:len(l)-1]
-		h.sizes[p] = r
+	if p, ok := h.popFree(r); ok {
+		h.setSize(p, r)
 		h.used += r
 		return p
 	}
@@ -70,7 +157,7 @@ func (h *allocator) alloc(n uint32) uint32 {
 	if uint64(p)+uint64(r) > uint64(h.limit) {
 		if h.quarHead < len(h.quar) { // out of room: the quarantine goes first
 			for _, q := range h.quar[h.quarHead:] {
-				h.free[q.size] = append(h.free[q.size], q.p)
+				h.pushFree(q.size, q.p)
 			}
 			h.quar, h.quarHead, h.quarBytes = h.quar[:0], 0, 0
 			return h.alloc(n)
@@ -78,7 +165,7 @@ func (h *allocator) alloc(n uint32) uint32 {
 		return h.fromFreed(n)
 	}
 	h.next = p + r
-	h.sizes[p] = r
+	h.setSize(p, r)
 	h.used += r
 	return p
 }
@@ -90,14 +177,17 @@ func (h *allocator) alloc(n uint32) uint32 {
 // ever-changing sizes used the whole heap up with little of it in use.)
 func (h *allocator) fromFreed(n uint32) uint32 {
 	var runs []freed
-	for size, l := range h.free {
-		if size < 4096 {
-			continue
+	for c := sizeCode(4096); c < uint8(len(h.free)); c++ {
+		for _, p := range h.free[c] {
+			runs = append(runs, freed{p, codeSize(c)})
 		}
+		h.free[c] = nil
+	}
+	for size, l := range h.largeFree {
 		for _, p := range l {
 			runs = append(runs, freed{p, size})
 		}
-		delete(h.free, size)
+		delete(h.largeFree, size)
 	}
 	// what's left of the present room is a run too
 	if p := (h.next + 4095) &^ 4095; p < h.limit && h.limit-p >= 4096 {
@@ -124,7 +214,7 @@ func (h *allocator) fromFreed(n uint32) uint32 {
 		if i == best && fits {
 			h.next, h.limit = b.p, b.p+b.size
 		} else {
-			h.free[b.size] = append(h.free[b.size], b.p)
+			h.pushFree(b.size, b.p)
 		}
 	}
 	if !fits {
@@ -134,11 +224,11 @@ func (h *allocator) fromFreed(n uint32) uint32 {
 }
 
 func (h *allocator) release(p uint32) bool {
-	r, ok := h.sizes[p]
+	r, ok := h.size(p)
 	if !ok {
 		return false
 	}
-	delete(h.sizes, p)
+	h.dropSize(p)
 	h.used -= r
 	h.quar = append(h.quar, freed{p, r})
 	h.quarBytes += r
@@ -146,7 +236,7 @@ func (h *allocator) release(p uint32) bool {
 		q := h.quar[h.quarHead]
 		h.quarHead++
 		h.quarBytes -= q.size
-		h.free[q.size] = append(h.free[q.size], q.p)
+		h.pushFree(q.size, q.p)
 	}
 	if h.quarHead > 4096 && h.quarHead*2 > len(h.quar) { // drop the used front
 		h.quar = append(h.quar[:0], h.quar[h.quarHead:]...)
@@ -179,7 +269,7 @@ func (m *Machine) realloc(p, n uint32) uint32 {
 	if p == 0 {
 		return m.malloc(n)
 	}
-	old, ok := m.heap.sizes[p]
+	old, ok := m.heap.size(p)
 	if !ok {
 		m.stop(fmt.Sprintf("realloc of %#x, which isn't a heap block", p))
 		return 0
@@ -196,7 +286,7 @@ func (m *Machine) realloc(p, n uint32) uint32 {
 	return q
 }
 
-func (m *Machine) blockSize(p uint32) uint32 { return m.heap.sizes[p] }
+func (m *Machine) blockSize(p uint32) uint32 { r, _ := m.heap.size(p); return r }
 
 // allocDebug, when set (by tests), sees every allocation.
 var allocDebug func(m *Machine, n uint32)
