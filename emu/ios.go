@@ -179,6 +179,9 @@ func (s *Session) iosLoop() {
 				}
 				lastStart = iterAt
 				if c.droid != nil {
+					for _, k := range c.bike.takeKeys() {
+						m.AndroidKey(k.code, k.down, k.kb)
+					}
 					m.AndroidBike(c.bike.state(iterAt))
 					m.AndroidStepFor(dt)
 				} else {

@@ -17,22 +17,25 @@ func TestBikeAnalog(t *testing.T) {
 		}
 		return pedal, steer
 	}
+	type want struct{ pedal, steer int }
 	for _, c := range []struct {
-		k            bikeKeys
-		pedal, steer int
+		name string
+		set  func(k *bikeKeys)
+		want
 	}{
-		{bikeKeys{}, 0, 0},
-		{bikeKeys{throttle: 1}, 30, 0},
-		{bikeKeys{throttle: 0.5}, 15, 0},
-		{bikeKeys{reverse: 1}, -15, 0},
-		{bikeKeys{throttle: 1, lean: -1}, 30, -4},
-		{bikeKeys{throttle: 0.2, lean: 0.5}, 6, 2},
-		{bikeKeys{pedal: true, throttle: 1}, 20, 0}, // the key held: its speed
-		{bikeKeys{steerR: true, lean: -0.5}, 0, -2}, // the stick leaning: its turn
+		{"nothing", func(k *bikeKeys) {}, want{0, 0}},
+		{"full throttle", func(k *bikeKeys) { k.throttle = 1 }, want{30, 0}},
+		{"half throttle", func(k *bikeKeys) { k.throttle = 0.5 }, want{15, 0}},
+		{"full reverse", func(k *bikeKeys) { k.reverse = 1 }, want{-15, 0}},
+		{"throttle, lean left", func(k *bikeKeys) { k.throttle, k.lean = 1, -1 }, want{30, -4}},
+		{"light throttle, half lean", func(k *bikeKeys) { k.throttle, k.lean = 0.2, 0.5 }, want{6, 2}},
+		{"the key held: its speed", func(k *bikeKeys) { k.pedal, k.throttle = true, 1 }, want{20, 0}},
+		{"the stick leaning: its turn", func(k *bikeKeys) { k.steerR, k.lean = true, -0.5 }, want{0, -2}},
 	} {
-		k := c.k
-		if p, s := run(&k); p != c.pedal || s != c.steer {
-			t.Errorf("%+v: pedal %d steer %d, want %d and %d", c.k, p, s, c.pedal, c.steer)
+		k := &bikeKeys{}
+		c.set(k)
+		if p, s := run(k); p != c.pedal || s != c.steer {
+			t.Errorf("%s: pedal %d steer %d, want %d and %d", c.name, p, s, c.pedal, c.steer)
 		}
 	}
 }
