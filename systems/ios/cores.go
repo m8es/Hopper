@@ -281,6 +281,7 @@ func (m *Machine) StartHelperCores(n int, jit bool) {
 		c.SetSharedMemory(true)
 		if jit {
 			c.EnableJIT()
+			c.JITBackground(main.JITBackgroundOn())
 		}
 		p := &helperProc{c: c, done: make(chan struct{}), wake: make(chan struct{}, 1)}
 		p.st.cpu = c
