@@ -70,9 +70,13 @@ func (a *App) gameSaveFiles(sysID, cart string) []string {
 			out = append(out, filepath.Join(dir, n))
 		}
 	}
-	if sysID == "ios" {
+	if sysID == "ios" || sysID == "smartcycle" {
 		if sys, ok := emu.SystemByID(sysID); ok {
-			if d := emu.IOSSaveDir(dir, filepath.Join(a.cartDirOf(sys), cart)); d != "" && fileExists(d) {
+			dirOf := emu.IOSSaveDir
+			if sysID == "smartcycle" {
+				dirOf = emu.SmartCycleSaveDir // the game's own folder (its package name)
+			}
+			if d := dirOf(dir, filepath.Join(a.cartDirOf(sys), cart)); d != "" && fileExists(d) {
 				out = append(out, d)
 			}
 		}
@@ -135,7 +139,7 @@ func (a *App) consoleSaveFiles(sysID string) []string {
 		n := e.Name()
 		switch {
 		case e.IsDir():
-			if sysID == "ios" && n != "States" && n != "Erased" { // an app's own folder
+			if (sysID == "ios" || sysID == "smartcycle") && n != "States" && n != "Erased" { // an app's own folder
 				out = append(out, filepath.Join(dir, n))
 			}
 		case names[saveStem(n)] || mem[n]:

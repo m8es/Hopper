@@ -15,6 +15,8 @@
   - HOPPER_SMOOTH=1 or 2 holds the picture back one or two frames, so that a frame that runs a
     little long is made up before it reaches the screen instead of showing as a stutter; it adds
     17 ms of delay to the controls per frame held.
+- Smart Cycle: "Reset progress" works for the Smart Cycle games (it found nothing to reset: the
+  games keep their saves in a folder named after the game's package, which it did not look in).
 - Translator: one more instruction (UXTB16) translated.
 
 ## 0.33.28 (11 December 2026)
