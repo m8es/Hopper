@@ -72,3 +72,15 @@ func TestSampleCube(t *testing.T) {
 		}
 	}
 }
+
+func TestETCSize(t *testing.T) {
+	for _, c := range []struct {
+		w, h int
+		f    uint32
+		want int
+	}{{256, 256, 0x8D64, 32768}, {1, 1, 0x9274, 8}, {6, 6, 0x9278, 64}, {4, 4, 0x8C00, 0}} {
+		if got := etcSize(c.w, c.h, c.f); got != c.want {
+			t.Errorf("etcSize(%d, %d, %#x) = %d, want %d", c.w, c.h, c.f, got, c.want)
+		}
+	}
+}
