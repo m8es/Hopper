@@ -147,13 +147,13 @@ func (k *bikeKeys) state(now time.Time) ios.Bike {
 	case k.pedal && k.fast:
 		target = 30
 	case k.pedal:
-		target = 16
+		target = 20
 	case k.back:
-		target = -10
+		target = -15
 	case k.throttle > 0:
-		target = 4 + 26*k.throttle // a light press pedals gently, a full one as hard as Shift
+		target = 30 * k.throttle // a light press pedals gently, a full one as hard as Shift
 	case k.reverse > 0:
-		target = -10 * k.reverse
+		target = -15 * k.reverse
 	}
 	// about a second to reach speed, less to stop
 	rate := 25.0

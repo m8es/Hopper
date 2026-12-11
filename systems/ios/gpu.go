@@ -63,7 +63,9 @@ type gpuState struct {
 	fCalls     int
 	fInsns     uint64
 	fSlow      int
-	compiles   int // shaders compiled and programs linked by the card
+	compiles   int   // shaders compiled and programs linked by the card
+	fImp       []int // each import's call count at the last frame's end
+	fHelper    uint64
 }
 
 // gpuSpecs are the calls handed on as they are: name, a letter per
@@ -239,10 +241,22 @@ func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 	s.stAll += all
 	// a frame much slower than a 60th of a second (a hitch) gets a line of
 	// its own, with where its time went
-	if all > 50*time.Millisecond && s.fSlow < 300 {
+	if all > 30*time.Millisecond && s.fSlow < 400 {
 		s.fSlow++
-		s.log("gpu: slow frame %.0f ms: the game's %.0f (the card's calls %.0f in %d calls, %d shader builds), picture back %.0f, threads %.0f; %dM instructions",
-			float64(all)/1e6, float64(main)/1e6, float64(s.glTime-s.fGL)/1e6, s.glCalls-s.fCalls, s.compiles, float64(s.readTime-s.fRead)/1e6, float64(all-main)/1e6, (m.CPU.Insns-s.fInsns)/1e6)
+		s.log("gpu: slow frame %.0f ms: the game's %.0f (the card's calls %.0f in %d calls, %d shader builds), picture back %.0f, threads %.0f; %dM instructions; most called: %s",
+			float64(all)/1e6, float64(main)/1e6, float64(s.glTime-s.fGL)/1e6, s.glCalls-s.fCalls, s.compiles, float64(s.readTime-s.fRead)/1e6, float64(all-main)/1e6, (m.CPU.Insns-s.fInsns)/1e6, s.topCalls(m))
+		if h := m.helper; h != nil {
+			s.log("gpu:   the helper processor ran %dM instructions in it", (h.c.Insns-s.fHelper)/1e6)
+		}
+	}
+	if h := m.helper; h != nil {
+		s.fHelper = h.c.Insns
+	}
+	if len(s.fImp) != len(m.imports) {
+		s.fImp = make([]int, len(m.imports))
+	}
+	for i := range m.imports {
+		s.fImp[i] = m.imports[i].n
 	}
 	s.compiles = 0
 	s.fGL, s.fRead, s.fCalls, s.fInsns = s.glTime, s.readTime, s.glCalls, m.CPU.Insns
@@ -294,6 +308,30 @@ func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 	s.stN, s.stMain, s.stAll, s.glTime, s.glCalls, s.readTime = 0, 0, 0, 0, 0, 0
 	s.stAt, s.stInsns = time.Now(), m.CPU.Insns
 	s.fGL, s.fRead, s.fCalls = 0, 0, 0
+}
+
+// topCalls names the imports called most since the last frame's end.
+func (s *gpuState) topCalls(m *Machine) string {
+	type kc struct {
+		i, n int
+	}
+	var top []kc
+	for i := range m.imports {
+		if i < len(s.fImp) {
+			if d := m.imports[i].n - s.fImp[i]; d > 0 {
+				top = append(top, kc{i, d})
+			}
+		}
+	}
+	sort.Slice(top, func(a, b int) bool { return top[a].n > top[b].n })
+	var b strings.Builder
+	for k, t := range top[:min(8, len(top))] {
+		if k > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "%s %d", strings.TrimPrefix(m.imports[t.i].name, "_"), t.n)
+	}
+	return b.String()
 }
 
 // check, when checking is on (GPUCheck), logs the first few GL errors
