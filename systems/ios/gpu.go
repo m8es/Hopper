@@ -269,6 +269,9 @@ func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 	}
 	s.compiles = 0
 	s.fGL, s.fRead, s.fCalls, s.fInsns = s.glTime, s.readTime, s.glCalls, m.CPU.Insns
+	if s.stAt.IsZero() {
+		s.stAt = time.Now() // (the first 300 count from the first frame)
+	}
 	if s.stN++; s.stN < 300 {
 		return
 	}
