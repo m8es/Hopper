@@ -111,6 +111,22 @@ func StartSmartCycle(path, storageDir string) (*Session, error) {
 	if os.Getenv("HOPPER_GPU") != "0" {
 		m.UseGPU = true
 		m.GPULog = gpuLogger()
+		// the game's own errors (Unity's E/ and F/ lines), each once
+		gl, seen := m.GPULog, map[string]bool{}
+		var mu sync.Mutex
+		m.Log = func(format string, args ...any) {
+			if !strings.HasPrefix(format, "android: ") || len(args) == 0 || args[0] != "E" && args[0] != "F" {
+				return
+			}
+			line := fmt.Sprintf(format, args...)
+			mu.Lock()
+			defer mu.Unlock()
+			if seen[line] || len(seen) >= 40 {
+				return
+			}
+			seen[line] = true
+			gl("game: " + strings.TrimPrefix(line, "android: "))
+		}
 	}
 	c := &iosCore{m: m, droid: a, bike: &bikeKeys{}}
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
