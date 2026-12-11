@@ -586,7 +586,11 @@ func registerAndroid(m *Machine) {
 	reg("_putwc", func(m *Machine) { m.Ret(m.Arg(0)) })
 
 	// ---- semaphores (sem_t: one word, the count) ----
-	semWait := func(m *Machine, try bool) {
+	// sem_wait that gives up says EINTR, so the caller (Unity retries on it)
+	// waits again; sem_timedwait says ETIMEDOUT; sem_trywait EAGAIN.
+	// (EAGAIN from sem_wait made Unity log "Failed to wait on a semaphore"
+	// and go on as if it had been posted.)
+	semWait := func(m *Machine, try bool, errno uint32) {
 		p := m.Arg(0)
 		for tries := 0; ; tries++ {
 			if v := m.r32(p); v > 0 {
@@ -606,16 +610,16 @@ func registerAndroid(m *Machine) {
 			m.mainWaits()
 			m.runThreads(100000)
 		}
-		m.w32(m.errnoP, 11) // EAGAIN (ETIMEDOUT for a timed wait: callers retry either way)
+		m.w32(m.errnoP, errno)
 		m.Ret(^uint32(0))
 	}
 	reg("_sem_init", func(m *Machine) { m.w32(m.Arg(0), m.Arg(2)); m.Ret(0) })
 	reg("_sem_destroy", ret0)
 	reg("_sem_post", func(m *Machine) { m.w32(m.Arg(0), m.r32(m.Arg(0))+1); m.wakeWaiters(m.Arg(0)); m.Ret(0) })
 	reg("_sem_getvalue", func(m *Machine) { m.w32(m.Arg(1), m.r32(m.Arg(0))); m.Ret(0) })
-	reg("_sem_wait", func(m *Machine) { semWait(m, false) })
-	reg("_sem_timedwait", func(m *Machine) { semWait(m, false) })
-	reg("_sem_trywait", func(m *Machine) { semWait(m, true) })
+	reg("_sem_wait", func(m *Machine) { semWait(m, false, 4) })        // EINTR
+	reg("_sem_timedwait", func(m *Machine) { semWait(m, false, 110) }) // ETIMEDOUT
+	reg("_sem_trywait", func(m *Machine) { semWait(m, true, 11) })     // EAGAIN
 
 	// ---- event polling: nothing ever arrives ----
 	reg("_epoll_create", func(m *Machine) { m.Ret(900) })
