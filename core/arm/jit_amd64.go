@@ -207,10 +207,12 @@ func (c *CPU) JITInvalidate(lo, hi uint32) {
 	if j == nil {
 		return
 	}
-	lo &^= 0xfff
 	if hi <= lo || hi-lo > 64<<20 {
+		lo &^= 0xfff
 		hi = lo + 0x1000
 	}
+	wlo, whi := lo, hi // the bytes written
+	lo &^= 0xfff
 	hi = (hi + 0xfff) &^ 0xfff // whole pages
 	any := false
 	var also map[uint32]bool // blocks elsewhere holding copies from these pages
@@ -225,8 +227,22 @@ func (c *CPU) JITInvalidate(lo, hi uint32) {
 			any = true
 			delete(j.pages, p)
 		}
-		gone = append(gone, j.blocksOn[p]...)
-		delete(j.blocksOn, p)
+		// only the blocks the write touches go (Mono patches one call at
+		// a time: the rest of the page's code stays as it was)
+		var keep []uint32
+		for _, at := range j.blocksOn[p] {
+			if e := j.peek(at); e != nil && (at+4*uint32(e.n) <= wlo || at >= whi) {
+				keep = append(keep, at)
+			} else {
+				gone = append(gone, at)
+			}
+		}
+		if len(keep) > 0 {
+			j.blocksOn[p] = keep
+			j.pages[p] = true
+		} else {
+			delete(j.blocksOn, p)
+		}
 		for _, at := range j.deps[p] {
 			if also == nil {
 				also = map[uint32]bool{}
