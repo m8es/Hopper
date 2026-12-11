@@ -368,11 +368,20 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 		}
 		if s != nil && s.IsDidj() && (playing || !down) {
 			s.DidjButton(map[string]string{"btn_a": "A", "btn_b": "B", "btn_l": "L", "btn_r": "R", "btn_hint": "Hint", "btn_pause": "Pause"}[ac.id], down)
+			return
+		}
+		if s != nil && (playing || !down) {
+			// a Leapster Explorer game on the LeapPad2: the buttons it
+			// draws beside the game
+			s.ExplorerButton(map[string]string{"btn_a": "A", "btn_b": "B", "btn_l": "L", "btn_r": "R", "btn_hint": "Hint", "btn_pause": "Pause"}[ac.id], down)
 		}
 		return
 	case "home", "volup", "voldown":
 		if s != nil && s.IsDidj() && fromPad && ac.id != "home" {
 			return // on the Didj the bumpers are its shoulder buttons
+		}
+		if _, _, _, _, ex := explorerOn(s); ex && fromPad && ac.id != "home" && down {
+			return // and in an Explorer game on the LeapPad2, its L and R
 		}
 		if s != nil && (playing || !down) {
 			s.Button(map[string]emu.Button{"home": emu.BtnHome, "volup": emu.BtnVolUp, "voldown": emu.BtnVolDown}[ac.id], down)
@@ -396,6 +405,9 @@ func (a *App) doAction(ac action, down, fromPad bool) {
 		a.applyTilt()
 		return
 	case "touch":
+		if _, _, _, _, ex := explorerOn(s); ex && fromPad && down {
+			return // the controller's A is the Explorer game's A button (btn_a)
+		}
 		if s != nil && (playing || !down) {
 			a.padTouch(down)
 		}
@@ -762,7 +774,14 @@ func (a *App) drawPointer(c *Canvas) {
 	var rx, ry int
 	// The pointer is in tablet pixels; the picture may be an HD frame.
 	nw, nh := a.Sess.NativeSize()
-	px, py = px*a.scr.sw/nw, py*a.scr.sh/nh
+	if a.scr.cw > 0 { // only part of the panel is shown
+		px, py = (px-a.scr.cx)*a.scr.sw/a.scr.cw, (py-a.scr.cy)*a.scr.sh/a.scr.ch
+		if px < 0 || py < 0 || px >= a.scr.sw || py >= a.scr.sh {
+			return
+		}
+	} else {
+		px, py = px*a.scr.sw/nw, py*a.scr.sh/nh
+	}
 	rw, rh := a.scr.sw, a.scr.sh
 	switch a.scr.rot {
 	case 0:
@@ -916,7 +935,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"ClickStart: your mouse is its mouse and your keyboard its keyboard (letters, digits, . ? space, Enter, backspace, arrows, Caps Lock = Aa, End = Hint, Pause). F2, F3, F4 and Insert are its four picture keys.",
 		"MobiGo: click or drag on the screen to touch it; letters, Space, Enter and Backspace type; arrows are its direction pad, Ctrl is OK, Esc, F3 or * is Exit (back to the game's menu; F3 also in full screen, where Esc leaves full screen), F2 is Help, [ and ] are its arrow keys, / is ?. The tilt keys above (W, A, S, D unless changed), Home, End, Page Up and Page Down tilt it; the tilt keys do not type. On a game controller the pad or left stick is its arrows, B is Exit (back), Start is OK, Y is Help and A touches at the pointer (moved with the right stick).",
 		"V.Reader: click or drag to touch; letters, digits, Space and Backspace type; Enter is OK, the arrows are its arrows, Esc or * is Exit (back to the game's menu), F2 Help, = and - volume, F3 brightness, F4 music, Insert Backpack, Home Game; hold End for power.",
-		"Didj and Leapster Explorer: the arrows are the direction pad, Z and X are A and B, Q and E the shoulder buttons, P Pause, H Hint, Home the Home button, Page Up and Page Down volume.",
+		"Didj and Leapster Explorer: the arrows are the direction pad, Z and X are A and B, Q and E the shoulder buttons, P Pause, H Hint, Home the Home button, Page Up and Page Down volume. A Leapster Explorer game on the LeapPad2 takes the same A, B, shoulder, Pause and Hint keys (they press the buttons the tablet draws beside the game), and full screen shows the game alone.",
 		"InnoTab 2: click or drag to touch; Esc or Home is its Home button, F1 Help, = and - volume, F3 and F4 brightness, F5 the camera's shutter, End power. Its menus are drawn for holding it upright: Rotate (F9) turns the picture.",
 		"iXL: click or drag to touch; Home is its Home button, Page Up and Page Down its volume. Stories are read with the iXL on its side: Rotate (F9) turns the picture.",
 		"LeapPad: click the page pictures to touch them with the pen; Left and Right (or Page Up and Page Down) turn the pictures, G touches GO for the page shown, End is the power button.",
@@ -1641,4 +1660,13 @@ func (a *App) teleKey(vk uint32, down bool) bool {
 	a.testKeySent("Telestory", name, down)
 	a.Sess.TelestoryButton(name, down)
 	return true
+}
+
+// explorerOn reports a Leapster Explorer game's window on a LeapPad2 (see
+// emu.Session.ExplorerWindow); false with no session.
+func explorerOn(s *emu.Session) (x, y, w, h int, ok bool) {
+	if s == nil {
+		return 0, 0, 0, 0, false
+	}
+	return s.ExplorerWindow()
 }
