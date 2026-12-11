@@ -111,16 +111,21 @@ func (m *Machine) stat(p string) (exists, dir bool, size int64, mod time.Time) {
 		}
 		return false, false, 0, time.Time{}
 	}
+	// the home folder and the standard folders always exist (in the app's
+	// storage folder they are made only when something is saved there)
+	standard := false
+	switch path.Clean(p) {
+	case appHome, appHome + "/Documents", appHome + "/Library", appHome + "/Library/Caches", appHome + "/Library/Preferences", appHome + "/tmp", "/", "/var", "/var/mobile", "/var/mobile/Applications":
+		standard = true
+	}
 	if hp, ok := m.hostPath(p); ok {
 		fi, err := os.Stat(hp)
 		if err != nil {
-			return false, false, 0, time.Time{}
+			return standard, standard, 0, time.Time{}
 		}
 		return true, fi.IsDir(), fi.Size(), fi.ModTime()
 	}
-	// the home folder and the standard folders always exist
-	switch path.Clean(p) {
-	case appHome, appHome + "/Documents", appHome + "/Library", appHome + "/Library/Caches", appHome + "/Library/Preferences", appHome + "/tmp", "/", "/var", "/var/mobile", "/var/mobile/Applications":
+	if standard {
 		return true, true, 0, time.Time{}
 	}
 	return false, false, 0, time.Time{}

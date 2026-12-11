@@ -6,7 +6,7 @@ import "time"
 
 // No translator on this processor or system: the interpreter runs everything.
 
-type jit struct{}
+type jit struct{ guard uint32 }
 
 func (j *jit) run(c *CPU, budget int) int { return 0 }
 

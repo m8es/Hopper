@@ -138,6 +138,10 @@ type cpuExtra struct {
 	journal   []journalEnt // stores noted while journalOn (the translator's checker)
 	journalOn bool
 	jitTries  int // instructions the interpreter still takes singly (fast.go)
+	// nullGuard: with no MMU, a load or store below this address is a
+	// fault handed to onNull (SetNullGuard)
+	nullGuard uint32
+	onNull    func(c *CPU, pc, addr uint32, write bool) bool
 }
 
 func New(ram []byte, ramBase uint32, bus Bus) *CPU {
@@ -392,7 +396,29 @@ func (c *CPU) undef(insn uint32) {
 	}
 }
 
+// SetNullGuard makes a load or store below limit (with no MMU: an app
+// runner's flat memory) a fault, as an access through a null pointer is
+// on a phone, and hands it to onNull with the instruction's address. The
+// instruction does nothing; onNull returning true means it has put the
+// processor where it is to go on (a signal handler, say), and false that
+// the processor stops as the console's own data abort would.
+func (c *CPU) SetNullGuard(limit uint32, onNull func(c *CPU, pc, addr uint32, write bool) bool) {
+	c.nullGuard, c.onNull = limit, onNull
+	c.FlushTLB()
+	if j := c.jit; j != nil {
+		j.guard = limit
+	}
+}
+
 func (c *CPU) dataAbort(addr uint32, fsr uint32, write bool) {
+	if c.onNull != nil && !c.mmuOn && addr < c.nullGuard {
+		if c.onNull(c, c.curPC(), addr, write) {
+			c.branch = true
+			c.itAdv = false
+			c.exclValid = false
+			return
+		}
+	}
 	c.DFAR = addr
 	c.DFSR = fsr
 	if write {

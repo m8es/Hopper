@@ -159,6 +159,19 @@ func iosGPUAliases(m *Machine) {
 			m.Register("_gl"+base+"OES", m.imports[i].fn)
 		}
 	}
+	// the iPad's limits, not the card's: an app sizes its work by them
+	// (and Wreck-It's story stopped with the card's)
+	if i, ok := m.importIdx["_glGetIntegerv"]; ok && m.imports[i].fn != nil {
+		orig := m.imports[i].fn
+		m.Register("_glGetIntegerv", func(m *Machine) {
+			pname, out := m.Arg(0), m.Arg(1)
+			if v, ok := iPadGLLimits[pname]; ok && out != 0 {
+				m.w32(out, v)
+				return
+			}
+			orig(m)
+		})
+	}
 	i, ok := m.importIdx["_glGetString"]
 	if !ok || m.imports[i].fn == nil {
 		return
@@ -186,4 +199,14 @@ func iosGPUAliases(m *Machine) {
 		}
 		m.Ret(ext)
 	})
+}
+
+// iPadGLLimits are what an iPad's PowerVR SGX 535 answers (Hopper's own
+// drawing answers the same).
+var iPadGLLimits = map[uint32]uint32{
+	0x0D33: 2048, 0x84E8: 2048, 0x851C: 2048, // texture, renderbuffer, cube map sizes
+	0x8869: 16,                      // vertex attributes
+	0x8872: 8, 0x8B4C: 8, 0x8B4D: 8, // texture image units
+	0x8DFB: 128, 0x8DFD: 128, 0x8DFC: 8, // uniform and varying vectors
+	0x84FF: 2, // anisotropy
 }

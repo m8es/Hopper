@@ -54,6 +54,7 @@ type jitCopy struct {
 }
 
 type jit struct {
+	guard  uint32 // loads and stores below it leave for the interpreter (SetNullGuard)
 	lastSt jitLastStore
 	xq     [8]jitCopy
 	xnext  int
@@ -172,7 +173,7 @@ func (c *CPU) EnableJIT() bool {
 		binary.LittleEndian.PutUint64(mem[128+8*(i&1):], 0x3ff0000000000000) // 1, as a double
 	}
 	jitWatchFaults(mem)
-	c.jit = &jit{mem: mem, used: jitConsts, coldAt: len(mem), lim: uint32(len(c.Ram) - 8), tab: make([]jitEnt, 1<<jitTabBits), pages: map[uint32]bool{}}
+	c.jit = &jit{mem: mem, used: jitConsts, coldAt: len(mem), lim: uint32(len(c.Ram) - 8), tab: make([]jitEnt, 1<<jitTabBits), pages: map[uint32]bool{}, guard: c.nullGuard}
 	return true
 }
 
@@ -1173,6 +1174,17 @@ func (j *jit) shifted(insn, pc uint32, carry bool) bool {
 func (j *jit) boundsCheck(k int) {
 	j.b(0x39, 0xF8) // cmp eax, edi
 	j.jcc(0x87, -1-k)
+	j.guardCheck(k)
+}
+
+// guardCheck leaves the block (before this instruction) when the address
+// in EAX is below the null guard, for the interpreter to fault there.
+func (j *jit) guardCheck(k int) {
+	if j.guard != 0 {
+		j.b(0x3D) // cmp eax, guard
+		j.d32(j.guard)
+		j.jcc(0x82, -1-k) // jb
+	}
 }
 
 // insn translates one instruction, the k-th of the block. It reports
@@ -1471,6 +1483,7 @@ func (j *jit) multiple(insn, pc uint32, k int) (ok, end bool) {
 	j.jcc(0x82, -1-k) // jc
 	j.b(0x39, 0xFA)   // cmp edx, edi
 	j.jcc(0x87, -1-k)
+	j.guardCheck(k)
 	if w {
 		j.load(1, rn, pc)
 		j.b(0x81, 0xC1) // add ecx, wb
@@ -2481,6 +2494,7 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 			j.jcc(0x82, -1-k)
 			j.b(0x39, 0xFA) // cmp edx, edi
 			j.jcc(0x87, -1-k)
+			j.guardCheck(k)
 			if w {
 				if p {
 					j.store(0, rn)
@@ -3463,6 +3477,7 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 			j.jcc(0x82, -1-k)
 			j.b(0x39, 0xFA) // cmp edx, edi
 			j.jcc(0x87, -1-k)
+			j.guardCheck(k)
 			for e := uint32(0); e < 2; e++ {
 				for r := uint32(0); r < 4; r++ {
 					if insn&(1<<21) != 0 {
@@ -3503,6 +3518,7 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 		j.jcc(0x82, -1-k)
 		j.b(0x39, 0xFA) // cmp edx, edi
 		j.jcc(0x87, -1-k)
+		j.guardCheck(k)
 		// (a Q register in one 16-byte move where the registers pair up
 		// as one: what reads it whole next would wait for two 8-byte
 		// stores to land before it could)
