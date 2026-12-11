@@ -152,10 +152,12 @@ func safeName(s string) string {
 	}, s)
 }
 
-// DefaultCores is how many processors a Smart Cycle game gets ("2": its
-// helper threads run beside the main thread; up to "4"); HOPPER_CORES
-// overrides it.
-var DefaultCores = "2"
+// DefaultCores is how many processors a Smart Cycle game gets ("4": its
+// helper threads run on three beside the main thread's; up to "8", and
+// never more than the PC has but one); HOPPER_CORES overrides it. On the
+// owner's PC, Barbie's ride took 15.3 ms a frame with 2, 14.0 with 3 and
+// 12.1 with 4.
+var DefaultCores = "4"
 
 // helperAfter is how many frames a Smart Cycle game runs on one processor
 // before its second starts (see iosLoop).
@@ -195,12 +197,12 @@ func (s *Session) iosLoop() {
 					started = true
 					if c.droid != nil {
 						cores, _ := strconv.Atoi(DefaultCores)
-						if v, err := strconv.Atoi(os.Getenv("HOPPER_CORES")); err == nil && v >= 1 && v <= 4 {
+						if v, err := strconv.Atoi(os.Getenv("HOPPER_CORES")); err == nil && v >= 1 && v <= 8 {
 							cores = v
 						}
-						if cores >= 2 && runtime.NumCPU() <= cores {
-							cores = 1 // no processor of the PC's to spare
-						}
+						// one of the PC's processors kept for the rest of
+						// Hopper (drawing, sound, the window)
+						cores = max(1, min(cores, runtime.NumCPU()-1))
 						if cores > 2 {
 							// Unity makes a job worker for each processor
 							// it is told of but one
