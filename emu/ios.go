@@ -124,6 +124,10 @@ func safeName(s string) string {
 // it.
 var DefaultCores = "2"
 
+// helperAfter is how many frames a Smart Cycle game runs on one processor
+// before its second starts (see iosLoop).
+const helperAfter = 600
+
 func (s *Session) iosLoop() {
 	defer close(s.done)
 	// the graphics card's context belongs to this goroutine's thread
@@ -134,7 +138,8 @@ func (s *Session) iosLoop() {
 	next := time.Now()
 	winStart, winFrames := time.Now(), 0
 	started := false
-	var lastStart time.Time // when the previous frame began
+	helperLater, steps := false, 0 // the second processor is still to start (frames run)
+	var lastStart time.Time        // when the previous frame began
 	beat := new(atomic.Int64)
 	beat.Store(time.Now().UnixNano())
 	go hangWatch(s.stop, beat, s.io.m)
@@ -162,10 +167,13 @@ func (s *Session) iosLoop() {
 						if v := os.Getenv("HOPPER_CORES"); v == "1" || v == "2" {
 							cores = v
 						}
-						if cores == "2" && c.droid != nil && runtime.NumCPU() > 2 && m.Halt == "" {
-							// Unity's helper threads on a processor of their own
-							m.StartHelperCore(m.CPU.JITStats() != "")
-						}
+						// Unity's helper threads on a processor of their
+						// own, once the game is past its first seconds:
+						// started at once, about one start in fifteen of the test runs
+						// stopped on an assertion in Mono's start-up
+						// (generic-sharing.c, 'oti'), which never happened
+						// with it started later
+						helperLater = cores == "2" && runtime.NumCPU() > 2
 					} else {
 						m.Start()
 					}
@@ -179,6 +187,10 @@ func (s *Session) iosLoop() {
 				}
 				lastStart = iterAt
 				if c.droid != nil {
+					if steps++; helperLater && steps >= helperAfter && m.Halt == "" {
+						helperLater = false
+						m.StartHelperCore(m.CPU.JITStats() != "")
+					}
 					for _, k := range c.bike.takeKeys() {
 						m.AndroidKey(k.code, k.down, k.kb)
 					}
