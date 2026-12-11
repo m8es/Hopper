@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -120,8 +121,8 @@ func safeName(s string) string {
 }
 
 // DefaultCores is how many processors a Smart Cycle game gets ("2": its
-// helper threads run beside the main thread); HOPPER_CORES=1 or 2 overrides
-// it.
+// helper threads run beside the main thread; up to "4"); HOPPER_CORES
+// overrides it.
 var DefaultCores = "2"
 
 // helperAfter is how many frames a Smart Cycle game runs on one processor
@@ -138,8 +139,8 @@ func (s *Session) iosLoop() {
 	next := time.Now()
 	winStart, winFrames := time.Now(), 0
 	started := false
-	helperLater, steps := false, 0 // the second processor is still to start (frames run)
-	var lastStart time.Time        // when the previous frame began
+	helpers, steps := 0, 0  // helper processors still to start, frames run
+	var lastStart time.Time // when the previous frame began
 	beat := new(atomic.Int64)
 	beat.Store(time.Now().UnixNano())
 	go hangWatch(s.stop, beat, s.io.m)
@@ -160,20 +161,28 @@ func (s *Session) iosLoop() {
 				if !started {
 					started = true
 					if c.droid != nil {
+						cores, _ := strconv.Atoi(DefaultCores)
+						if v, err := strconv.Atoi(os.Getenv("HOPPER_CORES")); err == nil && v >= 1 && v <= 4 {
+							cores = v
+						}
+						if cores >= 2 && runtime.NumCPU() <= cores {
+							cores = 1 // no processor of the PC's to spare
+						}
+						if cores > 2 {
+							// Unity makes a job worker for each processor
+							// it is told of but one
+							m.AndroidCPUs = cores
+						}
 						if err := m.AndroidStart(); err != nil && m.Halt == "" {
 							m.Halt = err.Error()
 						}
-						cores := DefaultCores
-						if v := os.Getenv("HOPPER_CORES"); v == "1" || v == "2" {
-							cores = v
-						}
-						// Unity's helper threads on a processor of their
+						// Unity's helper threads on processors of their
 						// own, once the game is past its first seconds:
 						// started at once, about one start in fifteen of the test runs
 						// stopped on an assertion in Mono's start-up
 						// (generic-sharing.c, 'oti'), which never happened
 						// with it started later
-						helperLater = cores == "2" && runtime.NumCPU() > 2
+						helpers = cores - 1
 					} else {
 						m.Start()
 					}
@@ -187,9 +196,9 @@ func (s *Session) iosLoop() {
 				}
 				lastStart = iterAt
 				if c.droid != nil {
-					if steps++; helperLater && steps >= helperAfter && m.Halt == "" {
-						helperLater = false
-						m.StartHelperCore(m.CPU.JITStats() != "")
+					if steps++; helpers > 0 && steps >= helperAfter && m.Halt == "" {
+						m.StartHelperCores(helpers, m.CPU.JITStats() != "")
+						helpers = 0
 					}
 					for _, k := range c.bike.takeKeys() {
 						m.AndroidKey(k.code, k.down, k.kb)

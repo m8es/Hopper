@@ -253,13 +253,11 @@ func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 		if nb, took := m.jitWork(); nb > s.fBlocks {
 			s.log("gpu:   translating %d new blocks of code took %.0f ms of it", nb-s.fBlocks, float64(took-s.fTook)/1e6)
 		}
-		if h := m.helper; h != nil {
-			s.log("gpu:   the helper processor ran %dM instructions in it", (h.c.Insns-s.fHelper)/1e6)
+		if m.helper != nil {
+			s.log("gpu:   the helper processors ran %dM instructions in it", (m.helperInsns()-s.fHelper)/1e6)
 		}
 	}
-	if h := m.helper; h != nil {
-		s.fHelper = h.c.Insns
-	}
+	s.fHelper = m.helperInsns()
 	s.fBlocks, s.fTook = m.jitWork()
 	if len(s.fImp) != len(m.imports) {
 		s.fImp = make([]int, len(m.imports))
@@ -284,9 +282,9 @@ func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 		s.log("gpu:   the app's clock went on %.1fs (skew %.1fs of it)", m.clock()-s.stClock, m.skew-s.stSkew)
 		s.stClock, s.stSkew = m.clock(), m.skew
 		if h := m.helper; h != nil {
-			s.log("gpu:   second processor: %dM instructions a frame; the main thread waited for it %.1f ms a frame (%d turns) and for the Machine %.1f ms",
-				(h.c.Insns-s.stHelper)/300/1e6, ms(h.waitT), h.waits/300, ms(h.lockT))
-			s.stHelper, h.waitT, h.lockT, h.waits = h.c.Insns, 0, 0, 0
+			s.log("gpu:   helper processors (%d): %dM instructions a frame; the main thread waited for them %.1f ms a frame (%d turns) and for the Machine %.1f ms",
+				len(h.procs), (m.helperInsns()-s.stHelper)/300/1e6, ms(h.waitT), h.waits/300, ms(h.lockT))
+			s.stHelper, h.waitT, h.lockT, h.waits = m.helperInsns(), 0, 0, 0
 		}
 		if GPUProfile != "" {
 			// measuring builds: the instructions the translator most
@@ -968,8 +966,10 @@ var GPUProfile string
 func (m *Machine) jitWork() (int, time.Duration) {
 	n, d := m.mainCPU().JITWork()
 	if h := m.helper; h != nil {
-		n2, d2 := h.c.JITWork()
-		n, d = n+n2, d+d2
+		for _, p := range h.procs {
+			n2, d2 := p.c.JITWork()
+			n, d = n+n2, d+d2
+		}
 	}
 	return n, d
 }
