@@ -212,13 +212,13 @@ type App struct {
 	storeProblem   string  // the console's storage-save failure last reported
 	crashShown     string  // the session's internal error, once on the Problems page
 	sb             scrollBar
-	recs           map[string]*gameRec                   // per-game records (games.json)
-	recGen         uint64                                // changes when the records or what is running change
-	playSince      time.Time                             // play time is counted from here
-	playBegan      time.Time                             // when the running game was started
-	bg             pending                               // writes that must finish before Hopper exits
+	recs           map[string]*gameRec                                   // per-game records (games.json)
+	recGen         uint64                                                // changes when the records or what is running change
+	playSince      time.Time                                             // play time is counted from here
+	playBegan      time.Time                                             // when the running game was started
+	bg             pending                                               // writes that must finish before Hopper exits
 	scr            struct{ x, y, w, h, rot, sw, sh, cx, cy, cw, ch int } // where the tablet screen was last drawn; cw > 0: only the part cx, cy, cw, ch of the panel (native pixels) is shown
-	exBuf          []byte // the Explorer game's window cut out of the picture (full screen)
+	exBuf          []byte                                                // the Explorer game's window cut out of the picture (full screen)
 	clickFwOK      bool
 	clickFwAt      time.Time
 	work           job       // slow setup work running on another thread
@@ -767,6 +767,16 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
 		a.toast("Pixter: the mouse is the stylus; the dark strip under the screen is the row of printed buttons")
+	case "iquest":
+		s, err := emu.StartIQuest(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("iQuest: the PC keyboard is its keyboard; Enter is Answer and Esc is Menu. When it switches itself off, any key turns it on again")
 	case "vreader":
 		path := ""
 		if cart != "" {

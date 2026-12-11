@@ -1,0 +1,198 @@
+package emu
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	"leapemu/systems/iquest"
+)
+
+// iquestCore is a running iQuest.
+type iquestCore struct {
+	m      *iquest.Machine
+	pix    []byte
+	picGen uint64
+	frames uint64
+	flash  string // where the storage flash is kept
+	saved  time.Time
+}
+
+// IQuestFirmware finds the iQuest's system ROM (a 4 MB file) in dir.
+func IQuestFirmware(dir string) (string, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return "", errors.New("the folder " + dir + " does not exist yet: put the iQuest's system ROM (a 4 MB .bin file) in it")
+	}
+	for _, e := range ents {
+		if fi, err := e.Info(); err == nil && !e.IsDir() && fi.Size() == 4<<20 {
+			return filepath.Join(dir, e.Name()), nil
+		}
+	}
+	return "", errors.New("no iQuest system ROM (a 4 MB .bin file) was found in " + dir)
+}
+
+// StartIQuest turns on an iQuest with the system ROM in fwDir, its storage
+// flash kept in storeDir.
+func StartIQuest(fwDir, storeDir string) (*Session, error) {
+	p, err := IQuestFirmware(fwDir)
+	if err != nil {
+		return nil, err
+	}
+	rom, err := os.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	c := &iquestCore{m: iquest.New(rom), saved: time.Now()}
+	if storeDir != "" {
+		os.MkdirAll(storeDir, 0o755)
+		c.flash = filepath.Join(storeDir, "Flash.bin")
+		if b, err := os.ReadFile(c.flash); err == nil && len(b) == len(c.m.Flash) {
+			copy(c.m.Flash, b)
+		}
+	}
+	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
+		frameCh: make(chan struct{}, 1), nativeW: iquest.ScreenW, nativeH: iquest.ScreenH}
+	s.iq = c
+	go s.iquestLoop()
+	return s, nil
+}
+
+func (s *Session) iquestLoop() {
+	defer close(s.done)
+	const frame = time.Second / 60
+	next := time.Now()
+	winStart, winFrames := time.Now(), 0
+	for {
+		select {
+		case <-s.stop:
+			return
+		default:
+		}
+		iterAt := time.Now()
+		s.mu.Lock()
+		paused, turbo := s.paused, s.turbo
+		c := s.iq
+		if !paused && !s.off {
+			if s.guard(c.m.RunFrame) {
+				c.frames++
+				s.fmu.Lock()
+				c.draw()
+				s.fmu.Unlock()
+				if c.m.FlashDirty && time.Since(c.saved) > 2*time.Second {
+					c.saveFlash()
+				}
+				s.frameDone()
+				select {
+				case s.frameCh <- struct{}{}:
+				default:
+				}
+			}
+		}
+		idle := paused || s.off || s.crash != ""
+		s.mu.Unlock()
+		s.pace.busy(time.Since(iterAt))
+		if idle {
+			time.Sleep(20 * time.Millisecond)
+			next = time.Now()
+			winStart, winFrames = time.Now(), 0
+			continue
+		}
+		winFrames++
+		next = next.Add(frame * s.slowBy())
+		now := time.Now()
+		if turbo {
+			next = now
+		} else if d := next.Sub(now); d > 0 {
+			s.sleepUntil(next)
+		} else if d < -200*time.Millisecond {
+			next = now
+		}
+		if el := time.Since(winStart); el >= time.Second {
+			s.mu.Lock()
+			s.setSpeed(float64(winFrames) * float64(frame) / float64(el))
+			s.mu.Unlock()
+			winStart, winFrames = time.Now(), 0
+		}
+	}
+}
+
+// saveFlash writes the storage flash out when it has changed.
+func (c *iquestCore) saveFlash() {
+	c.saved = time.Now()
+	if c.flash == "" || !c.m.FlashDirty {
+		return
+	}
+	c.m.FlashDirty = false
+	b := append([]byte(nil), c.m.Flash...)
+	go writeStateFile(c.flash, func(f *os.File) error { _, err := f.Write(b); return err })
+}
+
+func (c *iquestCore) draw() {
+	if len(c.pix) != iquest.ScreenW*iquest.ScreenH*4 {
+		c.pix = make([]byte, iquest.ScreenW*iquest.ScreenH*4)
+	}
+	c.m.Screen(c.pix)
+	c.picGen++
+}
+
+func (s *Session) iquestFrame() (pix []byte, w, h int, on bool, gen uint64) {
+	s.fmu.Lock()
+	defer s.fmu.Unlock()
+	c := s.iq
+	w, h = iquest.ScreenW, iquest.ScreenH
+	if c.pix == nil {
+		return nil, w, h, false, 0
+	}
+	if len(s.frame) != len(c.pix) {
+		s.frame = make([]byte, len(c.pix))
+	}
+	if s.fseq != c.picGen || s.fgen == 0 {
+		copy(s.frame, c.pix)
+		s.fseq = c.picGen
+		s.fgen = c.picGen<<1 | 1
+	}
+	return s.frame, w, h, true, s.fgen
+}
+
+func (s *Session) iquestStop() {
+	close(s.stop)
+	<-s.done
+	s.mu.Lock()
+	if c := s.iq; c.flash != "" && c.m.FlashDirty {
+		c.m.FlashDirty = false
+		writeStateFile(c.flash, func(f *os.File) error { _, err := f.Write(c.m.Flash); return err })
+	}
+	s.mu.Unlock()
+}
+
+func (s *Session) iquestUptime() time.Duration { return time.Duration(s.iq.frames) * time.Second / 60 }
+
+// IsIQuest reports whether this session is an iQuest.
+func (s *Session) IsIQuest() bool { return s.iq != nil }
+
+// IQuestKey presses or lets go of an iQuest key: a character of
+// iquest.Keys ('A'-'Z' upper case, '0'-'9', '.', ' ', '-', '+'), or "up",
+// "down", "left", "right", "answer" or "menu". After the console has
+// switched itself off, any key turns it on again.
+func (s *Session) IQuestKey(name string, down bool) {
+	if s.iq == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.iq.m
+	if m.Off && down {
+		m.Down = [6]byte{}
+		m.Reset()
+		return
+	}
+	if ch, ok := map[string]byte{"up": 'u', "down": 'd', "left": 'l', "right": 'r', "answer": 'a', "menu": 'm'}[name]; ok {
+		m.SetKey(ch, down)
+		return
+	}
+	if len(name) == 1 {
+		m.SetKey(name[0], down)
+	}
+}

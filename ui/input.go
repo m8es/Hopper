@@ -235,6 +235,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.mobigoKey(vk, down) {
 		return true
 	}
+	if a.iquestKey(vk, down) {
+		return true
+	}
 	if a.clickKey(vk, down) {
 		return true
 	}
@@ -1675,4 +1678,33 @@ func explorerOn(s *emu.Session) (x, y, w, h int, ok bool) {
 		return 0, 0, 0, 0, false
 	}
 	return s.ExplorerWindow()
+}
+
+// iquestKey passes the PC keyboard to a running iQuest, which has a keyboard
+// of its own: letters, digits, the arrows, space, '.', '-' and '+' (its
+// volume), Enter for its Answer key and Esc for Menu. Other keys keep their
+// Hopper meaning.
+func (a *App) iquestKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsIQuest() || !a.PlayOpen {
+		return false
+	}
+	var name string
+	switch {
+	case vk >= 'A' && vk <= 'Z', vk >= '0' && vk <= '9', vk == ' ':
+		name = string(rune(vk))
+	case vk >= 0x60 && vk <= 0x69: // number pad
+		name = string(rune('0' + vk - 0x60))
+	default:
+		name = map[uint32]string{
+			0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+			0x0d: "answer", 0x1b: "menu", 0xbe: ".", 0x6e: ".",
+			0xbd: "-", 0x6d: "-", 0xbb: "+", 0x6b: "+",
+		}[vk]
+	}
+	if name == "" {
+		return false
+	}
+	a.testKeySent("iQuest key", name, down)
+	a.Sess.IQuestKey(name, down)
+	return true
 }

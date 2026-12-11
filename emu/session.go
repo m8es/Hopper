@@ -21,6 +21,7 @@ import (
 	"leapemu/firmware"
 	"leapemu/guest"
 	"leapemu/systems/gpl16250"
+	"leapemu/systems/iquest"
 	"leapemu/systems/lf2000"
 	"leapemu/systems/spg2xx"
 	"leapemu/systems/vflash"
@@ -117,6 +118,7 @@ type Session struct {
 	bn       *beenaCore   // set when the session is an Advanced Pico Beena
 	px       *pixterCore  // set when the session is a Pixter
 	vf       *vflashCore  // set when the session is a V.Flash
+	iq       *iquestCore  // set when the session is an iQuest
 	offWhy   string       // why the console stopped by itself, when it says more than "switched itself off"
 	offFine  bool         // and that stop was a normal one (a game that closed itself): not a problem
 	m        *lf2000.Machine
@@ -704,6 +706,10 @@ func (s *Session) Stop() {
 		s.beenaStop()
 		return
 	}
+	if s.iq != nil {
+		s.iquestStop()
+		return
+	}
 	if s.vf != nil {
 		s.vflashStop()
 		return
@@ -770,6 +776,11 @@ func (s *Session) Uptime() time.Duration {
 		defer s.mu.Unlock()
 		return s.beenaUptime()
 	}
+	if s.iq != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.iquestUptime()
+	}
 	if s.vf != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -822,6 +833,9 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	}
 	if s.bn != nil {
 		return s.beenaFrame()
+	}
+	if s.iq != nil {
+		return s.iquestFrame()
 	}
 	if s.vf != nil {
 		return s.vflashFrame()
@@ -987,6 +1001,12 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 		}
 		return
 	}
+	if s.iq != nil {
+		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "menu", lf2000.BtnVolUp: "+", lf2000.BtnVolDown: "-"}[b]; n != "" {
+			s.IQuestKey(n, down)
+		}
+		return
+	}
 	if s.vf != nil {
 		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "exit"}[b]; n != "" {
 			s.VFlashButton(n, down)
@@ -1062,6 +1082,9 @@ func (s *Session) Touch(x, y int, down bool) {
 	}
 	if s.bn != nil {
 		s.beenaTouch(x, y, down)
+		return
+	}
+	if s.iq != nil {
 		return
 	}
 	if s.vf != nil {
@@ -1188,6 +1211,9 @@ func (s *Session) InsertCart(path string) error {
 	if s.bn != nil {
 		return errors.New("a Beena cartridge is started from the library, not swapped in while one runs")
 	}
+	if s.iq != nil {
+		return errors.New("the iQuest has no cartridges in Hopper yet")
+	}
 	if s.vf != nil {
 		return errors.New("a V.Flash disc is started from the library, not swapped in while one runs")
 	}
@@ -1230,7 +1256,7 @@ func (s *Session) EjectCart() {
 		s.vreaderInsert("")
 		return
 	}
-	if s.io != nil || s.lp != nil || s.bn != nil || s.px != nil || s.vf != nil {
+	if s.io != nil || s.lp != nil || s.bn != nil || s.px != nil || s.vf != nil || s.iq != nil {
 		return
 	}
 	if s.it != nil {
@@ -1331,6 +1357,11 @@ func (s *Session) Stats() Stats {
 		defer s.mu.Unlock()
 		return Stats{s.beenaUptime(), 0, 0, s.hostMIPS}
 	}
+	if s.iq != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return Stats{s.iquestUptime(), 0, 0, s.hostMIPS}
+	}
 	if s.vf != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1394,6 +1425,9 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 	}
 	if s.bn != nil {
 		return s.beenaSave(path, version, done)
+	}
+	if s.iq != nil {
+		return false // not yet for the iQuest
 	}
 	if s.vf != nil {
 		return s.vflashSave(path, version, done)
@@ -1648,6 +1682,9 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	if s.bn != nil {
 		return s.beenaLoad(path)
 	}
+	if s.iq != nil {
+		return "", errors.New("save states are not available for the iQuest yet")
+	}
 	if s.vf != nil {
 		return s.vflashLoad(path)
 	}
@@ -1784,6 +1821,9 @@ func (s *Session) NativeSize() (w, h int) {
 	if s.bn != nil {
 		return 704, 480
 	}
+	if s.iq != nil {
+		return iquest.ScreenW, iquest.ScreenH
+	}
 	if s.vf != nil {
 		return vflash.ScreenW, vflash.ScreenH
 	}
@@ -1827,7 +1867,7 @@ func (s *Session) Recovered() bool {
 
 // small reports a console that does not run the LeapPad2 core.
 func (s *Session) small() bool {
-	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil || s.px != nil || s.vf != nil
+	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil || s.px != nil || s.vf != nil || s.iq != nil
 }
 
 // frameDone is called by the console loops, with the session locked, each
