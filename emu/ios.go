@@ -31,6 +31,38 @@ type iosCore struct {
 	picGen    uint64
 	frames    uint64
 	hash      uint64
+	// smooth: pictures held back before they are shown (SmoothFrames);
+	// ring: the latest, each with when it is due on the screen
+	smooth int
+	ring   [4]heldFrame
+	held   uint64 // pictures put in ring
+	shown  uint64 // the one iosFrame last showed, +1
+}
+
+// heldFrame is a picture held back to be shown at due (iosFrame).
+type heldFrame struct {
+	pix  []byte
+	w, h int
+	due  time.Time
+	seq  uint64 // its number, +1
+}
+
+// SmoothFrames is how many pictures a Smart Cycle game is kept ahead of
+// the screen (0, 1 or 2; HOPPER_SMOOTH overrides it). With them, every
+// frame stands for a sixtieth of a second of the game, the game runs that
+// many frames ahead, and each picture is shown that many frames later on
+// an even beat: a frame that takes up to that much longer than its
+// sixtieth is caught up before it is due, and none is dropped. It costs as
+// much more delay between the controls and the screen (17 ms a frame).
+var SmoothFrames = "0"
+
+func smoothFrames() int {
+	v := SmoothFrames
+	if e := os.Getenv("HOPPER_SMOOTH"); e != "" {
+		v = e
+	}
+	n, _ := strconv.Atoi(v)
+	return max(0, min(n, 2))
 }
 
 // IOSApp describes an .ipa for the library.
@@ -151,6 +183,7 @@ func (s *Session) iosLoop() {
 		default:
 		}
 		iterAt := time.Now()
+		due := next // when this frame was meant to start
 		beat.Store(iterAt.UnixNano())
 		s.mu.Lock()
 		paused, turbo := s.paused, s.turbo
@@ -183,6 +216,7 @@ func (s *Session) iosLoop() {
 						// (generic-sharing.c, 'oti'), which never happened
 						// with it started later
 						helpers = cores - 1
+						c.smooth = smoothFrames()
 					} else {
 						m.Start()
 					}
@@ -193,6 +227,12 @@ func (s *Session) iosLoop() {
 				dt := frame
 				if !lastStart.IsZero() && !turbo && s.slowBy() == 1 {
 					dt = iterAt.Sub(lastStart)
+					if c.smooth > 0 && iterAt.Sub(due) < time.Duration(c.smooth)*frame {
+						// held pictures: a frame is a sixtieth of the
+						// game, the time lost to a slow one made up by
+						// running the next sooner
+						dt = frame
+					}
 				}
 				lastStart = iterAt
 				if c.droid != nil {
@@ -234,6 +274,14 @@ func (s *Session) iosLoop() {
 					}
 				})
 				s.nativeW, s.nativeH = c.w, c.h
+				if c.smooth > 0 && c.droid != nil {
+					f := &c.ring[c.held%uint64(len(c.ring))]
+					f.pix = append(f.pix[:0], c.pix...)
+					f.w, f.h = c.w, c.h
+					f.due = due.Add(time.Duration(c.smooth+1) * frame)
+					c.held++
+					f.seq = c.held
+				}
 				c.frames++
 				if picChange(c.pix, &c.hash) {
 					c.picGen++
@@ -280,6 +328,43 @@ func (s *Session) iosFrame() (pix []byte, w, h int, on bool, gen uint64) {
 	c := s.io
 	if c.pix == nil {
 		return nil, s.nativeW, s.nativeH, false, 0
+	}
+	if c.held > 0 {
+		// held pictures: the newest that is due, or (none due yet) the
+		// oldest held
+		var pick, oldest, last *heldFrame
+		now := time.Now()
+		for i := range c.ring {
+			f := &c.ring[i]
+			if f.seq == 0 || f.seq+uint64(len(c.ring)) <= c.held {
+				continue // empty, or written over
+			}
+			if !f.due.After(now) && (pick == nil || f.seq > pick.seq) {
+				pick = f
+			}
+			if oldest == nil || f.seq < oldest.seq {
+				oldest = f
+			}
+			if f.seq == c.shown {
+				last = f
+			}
+		}
+		if pick == nil {
+			pick = oldest
+		}
+		if last != nil && pick != nil && pick.seq < last.seq {
+			pick = last // never back to an older picture than shown
+		}
+		if pick != nil {
+			if pick.seq != c.shown {
+				if len(s.frame) != len(pick.pix) {
+					s.frame = make([]byte, len(pick.pix))
+				}
+				copy(s.frame, pick.pix)
+				c.shown = pick.seq
+			}
+			return s.frame, pick.w, pick.h, true, c.shown<<1 | 1
+		}
 	}
 	if len(s.frame) != len(c.pix) {
 		s.frame = make([]byte, len(c.pix))
