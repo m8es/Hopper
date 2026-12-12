@@ -1,6 +1,7 @@
 package ios
 
 import (
+	"bufio"
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
@@ -14,6 +15,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -1168,6 +1170,121 @@ type zstream struct {
 	out     []byte
 	done    bool
 	held    uint32 // input bytes copied into in but not reported as consumed
+	inf     *inflater
+}
+
+// inflater decodes one inflate stream on a goroutine as its input
+// arrives. feed hands it input and waits until it has used all of it (or
+// finished), so what comes out for a given input is always the same.
+type inflater struct {
+	mu      sync.Mutex
+	cond    *sync.Cond
+	pending []byte
+	closed  bool
+	waiting bool // the decoder has used every byte it was given
+	out     []byte
+	fin     bool
+	err     error
+	idle    chan struct{}
+}
+
+func newInflater(wbits int32) *inflater {
+	f := &inflater{idle: make(chan struct{}, 1)}
+	f.cond = sync.NewCond(&f.mu)
+	go f.run(wbits)
+	return f
+}
+
+// Read gives the decoder input, waiting for more when there is none.
+func (f *inflater) Read(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for len(f.pending) == 0 && !f.closed {
+		if !f.waiting {
+			f.waiting = true
+			select {
+			case f.idle <- struct{}{}:
+			default:
+			}
+		}
+		f.cond.Wait()
+	}
+	if len(f.pending) == 0 {
+		return 0, io.ErrUnexpectedEOF
+	}
+	n := copy(p, f.pending)
+	f.pending = f.pending[n:]
+	return n, nil
+}
+
+func (f *inflater) run(wbits int32) {
+	br := bufio.NewReader(f)
+	var r io.Reader
+	var err error
+	switch {
+	case wbits < 0:
+		r = flate.NewReader(br)
+	case wbits > 15+16: // automatic: zlib or gzip
+		if h, _ := br.Peek(2); len(h) == 2 && h[0] == 0x1f && h[1] == 0x8b {
+			r, err = gzip.NewReader(br)
+		} else {
+			r, err = zlib.NewReader(br)
+		}
+	case wbits > 15:
+		r, err = gzip.NewReader(br)
+	default:
+		r, err = zlib.NewReader(br)
+	}
+	buf := make([]byte, 64<<10)
+	for err == nil {
+		var n int
+		n, err = r.Read(buf)
+		f.mu.Lock()
+		f.out = append(f.out, buf[:n]...)
+		f.mu.Unlock()
+	}
+	f.mu.Lock()
+	f.fin, f.err, f.waiting = true, err, true
+	f.mu.Unlock()
+	select {
+	case f.idle <- struct{}{}:
+	default:
+	}
+}
+
+// feed hands the decoder more input and waits until it has used it all.
+func (f *inflater) feed(b []byte) {
+	f.mu.Lock()
+	if f.fin {
+		f.mu.Unlock()
+		return
+	}
+	select { // (a signal from before this input)
+	case <-f.idle:
+	default:
+	}
+	f.pending = append(f.pending, b...)
+	f.waiting = false
+	f.cond.Broadcast()
+	f.mu.Unlock()
+	<-f.idle
+}
+
+// take returns the output so far, and whether the stream has ended.
+func (f *inflater) take() ([]byte, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o := f.out
+	f.out = nil
+	return o, f.fin, f.err
+}
+
+// close ends the decoder of a stream given up before its end.
+func (f *inflater) close() {
+	f.mu.Lock()
+	f.closed = true
+	f.cond.Broadcast()
+	f.mu.Unlock()
 }
 
 func registerZlib(m *Machine) {
@@ -1205,7 +1322,6 @@ func registerZlib(m *Machine) {
 		}()
 		if !s.done && (!s.deflate || flush == zFinish) {
 			var out []byte
-			var err error
 			if s.deflate {
 				var b bytes.Buffer
 				var w io.WriteCloser
@@ -1221,33 +1337,27 @@ func registerZlib(m *Machine) {
 				w.Close()
 				out = b.Bytes()
 			} else {
-				var r io.Reader
-				src := bytes.NewReader(s.in.Bytes())
-				switch {
-				case s.wbits < 0:
-					r = flate.NewReader(src)
-				case s.wbits > 15+16: // automatic: zlib or gzip
-					if bytes.HasPrefix(s.in.Bytes(), []byte{0x1f, 0x8b}) {
-						r, err = gzip.NewReader(src)
-					} else {
-						r, err = zlib.NewReader(src)
+				// inflate as the input comes, on a goroutine of its own
+				// (decoding all the input gathered so far again at every
+				// call took Adobe AIR's 61 MB SWF, fed in small pieces,
+				// hours)
+				if s.inf == nil {
+					s.inf = newInflater(s.wbits)
+				}
+				s.inf.feed(s.in.Bytes())
+				s.in.Reset()
+				o, fin, ferr := s.inf.take()
+				s.out = append(s.out, o...)
+				if fin {
+					if ferr != nil && ferr != io.EOF {
+						return zDataError
 					}
-				case s.wbits > 15:
-					r, err = gzip.NewReader(src)
-				default:
-					r, err = zlib.NewReader(src)
-				}
-				if err == nil {
-					out, err = io.ReadAll(r)
-				}
-				if err == io.ErrUnexpectedEOF || err == io.EOF {
-					return zOK // more input to come
-				}
-				if err != nil {
-					return zDataError
+					s.done = true
 				}
 			}
-			s.out, s.done = out, true
+			if s.deflate {
+				s.out, s.done = out, true
+			}
 		}
 		room := m.r32(z + 16)
 		n := min(room, uint32(len(s.out)))
@@ -1332,11 +1442,20 @@ func registerZlib(m *Machine) {
 	reg("_compressBound", func(m *Machine) { n := m.Arg(0); m.Ret(n + n>>12 + n>>14 + n>>25 + 13) })
 	reg("_inflate", step)
 	reg("_deflate", step)
-	end := func(m *Machine) { delete(streams, m.Arg(0)); m.Ret(zOK) }
+	end := func(m *Machine) {
+		if s := streams[m.Arg(0)]; s != nil && s.inf != nil {
+			s.inf.close()
+		}
+		delete(streams, m.Arg(0))
+		m.Ret(zOK)
+	}
 	reg("_inflateEnd", end)
 	reg("_deflateEnd", end)
 	reg("_inflateReset", func(m *Machine) {
 		if s := streams[m.Arg(0)]; s != nil {
+			if s.inf != nil {
+				s.inf.close()
+			}
 			*s = zstream{wbits: s.wbits}
 		}
 		m.Ret(zOK)
