@@ -600,7 +600,19 @@ func registerLibc(m *Machine) {
 	reg("_backtrace", func(m *Machine) { m.Ret(0) })
 	reg("_backtrace_symbols", func(m *Machine) { m.Ret(m.malloc(4)) })
 	reg("_uname", func(m *Machine) {
-		p := m.Arg(0) // 5 fields of 256 bytes
+		p := m.Arg(0)
+		if m.Android != nil {
+			// Linux's struct utsname: 6 fields of 65 bytes (Darwin's
+			// 256-byte fields ran 890 bytes past an Android app's buffer:
+			// Adobe AIR's stack check stopped it)
+			clear(m.bytes(p, 6*65))
+			for i, s := range []string{"Linux", "localhost", "3.4.0", "#1 SMP PREEMPT", "armv7l", "localdomain"} {
+				putStr(p+uint32(i)*65, s)
+			}
+			m.Ret(0)
+			return
+		}
+		// 5 fields of 256 bytes
 		for i, s := range []string{"Darwin", "iPad", "13.0.0", "Darwin Kernel Version 13.0.0", "iPad2,1"} {
 			putStr(p+uint32(i)*256, s)
 		}
