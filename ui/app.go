@@ -1830,7 +1830,7 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 				time.AfterFunc(150*time.Millisecond, func() { sess.LeapFrogButton(name, false) })
 			}
 		}
-		bar = []barButton{{"Back", tap("back")}, {"Hint", tap("hint")}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
+		bar = []barButton{{"Back", tap("back")}, {"Hint", tap("hint")}, {"A", tap("a")}, {"B", tap("b")}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
 			{"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 	}
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
