@@ -444,6 +444,7 @@ func NewAndroidMachine(app *AndroidApp, storage string) (*Machine, error) {
 			return m.androidResolve(name)
 		})
 	}
+	m.installGuestHLE()
 	return m, nil
 }
 
