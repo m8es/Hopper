@@ -404,8 +404,15 @@ func registerStdio(m *Machine) {
 		name, addr, mask := p+28, p+32, p+48
 		copy(m.bytes(name, 3), "lo0")
 		for _, sa := range []uint32{addr, mask} {
-			m.w8(sa, 16)
+			if m.Android != nil { // Linux's sockaddr: a 16-bit family
+				m.w8(sa, 2)
+				continue
+			}
+			m.w8(sa, 16) // Darwin's: length, then family
 			m.w8(sa+1, 2)
+		}
+		if m.Android != nil {
+			copy(m.bytes(name, 3), "lo\x00")
 		}
 		m.w32(addr+4, 0x0100007f)
 		m.w32(mask+4, 0x000000ff)
