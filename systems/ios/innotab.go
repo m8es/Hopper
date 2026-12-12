@@ -1,0 +1,62 @@
+package ios
+
+import "strings"
+
+// VTech's InnoTab apps for Android: the Learning Lodge titles built for the
+// InnoTab MAX (an Android tablet), packages com.vtech.innotab.title.*.
+// They are native activities (nativeactivity.go) running VTech's InnoTab
+// layer (libUnitab) with the game's own library.
+
+// IsInnoTabApp reports whether the app is one of VTech's InnoTab apps.
+func (a *AndroidApp) IsInnoTabApp() bool {
+	return strings.HasPrefix(a.Package, "com.vtech.innotab.")
+}
+
+// innoTabTitles are the titles' names by their number in the package name
+// (their own labels are resource references). Titles the app never names
+// are described in brackets.
+var innoTabTitles = map[string]string{
+	"m57_126800_000_002": "Sentence Puzzle",
+	"m57_126800_000_003": "Cab Tab",
+	"m57_126800_000_006": "Word Hunter",
+	"m57_126800_000_009": "Roll Bird Roll",
+	"m57_126800_000_010": "InnoTab 010 (letters with a puppy)",
+	"m57_126800_000_011": "InnoTab 011 (space monster music)",
+	"m57_126800_000_012": "InnoTab 012 (spring robot puzzles)",
+	"m57_126800_000_014": "InnoTab 014 (animal activity)",
+	"m57_126800_000_022": "Costume Photo",
+	"m57_126800_000_024": "InnoTab 024 (sewing and decorating)",
+	"m57_126800_000_034": "Waiter Dash",
+	"m57_126800_000_035": "InnoTab 035 (snowboarding cat)",
+	"m57_126800_000_037": "Galaxy Spell",
+	"m57_126800_000_038": "Pinball Letters",
+	"m57_126800_000_040": "Ice Escape (probably)",
+	"m57_126800_000_055": "Toy Story 3",
+	"m57_126800_000_126": "The Best Pet Vet",
+	"m57_126800_000_133": "Let's Jam",
+	"m57_126800_000_138": "InnoTab 138 (photo album)",
+	"m57_126800_000_142": "InnoTab 142 (camera and avatars)",
+	"m57_126800_000_237": "Project STEAM: Alien Rescue",
+	"m57_126800_000_303": "Surf and Spell with Sandy",
+	"m57_126800_200_045": "Movie Maker",
+	"MMB_A":              "Mijn Magische Bonestaak",
+	"m58_126800_500_009": "Eco-Explorers In Africa",
+	"m58_126800_500_021": "The Ugly Duckling",
+	"m58_126800_500_032": "Jack and the Beanstalk",
+	"m58_126800_500_038": "The Emperor's New Clothes",
+}
+
+// innoTabInfo fills in an InnoTab app's title and kind (m58 titles are
+// e-books).
+func innoTabInfo(info *LeapFrogAppInfo) {
+	id := info.Package[strings.LastIndexByte(info.Package, '.')+1:]
+	if t := innoTabTitles[id]; t != "" {
+		info.Title = t
+	} else {
+		info.Title = id
+	}
+	info.Kind = "game"
+	if strings.HasPrefix(id, "m58_") {
+		info.Kind = "ebook"
+	}
+}

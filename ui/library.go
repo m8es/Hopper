@@ -121,7 +121,7 @@ func (a *App) scanGames(force bool) {
 		var files []cartEnt
 		for _, e := range ents {
 			files = append(files, cartEnt{e.Name(), e})
-			if e.IsDir() && sys.ID == "leapfrogapps" {
+			if e.IsDir() && (sys.ID == "leapfrogapps" || sys.ID == "innotabapps") {
 				// LeapFrog apps sorted into folders (Games, E-books)
 				sub, _ := os.ReadDir(filepath.Join(dir, e.Name()))
 				for _, f := range sub {
@@ -187,7 +187,7 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.title, g.version, g.readable, g.status, icon = info.Title, info.Version, info.Playable, info.Status, info.Icon
-			} else if sys.ID == "leapfrogapps" {
+			} else if sys.ID == "leapfrogapps" || sys.ID == "innotabapps" {
 				if ext != ".apk" {
 					continue
 				}
@@ -962,7 +962,7 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		if g.sys.ID == "smartcycle" {
 			badge = "Game"
 		}
-		if g.sys.ID == "leapfrogapps" {
+		if g.sys.ID == "leapfrogapps" || g.sys.ID == "innotabapps" {
 			badge = "App"
 			if g.status == "E-book" || g.status == "Game" {
 				badge = g.status
@@ -981,7 +981,7 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		switch {
 		case (g.sys.ID == "ios" || g.sys.ID == "smartcycle") && playable:
 			meta = g.status
-		case g.sys.ID == "leapfrogapps" && !playable:
+		case (g.sys.ID == "leapfrogapps" || g.sys.ID == "innotabapps") && !playable:
 			meta = g.status
 		case !playable:
 			meta = "not playable yet"
@@ -1165,7 +1165,7 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = ok, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
-	case "ios", "smartcycle", "leapfrogapps", "leappad1", "plugnplay", "telestory", "smartv":
+	case "ios", "smartcycle", "leapfrogapps", "innotabapps", "leappad1", "plugnplay", "telestory", "smartv":
 		return true // no firmware: Hopper supplies iOS itself; LeapPad books carry their own
 	case "vsmile", "vsmilemotion":
 		_, err := emu.FindVSmileBIOS(filepath.Join(a.Dir, "Firmware", sys.Folder))

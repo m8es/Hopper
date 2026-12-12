@@ -622,6 +622,19 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
 		a.toast("LeapFrog app: the mouse is your finger. Arrows are the joystick, Z and X the A and B buttons, H Hint, P Pause, Backspace Back.")
+	case "innotabapps":
+		if cart == "" {
+			a.toast("Choose a game or e-book from the list (put InnoTab .apk files in Cartridges\\InnoTabApps)")
+			return
+		}
+		s, err := emu.StartLeapFrogApp(filepath.Join(a.cartDirOf(sys), cart), filepath.Join(a.Dir, "Storage", sys.Folder))
+		if err != nil {
+			a.fail("starting the app", "InnoTab app: "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("InnoTab app: the mouse is your finger. Arrows are the direction pad, Z the OK button, Backspace Back.")
 	case "ios":
 		if cart == "" {
 			a.toast("Choose an app from the iOS list (put .ipa files in Cartridges\\iOS)")

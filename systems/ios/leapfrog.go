@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -214,6 +215,18 @@ func (m *Machine) LeapFrogButton(name string, down bool, dir int) {
 		m.firstPlayableButton(name, down, dir)
 		return
 	}
+	if m.na != nil {
+		// a native activity takes Android's keys: the direction pad,
+		// its centre (OK) and Back
+		code := map[string]uint32{"A": 23, "B": 4, "Back": 4}[name]
+		if name == "Joystick" {
+			code = map[int]uint32{1: 19, 2: 20, 4: 22, 8: 21}[dir]
+		}
+		if code != 0 {
+			m.nativeActivityKey(code, down)
+		}
+		return
+	}
 	verb := "naRelease"
 	if down {
 		verb = "naPress"
@@ -381,6 +394,7 @@ type LeapFrogAppInfo struct {
 	Kind                    string // "game", "ebook" or "other"
 	Engine                  bool   // LeapFrog's own engine (it can run)
 	Icon                    []byte // PNG
+	nativeActivity          bool
 }
 
 // ReadLeapFrogAppInfo reads an .apk's name, kind and picture.
@@ -407,6 +421,7 @@ func ReadLeapFrogAppInfo(p string) (LeapFrogAppInfo, error) {
 		case n == "AndroidManifest.xml":
 			b := read(f)
 			info.Kind = lfKind(b)
+			info.nativeActivity = slices.Contains(stringPool(b), "android.app.lib_name")
 			info.Package, info.Version, _ = manifestInfo(b)
 		case n == "resources.arsc":
 			info.Title = lfTitle(read(f))
@@ -417,6 +432,10 @@ func ReadLeapFrogAppInfo(p string) (LeapFrogAppInfo, error) {
 		case n == "classes.dex":
 			if b := read(f); isIceWaveDex(b) || isLFEngineDex(b) || isFirstPlayableDex(b) {
 				info.Engine = true
+			}
+		case strings.HasPrefix(n, "res/drawable") && path.Base(n) == "ic_launcher.png":
+			if icon == nil || f.UncompressedSize64 > icon.UncompressedSize64 {
+				icon = f
 			}
 		case !strings.HasPrefix(n, "assets/") || !strings.HasSuffix(strings.ToLower(n), ".png"):
 		case path.Base(n) == "ic_launcher.png":
@@ -435,6 +454,10 @@ func ReadLeapFrogAppInfo(p string) (LeapFrogAppInfo, error) {
 	}
 	if info.Package == "" {
 		return info, errors.New(path.Base(p) + " is not an Android app")
+	}
+	if strings.HasPrefix(info.Package, "com.vtech.innotab.") {
+		innoTabInfo(&info)
+		info.Engine = info.nativeActivity
 	}
 	for _, f := range []*zip.File{icon, large, preview, page} {
 		if f != nil {

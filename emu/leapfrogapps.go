@@ -36,6 +36,14 @@ func LeapFrogAppFileInfo(path string) (LeapFrogApp, error) {
 	g := LeapFrogApp{Title: info.Title, Version: info.Version, Package: info.Package, Kind: info.Kind, Icon: info.Icon,
 		Playable: true, Status: "In progress"}
 	switch {
+	case strings.HasPrefix(info.Package, "com.vtech.innotab."):
+		g.Status = "Game"
+		if info.Kind == "ebook" {
+			g.Status = "E-book"
+		}
+		if !info.Engine {
+			g.Playable, g.Status = false, "Not a native app (not yet)"
+		}
 	case !strings.HasPrefix(info.Package, "com.leapfrog."):
 		g.Playable, g.Status = false, "Not a LeapFrog app"
 	case !info.Engine:
@@ -55,9 +63,9 @@ func StartLeapFrogApp(path, storageDir string) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s is not an app Hopper can read (%v)", filepath.Base(path), err)
 	}
-	if !a.IsLeapFrogApp() || !a.LeapFrogEngine() {
+	if !a.IsInnoTabApp() && (!a.IsLeapFrogApp() || !a.LeapFrogEngine()) {
 		a.Close()
-		return nil, errors.New("this app is not built on LeapFrog's own engine; only those run so far")
+		return nil, errors.New("this app is not built on an engine Hopper runs yet")
 	}
 	dir := filepath.Join(storageDir, safeName(a.Package))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
