@@ -1059,6 +1059,21 @@ func registerAndroid(m *Machine) {
 		reg("_pread64", off64(pread))
 		reg("_pwrite64", off64(pwrite))
 	}
+	// the 64-bit-offset forms: ftruncate64(fd, off64) has it in r2:r3;
+	// mmap64's comes after fd on the stack, 8-aligned (the 32-bit forms
+	// read the low word where mmap's offset is)
+	if ft := m.importFn("_ftruncate"); ft != nil {
+		reg("_ftruncate64", func(m *Machine) {
+			m.CPU.R[1] = m.Arg(2)
+			ft(m)
+		})
+	}
+	if mm := m.importFn("_mmap"); mm != nil {
+		reg("_mmap64", func(m *Machine) {
+			m.w32(m.CPU.R[13]+4, m.Arg(6))
+			mm(m)
+		})
+	}
 
 	// bionic's number classes (a double in r0:r1, a float in r0)
 	for name, f := range map[string]func(float64) bool{"isnan": math.IsNaN,
