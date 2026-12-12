@@ -683,18 +683,42 @@ func registerGL(m *Machine) {
 		}
 		return []int32{0}
 	}
+	// the write masks: an engine that caches GL's state reads them at
+	// start and puts them back before it draws
+	masks := func(g *glCtx, pname uint32) ([]int32, bool) {
+		switch pname {
+		case 0x0C23: // COLOR_WRITEMASK
+			var v []int32
+			for _, b := range g.colorMask {
+				v = append(v, int32(b2w(b)))
+			}
+			return v, true
+		case 0x0B72: // DEPTH_WRITEMASK
+			return []int32{int32(b2w(g.depthMask))}, true
+		case 0x0B98, 0x8CA5: // STENCIL_WRITEMASK, STENCIL_BACK_WRITEMASK
+			return []int32{int32(g.st.writeMask)}, true
+		}
+		return nil, false
+	}
 	reg("_glGetIntegerv", func(m *Machine) {
-		for i, v := range ints(c(), m.Arg(0)) {
-			m.w32(m.Arg(1)+uint32(i)*4, uint32(v))
+		g := c()
+		v, ok := masks(g, m.Arg(0))
+		if !ok {
+			v = ints(g, m.Arg(0))
+		}
+		for i, x := range v {
+			m.w32(m.Arg(1)+uint32(i)*4, uint32(x))
 		}
 	})
 	reg("_glGetBooleanv", func(m *Machine) {
 		g := c()
-		v := g.enabled[m.Arg(0)]
-		if m.Arg(0) == 0x0B72 {
-			v = g.depthMask
+		if v, ok := masks(g, m.Arg(0)); ok {
+			for i, x := range v {
+				m.w8(m.Arg(1)+uint32(i), byte(b2w(x != 0)))
+			}
+			return
 		}
-		m.w8(m.Arg(1), byte(b2w(v)))
+		m.w8(m.Arg(1), byte(b2w(g.enabled[m.Arg(0)])))
 	})
 	reg("_glGetFloatv", func(m *Machine) {
 		g := c()

@@ -430,9 +430,49 @@ func NewAndroidMachine(app *AndroidApp, storage string) (*Machine, error) {
 		base += l.Size + 0x10000
 	}
 	for _, l := range m.libs {
-		l.Relocate(m.RAM, m.androidResolve)
+		scope := m.libScope(l)
+		l.Relocate(m.RAM, func(name string) uint32 {
+			// first the library itself and the ones it needs: a library
+			// does not see an unrelated one's symbols (several of an
+			// InnoTab title's stage libraries export android_main, and
+			// libInnoTabApp's glue must call its own)
+			for _, d := range scope {
+				if v, ok := d.Exports[name]; ok {
+					return v
+				}
+			}
+			return m.androidResolve(name)
+		})
 	}
 	return m, nil
+}
+
+// libScope is a library and the app libraries it needs, directly or not,
+// in load order.
+func (m *Machine) libScope(l *ELFLib) []*ELFLib {
+	byName := map[string]*ELFLib{}
+	for _, x := range m.libs {
+		byName[x.Name] = x
+	}
+	in := map[*ELFLib]bool{l: true}
+	queue := []*ELFLib{l}
+	for len(queue) > 0 {
+		x := queue[0]
+		queue = queue[1:]
+		for _, n := range x.Needed {
+			if d := byName[n]; d != nil && !in[d] {
+				in[d] = true
+				queue = append(queue, d)
+			}
+		}
+	}
+	var scope []*ELFLib
+	for _, x := range m.libs {
+		if in[x] {
+			scope = append(scope, x)
+		}
+	}
+	return scope
 }
 
 // androidResolve finds a symbol: in the app's libraries (in load order),
