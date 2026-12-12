@@ -76,13 +76,20 @@ func (f *slFile) failed() bool {
 	return f.ready && f.snd == nil
 }
 
-// decodeSLFile starts decoding a player's file. Ogg Vorbis is what the
-// apps play this way; anything else plays as silence of no length.
+// decodeSLFile starts decoding a player's file. Ogg Vorbis is what most
+// apps play this way; other formats (First Playable's .m4a: AAC) go to the
+// host's decoder when there is one; what neither decodes plays as silence
+// of no length.
 func decodeSLFile(data []byte) *slFile {
 	f := &slFile{}
 	b := append([]byte(nil), data...)
 	go func() {
 		s, err := vorbis.Decode(b)
+		if err != nil && HostDecoder != nil {
+			if pcm, ch, rate := HostDecoder(b, sniffExt(b)); len(pcm) > 0 && ch > 0 && rate > 0 {
+				s, err = &vorbis.Sound{Rate: int(rate + 0.5), Channels: ch, Samples: pcm}, nil
+			}
+		}
 		f.mu.Lock()
 		f.snd, f.err, f.ready = s, err, true
 		f.mu.Unlock()
@@ -639,4 +646,20 @@ func (m *Machine) slPump() {
 			}
 		}
 	}
+}
+
+// sniffExt names a sound file's format from its first bytes, for the
+// host's decoder ("" when unknown).
+func sniffExt(b []byte) string {
+	switch {
+	case len(b) >= 12 && string(b[4:8]) == "ftyp":
+		return ".m4a"
+	case len(b) >= 3 && string(b[:3]) == "ID3", len(b) >= 2 && b[0] == 0xff && b[1]&0xe0 == 0xe0:
+		return ".mp3"
+	case len(b) >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WAVE":
+		return ".wav"
+	case len(b) >= 4 && string(b[:4]) == "OggS":
+		return ".ogg"
+	}
+	return ""
 }
