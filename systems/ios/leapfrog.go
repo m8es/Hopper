@@ -2,6 +2,7 @@ package ios
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -70,6 +71,9 @@ func (m *Machine) LeapFrogStart() error {
 	m.rq.async = false
 	if m.isIceWave() {
 		return m.iceWaveStart()
+	}
+	if m.isFirstPlayable() {
+		return m.firstPlayableStart()
 	}
 	m.RunInitialisers()
 	jl := m.LibSymbol("JNI_OnLoad")
@@ -143,6 +147,9 @@ func (m *Machine) LeapFrogStep(dt time.Duration) bool {
 	if m.iw {
 		return m.iceWaveStep(dt)
 	}
+	if m.fp {
+		return m.firstPlayableStep(dt)
+	}
 	if m.Halt != "" {
 		return false
 	}
@@ -170,6 +177,10 @@ func (m *Machine) LeapFrogTouch(kind int, x, y float64) {
 		m.iceWaveTouch(kind, x, y)
 		return
 	}
+	if m.fp {
+		m.firstPlayableTouch(kind, x, y)
+		return
+	}
 	fx, fy := math.Float32bits(float32(x)), math.Float32bits(float32(y))
 	switch kind {
 	case 0:
@@ -187,6 +198,10 @@ func (m *Machine) LeapFrogTouch(kind int, x, y float64) {
 func (m *Machine) LeapFrogButton(name string, down bool, dir int) {
 	if m.iw {
 		m.iceWaveButton(name, down, dir)
+		return
+	}
+	if m.fp {
+		m.firstPlayableButton(name, down, dir)
 		return
 	}
 	verb := "naRelease"
@@ -271,7 +286,7 @@ func lfTitle(arsc []byte) string {
 	after := func(mark func(string) bool) string {
 		for i, s := range strs {
 			if mark(s) && i+1 < len(strs) {
-				if t := strings.TrimSpace(strs[i+1]); t != "" && len(t) < 80 && t != "sans-serif" {
+				if t := strings.TrimSpace(strs[i+1]); t != "" && len(t) < 80 && t != "sans-serif" && t != "Application not licensed" {
 					return t
 				}
 			}
@@ -281,9 +296,28 @@ func lfTitle(arsc []byte) string {
 	if t := after(func(s string) bool { return strings.HasPrefix(s, "Oops, you do not have a license") }); t != "" {
 		return t
 	}
-	// apps made by other studios (IceWave's) have the app's name after
-	// the template's greeting
-	return after(func(s string) bool { return s == "Hello World!" })
+	// apps made by other studios have the app's name after the
+	// template's greeting (IceWave's) or before the licence messages
+	// (First Playable's)
+	if t := after(func(s string) bool { return s == "Hello World!" }); t != "" {
+		return t
+	}
+	for i, s := range strs {
+		if s != "Problems identifying application." {
+			continue
+		}
+		for _, k := range []int{i - 1, i + 1} {
+			if k < 0 || k >= len(strs) {
+				continue
+			}
+			t := strings.TrimSpace(strs[k])
+			l := strings.ToLower(t)
+			if t != "" && len(t) < 80 && !strings.Contains(t, "/") && !strings.Contains(l, "licen") && !strings.HasPrefix(l, "problems") {
+				return t
+			}
+		}
+	}
+	return ""
 }
 
 // LeapFrogKind says what sort of LeapFrog app this is: "ebook", "game"
@@ -311,7 +345,7 @@ func lfKind(manifest []byte) string {
 // LeapFrogStart runs: LeapFrog's own, or Frima Studio's IceWave; others
 // use Adobe AIR or other makers' engines.
 func (a *AndroidApp) LeapFrogEngine() bool {
-	if b, err := a.ReadFile("classes.dex"); err == nil && isIceWaveDex(b) {
+	if b, err := a.ReadFile("classes.dex"); err == nil && (isIceWaveDex(b) || isLFEngineDex(b) || isFirstPlayableDex(b)) {
 		return true
 	}
 	for _, l := range a.Libraries() {
@@ -320,6 +354,14 @@ func (a *AndroidApp) LeapFrogEngine() bool {
 		}
 	}
 	return false
+}
+
+// isLFEngineDex reports whether an app's classes.dex has LeapFrog's
+// activity with its native frame call: titles whose engine library has
+// the title's own name (libStretchyMonkey2.so, libPPAD2.so) run like the
+// rest.
+func isLFEngineDex(dex []byte) bool {
+	return bytes.Contains(dex, []byte("/LFMainActivity;")) && bytes.Contains(dex, []byte("naDrawFrame"))
 }
 
 // LeapFrogAppInfo describes a LeapFrog app file for the library without
@@ -363,7 +405,7 @@ func ReadLeapFrogAppInfo(p string) (LeapFrogAppInfo, error) {
 				info.Engine = true
 			}
 		case n == "classes.dex":
-			if isIceWaveDex(read(f)) {
+			if b := read(f); isIceWaveDex(b) || isLFEngineDex(b) || isFirstPlayableDex(b) {
 				info.Engine = true
 			}
 		case !strings.HasPrefix(n, "assets/") || !strings.HasSuffix(strings.ToLower(n), ".png"):
@@ -407,6 +449,8 @@ func init() {
 	// tablet's own address only
 	javaMethods["*.getLocalWirelessAddress()Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("192.168.1.2") }
 	javaMethods["*.getBroadcastAddress()Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("192.168.1.255") }
+	javaMethods["*.getMatchedMilestones(ILjava/lang/String;)Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("") }
+	javaMethods["*.getUnlockedMicroMods(ILjava/lang/String;)Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("") }
 	javaMethods["*.getAllMilestones(I)Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("") }
 }
 

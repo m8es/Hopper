@@ -92,25 +92,28 @@ type Machine struct {
 	// Android: the cell that holds the running thread's table of
 	// thread-specific values (and, after it, its id), and each thread's
 	// table
-	tlsOn     bool // Android: TPIDRURO holds the running thread's table
-	tlsTables map[uint32]uint32
-	guestCode uint32 // where the next routine of guestRoutine goes
-	importIdx map[string]int
-	heap      allocator
-	aligned   map[uint32]uint32 // memalign's addresses past the start of their block: the block
-	retHit    int               // return traps seen
-	retDone   []bool            // per active Call: its return trap was hit
-	depth     int               // nested calls from Go into guest code
-	Trace     bool
-	Lenient   bool   // unimplemented calls return 0 instead of stopping (for surveying an app)
-	lfAct     uint32 // a LeapFrog app's LFMainActivity object (leapfrog.go)
-	iw        bool   // an IceWave game (icewave.go)
-	iwButtons uint32 // its button word
-	iwSounds  map[int32]*slObject
-	iwNext    int32
-	xaPlayers []*xaObject    // OpenMAX AL media players (openmaxal.go)
-	slPlayers []*slObject    // OpenSL ES audio players (opensl.go)
-	missing   map[string]int // imports called that have no implementation
+	tlsOn       bool // Android: TPIDRURO holds the running thread's table
+	tlsTables   map[uint32]uint32
+	guestCode   uint32 // where the next routine of guestRoutine goes
+	importIdx   map[string]int
+	heap        allocator
+	aligned     map[uint32]uint32 // memalign's addresses past the start of their block: the block
+	retHit      int               // return traps seen
+	retDone     []bool            // per active Call: its return trap was hit
+	depth       int               // nested calls from Go into guest code
+	Trace       bool
+	Lenient     bool   // unimplemented calls return 0 instead of stopping (for surveying an app)
+	lfAct       uint32 // a LeapFrog app's LFMainActivity object (leapfrog.go)
+	iw          bool   // an IceWave game (icewave.go)
+	iwButtons   uint32 // its button word
+	iwSounds    map[int32]*slObject
+	iwNext      int32
+	fp          bool // a First Playable game (firstplayable.go)
+	fpVideoDone bool
+	fpMusic     int32
+	xaPlayers   []*xaObject    // OpenMAX AL media players (openmaxal.go)
+	slPlayers   []*slObject    // OpenSL ES audio players (opensl.go)
+	missing     map[string]int // imports called that have no implementation
 
 	objc *objcRuntime
 

@@ -133,7 +133,7 @@ func (m *Machine) iwSound(p string, loop bool) int32 {
 		return 0
 	}
 	var b []byte
-	for _, name := range []string{"assets/" + p, p} {
+	for _, name := range []string{"assets/" + p, "assets/sound/" + p, p} {
 		if d, err := a.ReadFile(name); err == nil {
 			b = d
 			break
