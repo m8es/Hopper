@@ -747,8 +747,25 @@ func registerStdio(m *Machine) {
 	reg("_rename", func(m *Machine) {
 		a, okA := m.hostPath(m.cstring(m.Arg(0)))
 		b, okB := m.hostPath(m.cstring(m.Arg(1)))
-		if !okA || !okB || os.Rename(a, b) != nil {
+		if !okA || !okB {
+			m.failErrno(13) // EACCES: outside what the app may write
+			return
+		}
+		src, err := os.Stat(a)
+		if err != nil {
 			m.failErrno(2) // ENOENT
+			return
+		}
+		// POSIX lets a folder replace an empty one (Windows doesn't)
+		if dst, err := os.Stat(b); err == nil && src.IsDir() && dst.IsDir() {
+			if names, _ := os.ReadDir(b); len(names) > 0 {
+				m.failErrno(map[bool]uint32{true: 39, false: 66}[m.Android != nil]) // ENOTEMPTY
+				return
+			}
+			os.Remove(b)
+		}
+		if os.Rename(a, b) != nil {
+			m.failErrno(13)
 			return
 		}
 		m.Ret(0)
