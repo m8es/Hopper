@@ -60,3 +60,9 @@ func innoTabInfo(info *LeapFrogAppInfo) {
 		info.Kind = "ebook"
 	}
 }
+
+func init() {
+	// the activity was started without a command (its launcher passes
+	// none): getCommandArguments answers null
+	javaMethods["*.getCommandArguments()[Ljava/lang/String;"] = func(c *jcall) uint64 { return 0 }
+}
