@@ -345,6 +345,18 @@ func registerStdio(m *Machine) {
 	fail := func(e uint32) HostFunc {
 		return func(m *Machine) { setErrno(m, e); m.Ret(0xffffffff) }
 	}
+	// No name resolves (there is no network): getaddrinfo says EAI_NONAME
+	// (8 on both iOS and Android) and leaves *res null, gethostbyname
+	// returns null. Unwritten, they returned 0 (success) with *res unset.
+	reg("_getaddrinfo", func(m *Machine) {
+		if res := m.Arg(3); res != 0 {
+			m.w32(res, 0)
+		}
+		m.Ret(8)
+	})
+	reg("_freeaddrinfo", func(m *Machine) { m.Ret(0) })
+	reg("_gai_strerror", func(m *Machine) { m.Ret(m.newCString("Name or service not known")) })
+	reg("_gethostbyname", func(m *Machine) { m.Ret(0) })
 	reg("_socket", func(m *Machine) {
 		m.Ret(m.fileID(&cFile{udp: m.Arg(1) == 2}) + 2) // SOCK_DGRAM
 	})
