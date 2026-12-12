@@ -539,6 +539,24 @@ func registerAndroid(m *Machine) {
 	})
 	reg("_towlower", func(m *Machine) { m.Ret(uint32(unicode.ToLower(rune(m.Arg(0))))) })
 	reg("_towupper", func(m *Machine) { m.Ret(uint32(unicode.ToUpper(rune(m.Arg(0))))) })
+	// the wide-character classes, one call each
+	for name, f := range map[string]func(rune) bool{
+		"alnum":  func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) },
+		"alpha":  unicode.IsLetter,
+		"blank":  func(r rune) bool { return r == ' ' || r == '\t' },
+		"cntrl":  unicode.IsControl,
+		"digit":  func(r rune) bool { return r >= '0' && r <= '9' },
+		"graph":  func(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) },
+		"lower":  unicode.IsLower,
+		"print":  unicode.IsPrint,
+		"punct":  unicode.IsPunct,
+		"space":  unicode.IsSpace,
+		"upper":  unicode.IsUpper,
+		"xdigit": func(r rune) bool { return r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F' },
+	} {
+		f := f
+		reg("_isw"+name, func(m *Machine) { m.Ret(b2u(f(rune(m.Arg(0))))) })
+	}
 	wctypes := []string{"", "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit"}
 	reg("_wctype", func(m *Machine) {
 		n := m.cstring(m.Arg(0))

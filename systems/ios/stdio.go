@@ -34,8 +34,9 @@ func registerStdio(m *Machine) {
 	m.files = map[uint32]*cFile{}
 	newFile := func(f *cFile) uint32 {
 		id := m.fileID(f)
-		p := m.malloc(88)     // sizeof(FILE)
-		clear(m.bytes(p, 88)) // its flags word read by feof, among others
+		p := m.malloc(88)         // sizeof(FILE)
+		clear(m.bytes(p, 88))     // its flags word read by feof, among others
+		m.w16(p+14, uint16(id+2)) // _file: its descriptor (fileno, as a macro, reads it)
 		m.w32(p, id)
 		return p
 	}
