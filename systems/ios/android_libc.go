@@ -167,6 +167,22 @@ func registerAndroid(m *Machine) {
 	reg("_prctl", ret0)
 	reg("_sched_get_priority_max", func(m *Machine) { m.Ret(99) })
 	reg("_sched_get_priority_min", func(m *Machine) { m.Ret(1) })
+	reg("_sched_getparam", func(m *Machine) { // priority 0 (SCHED_OTHER)
+		if p := m.Arg(1); p != 0 {
+			m.w32(p, 0)
+		}
+		m.Ret(0)
+	})
+	// syslog goes where the app's other log lines go; sync has nothing to do
+	reg("_openlog", func(m *Machine) { m.Ret(0) })
+	reg("_closelog", func(m *Machine) { m.Ret(0) })
+	reg("_syslog", func(m *Machine) {
+		if m.Trace {
+			m.Log("android: syslog: %s", m.cformat(m.cstring(m.Arg(1)), &varargs{m: m, idx: 2}, false))
+		}
+		m.Ret(0)
+	})
+	reg("_sync", func(m *Machine) { m.Ret(0) })
 	reg("_pthread_setschedparam", ret0)
 	reg("_pthread_kill", ret0)
 	reg("_tkill", ret0)
