@@ -652,8 +652,9 @@ func registerAndroid(m *Machine) {
 	reg("_poll", func(m *Machine) { m.Ret(0) })
 	reg("_select", func(m *Machine) { m.Ret(0) })
 
-	// ---- no network ----
-	for _, n := range []string{"getaddrinfo", "getnameinfo", "gethostbyname", "getpeername", "recvmsg", "sendmsg", "bind", "sendfile", "inet_pton"} {
+	// ---- no network ---- (bind succeeds, as on iOS: a socket that is
+	// bound reaches nobody all the same, and Boost.Asio throws on the error)
+	for _, n := range []string{"getaddrinfo", "getnameinfo", "gethostbyname", "getpeername", "recvmsg", "sendmsg", "sendfile", "inet_pton"} {
 		reg("_"+n, retM1)
 	}
 	reg("_freeaddrinfo", ret0)
