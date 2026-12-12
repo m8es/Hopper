@@ -83,6 +83,7 @@ func StartZippity(fwDir, storeDir, cart string) (*Session, error) {
 		}
 	}
 	c.m = zippity.New(nand)
+	c.m.UseTranslator() // about twice as fast; the interpreter where it can't be
 	if cart != "" {
 		b, err := os.ReadFile(cart)
 		if err != nil {

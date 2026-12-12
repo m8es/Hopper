@@ -24,6 +24,9 @@ var stateCodec = &snap.Codec{
 		"Machine.nandBlocks": true, "spu.out": true,
 		"CPU.Ram": true, "CPU.tlbR": true, "CPU.tlbW": true, "CPU.tlbX": true, "CPU.BE": true,
 	},
+	// the translator and other things of the CPU's that are not the
+	// console's state (as for the other ARM consoles)
+	Transient: map[string]bool{"CPU.cpuExtra": true},
 }
 
 const (
