@@ -1458,7 +1458,7 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 		return s.iquestSave(path, version, done)
 	}
 	if s.zp != nil {
-		return false // not yet for the Zippity
+		return s.zippitySave(path, version, done)
 	}
 	if s.vf != nil {
 		return s.vflashSave(path, version, done)
@@ -1627,6 +1627,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 		return info, err // an InnoTab 2 state
 	}
 	f.Seek(0, 0)
+	if info, ok, err := readZippityStateHead(bufio.NewReader(f)); ok {
+		return info, err // a Zippity state
+	}
+	f.Seek(0, 0)
 	if info, ok := readPadStateInfo(f); ok {
 		return info, nil // an original LeapPad state
 	}
@@ -1721,7 +1725,7 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 		return s.iquestLoad(path)
 	}
 	if s.zp != nil {
-		return "", errors.New("save states are not available for the Zippity yet")
+		return s.zippityLoad(path)
 	}
 	if s.vf != nil {
 		return s.vflashLoad(path)

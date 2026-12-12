@@ -65,8 +65,9 @@ type Machine struct {
 	Cart []byte // the cartridge: 528-byte pages, or nil
 	// NANDDirty is set when the system software changes the console's NAND
 	// (it copies a cartridge's files into its own storage).
-	NANDDirty bool
-	remote    uint32 // the remote's buttons held
+	NANDDirty  bool
+	nandBlocks map[int]bool // console NAND blocks written since start
+	remote     uint32       // the remote's buttons held
 
 	regs map[uint32]uint32
 	pend uint32 // pending IRQ lines, bit n-1 for IRQ n
@@ -98,7 +99,7 @@ type Machine struct {
 
 // New makes a Zippity from its NAND dump (2112-byte pages).
 func New(nand []byte) *Machine {
-	m := &Machine{mem: make([]byte, RAMSize+0x10000), NAND: nand, regs: map[uint32]uint32{}}
+	m := &Machine{mem: make([]byte, RAMSize+0x10000), NAND: nand, regs: map[uint32]uint32{}, nandBlocks: map[int]bool{}}
 	m.RAM, m.SRAM = m.mem[:RAMSize:RAMSize], m.mem[RAMSize:]
 	m.CPU = arm.New(m.RAM, 0, m)
 	m.CPU.RamAlias = ramAlias
@@ -424,6 +425,7 @@ func (m *Machine) nandWrite(size int, v uint32) {
 		return
 	}
 	m.NANDDirty = true
+	m.nandBlocks[m.npage*pageSize/nandBlock] = true
 	for i := 0; i < size; i++ {
 		if col := m.ncol + m.ncur; col < pageSize {
 			if o := m.npage*pageSize + col; o < len(m.NAND) {
@@ -442,6 +444,7 @@ func (m *Machine) nandErase() {
 	}
 	m.NANDDirty = true
 	row := int(m.nalo&0xFFFF | m.nahi<<16)
+	m.nandBlocks[row/64] = true
 	o := row &^ 63 * pageSize
 	for i := o; i < o+64*pageSize && i < len(m.NAND); i++ {
 		m.NAND[i] = 0xFF

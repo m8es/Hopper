@@ -1,7 +1,13 @@
 package emu
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -242,4 +248,109 @@ func (c *zippityCore) held(bit uint32, down bool) bool {
 		c.heldMask &^= bit
 	}
 	return old != c.heldMask
+}
+
+// Zippity save states: "HopperZipState\x00\x01", the details (StateInfo as
+// JSON) with a 32-bit length, a half-size thumbnail (width and height, 16
+// bits each, then RGBA), then the machine (zippity's SaveState) to the end.
+const zpStateMagic = "HopperZipState\x00\x01"
+
+func (s *Session) zippitySave(path, version string, done func(error)) bool {
+	s.mu.Lock()
+	c := s.zp
+	var mach bytes.Buffer
+	if err := c.m.SaveState(&mach); err != nil {
+		s.mu.Unlock()
+		if done != nil {
+			done(err)
+		}
+		return false
+	}
+	info := StateInfo{Version: version, Cart: s.cartName, Saved: time.Now(), Uptime: float64(c.frames) / 60}
+	s.fmu.Lock()
+	tw, th, thumb := halfThumb(c.pix, c.pw, c.ph)
+	s.fmu.Unlock()
+	s.mu.Unlock()
+	meta, _ := json.Marshal(info)
+	go func() {
+		err := writeStateFile(path, func(f *os.File) error {
+			w := bufio.NewWriterSize(f, 1<<20)
+			le := func(v any) { binary.Write(w, binary.LittleEndian, v) }
+			w.WriteString(zpStateMagic)
+			le(uint32(len(meta)))
+			w.Write(meta)
+			le(uint16(tw))
+			le(uint16(th))
+			w.Write(thumb)
+			w.Write(mach.Bytes())
+			return w.Flush()
+		})
+		if done != nil {
+			done(err)
+		}
+	}()
+	return true
+}
+
+// readZippityStateHead reads a state's details and thumbnail, leaving r at
+// the machine; ok is false when the file is not a Zippity state.
+func readZippityStateHead(r io.Reader) (info *StateInfo, ok bool, err error) {
+	magic := make([]byte, len(zpStateMagic))
+	if _, err := io.ReadFull(r, magic); err != nil || string(magic) != zpStateMagic {
+		return nil, false, nil
+	}
+	bad := errors.New("the save state file is damaged")
+	var n uint32
+	if err := binary.Read(r, binary.LittleEndian, &n); err != nil || n > 1<<20 {
+		return nil, true, bad
+	}
+	meta := make([]byte, n)
+	if _, err := io.ReadFull(r, meta); err != nil {
+		return nil, true, bad
+	}
+	info = &StateInfo{}
+	json.Unmarshal(meta, info)
+	var wh [2]uint16
+	if err := binary.Read(r, binary.LittleEndian, &wh); err != nil || int(wh[0])*int(wh[1]) > 1<<20 {
+		return nil, true, bad
+	}
+	info.ThumbW, info.ThumbH = int(wh[0]), int(wh[1])
+	info.Thumb = make([]byte, info.ThumbW*info.ThumbH*4)
+	if _, err := io.ReadFull(r, info.Thumb); err != nil {
+		return nil, true, bad
+	}
+	return info, true, nil
+}
+
+func (s *Session) zippityLoad(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 1<<20)
+	info, ok, err := readZippityStateHead(r)
+	if !ok {
+		return "", errors.New("this is not a Zippity save state")
+	}
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if info.Cart != s.cartName {
+		if info.Cart == "" {
+			return "", errors.New("this state was saved without a cartridge; start the Zippity on its own first")
+		}
+		return "", fmt.Errorf("this state belongs to %s; start that cartridge first", info.Cart)
+	}
+	if err := s.zp.m.LoadState(r); err != nil {
+		return "", err
+	}
+	s.zp.frames = s.zp.m.Frames()
+	s.fmu.Lock()
+	s.zp.draw()
+	s.fmu.Unlock()
+	s.setOff(false)
+	return info.Cart, nil
 }
