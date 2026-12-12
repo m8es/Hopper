@@ -95,6 +95,15 @@ func StartLeapFrogApp(path, storageDir string) (*Session, error) {
 // app.
 func (s *Session) IsLeapFrogApp() bool { return s.io != nil && s.io.lf }
 
+// AppTurns is how many quarter turns clockwise the app asks its picture be
+// given (an InnoTab title made for holding the tablet upright), 0 for none.
+func (s *Session) AppTurns() int {
+	if s.io == nil || !s.io.lf || s.io.m == nil {
+		return 0
+	}
+	return s.io.m.AppTurns()
+}
+
 // lfButtons are the tablet's controls by name: the joystick's directions
 // and A and B are bits of LeapFrog's button word (Brio's kButton...), the
 // others buttons of their own.

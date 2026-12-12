@@ -1257,10 +1257,14 @@ func (a *App) viewRot() int {
 	if a.Sess != nil && a.Sess.Upright() {
 		return 0
 	}
-	if a.gameView() {
-		return a.Set.GameRotate & 3
+	turns := 0 // an app drawn for holding the tablet upright
+	if a.Sess != nil {
+		turns = a.Sess.AppTurns()
 	}
-	return a.Set.Rotate & 3
+	if a.gameView() {
+		return (a.Set.GameRotate + turns) & 3
+	}
+	return (a.Set.Rotate + turns) & 3
 }
 
 // gameView reports whether the game rotation is in force: a game is running

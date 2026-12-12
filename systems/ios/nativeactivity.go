@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"os"
+	"sync/atomic"
 	"time"
 )
 
@@ -84,6 +85,8 @@ type naState struct {
 	nextEv    uint32
 	queueLoop *naLooper
 	downTime  int64
+	rotFn     uint32       // VTech's PPU_getScreenRotation, 0 when the app has none
+	rot       atomic.Int32 // what it last said, in degrees
 }
 
 // nativeActivityLib is the library the manifest names for the native
@@ -125,6 +128,9 @@ func (m *Machine) naOnCreate() uint32 {
 func (m *Machine) nativeActivityStart() error {
 	onCreate := m.naOnCreate()
 	m.na = &naState{loopers: map[uint32]*naLooper{}, byAddr: map[uint32]*naLooper{}, events: map[uint32]*naEvent{}}
+	if m.Android.IsInnoTabApp() {
+		m.na.rotFn = m.LibSymbol("PPU_getScreenRotation")
+	}
 	m.RunInitialisers()
 	for _, l := range m.libs {
 		if jl, ok := l.Exports["JNI_OnLoad"]; ok {
@@ -191,7 +197,22 @@ func (m *Machine) nativeActivityStep(dt time.Duration) bool {
 	m.runThreads(300000)
 	m.runThreadsFor(t0, max(dt*3/4, time.Since(t0)*2))
 	m.mixFrame()
+	if f := m.na.rotFn; f != 0 && m.Halt == "" {
+		r, _ := m.Call(f)
+		m.na.rot.Store(int32(r))
+	}
 	return m.Halt == ""
+}
+
+// AppTurns is how many quarter turns clockwise the picture should be given
+// so that the app's own content is upright: VTech's InnoTab titles made for
+// holding the tablet upright draw turned (PPU_setScreenRotation) on a
+// landscape screen.
+func (m *Machine) AppTurns() int {
+	if m.na == nil {
+		return 0
+	}
+	return int(4-m.na.rot.Load()/90) & 3
 }
 
 // nativeActivityTouch queues a touch: AMotionEvent down 0, up 1, move 2.
