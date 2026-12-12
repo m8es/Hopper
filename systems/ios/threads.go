@@ -770,6 +770,17 @@ func registerThreads(m *Machine) {
 		}
 		wait(m, to)
 	})
+	// bionic's: the deadline is on CLOCK_MONOTONIC (the app's clock)
+	monoWait := func(m *Machine) {
+		to := 0.1
+		if p := m.Arg(2); p != 0 {
+			abs := float64(m.r32(p)) + float64(m.r32(p+4))/1e9
+			to = math.Max(0, abs-m.clock())
+		}
+		wait(m, to)
+	}
+	reg("_pthread_cond_timedwait_monotonic_np", monoWait)
+	reg("_pthread_cond_timedwait_monotonic", monoWait)
 	reg("_pthread_cond_timedwait_relative_np", func(m *Machine) {
 		to := 0.1
 		if p := m.Arg(2); p != 0 {

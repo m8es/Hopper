@@ -887,6 +887,8 @@ func registerLibc(m *Machine) {
 		c.Jump(c.R[14])
 	})
 	reg("__longjmp", m.importFn("_longjmp"))
+	reg("_sigsetjmp", m.importFn("_setjmp"))
+	reg("_siglongjmp", m.importFn("_longjmp"))
 	// blocks
 	dataSymbols["__NSConcreteStackBlock"] = func(m *Machine) uint32 { return o.blockClass("__NSStackBlock__") }
 	dataSymbols["__NSConcreteGlobalBlock"] = func(m *Machine) uint32 { return o.blockClass("__NSGlobalBlock__") }

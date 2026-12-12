@@ -417,7 +417,13 @@ func registerAndroid(m *Machine) {
 	}{{"isalnum", func(r rune) bool { return r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r)) }},
 		{"isalpha", func(r rune) bool { return r < 128 && unicode.IsLetter(r) }},
 		{"isspace", func(r rune) bool { return r < 128 && unicode.IsSpace(r) }},
-		{"isxdigit", func(r rune) bool { return strings.ContainsRune("0123456789abcdefABCDEF", r) }}} {
+		{"isxdigit", func(r rune) bool { return strings.ContainsRune("0123456789abcdefABCDEF", r) }},
+		{"iscntrl", func(r rune) bool { return r < 32 || r == 127 }},
+		{"isprint", func(r rune) bool { return r >= 32 && r < 127 }},
+		{"isgraph", func(r rune) bool { return r > 32 && r < 127 }},
+		{"ispunct", func(r rune) bool { return r > 32 && r < 127 && !unicode.IsLetter(r) && !unicode.IsDigit(r) }},
+		{"isupper", func(r rune) bool { return r >= 'A' && r <= 'Z' }},
+		{"islower", func(r rune) bool { return r >= 'a' && r <= 'z' }}} {
 		f := f
 		reg("_"+f.n, func(m *Machine) { m.Ret(b2u(f.f(rune(m.Arg(0))))) })
 	}
