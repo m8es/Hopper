@@ -478,11 +478,15 @@ func registerStdio(m *Machine) {
 	// POSIX file descriptors share the FILE table: fd = id + 2, as fileno gives
 	reg("_open", func(m *Machine) {
 		p, flags := m.cstring(m.Arg(0)), m.Arg(1)
+		if p == "/dev/null" {
+			m.Ret(m.fileID(&cFile{null: true}) + 2)
+			return
+		}
 		f := &cFile{}
 		if flags&3 != 0 || flags&0x200 != 0 { // O_WRONLY/O_RDWR or O_CREAT
 			hp, ok := m.hostPath(p)
 			if !ok {
-				m.Ret(0xffffffff)
+				m.failErrno(13) // EACCES: outside what the app may write
 				return
 			}
 			f.write = hp
@@ -496,7 +500,7 @@ func registerStdio(m *Machine) {
 		} else {
 			b, err := m.readGuestFile(p)
 			if err != nil {
-				m.Ret(0xffffffff)
+				m.failErrno(2) // ENOENT
 				return
 			}
 			f.data = b
@@ -537,6 +541,10 @@ func registerStdio(m *Machine) {
 			return
 		}
 		f := fdFile(fd)
+		if f != nil && f.null {
+			m.Ret(n)
+			return
+		}
 		if f == nil || f.write == "" {
 			m.Ret(0xffffffff)
 			return
@@ -648,7 +656,7 @@ func registerStdio(m *Machine) {
 		put(buf, n, dir)
 		m.Ret(buf)
 	})
-	reg("_readlink", func(m *Machine) { m.Ret(0xffffffff) }) // nothing is a link
+	reg("_readlink", func(m *Machine) { m.failErrno(22) }) // EINVAL: nothing is a link
 	reg("_sigprocmask", func(m *Machine) {
 		if m.Arg(2) != 0 {
 			m.w32(m.Arg(2), 0)
@@ -679,7 +687,7 @@ func registerStdio(m *Machine) {
 	})
 	reg("_remove", func(m *Machine) {
 		if m.removePath(m.cstring(m.Arg(0))) != nil {
-			m.Ret(0xffffffff)
+			m.failErrno(2) // ENOENT
 			return
 		}
 		m.Ret(0)
@@ -689,14 +697,18 @@ func registerStdio(m *Machine) {
 		a, okA := m.hostPath(m.cstring(m.Arg(0)))
 		b, okB := m.hostPath(m.cstring(m.Arg(1)))
 		if !okA || !okB || os.Rename(a, b) != nil {
-			m.Ret(0xffffffff)
+			m.failErrno(2) // ENOENT
 			return
 		}
 		m.Ret(0)
 	})
 	reg("_mkdir", func(m *Machine) {
 		if m.mkdir(m.cstring(m.Arg(0))) != nil {
-			m.Ret(0xffffffff)
+			if ok, _, _, _ := m.stat(m.cstring(m.Arg(0))); ok {
+				m.failErrno(17) // EEXIST
+				return
+			}
+			m.failErrno(2) // ENOENT
 			return
 		}
 		m.Ret(0)
@@ -806,13 +818,13 @@ func registerStdio(m *Machine) {
 		if ok {
 			m.Ret(0)
 		} else {
-			m.Ret(0xffffffff)
+			m.failErrno(2) // ENOENT
 		}
 	})
 	reg("_stat", func(m *Machine) {
 		ok, dir, size, mod := m.stat(m.cstring(m.Arg(0)))
 		if !ok {
-			m.Ret(0xffffffff)
+			m.failErrno(2) // ENOENT
 			return
 		}
 		// struct stat on iOS (64-bit inodes): st_mode at 4, the four
@@ -1018,4 +1030,13 @@ func (m *Machine) scanfN(s, f string, first int) (int, int) {
 		}
 	}
 	return n, si
+}
+
+// failErrno returns -1 with errno set to e, as a failed system call does
+// (an app reading errno after a failure must not find a stale 0 there).
+func (m *Machine) failErrno(e uint32) {
+	if m.errnoP != 0 {
+		m.w32(m.errnoP, e)
+	}
+	m.Ret(0xffffffff)
 }

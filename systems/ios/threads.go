@@ -793,19 +793,44 @@ func registerThreads(m *Machine) {
 	})
 	reg("_semaphore_signal", func(m *Machine) { sems[m.Arg(0)]++; m.Ret(0) })
 	reg("_semaphore_signal_all", func(m *Machine) { sems[m.Arg(0)]++; m.Ret(0) })
+	// a worker's timed wait: when it gives up, by thread and semaphore
+	semDeadline := map[[2]uint32]float64{}
 	semWait := func(m *Machine, timeout float64) {
 		s := m.Arg(0)
+		var key [2]uint32
+		if t := m.curThread; t != nil {
+			key = [2]uint32{t.id, s}
+		}
 		if sems[s] > 0 {
 			sems[s]--
+			delete(semDeadline, key)
 			m.Ret(0)
 			return
 		}
-		if m.curThread != nil {
-			m.Ret(0)
-			m.block(0.001)
-			if sems[s] > 0 {
-				sems[s]--
+		if t := m.curThread; t != nil {
+			// a worker waits until the semaphore is signalled (it used to
+			// go on after a millisecond as though it had been: Unity's
+			// loader then ran ahead of the main thread, and Wreck-It's
+			// story stopped with an InvalidCastException)
+			if timeout >= 0 {
+				dl, ok := semDeadline[key]
+				if !ok {
+					dl = m.clock() + timeout
+					semDeadline[key] = dl
+				}
+				if m.clock() >= dl {
+					delete(semDeadline, key)
+					m.Ret(49) // KERN_OPERATION_TIMED_OUT
+					return
+				}
 			}
+			if m.retryLater() {
+				t.wake = m.clock() + 0.0005
+				return
+			}
+			// inside a callback the host made: it can't wait here
+			delete(semDeadline, key)
+			m.Ret(0)
 			return
 		}
 		for i := 0; sems[s] <= 0 && i < 2000 && m.Halt == ""; i++ {

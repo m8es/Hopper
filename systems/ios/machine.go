@@ -134,6 +134,7 @@ type Machine struct {
 	mainSaved        *arm.Context       // the main thread's registers while a worker runs
 	errnoP           uint32             // where errno lives
 	frameHooks       []func(m *Machine) // run once a frame, after timers and animations
+	tilt             [2]float64         // the lean asked for (SetTilt): right, toward, as sines
 	typeHook         func(r rune)       // types into the text field being edited
 	threadDepth      int                // call depth when its slice began
 	yielded          bool               // the running worker gave up the processor

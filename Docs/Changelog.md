@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.33.32 (11 December 2026)
+- New console: the **iQuest**, LeapFrog's 2003 keyboard handheld. Its system ROM's main menu
+  (Chapter Challenge, Pop Quiz, Address Book, Schedule, Notepad, Dictionary, Calculator, Anagram
+  Game, Options) runs on the mono screen with the 2002 cartridges' textbook content. The PC
+  keyboard is its keyboard; music, sound effects and speech play; save states work. The iQuest
+  4.0 cartridges are not read yet.
+- New console, early work: the **Zippity**, LeapFrog's TV learning system. It starts from its
+  NAND dump, reads a cartridge, copies the cartridge's files into its storage and starts the game
+  (about 45 seconds of emulated time). Backgrounds and most pictures draw (some sprites are still
+  wrong), sound plays and save states work. Which remote button is which is not known yet: the
+  arrow keys and Home send the first remote's buttons.
+- LeapPad2: Explorer games fill the whole screen, without the tablet's on-screen buttons, and
+  Backspace presses the tablet's Back arrow.
+- iOS: OpenGL ES 2 apps are drawn by the PC's graphics card (Spider-Man takes about 1 ms a frame
+  and Wreck-It's menu 2 ms, against about 45 before). Wreck-It's races run, and tilting the
+  tablet steers.
+- Smart Cycle: Blaze's stadium screen shows the race; textures go to the graphics card
+  compressed in more cases; the helper processors start after one second; less time is spent
+  translating code the game patches. The game's own error lines go to hopper-gpu.log.
+- MobiGo: Jake and the Never Land Pirates keeps its upper platforms when the foreground scrolls
+  up (they were left blank at the top of the screen).
+
 ## 0.33.31 (11 December 2026)
 - Smart Cycle: the pedal speed reaches the games on the bike's own scale. Blaze's "pedal fast"
   challenges could not be passed: even a fully pressed trigger left the speedometer's needle

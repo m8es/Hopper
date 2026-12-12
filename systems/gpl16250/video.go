@@ -301,12 +301,12 @@ func drawPage(b *Bus, line []uint16, priority, y int, baseLSB, baseMSB, scrollRe
 		ymaskBase <<= 1
 	}
 	ymask := ymaskBase - 1
-	// layers 2 and 3 don't wrap down the map: a line past its bottom,
-	// or above its top when the y scroll is negative (Jake and the Never
-	// Land Pirates moves its foreground up to 32 lines down this way), is
-	// not drawn
+	// layers 2 and 3 don't wrap down past the map's bottom; a negative y
+	// scroll wraps up to its bottom rows, where a game that scrolls up
+	// keeps the rows coming into view (Jake and the Never Land Pirates
+	// scrolls its foreground to -32 and keeps the upper platforms there)
 	extendedText := scrollReg == 0x7000 || scrollReg == 0x7008
-	if v := int(logical) + int(int16(yscroll)); extendedText && (v < 0 || v > int(ymask)) {
+	if v := int(logical) + int(int16(yscroll)); extendedText && v > int(ymask) {
 		return
 	}
 	bitmapY := (logical + yscroll) & ymask

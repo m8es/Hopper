@@ -24,6 +24,7 @@ type bitmap struct {
 	guest  uint32
 	stride int
 	bgra   bool // byte order of the guest buffer (kCGBitmapByteOrder32Little + premultiplied first)
+	opaque bool // every pixel's alpha is 255 (an OpenGL picture presented opaque)
 	one    int  // guest buffer with one byte per pixel: 1 alpha only, 2 grey
 }
 
@@ -239,10 +240,35 @@ func encodePNG(bm *bitmap) []byte {
 // drawBitmap draws src into dst through an affine transform mapping src
 // pixel space (unit = one source pixel) to dst pixels, with opacity and an
 // optional clip rectangle in dst pixels. Bilinear sampling.
+// snapped is t with what float rounding left of a quarter turn and a
+// whole-pixel place taken off (a rotation by 90 degrees leaves cos as
+// -4.4e-8, and a place 3e-5 of a pixel out), so such a picture is copied
+// pixel for pixel instead of filtered.
+func (t Affine) snapped() Affine {
+	unit := func(v float32) float32 {
+		for _, u := range [...]float32{0, 1, -1} {
+			if d := v - u; d > -1e-5 && d < 1e-5 {
+				return u
+			}
+		}
+		return v
+	}
+	whole := func(v float32) float32 {
+		if r := float32(math.Round(float64(v))); v-r > -1.0/1024 && v-r < 1.0/1024 {
+			return r
+		}
+		return v
+	}
+	t.A, t.B, t.C, t.D = unit(t.A), unit(t.B), unit(t.C), unit(t.D)
+	t.TX, t.TY = whole(t.TX), whole(t.TY)
+	return t
+}
+
 func drawBitmap(dst, src *bitmap, t Affine, alpha float32, clip Rect) {
 	if src == nil || src.w == 0 || src.h == 0 || alpha <= 0 || len(src.pix) < src.w*src.h*4 {
 		return
 	}
+	t = t.snapped()
 	// bounding box of the destination
 	corners := []Point{t.apply(Point{0, 0}), t.apply(Point{float32(src.w), 0}), t.apply(Point{0, float32(src.h)}), t.apply(Point{float32(src.w), float32(src.h)})}
 	x0, y0, x1, y1 := corners[0].X, corners[0].Y, corners[0].X, corners[0].Y
@@ -310,6 +336,21 @@ func drawBitmap(dst, src *bitmap, t Affine, alpha float32, clip Rect) {
 						binary.LittleEndian.PutUint32(drow[o:], addSatPM(px, scale32(d, 256-(a+a>>7))))
 					}
 				}
+			}
+		})
+		return
+	}
+	if exact && al == 256 && src.opaque {
+		// a whole-pixel place: rows copied as they are
+		tx, ty := int(t.TX), int(t.TY)
+		xa, xb := max(ix0, tx), min(ix1, tx+src.w)
+		if xa >= xb {
+			return
+		}
+		parallelRows(max(iy0, ty), min(iy1, ty+src.h), (xb-xa)*(iy1-iy0), func(ya, yb int) {
+			for y := ya; y < yb; y++ {
+				so := ((y-ty)*src.w + xa - tx) * 4
+				copy(dpix[(y*dst.w+xa)*4:(y*dst.w+xb)*4], spix[so:so+(xb-xa)*4])
 			}
 		})
 		return

@@ -11,6 +11,7 @@ import (
 	"hash/crc32"
 	"io"
 	"math"
+	"os"
 	"strings"
 	"unicode"
 )
@@ -585,7 +586,11 @@ func registerAndroid(m *Machine) {
 	reg("_putwc", func(m *Machine) { m.Ret(m.Arg(0)) })
 
 	// ---- semaphores (sem_t: one word, the count) ----
-	semWait := func(m *Machine, try bool) {
+	// sem_wait that gives up says EINTR, so the caller (Unity retries on it)
+	// waits again; sem_timedwait says ETIMEDOUT; sem_trywait EAGAIN.
+	// (EAGAIN from sem_wait made Unity log "Failed to wait on a semaphore"
+	// and go on as if it had been posted.)
+	semWait := func(m *Machine, try bool, errno uint32) {
 		p := m.Arg(0)
 		for tries := 0; ; tries++ {
 			if v := m.r32(p); v > 0 {
@@ -605,16 +610,16 @@ func registerAndroid(m *Machine) {
 			m.mainWaits()
 			m.runThreads(100000)
 		}
-		m.w32(m.errnoP, 11) // EAGAIN (ETIMEDOUT for a timed wait: callers retry either way)
+		m.w32(m.errnoP, errno)
 		m.Ret(^uint32(0))
 	}
 	reg("_sem_init", func(m *Machine) { m.w32(m.Arg(0), m.Arg(2)); m.Ret(0) })
 	reg("_sem_destroy", ret0)
 	reg("_sem_post", func(m *Machine) { m.w32(m.Arg(0), m.r32(m.Arg(0))+1); m.wakeWaiters(m.Arg(0)); m.Ret(0) })
 	reg("_sem_getvalue", func(m *Machine) { m.w32(m.Arg(1), m.r32(m.Arg(0))); m.Ret(0) })
-	reg("_sem_wait", func(m *Machine) { semWait(m, false) })
-	reg("_sem_timedwait", func(m *Machine) { semWait(m, false) })
-	reg("_sem_trywait", func(m *Machine) { semWait(m, true) })
+	reg("_sem_wait", func(m *Machine) { semWait(m, false, 4) })        // EINTR
+	reg("_sem_timedwait", func(m *Machine) { semWait(m, false, 110) }) // ETIMEDOUT
+	reg("_sem_trywait", func(m *Machine) { semWait(m, true, 11) })     // EAGAIN
 
 	// ---- event polling: nothing ever arrives ----
 	reg("_epoll_create", func(m *Machine) { m.Ret(900) })
@@ -896,10 +901,59 @@ func registerAndroid(m *Machine) {
 		reg("_pwrite64", off64(pwrite))
 	}
 
+	// bionic's number classes (a double in r0:r1, a float in r0)
+	for name, f := range map[string]func(float64) bool{"isnan": math.IsNaN,
+		"isinf":  func(v float64) bool { return math.IsInf(v, 0) },
+		"finite": func(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }} {
+		reg("_"+name, func(m *Machine) { m.Ret(b2u(f(m.ArgD(0)))) })
+		reg("___"+name, func(m *Machine) { m.Ret(b2u(f(m.ArgD(0)))) })
+		reg("_"+name+"f", func(m *Machine) { m.Ret(b2u(f(float64(m.ArgF(0))))) })
+		reg("___"+name+"f", func(m *Machine) { m.Ret(b2u(f(float64(m.ArgF(0))))) })
+	}
+
 	registerZlib(m)
 	registerSignals(m)
 	registerOpenSL(m)
 	registerAssets(m)
+	androidGLExtensions(m)
+}
+
+// androidExtraGL is what androidGLExtensions adds: ETC1, and (Unity's test
+// for ETC2 and EAC on a card that isn't OpenGL ES 3) GL_ARB_ES3_compatibility.
+var androidExtraGL = " GL_OES_compressed_ETC1_RGB8_texture GL_ARB_ES3_compatibility"
+
+// androidGLExtensions adds to the graphics card's extensions what an
+// Android phone's card says it takes: ETC1 textures. Without it Unity
+// unpacks every ETC texture in its own ARM code (about half of Barbie's
+// loading time); with it the textures go to the card as they are
+// (glCompressedTexImage2D).
+func androidGLExtensions(m *Machine) {
+	if os.Getenv("HOPPER_NOETC2") != "" {
+		androidExtraGL = " GL_OES_compressed_ETC1_RGB8_texture"
+	}
+	i, ok := m.importIdx["_glGetString"]
+	if !ok || m.imports[i].fn == nil {
+		return
+	}
+	orig := m.imports[i].fn
+	var ext uint32
+	m.Register("_glGetString", func(m *Machine) {
+		name := m.Arg(0)
+		orig(m)
+		if name != 0x1F03 || m.CPU.R[0] == 0 {
+			return
+		}
+		if ext == 0 {
+			extra := androidExtraGL
+			if m.gpu != nil {
+				// half-float textures, which the card takes (see
+				// registerGPU); Blaze's truck shadows are drawn into one
+				extra += " GL_OES_texture_half_float GL_EXT_color_buffer_half_float"
+			}
+			ext = m.newCString(m.cstring(m.CPU.R[0]) + extra)
+		}
+		m.Ret(ext)
+	})
 }
 
 func b2u(b bool) uint32 {

@@ -49,6 +49,9 @@ func (c *CPU) physRead32(pa uint32) uint32 {
 // translate returns physical address; on fault returns ok=false and fsr.
 func (c *CPU) translate(va uint32, acc int, priv bool) (pa uint32, fsr uint32, ok bool) {
 	if !c.mmuOn {
+		if va < c.nullGuard && acc != accExec {
+			return 0, 0x5, false // a translation fault: nothing is there
+		}
 		return va, 0, true
 	}
 	var ttb uint32

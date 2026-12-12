@@ -110,7 +110,23 @@ func StartSmartCycle(path, storageDir string) (*Session, error) {
 	}
 	if os.Getenv("HOPPER_GPU") != "0" {
 		m.UseGPU = true
-		m.GPULog = gpuLogger()
+		m.GPULog = gpuLogger("Smart Cycle game")
+		// the game's own errors (Unity's E/ and F/ lines), each once
+		gl, seen := m.GPULog, map[string]bool{}
+		var mu sync.Mutex
+		m.Log = func(format string, args ...any) {
+			if !strings.HasPrefix(format, "android: ") || len(args) == 0 || args[0] != "E" && args[0] != "F" {
+				return
+			}
+			line := fmt.Sprintf(format, args...)
+			mu.Lock()
+			defer mu.Unlock()
+			if seen[line] || len(seen) >= 40 {
+				return
+			}
+			seen[line] = true
+			gl("game: " + strings.TrimPrefix(line, "android: "))
+		}
 	}
 	c := &iosCore{m: m, droid: a, bike: &bikeKeys{}}
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
@@ -346,7 +362,7 @@ func SmartCycleSaveDir(storageDir, gamePath string) string {
 
 // gpuLogger writes the graphics card's messages to hopper-gpu.log beside
 // the program, afresh for each game started.
-func gpuLogger() func(string) {
+func gpuLogger(what string) func(string) {
 	exe, err := os.Executable()
 	if err != nil {
 		return func(string) {}
@@ -360,7 +376,7 @@ func gpuLogger() func(string) {
 	if os.Getenv("HOPPER_PROFILE") != "0" && strings.Contains(strings.ToLower(filepath.Base(exe)), "night") {
 		ios.GPUProfile = filepath.Join(filepath.Dir(exe), "hopper-gpu.prof")
 	}
-	os.WriteFile(path, []byte(time.Now().Format("2006-01-02 15:04:05")+" Smart Cycle game started\r\n"), 0o644)
+	os.WriteFile(path, []byte(time.Now().Format("2006-01-02 15:04:05")+" "+what+" started\r\n"), 0o644)
 	lines := 0
 	return func(s string) {
 		if lines++; lines > 2000 {

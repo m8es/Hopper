@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"leapemu/core/arm"
 	"leapemu/systems/ios"
 )
 
@@ -130,6 +131,18 @@ func StartIOS(path, storageDir string) (*Session, error) {
 	}
 	m.StorageDir = dir
 	m.Lenient = true // keep going past what isn't there yet
+	// as for the Smart Cycle games: the app's processor code translated to
+	// the PC's (HOPPER_JIT=0 keeps the interpreter), and an OpenGL ES 2
+	// app (the Unity books) drawn by the graphics card (HOPPER_GPU=0 keeps
+	// Hopper's own drawing; hopper-gpu.log says what came of it)
+	if os.Getenv("HOPPER_JIT") != "0" {
+		arm.JITKeepDenormals(os.Getenv("HOPPER_DENORMALS") == "1")
+		m.CPU.EnableJIT()
+	}
+	if os.Getenv("HOPPER_GPU") != "0" {
+		m.UseGPU = true
+		m.GPULog = gpuLogger("iOS app")
+	}
 	c := &iosCore{m: m, app: a}
 	w, h := m.UprightSize()
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
@@ -160,8 +173,12 @@ func safeName(s string) string {
 var DefaultCores = "4"
 
 // helperAfter is how many frames a Smart Cycle game runs on one processor
-// before its second starts (see iosLoop).
-const helperAfter = 600
+// before the others start (see iosLoop). Started with the game, about one
+// quick start in fifteen stopped in Mono's start-up ("oti"); started at
+// frame 10 or later none did (Barbie: 0 of 60 at 10, 0 of 30 at 60;
+// SpongeBob, Tech City, Hot Wheels, Blaze: 0 of 12 each at 60). 600 kept
+// them off through the first loading screens.
+const helperAfter = 60
 
 func (s *Session) iosLoop() {
 	defer close(s.done)
@@ -212,7 +229,7 @@ func (s *Session) iosLoop() {
 							m.Halt = err.Error()
 						}
 						// Unity's helper threads on processors of their
-						// own, once the game is past its first seconds:
+						// own, once the game is past its first second:
 						// started at once, about one start in fifteen of the test runs
 						// stopped on an assertion in Mono's start-up
 						// (generic-sharing.c, 'oti'), which never happened
@@ -248,6 +265,7 @@ func (s *Session) iosLoop() {
 					m.AndroidBike(c.bike.state(iterAt))
 					m.AndroidStepFor(dt)
 				} else {
+					m.SetTilt(s.tiltWant[0], s.tiltWant[1]) // the tablet's lean, for its accelerometer
 					m.RunFrameFor(dt)
 				}
 			})

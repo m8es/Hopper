@@ -300,6 +300,16 @@ func (a *App) scanGames(force bool) {
 					continue
 				}
 				g.readable = true
+			} else if sys.ID == "iquest" {
+				if !emu.IQuestCartOK(p) {
+					continue
+				}
+				g.readable = true
+			} else if sys.ID == "zippity" {
+				if !emu.ZippityCartOK(p) {
+					continue
+				}
+				g.readable = true
 			} else if sys.ID == "clickstart" {
 				if ext != ".zip" && ext != ".bin" {
 					continue
@@ -1042,6 +1052,24 @@ func (a *App) systemReady(sys emu.System) bool {
 	case "vreader":
 		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
 			_, err := emu.VReaderFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
+			if a.mgFwAt == nil {
+				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
+			}
+			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
+		}
+		return a.mgFwOK[sys.ID]
+	case "iquest":
+		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
+			_, err := emu.IQuestFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
+			if a.mgFwAt == nil {
+				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
+			}
+			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
+		}
+		return a.mgFwOK[sys.ID]
+	case "zippity":
+		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
+			_, err := emu.ZippityFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
 			if a.mgFwAt == nil {
 				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
 			}

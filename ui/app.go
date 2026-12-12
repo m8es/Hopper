@@ -14,7 +14,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.33.31"
+const Version = "0.33.32"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -212,12 +212,13 @@ type App struct {
 	storeProblem   string  // the console's storage-save failure last reported
 	crashShown     string  // the session's internal error, once on the Problems page
 	sb             scrollBar
-	recs           map[string]*gameRec                   // per-game records (games.json)
-	recGen         uint64                                // changes when the records or what is running change
-	playSince      time.Time                             // play time is counted from here
-	playBegan      time.Time                             // when the running game was started
-	bg             pending                               // writes that must finish before Hopper exits
-	scr            struct{ x, y, w, h, rot, sw, sh int } // where the tablet screen was last drawn
+	recs           map[string]*gameRec                                   // per-game records (games.json)
+	recGen         uint64                                                // changes when the records or what is running change
+	playSince      time.Time                                             // play time is counted from here
+	playBegan      time.Time                                             // when the running game was started
+	bg             pending                                               // writes that must finish before Hopper exits
+	scr            struct{ x, y, w, h, rot, sw, sh, cx, cy, cw, ch int } // where the tablet screen was last drawn; cw > 0: only the part cx, cy, cw, ch of the panel (native pixels) is shown
+	exBuf          []byte                                                // the Explorer game's window cut out of the picture (full screen)
 	clickFwOK      bool
 	clickFwAt      time.Time
 	work           job       // slow setup work running on another thread
@@ -766,6 +767,34 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
 		a.toast("Pixter: the mouse is the stylus; the dark strip under the screen is the row of printed buttons")
+	case "iquest":
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartIQuest(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path)
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("iQuest: the PC keyboard is its keyboard; Backspace is Del and Esc is Menu. When it switches itself off, any key turns it on again")
+	case "zippity":
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartZippity(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path)
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("Zippity: early work. The arrow keys and Home are the remote's buttons; a cartridge takes about 45 seconds to start")
 	case "vreader":
 		path := ""
 		if cart != "" {
@@ -870,6 +899,9 @@ func (a *App) sendTouch(x, y int, down bool) {
 	// The picture can be an HD frame; the touch panel is always native size.
 	nw, nh := a.Sess.NativeSize()
 	tx, ty := px*nw/a.scr.sw, py*nh/a.scr.sh
+	if a.scr.cw > 0 { // only part of the panel is shown
+		tx, ty = a.scr.cx+px*a.scr.cw/a.scr.sw, a.scr.cy+py*a.scr.ch/a.scr.sh
+	}
 	if down != a.touchSent {
 		a.touchSent = down
 		if down {
@@ -1596,6 +1628,27 @@ func (a *App) drawScreen(c *Canvas, x, y, w, h int, immersive bool) {
 	if a.Sess != nil {
 		pix, sw, sh, on, gen = a.Sess.Frame()
 	}
+	// full screen: a Leapster Explorer game on the LeapPad2 is shown
+	// without the buttons the tablet draws beside it (the keyboard and
+	// controller press those)
+	crop := [4]int{}
+	if immersive && on && a.Sess != nil {
+		if ex, ey, ew, eh, ok := a.Sess.ExplorerWindow(); ok {
+			if nw, _ := a.Sess.NativeSize(); nw > 0 && sw%nw == 0 {
+				f := sw / nw
+				cw, ch := ew*f, eh*f
+				if len(a.exBuf) != cw*ch*4 {
+					a.exBuf = make([]byte, cw*ch*4)
+				}
+				for y := 0; y < ch; y++ {
+					o := ((ey*f+y)*sw + ex*f) * 4
+					copy(a.exBuf[y*cw*4:(y+1)*cw*4], pix[o:o+cw*4])
+				}
+				pix, sw, sh, gen = a.exBuf, cw, ch, gen^0x5a5a<<48
+				crop = [4]int{ex, ey, ew, eh}
+			}
+		}
+	}
 	rot := a.viewRot()
 	rw, rh := sw, sh
 	if rot&1 != 0 {
@@ -1633,6 +1686,7 @@ func (a *App) drawScreen(c *Canvas, x, y, w, h int, immersive bool) {
 	bx, by := x+(w-bw)/2, y+(h-bh)/2
 	sx, sy := bx+padX, by+padY
 	a.scr.x, a.scr.y, a.scr.w, a.scr.h, a.scr.rot, a.scr.sw, a.scr.sh = sx, sy, dw, dh, rot, sw, sh
+	a.scr.cx, a.scr.cy, a.scr.cw, a.scr.ch = crop[0], crop[1], crop[2], crop[3]
 	if shell {
 		c.RoundRect(bx, by, bw, bh, a.px(44), cShell)
 		c.RoundRect(bx+a.px(10), by+a.px(10), bw-a.px(20), bh-a.px(20), a.px(36), cShell2)

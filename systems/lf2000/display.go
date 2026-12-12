@@ -351,3 +351,22 @@ func (d *DisplayState) renderVideo(dst []byte, w, h int) bool {
 func (d *DisplayState) HD() (pix []byte, w, h int, frame uint64, ok bool) {
 	return d.hd, d.hdW, d.hdH, d.hdN, d.hd != nil
 }
+
+// ExplorerWindow is where a Leapster Explorer game shows on the LeapPad2:
+// the firmware gives it RGB layer 1 as a 320 x 240 window and draws the
+// Explorer's buttons (A, B, L, R, pause, hint) around it on layer 0, to be
+// touched. ok is false when no such window is on screen.
+func (d *DisplayState) ExplorerWindow() (x, y, w, h int, ok bool) {
+	if d.reg(0x8058)&0x20 == 0 || d.reg(0x805c) != 4 {
+		return 0, 0, 0, 0, false
+	}
+	lr, tb := d.reg(0x8040), d.reg(0x8044)
+	left, right := int(int16(lr>>16<<4)>>4), int(int16(lr<<4)>>4)
+	top, bottom := int(int16(tb>>16<<4)>>4), int(int16(tb<<4)>>4)
+	w, h = right-left+1, bottom-top+1
+	sw, sh := d.Size()
+	if w != 320 || h != 240 || sw != 480 || sh != 272 || left < 0 || top < 0 || left+w > sw || top+h > sh {
+		return 0, 0, 0, 0, false
+	}
+	return left, top, w, h, true
+}
