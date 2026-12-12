@@ -70,8 +70,9 @@ type Machine struct {
 	libs                []*ELFLib   // its libraries
 	jni                 *jniState   // its Java (jni.go)
 	glSetCurrent        func(g *glCtx)
-	rq                  *rasterQueue // triangles waiting to be drawn (glfast.go)
-	gpu                 *gpuState    // the PC's OpenGL, when it draws (gpu.go)
+	glTexImage          func(name uint32, rgba []byte, w, h int) // sets a texture's picture (gles.go)
+	rq                  *rasterQueue                             // triangles waiting to be drawn (glfast.go)
+	gpu                 *gpuState                                // the PC's OpenGL, when it draws (gpu.go)
 	// UseGPU asks for an Android game to be drawn by the PC's graphics
 	// card (set before AndroidStart; Hopper's own drawing stays if the
 	// card can't be used). GPULog is told what came of it.
@@ -113,6 +114,7 @@ type Machine struct {
 	fpVideoDone bool
 	fpMusic     int32
 	xaPlayers   []*xaObject    // OpenMAX AL media players (openmaxal.go)
+	lfVideo     lfVideo        // the picture LeapFrog's video texture shows (lfvideo.go)
 	slPlayers   []*slObject    // OpenSL ES audio players (opensl.go)
 	missing     map[string]int // imports called that have no implementation
 

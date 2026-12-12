@@ -2,8 +2,8 @@ package ios
 
 import (
 	"errors"
-	"os"
 	"math"
+	"os"
 	"time"
 )
 

@@ -13,6 +13,7 @@ import (
 
 const (
 	glTEXTURE_2D       = 0x0DE1
+	glTEXTURE_EXTERNAL = 0x8D65 // GL_TEXTURE_EXTERNAL_OES: Android's video and camera pictures, drawn as 2D textures
 	glBLEND            = 0x0BE2
 	glALPHA_TEST       = 0x0BC0
 	glDEPTH_TEST       = 0x0B71
@@ -281,6 +282,15 @@ func registerGL(m *Machine) {
 		reg("_"+name+"OES", fn)
 	}
 	m.glSetCurrent = func(g *glCtx) { cur = g }
+	m.glTexImage = func(name uint32, rgba []byte, w, h int) {
+		g := c()
+		t := g.share.tex[name]
+		if t == nil {
+			t = &glTex{minF: 0x2601, magF: 0x2601, wrapS: 0x812F, wrapT: 0x812F}
+			g.share.tex[name] = t
+		}
+		t.w, t.h, t.format, t.pix = w, h, 0x1908, rgba // a new slice: queued draws keep the old one
+	}
 	// ---- EAGL ----
 	ctxCls := o.defineHost("EAGLContext", "NSObject", 4)
 	sg := o.defineHost("EAGLSharegroup", "NSObject", 4)
@@ -392,7 +402,7 @@ func registerGL(m *Machine) {
 	reg("_glGetError", func(m *Machine) { g := c(); m.Ret(g.err); g.err = 0 })
 	reg("_glEnable", func(m *Machine) {
 		g := c()
-		if m.Arg(0) == glTEXTURE_2D {
+		if t := m.Arg(0); t == glTEXTURE_2D || t == glTEXTURE_EXTERNAL {
 			g.texOn[g.active] = true
 			return
 		}
@@ -400,7 +410,7 @@ func registerGL(m *Machine) {
 	})
 	reg("_glDisable", func(m *Machine) {
 		g := c()
-		if m.Arg(0) == glTEXTURE_2D {
+		if t := m.Arg(0); t == glTEXTURE_2D || t == glTEXTURE_EXTERNAL {
 			g.texOn[g.active] = false
 			return
 		}
@@ -409,7 +419,7 @@ func registerGL(m *Machine) {
 	reg("_glIsEnabled", func(m *Machine) {
 		g := c()
 		switch v := m.Arg(0); v {
-		case glTEXTURE_2D:
+		case glTEXTURE_2D, glTEXTURE_EXTERNAL:
 			m.Ret(b2w(g.texOn[g.active]))
 		case glTEXCOORD_ARRAY:
 			m.Ret(b2w(g.texArr[g.clientAct]))

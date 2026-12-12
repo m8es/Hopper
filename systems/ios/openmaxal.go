@@ -4,10 +4,13 @@ import "encoding/binary"
 
 // OpenMAX AL for Android apps (LeapFrog's engine plays its videos through
 // it): an engine, output mixes and media players fed MPEG-2 transport
-// streams through an Android buffer queue. Hopper does not show the
-// pictures yet: a player takes every buffer it is given and, once the app
-// marks the end of the stream (or after a few seconds of nothing new),
-// tells the app the video has ended, so games go on past their videos.
+// streams through an Android buffer queue. A player takes every buffer it
+// is given. When the host can decode video (HostVideo), the player gathers
+// the whole stream, then plays it: its frames go to LeapFrog's video
+// texture (lfvideo.go) and its sound to the mixer, and at the end it tells
+// the app the video has ended. Without a decoder it says so once the app
+// marks the end of the stream (or after a few seconds of nothing new), so
+// games go on past their videos.
 
 type xaObject struct {
 	kind  string
@@ -23,7 +26,36 @@ type xaObject struct {
 	ended           bool
 	idle            int // frames playing with nothing to do
 	played          int // frames playing
+	// decoding (when the host can)
+	ts       []byte // the stream gathered so far
+	tried    bool   // the stream was handed to the decoder
+	stream   VideoStream
+	start    float64 // clock when the picture began, less time paused
+	pausedAt float64 // clock when paused, 0 when not
+	next     []byte  // the next frame and its time
+	nextW    int
+	nextH    int
+	nextT    float64
+	streamOK bool
+	voice    uint32 // its sound's key in the mixer, 0 for none
 }
+
+// xaMaxStream caps a gathered stream (LeapFrog's videos are a few MB).
+const xaMaxStream = 128 << 20
+
+// reset forgets a player's stream, its decoding and its sound.
+func (o *xaObject) reset(m *Machine) {
+	if o.stream != nil {
+		o.stream.Close()
+	}
+	if o.voice != 0 {
+		delete(m.mix().voices, o.voice)
+	}
+	o.ts, o.tried, o.stream, o.next, o.streamOK, o.voice, o.pausedAt = nil, false, nil, nil, false, 0, 0
+}
+
+// xaVoices numbers the mixer voices of videos' sounds.
+var xaVoices uint32 = 0xfa000000
 
 type xaBuf struct{ ctx, data, size, items, nItems uint32 }
 
@@ -125,6 +157,7 @@ func registerOpenMAXAL(m *Machine) {
 				delete(objs, p)
 			}
 			m.xaPlayers = delete1(m.xaPlayers, o)
+			o.reset(m)
 		}
 		m.Ret(0)
 	})
@@ -150,12 +183,28 @@ func registerOpenMAXAL(m *Machine) {
 	reg("xa:Engine.IsExtensionSupported", func(m *Machine) { m.w32(m.Arg(2), 0); m.Ret(xaSuccess) })
 	reg("xa:Play.SetPlayState", func(m *Machine) {
 		if o := objs[m.Arg(0)]; o != nil {
+			was := o.state
 			o.state = m.Arg(1)
 			if o.state != xaPlayPlaying {
 				o.idle = 0
 			}
 			if o.state == xaPlayStopped {
 				o.played, o.ended = 0, false
+				o.reset(m)
+			}
+			// a decoded video holds its place (and its sound) while paused
+			if o.stream != nil && o.state == xaPlayPaused && was == xaPlayPlaying && o.pausedAt == 0 {
+				o.pausedAt = m.clock()
+				if v := m.mix().voices[o.voice]; v != nil {
+					v.playing = false
+				}
+			}
+			if o.stream != nil && o.state == xaPlayPlaying && o.pausedAt != 0 {
+				o.start += m.clock() - o.pausedAt
+				o.pausedAt = 0
+				if v := m.mix().voices[o.voice]; v != nil {
+					v.playing = true
+				}
 			}
 		}
 		m.Ret(xaSuccess)
@@ -205,6 +254,7 @@ func registerOpenMAXAL(m *Machine) {
 	reg("xa:BQ.Clear", func(m *Machine) {
 		if o := objs[m.Arg(0)]; o != nil {
 			o.queue, o.eos, o.ended, o.played = nil, false, false, 0
+			o.reset(m)
 		}
 		m.Ret(xaSuccess)
 	})
@@ -270,30 +320,107 @@ func (m *Machine) xaPump() {
 		if o.state != xaPlayPlaying || o.ended {
 			continue
 		}
-		q := o.queue
-		o.queue = nil
-		for _, b := range q {
-			if o.bqCB != 0 && m.Halt == "" {
-				m.Call(o.bqCB, o.itfs["ANDROIDBUFFERQUEUESOURCE"], o.bqCtx, b.ctx, b.data, b.size, b.size, 0, 0)
+		if o.stream != nil {
+			m.xaShow(o)
+			continue
+		}
+		gather := HostVideo != nil && !o.tried
+		got := 0
+		// When decoding, the whole stream is gathered at once: buffers
+		// the app refills from their callbacks are taken again at once
+		for range 4096 {
+			q := o.queue
+			o.queue = nil
+			for _, b := range q {
+				if gather && b.data != 0 && b.size > 0 && len(o.ts)+int(b.size) <= xaMaxStream {
+					o.ts = append(o.ts, m.bytes(b.data, b.size)...)
+				}
+				if o.bqCB != 0 && m.Halt == "" {
+					m.Call(o.bqCB, o.itfs["ANDROIDBUFFERQUEUESOURCE"], o.bqCtx, b.ctx, b.data, b.size, b.size, 0, 0)
+				}
+			}
+			got += len(q)
+			if !gather || len(q) == 0 || o.eos || m.Halt != "" {
+				break
 			}
 		}
-		// Without pictures a video is ended soon: at the end of its
-		// stream, after a second with nothing new, or after two seconds
-		// of play whatever the app still sends
-		if len(q) == 0 {
+		if got == 0 {
 			o.idle++
 		} else {
 			o.idle = 0
 		}
 		o.played++
-		if o.eos || o.idle > 60 || o.played > 120 {
-			// at the end of its content a player pauses itself (OpenMAX AL
-			// 1.0.1, 8.32): LeapFrog's IsVideoPlaying asks for PLAYING
-			o.ended = true
-			o.state = xaPlayPaused
-			if o.playCB != 0 && m.Halt == "" {
-				m.Call(o.playCB, o.itfs["PLAY"], o.playCtx, xaHeadAtEnd)
+		if gather && (o.eos || o.idle > 60) {
+			// the whole stream is here (or nothing more is coming): play it
+			o.tried = true
+			if m.xaOpen(o) {
+				m.xaShow(o)
+				continue
 			}
 		}
+		// Without pictures a video is ended soon: at the end of its
+		// stream, after a second with nothing new, or after two seconds
+		// of play whatever the app still sends
+		if o.eos || o.idle > 60 || (!gather && o.played > 120) {
+			m.xaEnd(o)
+		}
+	}
+}
+
+// xaOpen starts decoding a gathered stream, and its sound.
+func (m *Machine) xaOpen(o *xaObject) bool {
+	ts := o.ts
+	o.ts = nil
+	if len(ts) == 0 {
+		return false
+	}
+	if o.stream = HostVideo(ts, ".ts"); o.stream == nil {
+		return false
+	}
+	o.next, o.nextW, o.nextH, o.nextT, o.streamOK = o.stream.Next()
+	if !o.streamOK {
+		o.stream.Close()
+		o.stream = nil
+		return false
+	}
+	o.start, o.pausedAt = m.clock(), 0
+	if HostDecoder != nil {
+		if snd := hostSound(ts, "video.ts"); snd != nil {
+			xaVoices++
+			o.voice = xaVoices
+			m.mix().voices[o.voice] = &mixVoice{snd: snd, vol: 1, playing: true}
+		}
+	}
+	return true
+}
+
+// xaShow moves a decoded video's picture to the current time, and ends
+// the video after its last frame.
+func (m *Machine) xaShow(o *xaObject) {
+	t := m.clock() - o.start
+	var show []byte
+	var w, h int
+	for o.streamOK && o.next != nil && o.nextT <= t {
+		show, w, h = o.next, o.nextW, o.nextH
+		o.next, o.nextW, o.nextH, o.nextT, o.streamOK = o.stream.Next()
+	}
+	if show != nil && w > 0 && h > 0 && len(show) >= w*h*4 {
+		m.lfVideoFrame(show[:w*h*4], w, h)
+	}
+	if !o.streamOK || o.next == nil {
+		o.reset(m)
+		o.tried = true // not again until the app starts the stream over
+		m.xaEnd(o)
+	}
+}
+
+// xaEnd tells the app its video has ended.
+func (m *Machine) xaEnd(o *xaObject) {
+	// at the end of its content a player pauses itself (OpenMAX AL
+	// 1.0.1, 8.32): LeapFrog's IsVideoPlaying asks for PLAYING
+	o.ended = true
+	o.state = xaPlayPaused
+	if o.playCB != 0 && m.Halt == "" {
+		m.Call(o.playCB, o.itfs["PLAY"], o.playCtx, xaHeadAtEnd)
 	}
 }
