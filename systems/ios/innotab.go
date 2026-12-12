@@ -46,6 +46,18 @@ var innoTabTitles = map[string]string{
 	"m58_126800_500_038": "The Emperor's New Clothes",
 }
 
+// innoTabPortrait are titles drawn for holding the tablet upright that turn
+// their pictures themselves (their own display transform) rather than
+// through PPU_setScreenRotation: the quarter turns that make them upright.
+var innoTabPortrait = map[string]int{
+	"m57_126800_000_022": 3, // Costume Photo
+}
+
+// innoTabTurns is the quarter turns an InnoTab title always needs.
+func (a *AndroidApp) innoTabTurns() int {
+	return innoTabPortrait[a.Package[strings.LastIndexByte(a.Package, '.')+1:]]
+}
+
 // innoTabInfo fills in an InnoTab app's title and kind (m58 titles are
 // e-books).
 func innoTabInfo(info *LeapFrogAppInfo) {

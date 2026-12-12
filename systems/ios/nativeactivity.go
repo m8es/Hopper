@@ -85,7 +85,7 @@ type naState struct {
 	nextEv    uint32
 	queueLoop *naLooper
 	downTime  int64
-	rotFn     uint32       // VTech's PPU_getScreenRotation, 0 when the app has none
+	rotFns    []uint32     // VTech's PPU_getScreenRotation: every library's own copy
 	rot       atomic.Int32 // what it last said, in degrees
 }
 
@@ -129,7 +129,13 @@ func (m *Machine) nativeActivityStart() error {
 	onCreate := m.naOnCreate()
 	m.na = &naState{loopers: map[uint32]*naLooper{}, byAddr: map[uint32]*naLooper{}, events: map[uint32]*naEvent{}}
 	if m.Android.IsInnoTabApp() {
-		m.na.rotFn = m.LibSymbol("PPU_getScreenRotation")
+		// a stage library may hold its own copy of the InnoTab layer
+		// (Costume Photo's libavatarStage): each copy keeps its own state
+		for _, l := range m.libs {
+			if f := l.Exports["PPU_getScreenRotation"]; f != 0 {
+				m.na.rotFns = append(m.na.rotFns, f)
+			}
+		}
 	}
 	m.RunInitialisers()
 	for _, l := range m.libs {
@@ -197,10 +203,17 @@ func (m *Machine) nativeActivityStep(dt time.Duration) bool {
 	m.runThreads(300000)
 	m.runThreadsFor(t0, max(dt*3/4, time.Since(t0)*2))
 	m.mixFrame()
-	if f := m.na.rotFn; f != 0 && m.Halt == "" {
-		r, _ := m.Call(f)
-		m.na.rot.Store(int32(r))
+	rot := int32(0)
+	for _, f := range m.na.rotFns {
+		if m.Halt != "" {
+			break
+		}
+		if r, _ := m.Call(f); r != 0 {
+			rot = int32(r)
+			break
+		}
 	}
+	m.na.rot.Store(rot)
 	return m.Halt == ""
 }
 
@@ -212,7 +225,13 @@ func (m *Machine) AppTurns() int {
 	if m.na == nil {
 		return 0
 	}
-	return int(4-m.na.rot.Load()/90) & 3
+	if r := m.na.rot.Load(); r != 0 {
+		return int(4-r/90) & 3
+	}
+	if m.Android.IsInnoTabApp() {
+		return m.Android.innoTabTurns()
+	}
+	return 0
 }
 
 // nativeActivityTouch queues a touch: AMotionEvent down 0, up 1, move 2.
