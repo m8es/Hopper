@@ -337,6 +337,9 @@ func (m *Machine) androidFile(p string) ([]byte, bool) {
 			return b, true
 		}
 	}
+	if b, ok := m.lfAsset(p); ok {
+		return b, true
+	}
 	return nil, false
 }
 
@@ -355,6 +358,28 @@ func (m *Machine) androidHostPath(p string) (string, bool) {
 				sub = "external"
 			}
 			return path.Join(m.StorageDir, sub, rel), true
+		}
+	}
+	if a.IsLeapFrogApp() {
+		// LeapFrog's engine keeps the tablet's own folders: /LF (settings,
+		// the system's files) and /Local (each player's saves), on the
+		// tablet under /sdcard, where the engine works (its relative
+		// paths start there)
+		if !strings.HasPrefix(p, "/") {
+			p = "/" + p
+		}
+		p = strings.TrimPrefix(p, "/sdcard")
+		for _, root := range []string{"/LF", "/Local"} {
+			if p == root || strings.HasPrefix(p, root+"/") {
+				return path.Join(m.StorageDir, "LeapFrog", p), true
+			}
+		}
+	}
+	if a.IsInnoTabApp() {
+		// VTech's InnoTab layer keeps each player's data in /user.<id>
+		// (user.-1 when no one is signed in): the tablet's own folders
+		if strings.HasPrefix(p, "/user.") {
+			return path.Join(m.StorageDir, "InnoTab", p), true
 		}
 	}
 	return "", false
@@ -377,7 +402,7 @@ func NewAndroidMachine(app *AndroidApp, storage string) (*Machine, error) {
 		missing: map[string]int{}, Log: func(string, ...any) {}, App: &App{byName: map[string]*zip.File{}}}
 	m.start = time.Now()
 	dropDoubledCopies(storage)
-	m.heap.init(androidHeapBase, androidRAM)
+	m.codesAt = m.heap.initInRAM(androidHeapBase, androidRAM, m.RAM)
 	m.initCPU()
 	m.objc = newObjC(m)
 	registerAll(m)
@@ -405,9 +430,50 @@ func NewAndroidMachine(app *AndroidApp, storage string) (*Machine, error) {
 		base += l.Size + 0x10000
 	}
 	for _, l := range m.libs {
-		l.Relocate(m.RAM, m.androidResolve)
+		scope := m.libScope(l)
+		l.Relocate(m.RAM, func(name string) uint32 {
+			// first the library itself and the ones it needs: a library
+			// does not see an unrelated one's symbols (several of an
+			// InnoTab title's stage libraries export android_main, and
+			// libInnoTabApp's glue must call its own)
+			for _, d := range scope {
+				if v, ok := d.Exports[name]; ok {
+					return v
+				}
+			}
+			return m.androidResolve(name)
+		})
 	}
+	m.installGuestHLE()
 	return m, nil
+}
+
+// libScope is a library and the app libraries it needs, directly or not,
+// in load order.
+func (m *Machine) libScope(l *ELFLib) []*ELFLib {
+	byName := map[string]*ELFLib{}
+	for _, x := range m.libs {
+		byName[x.Name] = x
+	}
+	in := map[*ELFLib]bool{l: true}
+	queue := []*ELFLib{l}
+	for len(queue) > 0 {
+		x := queue[0]
+		queue = queue[1:]
+		for _, n := range x.Needed {
+			if d := byName[n]; d != nil && !in[d] {
+				in[d] = true
+				queue = append(queue, d)
+			}
+		}
+	}
+	var scope []*ELFLib
+	for _, x := range m.libs {
+		if in[x] {
+			scope = append(scope, x)
+		}
+	}
+	return scope
 }
 
 // androidResolve finds a symbol: in the app's libraries (in load order),

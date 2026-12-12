@@ -2,7 +2,9 @@ package ios
 
 import (
 	"fmt"
+	"math"
 	"os"
+	"regexp"
 	"runtime"
 	"runtime/pprof"
 	"sort"
@@ -27,26 +29,31 @@ type gpuAttr struct {
 }
 
 type gpuState struct {
-	h         HostGL
-	procs     map[string]uintptr
-	w, h0     int
-	fbo       uint32 // the host framebuffer that is the guest's 0
-	color     uint32
-	depth     uint32
-	drawFBO   uint32 // guest names
-	arrayBuf  uint32
-	elemBuf   uint32
-	attr      [16]gpuAttr
-	scratch   [16]uint32 // host buffers for arrays in the app's memory
-	elems     map[uint32][]byte
-	tmp       []byte
-	es        bool
-	etc       bool // the card takes ETC1/ETC2 textures compressed
-	missing   map[string]bool
-	errs      map[string]int
-	src       map[uint32]string // shaders' sources, for the log
-	log       func(string, ...any)
-	frameRead []byte
+	h        HostGL
+	procs    map[string]uintptr
+	w, h0    int
+	fbo      uint32 // the host framebuffer that is the guest's 0
+	color    uint32
+	depth    uint32
+	drawFBO  uint32 // guest names
+	arrayBuf uint32
+	elemBuf  uint32
+	attr     [16]gpuAttr
+	scratch  [16]uint32 // host buffers for arrays in the app's memory
+	elems    map[uint32][]byte
+	tmp      []byte
+	es       bool
+	etc      bool // the card takes ETC1/ETC2 textures compressed
+	missing  map[string]bool
+	errs     map[string]int
+	src      map[uint32]string // shaders' sources, for the log
+	cache    *progCache        // finished programs kept between runs (gpucache.go)
+	// lines nudged half a pixel (nudgeLines): each vertex shader adds the
+	// uniform hopper_nudge to its position; its place in each program
+	nudgeLines bool
+	nudgeLoc   map[uint32]int32
+	log        func(string, ...any)
+	frameRead  []byte
 	// timing, for the log
 	glTime, readTime, stMain, stAll time.Duration
 	// reading the picture back a frame late (readLater)
@@ -281,6 +288,10 @@ func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 		s.log("gpu: 300 frames in %.1fs (%.0f a second): per frame %.1f ms, the game's frame %.1f (the card's calls %.1f in %d calls, picture back %.1f), threads %.1f; %dM instructions; translator: "+m.CPU.JITStats(),
 			wall.Seconds(), 300/wall.Seconds(), ms(s.stAll), ms(s.stMain), ms(s.glTime), s.glCalls/300, ms(s.readTime), ms(s.stAll-s.stMain), (m.CPU.Insns-s.stInsns)/300/1e6)
 		s.log("gpu:   the app's clock went on %.1fs (skew %.1fs of it)", m.clock()-s.stClock, m.skew-s.stSkew)
+		if c := s.cache; c != nil && c.hits+c.misses > 0 {
+			s.log("gpu:   shader programs: %d from the cache on disk, %d built", c.hits, c.misses)
+			c.hits, c.misses = 0, 0
+		}
 		s.stClock, s.stSkew = m.clock(), m.skew
 		if h := m.helper; h != nil {
 			s.log("gpu:   helper processors (%d): %dM instructions a frame; the main thread waited for them %.1f ms a frame (%d turns) and for the Machine %.1f ms",
@@ -420,6 +431,7 @@ func (m *Machine) startGPU(w, h int) error {
 		return string(b)
 	}
 	log("gpu: %s; %s; %s; %s", host.Info(), str(0x1F00), str(0x1F01), str(0x1F02))
+	s.cache = s.newProgCache(host.Info() + "|" + str(0x1F00) + "|" + str(0x1F01) + "|" + str(0x1F02) + "|" + fmt.Sprint(s.nudgeLines))
 	// OpenGL ES 3 takes ETC1 and ETC2 textures as they are
 	s.etc = s.es && strings.HasPrefix(str(0x1F02), "OpenGL ES 3") && os.Getenv("HOPPER_ETC") != "decode"
 	// (HOPPER_READBACK=now: wait for each frame's picture as before)
@@ -607,11 +619,17 @@ func (m *Machine) registerGPU() {
 			prec = "precision highp float;\n"
 		}
 		text = versionLine(text, prec)
+		if s.nudgeLines {
+			text = nudgeShader(text)
+		}
 		if !s.es {
 			text = desktopGLSL(text)
 		}
 		if len(s.src) < 4096 {
 			s.src[sh] = text
+		}
+		if s.cache != nil {
+			s.cache.shader[sh] = &cacheShader{src: text}
 		}
 		b := append([]byte(text), 0)
 		ptr := uintptr(unsafe.Pointer(&b[0]))
@@ -637,6 +655,7 @@ func (m *Machine) registerGPU() {
 		}
 	})
 	reg("glLinkProgram", func(m *Machine) {
+		delete(s.nudgeLoc, m.Arg(0))
 		s.call("glLinkProgram", "i", uintptr(m.Arg(0)))
 		if ok, why := infoLog("glGetProgramiv", "glGetProgramInfoLog", m.Arg(0), 0x8B82); !ok && s.errs["link"] < 8 {
 			s.errs["link"]++
@@ -770,7 +789,9 @@ func (m *Machine) registerGPU() {
 		if hasClient() {
 			clientArrays(m, first+n)
 		}
+		undo := s.nudge(m.Arg(0))
 		s.call("glDrawArrays", "iii", uintptr(m.Arg(0)), uintptr(first), uintptr(n))
+		undo()
 	})
 	reg("glDrawElements", func(m *Machine) {
 		mode, n, typ, ind := m.Arg(0), int(int32(m.Arg(1))), m.Arg(2), m.Arg(3)
@@ -809,6 +830,8 @@ func (m *Machine) registerGPU() {
 			}
 			clientArrays(m, top+1)
 		}
+		undo := s.nudge(mode)
+		defer undo()
 		if s.elemBuf == 0 {
 			s.call("glDrawElements", "iiip", uintptr(mode), uintptr(n), uintptr(typ), uintptr(unsafe.Pointer(&idx[0])))
 			return
@@ -919,6 +942,7 @@ func (m *Machine) registerGPU() {
 		m.frames++
 		m.Ret(1)
 	})
+	m.registerProgCache(reg)
 }
 
 // readLater asks the card for this frame's picture without waiting for
@@ -1032,4 +1056,66 @@ func (m *Machine) jitWork() (int, time.Duration) {
 		}
 	}
 	return n, d
+}
+
+// Lines on the card: an app that draws a picture a row at a time with
+// lines along pixel edges (VTech's InnoTab layer) loses rows on a card,
+// which picks one side of the edge or the other; Hopper's own drawing
+// makes each line a one-pixel quad. With nudgeLines each vertex shader's
+// position moves by the uniform hopper_nudge, which is half a pixel while
+// lines are drawn and nothing otherwise, so lines land on pixel centres.
+var mainRE = regexp.MustCompile(`\bvoid\s+main\s*\(\s*(void)?\s*\)`)
+
+func nudgeShader(src string) string {
+	if !strings.Contains(src, "gl_Position") || !mainRE.MatchString(src) {
+		return src
+	}
+	return mainRE.ReplaceAllString(src, "void hopper_main()") +
+		"\nuniform highp vec2 hopper_nudge;\nvoid main() { hopper_main(); gl_Position.xy += hopper_nudge * gl_Position.w; }\n"
+}
+
+// nudge sets hopper_nudge for a draw of mode, and gives what puts it back.
+func (s *gpuState) nudge(mode uint32) func() {
+	if !s.nudgeLines || mode < 1 || mode > 3 { // LINES, LINE_LOOP, LINE_STRIP
+		return func() {}
+	}
+	prog := s.integer(0x8B8D) // CURRENT_PROGRAM
+	if s.nudgeLoc == nil {
+		s.nudgeLoc = map[uint32]int32{}
+	}
+	loc, ok := s.nudgeLoc[prog]
+	if !ok {
+		name := append([]byte("hopper_nudge"), 0)
+		loc = int32(s.call("glGetUniformLocation", "ip", uintptr(prog), uintptr(unsafe.Pointer(&name[0]))))
+		s.nudgeLoc[prog] = loc
+	}
+	if loc < 0 {
+		return func() {}
+	}
+	var vp [4]int32
+	s.call("glGetIntegerv", "ip", 0x0BA2, uintptr(unsafe.Pointer(&vp[0]))) // VIEWPORT
+	if vp[2] <= 0 || vp[3] <= 0 {
+		return func() {}
+	}
+	f := func(v float32) uintptr { return uintptr(math.Float32bits(v)) }
+	s.call("glUniform2f", "iff", uintptr(loc), f(1/float32(vp[2])), f(1/float32(vp[3])))
+	return func() { s.call("glUniform2f", "iff", uintptr(loc), 0, 0) }
+}
+
+// startGPUFor starts the card, once, when an Android app (LeapFrog's,
+// VTech's) that may use it makes an OpenGL ES 2 context: the card path
+// takes OpenGL ES 2 only, so apps drawing with ES 1 keep Hopper's own.
+// Such apps get lines nudged onto pixel centres (see nudgeShader).
+func (m *Machine) startGPUFor(api uint32) {
+	if api < 2 || !m.UseGPU || m.gpu != nil || m.egl.gpuTried {
+		return
+	}
+	m.egl.gpuTried = true
+	if err := m.StartGPU(); err != nil {
+		if m.GPULog != nil {
+			m.GPULog("gpu: not used: " + err.Error())
+		}
+		return
+	}
+	m.gpu.nudgeLines = true
 }

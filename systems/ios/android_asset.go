@@ -48,6 +48,23 @@ func registerAssets(m *Machine) {
 		m.Ret(next)
 	})
 	get := func(m *Machine) *aAsset { return assets[m.Arg(0)] }
+	// funopen(cookie, read, write, seek, close): a FILE over functions of
+	// the app's. Apps use it to read an AAsset through stdio (LeapFrog's
+	// engine opens every file of its own that way); with an asset as the
+	// cookie the FILE reads the asset's bytes directly.
+	reg("_funopen", func(m *Machine) {
+		a := assets[m.Arg(0)]
+		if a == nil || m.Arg(2) != 0 {
+			m.Ret(0)
+			return
+		}
+		id := m.fileID(&cFile{data: a.data[a.pos:]})
+		p := m.malloc(88)         // sizeof(FILE)
+		clear(m.bytes(p, 88))     // its flags word read by feof, among others
+		m.w16(p+14, uint16(id+2)) // _file: its descriptor (fileno, as a macro, reads it)
+		m.w32(p, id)
+		m.Ret(p)
+	})
 	reg("_AAsset_close", func(m *Machine) { delete(assets, m.Arg(0)); m.Ret(0) })
 	reg("_AAsset_read", func(m *Machine) {
 		a := get(m)

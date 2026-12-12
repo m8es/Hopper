@@ -95,7 +95,14 @@ type Machine struct {
 	camCell []uint32
 	Vsyncs  uint64
 	audioAt uint64
-	xlat    func(uint32) uint32 // NewRenderer
+	// settings of a renderer (NewRenderer, SetRenderMode), not console
+	// state: one pointer, left out of save states (Transient)
+	*rend
+}
+
+// rend holds what a renderer for another console (the Zippity) sets.
+type rend struct {
+	xlat func(uint32) uint32 // NewRenderer
 	// OnDepth, for a renderer (NewRenderer), draws the sprites of one
 	// depth (0-3, back to front) in place of the InnoTab's sprites.
 	OnDepth func(pix []uint32, w int, depth uint32)
@@ -105,7 +112,7 @@ type Machine struct {
 }
 
 func New() *Machine {
-	m := &Machine{RAM: make([]byte, RAMSize), SRAM: make([]byte, sramSize), regs: map[uint32]uint32{}, seen: map[uint32]bool{}}
+	m := &Machine{RAM: make([]byte, RAMSize), SRAM: make([]byte, sramSize), regs: map[uint32]uint32{}, seen: map[uint32]bool{}, rend: &rend{}}
 	m.CPU = arm.New(m.RAM, 0, m)
 	m.CPU.OnUndef = m.delayTrapped
 	m.CPU.V6 = true

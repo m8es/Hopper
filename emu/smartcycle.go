@@ -111,6 +111,8 @@ func StartSmartCycle(path, storageDir string) (*Session, error) {
 	if os.Getenv("HOPPER_GPU") != "0" {
 		m.UseGPU = true
 		m.GPULog = gpuLogger("Smart Cycle game")
+		// the card's finished shader programs are kept for the next run
+		ios.ShaderCacheDir = filepath.Join(dir, "ShaderCache")
 		// the game's own errors (Unity's E/ and F/ lines), each once
 		gl, seen := m.GPULog, map[string]bool{}
 		var mu sync.Mutex
@@ -256,7 +258,7 @@ func sign(v float64) float64 {
 }
 
 // IsSmartCycle reports whether this session is running a Smart Cycle game.
-func (s *Session) IsSmartCycle() bool { return s.io != nil && s.io.droid != nil }
+func (s *Session) IsSmartCycle() bool { return s.io != nil && s.io.droid != nil && !s.io.lf }
 
 // SmartCycleButton presses or releases one of the bike's controls:
 // "pedal", "back" (pedal backwards), "fast" (pedal hard), "steerleft",
@@ -373,7 +375,9 @@ func gpuLogger(what string) func(string) {
 	if f, err := os.Create(filepath.Join(filepath.Dir(exe), "hopper-crash.log")); err == nil {
 		debug.SetCrashOutput(f, debug.CrashOptions{})
 	}
-	if os.Getenv("HOPPER_PROFILE") != "0" && strings.Contains(strings.ToLower(filepath.Base(exe)), "night") {
+	// (starting and stopping a profile holds the whole program up for a
+	// moment, a hitch every 20 seconds, so only when asked for)
+	if os.Getenv("HOPPER_PROFILE") == "1" {
 		ios.GPUProfile = filepath.Join(filepath.Dir(exe), "hopper-gpu.prof")
 	}
 	os.WriteFile(path, []byte(time.Now().Format("2006-01-02 15:04:05")+" "+what+" started\r\n"), 0o644)

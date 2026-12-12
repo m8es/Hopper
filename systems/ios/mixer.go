@@ -73,6 +73,7 @@ func (m *Machine) mix() *mixer {
 
 // mixFrame makes the output for emulated time up to the current frame.
 func (m *Machine) mixFrame() {
+	m.slPump() // what the last frame's sound did, to the players' callbacks
 	x := m.mix()
 	want := int(m.ticks * AudioRate / tickRate)
 	n := want - x.done

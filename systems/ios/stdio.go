@@ -1,6 +1,7 @@
 package ios
 
 import (
+	"crypto/rand"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,7 +35,9 @@ func registerStdio(m *Machine) {
 	m.files = map[uint32]*cFile{}
 	newFile := func(f *cFile) uint32 {
 		id := m.fileID(f)
-		p := m.malloc(88) // sizeof(FILE)
+		p := m.malloc(88)         // sizeof(FILE)
+		clear(m.bytes(p, 88))     // its flags word read by feof, among others
+		m.w16(p+14, uint16(id+2)) // _file: its descriptor (fileno, as a macro, reads it)
 		m.w32(p, id)
 		return p
 	}
@@ -94,6 +97,10 @@ func registerStdio(m *Machine) {
 			m.Log("ios:   fopen %q %q", p, mode)
 		}
 		f := &cFile{}
+		if isRandomDevice(p) {
+			m.Ret(newFile(&cFile{rand: true}))
+			return
+		}
 		if strings.ContainsAny(mode, "wa+") {
 			hp, ok := m.hostPath(p)
 			if !ok {
@@ -108,6 +115,9 @@ func registerStdio(m *Machine) {
 				f.pos = len(f.data)
 			}
 			os.MkdirAll(filepath.Dir(hp), 0o755)
+			if _, err := os.Stat(hp); err != nil || strings.Contains(mode, "w") {
+				os.WriteFile(hp, f.data, 0o644)
+			}
 		} else {
 			b, err := m.readGuestFile(p)
 			if err != nil {
@@ -144,12 +154,20 @@ func registerStdio(m *Machine) {
 			return
 		}
 		want := int(size * n)
+		if f.rand {
+			rand.Read(m.bytes(buf, uint32(want)))
+			m.Ret(n)
+			return
+		}
 		avail := len(f.data) - f.pos
 		if avail < 0 {
 			avail = 0
 		}
 		if want > avail {
-			want = avail - avail%int(size)
+			// a short read: the bytes there are still read, a part of an
+			// element too (an app reading a 4-byte file as one 9-byte
+			// record uses them), but only whole elements are counted
+			want = avail
 			f.eof = true
 		}
 		copy(m.bytes(buf, uint32(want)), f.data[f.pos:f.pos+want])
@@ -188,7 +206,17 @@ func registerStdio(m *Machine) {
 	reg("_fseek", func(m *Machine) { seek(m, int64(int32(m.Arg(1))), m.Arg(2)) })
 	// off_t is 64-bit. Apple's armv7 ABI doesn't align it to an even register
 	// pair, so it takes r1:r2 and whence is in r3.
-	reg("_fseeko", func(m *Machine) { seek(m, int64(uint64(m.Arg(1))|uint64(m.Arg(2))<<32), m.Arg(3)) })
+	// On Android (bionic, 32-bit ARM) off_t is 32-bit: fseeko is fseek,
+	// and fseeko64 takes its 64-bit offset in the even pair r2:r3 (the
+	// AAPCS aligns it), with whence on the stack.
+	reg("_fseeko", func(m *Machine) {
+		if m.Android != nil {
+			seek(m, int64(int32(m.Arg(1))), m.Arg(2))
+			return
+		}
+		seek(m, int64(uint64(m.Arg(1))|uint64(m.Arg(2))<<32), m.Arg(3))
+	})
+	reg("_fseeko64", func(m *Machine) { seek(m, int64(uint64(m.Arg(2))|uint64(m.Arg(3))<<32), m.Arg(4)) })
 	reg("_ftell", func(m *Machine) {
 		if f := m.fileOf(m.Arg(0)); f != nil {
 			m.Ret(uint32(f.pos))
@@ -197,6 +225,22 @@ func registerStdio(m *Machine) {
 		m.Ret(0xffffffff)
 	})
 	reg("_ftello", func(m *Machine) {
+		f := m.fileOf(m.Arg(0))
+		if m.Android != nil { // a 32-bit off_t
+			if f == nil {
+				m.Ret(0xffffffff)
+				return
+			}
+			m.Ret(uint32(f.pos))
+			return
+		}
+		if f != nil {
+			m.Ret64(uint64(f.pos))
+			return
+		}
+		m.Ret64(^uint64(0))
+	})
+	reg("_ftello64", func(m *Machine) {
 		if f := m.fileOf(m.Arg(0)); f != nil {
 			m.Ret64(uint64(f.pos))
 			return
@@ -233,6 +277,10 @@ func registerStdio(m *Machine) {
 	}
 	reg("_fgetc", getc)
 	reg("_getc", getc)
+	// bionic's getc and putc macros keep a count in the FILE (word 1) and
+	// call these when it runs out; Hopper's FILEs keep it at 0, so every
+	// character comes here
+	reg("___srget", getc)
 	reg("_ungetc", func(m *Machine) {
 		if f := m.fileOf(m.Arg(1)); f != nil && f.pos > 0 {
 			f.pos--
@@ -270,6 +318,7 @@ func registerStdio(m *Machine) {
 		m.Ret(m.Arg(0) & 0xff)
 	})
 	reg("_putc", m.importFn("_fputc"))
+	reg("___swbuf", m.importFn("_fputc")) // bionic's putc when its count runs out
 	reg("_fputs", func(m *Machine) {
 		if f := m.fileOf(m.Arg(1)); f != nil {
 			out(f, m.cstring(m.Arg(0)))
@@ -299,6 +348,18 @@ func registerStdio(m *Machine) {
 	fail := func(e uint32) HostFunc {
 		return func(m *Machine) { setErrno(m, e); m.Ret(0xffffffff) }
 	}
+	// No name resolves (there is no network): getaddrinfo says EAI_NONAME
+	// (8 on both iOS and Android) and leaves *res null, gethostbyname
+	// returns null. Unwritten, they returned 0 (success) with *res unset.
+	reg("_getaddrinfo", func(m *Machine) {
+		if res := m.Arg(3); res != 0 {
+			m.w32(res, 0)
+		}
+		m.Ret(8)
+	})
+	reg("_freeaddrinfo", func(m *Machine) { m.Ret(0) })
+	reg("_gai_strerror", func(m *Machine) { m.Ret(m.newCString("Name or service not known")) })
+	reg("_gethostbyname", func(m *Machine) { m.Ret(0) })
 	reg("_socket", func(m *Machine) {
 		m.Ret(m.fileID(&cFile{udp: m.Arg(1) == 2}) + 2) // SOCK_DGRAM
 	})
@@ -343,8 +404,15 @@ func registerStdio(m *Machine) {
 		name, addr, mask := p+28, p+32, p+48
 		copy(m.bytes(name, 3), "lo0")
 		for _, sa := range []uint32{addr, mask} {
-			m.w8(sa, 16)
+			if m.Android != nil { // Linux's sockaddr: a 16-bit family
+				m.w8(sa, 2)
+				continue
+			}
+			m.w8(sa, 16) // Darwin's: length, then family
 			m.w8(sa+1, 2)
+		}
+		if m.Android != nil {
+			copy(m.bytes(name, 3), "lo\x00")
 		}
 		m.w32(addr+4, 0x0100007f)
 		m.w32(mask+4, 0x000000ff)
@@ -482,21 +550,32 @@ func registerStdio(m *Machine) {
 			m.Ret(m.fileID(&cFile{null: true}) + 2)
 			return
 		}
+		if isRandomDevice(p) {
+			m.Ret(m.fileID(&cFile{rand: true}) + 2)
+			return
+		}
 		f := &cFile{}
-		if flags&3 != 0 || flags&0x200 != 0 { // O_WRONLY/O_RDWR or O_CREAT
+		// (Darwin's flag bits: Android's open translates Linux's)
+		const oCreat, oTrunc, oAppend = 0x200, 0x400, 8
+		if flags&3 != 0 || flags&oCreat != 0 { // O_WRONLY/O_RDWR or O_CREAT
 			hp, ok := m.hostPath(p)
 			if !ok {
 				m.failErrno(13) // EACCES: outside what the app may write
 				return
 			}
 			f.write = hp
-			if flags&0x400 == 0 { // not O_TRUNC
+			if flags&oTrunc == 0 {
 				f.data, _ = os.ReadFile(hp)
 			}
-			if flags&8 != 0 { // O_APPEND
+			if flags&oAppend != 0 {
 				f.pos = len(f.data)
 			}
 			os.MkdirAll(filepath.Dir(hp), 0o755)
+			// the file is there from now on, as it is on a phone (its
+			// contents are written back when it is closed)
+			if _, err := os.Stat(hp); err != nil || flags&oTrunc != 0 {
+				os.WriteFile(hp, f.data, 0o644)
+			}
 		} else {
 			b, err := m.readGuestFile(p)
 			if err != nil {
@@ -517,6 +596,18 @@ func registerStdio(m *Machine) {
 		f := fdFile(m.Arg(0))
 		if f == nil {
 			m.Ret(0)
+			return
+		}
+		if pb := f.pipe; pb != nil {
+			n := min(int(m.Arg(2)), len(pb.b))
+			copy(m.bytes(m.Arg(1), uint32(n)), pb.b[:n])
+			pb.b = pb.b[n:]
+			m.Ret(uint32(n))
+			return
+		}
+		if f.rand {
+			rand.Read(m.bytes(m.Arg(1), m.Arg(2)))
+			m.Ret(m.Arg(2))
 			return
 		}
 		n := min(int(m.Arg(2)), max(0, len(f.data)-f.pos))
@@ -542,6 +633,11 @@ func registerStdio(m *Machine) {
 		}
 		f := fdFile(fd)
 		if f != nil && f.null {
+			m.Ret(n)
+			return
+		}
+		if f != nil && f.pipe != nil {
+			f.pipe.b = append(f.pipe.b, m.bytes(p, n)...)
 			m.Ret(n)
 			return
 		}
@@ -642,6 +738,14 @@ func registerStdio(m *Machine) {
 		}
 		m.Ret(uint32(len(s)))
 	})
+	reg("_asprintf", func(m *Machine) {
+		s := m.cformat(m.cstring(m.Arg(1)), &varargs{m: m, idx: 2}, false)
+		p := m.newCString(s)
+		if m.Arg(0) != 0 {
+			m.w32(m.Arg(0), p)
+		}
+		m.Ret(uint32(len(s)))
+	})
 	reg("_getcwd", func(m *Machine) {
 		dir := m.bundlePath()
 		buf, n := m.Arg(0), m.Arg(1)
@@ -663,7 +767,9 @@ func registerStdio(m *Machine) {
 		}
 		m.Ret(0)
 	})
-	reg("_sscanf", func(m *Machine) { m.Ret(uint32(m.scanf(m.cstring(m.Arg(0)), m.cstring(m.Arg(1)), 2))) })
+	// (at most 4 KB of the input: a parser stepping through a big text
+	// with sscanf would copy the rest of the text at every call)
+	reg("_sscanf", func(m *Machine) { m.Ret(uint32(m.scanf(m.cstringMax(m.Arg(0), 4096), m.cstring(m.Arg(1)), 2))) })
 	reg("_fscanf", func(m *Machine) {
 		f := m.fileOf(m.Arg(0))
 		if f == nil {
@@ -696,8 +802,25 @@ func registerStdio(m *Machine) {
 	reg("_rename", func(m *Machine) {
 		a, okA := m.hostPath(m.cstring(m.Arg(0)))
 		b, okB := m.hostPath(m.cstring(m.Arg(1)))
-		if !okA || !okB || os.Rename(a, b) != nil {
+		if !okA || !okB {
+			m.failErrno(13) // EACCES: outside what the app may write
+			return
+		}
+		src, err := os.Stat(a)
+		if err != nil {
 			m.failErrno(2) // ENOENT
+			return
+		}
+		// POSIX lets a folder replace an empty one (Windows doesn't)
+		if dst, err := os.Stat(b); err == nil && src.IsDir() && dst.IsDir() {
+			if names, _ := os.ReadDir(b); len(names) > 0 {
+				m.failErrno(map[bool]uint32{true: 39, false: 66}[m.Android != nil]) // ENOTEMPTY
+				return
+			}
+			os.Remove(b)
+		}
+		if os.Rename(a, b) != nil {
+			m.failErrno(13)
 			return
 		}
 		m.Ret(0)
@@ -724,6 +847,12 @@ func registerStdio(m *Machine) {
 	}
 	dirs := map[uint32]*dirStream{}
 	const direntSize = 1048
+	// Android apps read bionic's smaller struct dirent (a readdir_r
+	// buffer is only that big): the iOS layout put the names 2 bytes
+	// off, so Unity read "." as "" and, moving a folder by hand when
+	// rename failed, went down "dir/" forever (Smart Cycle Blaze's first
+	// start ran out of stack).
+	const bionicDirentSize = 280
 	reg("_opendir", func(m *Machine) {
 		p := m.cstring(m.Arg(0))
 		ok, isDir, _, _ := m.stat(p)
@@ -745,6 +874,27 @@ func registerStdio(m *Machine) {
 		}
 		name := d.names[d.next]
 		d.next++
+		typ := byte(8) // DT_REG
+		if name == "." || name == ".." {
+			typ = 4
+		} else if _, dir, _, _ := m.stat(strings.TrimSuffix(d.path, "/") + "/" + name); dir {
+			typ = 4 // DT_DIR
+		}
+		if m.Android != nil {
+			// bionic's: d_ino (8), d_off (8), d_reclen (2), d_type (1),
+			// d_name (256); 280 bytes with padding
+			if len(name) > 255 {
+				name = name[:255]
+			}
+			clear(m.bytes(ent, bionicDirentSize))
+			m.w32(ent, uint32(d.next))
+			m.w32(ent+8, uint32(d.next))
+			reclen := (19 + len(name) + 1 + 7) &^ 7
+			m.RAM[ent+16], m.RAM[ent+17] = byte(reclen), byte(reclen>>8)
+			m.RAM[ent+18] = typ
+			copy(m.RAM[ent+19:], name)
+			return true
+		}
 		if len(name) > 1023 {
 			name = name[:1023]
 		}
@@ -754,12 +904,6 @@ func registerStdio(m *Machine) {
 		reclen := (21 + len(name) + 1 + 3) &^ 3
 		m.RAM[ent+16], m.RAM[ent+17] = byte(reclen), byte(reclen>>8)
 		m.RAM[ent+18], m.RAM[ent+19] = byte(len(name)), byte(len(name)>>8)
-		typ := byte(8) // DT_REG
-		if name == "." || name == ".." {
-			typ = 4
-		} else if _, dir, _, _ := m.stat(strings.TrimSuffix(d.path, "/") + "/" + name); dir {
-			typ = 4 // DT_DIR
-		}
 		m.RAM[ent+20] = typ
 		copy(m.RAM[ent+21:], name)
 		return true
@@ -1039,4 +1183,13 @@ func (m *Machine) failErrno(e uint32) {
 		m.w32(m.errnoP, e)
 	}
 	m.Ret(0xffffffff)
+}
+
+// isRandomDevice is whether p is one of the kernel's random-number
+// devices. Mono's random number generator (Guid.NewGuid, Unity's
+// analytics IDs on a first start) reads /dev/urandom, and without it
+// raised an exception from inside the runtime that left Smart Cycle Blaze
+// broken at its first start.
+func isRandomDevice(p string) bool {
+	return p == "/dev/urandom" || p == "/dev/random"
 }

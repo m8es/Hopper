@@ -1,18 +1,21 @@
 package ios
 
 import (
+	"bufio"
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
 	"crypto/sha1"
 	"encoding/binary"
+	"fmt"
 	"hash"
 	"hash/crc32"
 	"io"
 	"math"
 	"os"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -164,6 +167,22 @@ func registerAndroid(m *Machine) {
 	reg("_prctl", ret0)
 	reg("_sched_get_priority_max", func(m *Machine) { m.Ret(99) })
 	reg("_sched_get_priority_min", func(m *Machine) { m.Ret(1) })
+	reg("_sched_getparam", func(m *Machine) { // priority 0 (SCHED_OTHER)
+		if p := m.Arg(1); p != 0 {
+			m.w32(p, 0)
+		}
+		m.Ret(0)
+	})
+	// syslog goes where the app's other log lines go; sync has nothing to do
+	reg("_openlog", func(m *Machine) { m.Ret(0) })
+	reg("_closelog", func(m *Machine) { m.Ret(0) })
+	reg("_syslog", func(m *Machine) {
+		if m.Trace {
+			m.Log("android: syslog: %s", m.cformat(m.cstring(m.Arg(1)), &varargs{m: m, idx: 2}, false))
+		}
+		m.Ret(0)
+	})
+	reg("_sync", func(m *Machine) { m.Ret(0) })
 	reg("_pthread_setschedparam", ret0)
 	reg("_pthread_kill", ret0)
 	reg("_tkill", ret0)
@@ -279,6 +298,7 @@ func registerAndroid(m *Machine) {
 		0xe12fff1e, // bx lr
 	)
 	m.guestMem()
+	m.guestAlloc()
 	// mutexes: free ones taken and ones taken once let go of here (see
 	// mxCount in threads.go); the rest in Hopper
 	m.guestRoutine("_pthread_mutex_lock", guestMutexLock...)
@@ -416,7 +436,13 @@ func registerAndroid(m *Machine) {
 	}{{"isalnum", func(r rune) bool { return r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r)) }},
 		{"isalpha", func(r rune) bool { return r < 128 && unicode.IsLetter(r) }},
 		{"isspace", func(r rune) bool { return r < 128 && unicode.IsSpace(r) }},
-		{"isxdigit", func(r rune) bool { return strings.ContainsRune("0123456789abcdefABCDEF", r) }}} {
+		{"isxdigit", func(r rune) bool { return strings.ContainsRune("0123456789abcdefABCDEF", r) }},
+		{"iscntrl", func(r rune) bool { return r < 32 || r == 127 }},
+		{"isprint", func(r rune) bool { return r >= 32 && r < 127 }},
+		{"isgraph", func(r rune) bool { return r > 32 && r < 127 }},
+		{"ispunct", func(r rune) bool { return r > 32 && r < 127 && !unicode.IsLetter(r) && !unicode.IsDigit(r) }},
+		{"isupper", func(r rune) bool { return r >= 'A' && r <= 'Z' }},
+		{"islower", func(r rune) bool { return r >= 'a' && r <= 'z' }}} {
 		f := f
 		reg("_"+f.n, func(m *Machine) { m.Ret(b2u(f.f(rune(m.Arg(0))))) })
 	}
@@ -530,6 +556,21 @@ func registerAndroid(m *Machine) {
 		m.Ret(d)
 	})
 	reg("_wmemmove", m.importFn("_wmemcpy"))
+	reg("_wmemcmp", func(m *Machine) {
+		a, b, n := m.Arg(0), m.Arg(1), m.Arg(2)
+		for i := uint32(0); i < n; i++ {
+			x, y := int32(m.r32(a+i*4)), int32(m.r32(b+i*4))
+			if x != y {
+				if x < y {
+					m.Ret(0xffffffff)
+				} else {
+					m.Ret(1)
+				}
+				return
+			}
+		}
+		m.Ret(0)
+	})
 	reg("_wmemset", func(m *Machine) {
 		d, c, n := m.Arg(0), m.Arg(1), m.Arg(2)
 		for i := uint32(0); i < n; i++ {
@@ -539,6 +580,24 @@ func registerAndroid(m *Machine) {
 	})
 	reg("_towlower", func(m *Machine) { m.Ret(uint32(unicode.ToLower(rune(m.Arg(0))))) })
 	reg("_towupper", func(m *Machine) { m.Ret(uint32(unicode.ToUpper(rune(m.Arg(0))))) })
+	// the wide-character classes, one call each
+	for name, f := range map[string]func(rune) bool{
+		"alnum":  func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) },
+		"alpha":  unicode.IsLetter,
+		"blank":  func(r rune) bool { return r == ' ' || r == '\t' },
+		"cntrl":  unicode.IsControl,
+		"digit":  func(r rune) bool { return r >= '0' && r <= '9' },
+		"graph":  func(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) },
+		"lower":  unicode.IsLower,
+		"print":  unicode.IsPrint,
+		"punct":  unicode.IsPunct,
+		"space":  unicode.IsSpace,
+		"upper":  unicode.IsUpper,
+		"xdigit": func(r rune) bool { return r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F' },
+	} {
+		f := f
+		reg("_isw"+name, func(m *Machine) { m.Ret(b2u(f(rune(m.Arg(0))))) })
+	}
 	wctypes := []string{"", "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit"}
 	reg("_wctype", func(m *Machine) {
 		n := m.cstring(m.Arg(0))
@@ -626,22 +685,121 @@ func registerAndroid(m *Machine) {
 	reg("_epoll_ctl", ret0)
 	reg("_epoll_wait", func(m *Machine) { m.Ret(0); m.block(float64(int32(m.Arg(3))) / 1000) })
 	reg("_pipe", func(m *Machine) {
-		// descriptors are file ids + 2
-		m.w32(m.Arg(0), m.fileID(&cFile{})+2)
-		m.w32(m.Arg(0)+4, m.fileID(&cFile{})+2)
+		// descriptors are file ids + 2; both ends share the bytes in
+		// between (native_app_glue's commands go through one)
+		pb := &pipeBuf{}
+		m.w32(m.Arg(0), m.fileID(&cFile{pipe: pb})+2)
+		m.w32(m.Arg(0)+4, m.fileID(&cFile{pipe: pb})+2)
 		m.Ret(0)
 	})
-	reg("_poll", func(m *Machine) { m.Ret(0) })
+	// poll(fds, n, timeout ms): a pipe with bytes in it is readable, and
+	// files are always ready; with nothing ready the thread waits out the
+	// timeout (a thread polling with a timeout spun here, 25 million times
+	// in ten seconds)
+	reg("_poll", func(m *Machine) {
+		fds, n, timeout := m.Arg(0), m.Arg(1), int32(m.Arg(2))
+		ready := uint32(0)
+		if n > 1024 || !m.ok(fds, n*8) {
+			n = 0 // a sleep (poll(NULL, 0, ms)), or nothing to look at
+		}
+		for i := uint32(0); i < n; i++ {
+			p := fds + i*8
+			fd, ev := m.r32(p), uint16(m.r32(p+4))
+			rev := uint16(0)
+			if f := m.files[fd-2]; fd >= 3 && f != nil {
+				if f.pipe != nil {
+					if len(f.pipe.b) > 0 {
+						rev = ev & 1 // POLLIN
+					}
+					rev |= ev & 4 // POLLOUT
+				} else {
+					rev = ev & 5
+				}
+			}
+			m.w16(p+6, rev)
+			if rev != 0 {
+				ready++
+			}
+		}
+		m.Ret(ready)
+		if ready == 0 && timeout != 0 {
+			if timeout < 0 {
+				m.block(1.0 / 120)
+			} else {
+				m.block(float64(timeout) / 1000)
+			}
+		}
+	})
 	reg("_select", func(m *Machine) { m.Ret(0) })
 
-	// ---- no network ----
-	for _, n := range []string{"getaddrinfo", "getnameinfo", "gethostbyname", "getpeername", "recvmsg", "sendmsg", "bind", "sendfile", "inet_pton"} {
+	// ---- no network ---- (bind succeeds, as on iOS: a socket that is
+	// bound reaches nobody all the same, and Boost.Asio throws on the error)
+	for _, n := range []string{"getaddrinfo", "getnameinfo", "gethostbyname", "getpeername", "recvmsg", "sendmsg", "sendfile"} {
 		reg("_"+n, retM1)
 	}
+	// getsockname: Linux's sockaddr_in (a 16-bit family, no length byte
+	// as on iOS); a bound socket is on 127.0.0.1
+	reg("_getsockname", func(m *Machine) {
+		if a, l := m.Arg(1), m.Arg(2); a != 0 && l != 0 {
+			clear(m.bytes(a, min(m.r32(l), 16)))
+			m.w16(a, 2)            // AF_INET
+			m.w32(a+4, 0x0100007f) // 127.0.0.1
+			m.w32(l, 16)
+		}
+		m.Ret(0)
+	})
 	reg("_freeaddrinfo", ret0)
 	reg("_gai_strerror", func(m *Machine) { m.Ret(m.newCString("no network")) })
-	reg("_inet_addr", func(m *Machine) { m.Ret(^uint32(0)) })
-	reg("_inet_ntop", ret0)
+	parseIP := func(str string) (uint32, bool) {
+		var a [4]int
+		if n, _ := fmt.Sscanf(str, "%d.%d.%d.%d", &a[0], &a[1], &a[2], &a[3]); n != 4 {
+			return 0, false
+		}
+		return uint32(a[0]&255 | (a[1]&255)<<8 | (a[2]&255)<<16 | (a[3]&255)<<24), true
+	}
+	reg("_inet_addr", func(m *Machine) {
+		if v, ok := parseIP(m.cstring(m.Arg(0))); ok {
+			m.Ret(v)
+			return
+		}
+		m.Ret(^uint32(0))
+	})
+	// inet_ntop(af, src, dst, size) and inet_pton(af, src, dst), IPv4
+	reg("_inet_ntop", func(m *Machine) {
+		af, src, dst, n := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
+		var str string
+		switch af {
+		case 2:
+			a := m.r32(src)
+			str = fmt.Sprintf("%d.%d.%d.%d", a&255, a>>8&255, a>>16&255, a>>24)
+		case 10:
+			str = "::1"
+		default:
+			m.w32(m.errnoP, 97) // EAFNOSUPPORT
+			m.Ret(0)
+			return
+		}
+		if uint32(len(str))+1 > n {
+			m.w32(m.errnoP, 28) // ENOSPC
+			m.Ret(0)
+			return
+		}
+		copy(m.bytes(dst, uint32(len(str))+1), str+"\x00")
+		m.Ret(dst)
+	})
+	reg("_inet_pton", func(m *Machine) {
+		if m.Arg(0) != 2 {
+			m.Ret(0)
+			return
+		}
+		v, ok := parseIP(m.cstring(m.Arg(1)))
+		if !ok {
+			m.Ret(0)
+			return
+		}
+		m.w32(m.Arg(2), v)
+		m.Ret(1)
+	})
 	reg("_gethostname", func(m *Machine) { copy(m.bytes(m.Arg(0), 10), "localhost\x00"); m.Ret(0) })
 
 	// ---- files ----
@@ -658,6 +816,24 @@ func registerAndroid(m *Machine) {
 		v := props[m.cstring(m.Arg(0))]
 		copy(m.bytes(m.Arg(1), uint32(len(v))+1), v+"\x00")
 		m.Ret(uint32(len(v)))
+	})
+	// popen: no shell; "getprop" answers from the properties above and
+	// anything else reads as nothing
+	reg("_popen", func(m *Machine) {
+		out := ""
+		if f := strings.Fields(m.cstring(m.Arg(0))); len(f) == 2 && f[0] == "getprop" {
+			out = props[f[1]] + "\n"
+		}
+		p := m.malloc(88)     // sizeof(FILE)
+		clear(m.bytes(p, 88)) // its flags word read by feof, among others
+		m.w32(p, m.fileID(&cFile{data: []byte(out)}))
+		m.Ret(p)
+	})
+	reg("_pclose", func(m *Machine) {
+		if p := m.Arg(0); p != 0 {
+			delete(m.files, m.r32(p))
+		}
+		m.Ret(0)
 	})
 	logcat := func(m *Machine, prio uint32, tag, msg string) {
 		m.Log("android: %s/%s: %s", string("??VDIWEF"[min(prio, 7)]), tag, strings.TrimRight(msg, "\n"))
@@ -900,6 +1076,21 @@ func registerAndroid(m *Machine) {
 		reg("_pread64", off64(pread))
 		reg("_pwrite64", off64(pwrite))
 	}
+	// the 64-bit-offset forms: ftruncate64(fd, off64) has it in r2:r3;
+	// mmap64's comes after fd on the stack, 8-aligned (the 32-bit forms
+	// read the low word where mmap's offset is)
+	if ft := m.importFn("_ftruncate"); ft != nil {
+		reg("_ftruncate64", func(m *Machine) {
+			m.CPU.R[1] = m.Arg(2)
+			ft(m)
+		})
+	}
+	if mm := m.importFn("_mmap"); mm != nil {
+		reg("_mmap64", func(m *Machine) {
+			m.w32(m.CPU.R[13]+4, m.Arg(6))
+			mm(m)
+		})
+	}
 
 	// bionic's number classes (a double in r0:r1, a float in r0)
 	for name, f := range map[string]func(float64) bool{"isnan": math.IsNaN,
@@ -911,9 +1102,11 @@ func registerAndroid(m *Machine) {
 		reg("___"+name+"f", func(m *Machine) { m.Ret(b2u(f(float64(m.ArgF(0))))) })
 	}
 
+	stdioFlags(m)
 	registerZlib(m)
 	registerSignals(m)
 	registerOpenSL(m)
+	registerOpenMAXAL(m)
 	registerAssets(m)
 	androidGLExtensions(m)
 }
@@ -1008,6 +1201,122 @@ type zstream struct {
 	in      bytes.Buffer
 	out     []byte
 	done    bool
+	held    uint32 // input bytes copied into in but not reported as consumed
+	inf     *inflater
+}
+
+// inflater decodes one inflate stream on a goroutine as its input
+// arrives. feed hands it input and waits until it has used all of it (or
+// finished), so what comes out for a given input is always the same.
+type inflater struct {
+	mu      sync.Mutex
+	cond    *sync.Cond
+	pending []byte
+	closed  bool
+	waiting bool // the decoder has used every byte it was given
+	out     []byte
+	fin     bool
+	err     error
+	idle    chan struct{}
+}
+
+func newInflater(wbits int32) *inflater {
+	f := &inflater{idle: make(chan struct{}, 1)}
+	f.cond = sync.NewCond(&f.mu)
+	go f.run(wbits)
+	return f
+}
+
+// Read gives the decoder input, waiting for more when there is none.
+func (f *inflater) Read(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for len(f.pending) == 0 && !f.closed {
+		if !f.waiting {
+			f.waiting = true
+			select {
+			case f.idle <- struct{}{}:
+			default:
+			}
+		}
+		f.cond.Wait()
+	}
+	if len(f.pending) == 0 {
+		return 0, io.ErrUnexpectedEOF
+	}
+	n := copy(p, f.pending)
+	f.pending = f.pending[n:]
+	return n, nil
+}
+
+func (f *inflater) run(wbits int32) {
+	br := bufio.NewReader(f)
+	var r io.Reader
+	var err error
+	switch {
+	case wbits < 0:
+		r = flate.NewReader(br)
+	case wbits > 15+16: // automatic: zlib or gzip
+		if h, _ := br.Peek(2); len(h) == 2 && h[0] == 0x1f && h[1] == 0x8b {
+			r, err = gzip.NewReader(br)
+		} else {
+			r, err = zlib.NewReader(br)
+		}
+	case wbits > 15:
+		r, err = gzip.NewReader(br)
+	default:
+		r, err = zlib.NewReader(br)
+	}
+	buf := make([]byte, 64<<10)
+	for err == nil {
+		var n int
+		n, err = r.Read(buf)
+		f.mu.Lock()
+		f.out = append(f.out, buf[:n]...)
+		f.mu.Unlock()
+	}
+	f.mu.Lock()
+	f.fin, f.err, f.waiting = true, err, true
+	f.mu.Unlock()
+	select {
+	case f.idle <- struct{}{}:
+	default:
+	}
+}
+
+// feed hands the decoder more input and waits until it has used it all.
+func (f *inflater) feed(b []byte) {
+	f.mu.Lock()
+	if f.fin {
+		f.mu.Unlock()
+		return
+	}
+	select { // (a signal from before this input)
+	case <-f.idle:
+	default:
+	}
+	f.pending = append(f.pending, b...)
+	f.waiting = false
+	f.cond.Broadcast()
+	f.mu.Unlock()
+	<-f.idle
+}
+
+// take returns the output so far, and whether the stream has ended.
+func (f *inflater) take() ([]byte, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o := f.out
+	f.out = nil
+	return o, f.fin, f.err
+}
+
+// close ends the decoder of a stream given up before its end.
+func (f *inflater) close() {
+	f.mu.Lock()
+	f.closed = true
+	f.cond.Broadcast()
+	f.mu.Unlock()
 }
 
 func registerZlib(m *Machine) {
@@ -1023,15 +1332,28 @@ func registerZlib(m *Machine) {
 	// z_stream (32-bit): next_in 0, avail_in 4, total_in 8, next_out 12,
 	// avail_out 16, total_out 20, msg 24, state 28, ..., adler 48
 	pump := func(m *Machine, z uint32, s *zstream, flush uint32) uint32 {
-		if n := m.r32(z + 4); n > 0 {
-			s.in.Write(m.bytes(m.r32(z), n))
-			m.w32(z, m.r32(z)+n)
-			m.w32(z+4, 0)
-			m.w32(z+8, m.r32(z+8)+n)
+		// Input is taken whole, but real zlib takes no more than the
+		// output it has room for needs: once the stream is complete with
+		// output still to give, a byte stays unconsumed, so a reader
+		// (libpng) that fetches more input whenever none is left asks for
+		// the rest of the output instead
+		if n := m.r32(z + 4); n > s.held {
+			s.in.Write(m.bytes(m.r32(z)+s.held, n-s.held))
+			s.held = n
 		}
+		defer func() {
+			keep := uint32(0)
+			if s.done && len(s.out) > 0 && s.held > 0 {
+				keep = 1
+			}
+			used := s.held - keep
+			m.w32(z, m.r32(z)+used)
+			m.w32(z+4, m.r32(z+4)-used)
+			m.w32(z+8, m.r32(z+8)+used)
+			s.held = keep
+		}()
 		if !s.done && (!s.deflate || flush == zFinish) {
 			var out []byte
-			var err error
 			if s.deflate {
 				var b bytes.Buffer
 				var w io.WriteCloser
@@ -1047,33 +1369,27 @@ func registerZlib(m *Machine) {
 				w.Close()
 				out = b.Bytes()
 			} else {
-				var r io.Reader
-				src := bytes.NewReader(s.in.Bytes())
-				switch {
-				case s.wbits < 0:
-					r = flate.NewReader(src)
-				case s.wbits > 15+16: // automatic: zlib or gzip
-					if bytes.HasPrefix(s.in.Bytes(), []byte{0x1f, 0x8b}) {
-						r, err = gzip.NewReader(src)
-					} else {
-						r, err = zlib.NewReader(src)
+				// inflate as the input comes, on a goroutine of its own
+				// (decoding all the input gathered so far again at every
+				// call took Adobe AIR's 61 MB SWF, fed in small pieces,
+				// hours)
+				if s.inf == nil {
+					s.inf = newInflater(s.wbits)
+				}
+				s.inf.feed(s.in.Bytes())
+				s.in.Reset()
+				o, fin, ferr := s.inf.take()
+				s.out = append(s.out, o...)
+				if fin {
+					if ferr != nil && ferr != io.EOF {
+						return zDataError
 					}
-				case s.wbits > 15:
-					r, err = gzip.NewReader(src)
-				default:
-					r, err = zlib.NewReader(src)
-				}
-				if err == nil {
-					out, err = io.ReadAll(r)
-				}
-				if err == io.ErrUnexpectedEOF || err == io.EOF {
-					return zOK // more input to come
-				}
-				if err != nil {
-					return zDataError
+					s.done = true
 				}
 			}
-			s.out, s.done = out, true
+			if s.deflate {
+				s.out, s.done = out, true
+			}
 		}
 		room := m.r32(z + 16)
 		n := min(room, uint32(len(s.out)))
@@ -1115,13 +1431,63 @@ func registerZlib(m *Machine) {
 		}
 		m.Ret(pump(m, z, s, m.Arg(1)))
 	}
+	// uncompress(dest, &destLen, src, srcLen) and compress2: one go
+	reg("_uncompress", func(m *Machine) {
+		dst, lenP, src, n := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
+		r, err := zlib.NewReader(bytes.NewReader(m.bytes(src, n)))
+		if err != nil {
+			m.Ret(zDataError)
+			return
+		}
+		out, err := io.ReadAll(r)
+		if err != nil && err != io.ErrUnexpectedEOF {
+			m.Ret(zDataError)
+			return
+		}
+		room := m.r32(lenP)
+		if uint32(len(out)) > room {
+			copy(m.bytes(dst, room), out)
+			m.w32(lenP, room)
+			m.Ret(zBufError)
+			return
+		}
+		copy(m.bytes(dst, uint32(len(out))), out)
+		m.w32(lenP, uint32(len(out)))
+		m.Ret(zOK)
+	})
+	compress := func(m *Machine) {
+		dst, lenP, src, n := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
+		var b bytes.Buffer
+		w := zlib.NewWriter(&b)
+		w.Write(m.bytes(src, n))
+		w.Close()
+		if uint32(b.Len()) > m.r32(lenP) {
+			m.Ret(zBufError)
+			return
+		}
+		copy(m.bytes(dst, uint32(b.Len())), b.Bytes())
+		m.w32(lenP, uint32(b.Len()))
+		m.Ret(zOK)
+	}
+	reg("_compress", compress)
+	reg("_compress2", compress)
+	reg("_compressBound", func(m *Machine) { n := m.Arg(0); m.Ret(n + n>>12 + n>>14 + n>>25 + 13) })
 	reg("_inflate", step)
 	reg("_deflate", step)
-	end := func(m *Machine) { delete(streams, m.Arg(0)); m.Ret(zOK) }
+	end := func(m *Machine) {
+		if s := streams[m.Arg(0)]; s != nil && s.inf != nil {
+			s.inf.close()
+		}
+		delete(streams, m.Arg(0))
+		m.Ret(zOK)
+	}
 	reg("_inflateEnd", end)
 	reg("_deflateEnd", end)
 	reg("_inflateReset", func(m *Machine) {
 		if s := streams[m.Arg(0)]; s != nil {
+			if s.inf != nil {
+				s.inf.close()
+			}
 			*s = zstream{wbits: s.wbits}
 		}
 		m.Ret(zOK)
@@ -1244,6 +1610,7 @@ func (m *Machine) guestMem() {
 	m.guestRoutine("_strlen", guestStrlen...)
 	m.guestRoutine("_memcmp", guestMemcmp...)
 	m.guestRoutine("_modff", guestModff...)
+	m.guestRoutine("_floor", guestFloor...)
 }
 
 // The routines: __aeabi_memcpy(dest, src, n), __aeabi_memset(dest, n, c),
@@ -1314,52 +1681,24 @@ var guestMemset = []uint32{
 }
 
 // pthread_mutex_lock(mu): a free mutex is taken here (its word becomes
-// the thread's id >> 8 << 16 | 1, the bits 12-15 kept); any other, and a
+// the thread's id >> 8 << 16 | 1, the bits 12-15 kept), and one the
+// thread holds already is counted once more (to 0xfff); another's, and a
 // change another processor beat, go to Hopper.
-var guestMutexLock = []uint32{
-	0xee1d3f70, // 00 mrc p15, 0, r3, c13, c0, 3: the thread's table
-	0xe5133004, // 04 ldr r3, [r3, #-4]: its id
-	0xe1a03423, // 08 lsr r3, r3, #8
-	0xe1a03803, // 0c lsl r3, r3, #16
-	0xe1901f9f, // 10 ldrex r1, [r0]
-	0xe1b02821, // 14 movs r2, r1, lsr #16: taken?
-	0x1a000008, // 18 bne 40
-	0xe1812003, // 1c orr r2, r1, r3
-	0xe3822001, // 20 orr r2, r2, #1
-	0xe180cf92, // 24 strex r12, r2, [r0]
-	0xe35c0000, // 28 cmp r12, #0
-	0x1afffff7, // 2c bne 10
-	0xf57ff05b, // 30 dmb ish
-	0xe3a00000, // 34 mov r0, #0
-	0xe12fff1e, // 38 bx lr
-	0xe1a00000, // 3c
-	0xf57ff01f, // 40 clrex
-	guestHost,  // 44
-	0xe12fff1e, // 48 bx lr
+var guestMutexLock = []uint32{ // (source: guestMutexLockSrc)
+	0xee1d3f70, 0xe5133004, 0xe1a03423, 0xe1a03803, 0xe1901f9f, 0xe1b02821, 0x1a000007, 0xe1812003,
+	0xe3822001, 0xe180cf92, 0xe35c0000, 0x1afffff7, 0xf57ff05b, 0xe3a00000, 0xe12fff1e, 0xe0212003,
+	0xe1b02822, 0x1a000009, 0xe1a02a01, 0xe3720601, 0x0a000006, 0xe2812001, 0xe180cf92, 0xe35c0000,
+	0x1affffea, 0xf57ff05b, 0xe3a00000, 0xe12fff1e, 0xf57ff01f, guestHost, 0xe12fff1e,
 }
 
 // pthread_mutex_unlock(mu): one this thread took once, with nobody
-// waiting, is let go of here; the rest go to Hopper.
-var guestMutexUnlock = []uint32{
-	0xee1d3f70, // 00 mrc p15, 0, r3, c13, c0, 3
-	0xe5133004, // 04 ldr r3, [r3, #-4]
-	0xe1a03423, // 08 lsr r3, r3, #8
-	0xe1a03803, // 0c lsl r3, r3, #16
-	0xf57ff05b, // 10 dmb ish
-	0xe1901f9f, // 14 ldrex r1, [r0]
-	0xe0212003, // 18 eor r2, r1, r3
-	0xe3c22a0e, // 1c bic r2, r2, #0xe000
-	0xe3520001, // 20 cmp r2, #1: this thread's, once, nobody waiting?
-	0x1a000005, // 24 bne 40
-	0xe2012a0e, // 28 and r2, r1, #0xe000
-	0xe180cf92, // 2c strex r12, r2, [r0]
-	0xe35c0000, // 30 cmp r12, #0
-	0x1afffff6, // 34 bne 14
-	0xe3a00000, // 38 mov r0, #0
-	0xe12fff1e, // 3c bx lr
-	0xf57ff01f, // 40 clrex
-	guestHost,  // 44
-	0xe12fff1e, // 48 bx lr
+// waiting, is let go of here, and one it took several times is counted
+// down; the rest go to Hopper.
+var guestMutexUnlock = []uint32{ // (source: guestMutexUnlockSrc)
+	0xee1d3f70, 0xe5133004, 0xe1a03423, 0xe1a03803, 0xf57ff05b, 0xe1901f9f, 0xe0212003, 0xe3c22a0e,
+	0xe3520001, 0x1a000005, 0xe2012a0e, 0xe180cf92, 0xe35c0000, 0x1afffff6, 0xe3a00000, 0xe12fff1e,
+	0xe1b0c822, 0x1a000008, 0xe1a0ca01, 0xe35c0602, 0x3a000005, 0xe2412001, 0xe180cf92, 0xe35c0000,
+	0x1affffeb, 0xe3a00000, 0xe12fff1e, 0xf57ff01f, guestHost, 0xe12fff1e,
 }
 
 // memset(s, c, n), C's (it returns s; the largest are done here)
@@ -1460,3 +1799,132 @@ var guestModff = []uint32{
 	guestHost,  // 50
 	0xe12fff1e, // 54 bx lr
 }
+
+// guestFloor is floor(x) (a double, in r0:r1) by conversions when |x| is
+// under 2^30: the whole part toward zero, less one when that came out
+// above x. Larger numbers, infinities and NaNs go to the function here.
+// (VTech's InnoTab layer calls floor millions of times a second.)
+var guestFloor = []uint32{
+	0xe1a02081, // 00 mov r2, r1, lsl #1
+	0xe1a02aa2, // 04 mov r2, r2, lsr #21: the exponent
+	0xe2422b01, // 08 sub r2, r2, #1024
+	0xe352001e, // 0c cmp r2, #30
+	0xaa000008, // 10 bge 38: the function here
+	0xec410b10, // 14 vmov d0, r0, r1
+	0xeebd1bc0, // 18 vcvt.s32.f64 s2, d0 (toward zero)
+	0xeeb81bc1, // 1c vcvt.f64.s32 d1, s2
+	0xeeb41bc0, // 20 vcmpe.f64 d1, d0
+	0xeef1fa10, // 24 vmrs APSR_nzcv, fpscr
+	0xeeb72b00, // 28 vmov.f64 d2, #1.0
+	0xce311b42, // 2c vsubgt.f64 d1, d1, d2
+	0xec510b11, // 30 vmov r0, r1, d1
+	0xe12fff1e, // 34 bx lr
+	guestHost,  // 38
+	0xe12fff1e, // 3c bx lr
+}
+
+// stdioFlags keeps bionic's FILE flags word (_flags, at 12) telling end
+// of file and error, as the reading calls leave them: bionic's feof and
+// ferror are macros that read it, so code built against them never asks
+// Hopper (a loop "while (!feof(f)) fgets(...)" never ended).
+func stdioFlags(m *Machine) {
+	const sEOF, sERR = 0x20, 0x40
+	for name, arg := range map[string]int{"_fgets": 2, "_fread": 3, "_fgetc": 0, "_getc": 0, "___srget": 0, "_fseek": 0,
+		"_fseeko": 0, "_rewind": 0, "_clearerr": 0, "_ungetc": 1, "_fscanf": 0, "_getline": 2, "_getdelim": 3, "_fgetpos": 0,
+		"_fsetpos": 0, "_fflush": 0} {
+		i, ok := m.importIdx[name]
+		if !ok || m.imports[i].fn == nil {
+			continue
+		}
+		fn, a := m.imports[i].fn, arg
+		m.Register(name, func(m *Machine) {
+			p := m.Arg(a)
+			fn(m)
+			if f := m.fileOf(p); f != nil && m.ok(p, 16) {
+				fl := m.r16(p+12) &^ (sEOF | sERR)
+				if f.eof {
+					fl |= sEOF
+				}
+				if f.err {
+					fl |= sERR
+				}
+				m.w16(p+12, fl)
+			}
+		})
+	}
+}
+
+// The mutex routines' source (assembled with llvm-mc -triple=armv7a):
+// a free mutex, or one the thread holds already (a count below 0xfff), is
+// taken there; one the thread holds is let go of (once with nobody
+// waiting, or one count of several); the rest go to Hopper.
+const guestMutexLockSrc = `	.syntax unified
+	.arm
+lock:
+	mrc	p15, 0, r3, c13, c0, 3
+	ldr	r3, [r3, #-4]
+	lsr	r3, r3, #8
+	lsl	r3, r3, #16
+1:	ldrex	r1, [r0]
+	movs	r2, r1, lsr #16
+	bne	2f
+	orr	r2, r1, r3
+	orr	r2, r2, #1
+	strex	r12, r2, [r0]
+	cmp	r12, #0
+	bne	1b
+	dmb	ish
+	mov	r0, #0
+	bx	lr
+2:	eor	r2, r1, r3
+	lsrs	r2, r2, #16
+	bne	3f
+	lsl	r2, r1, #20
+	cmn	r2, #0x100000
+	beq	3f
+	add	r2, r1, #1
+	strex	r12, r2, [r0]
+	cmp	r12, #0
+	bne	1b
+	dmb	ish
+	mov	r0, #0
+	bx	lr
+3:	clrex
+	.word	0xef000000
+	bx	lr
+`
+
+const guestMutexUnlockSrc = `	.syntax unified
+	.arm
+unlock:
+	mrc	p15, 0, r3, c13, c0, 3
+	ldr	r3, [r3, #-4]
+	lsr	r3, r3, #8
+	lsl	r3, r3, #16
+	dmb	ish
+1:	ldrex	r1, [r0]
+	eor	r2, r1, r3
+	bic	r2, r2, #0xe000
+	cmp	r2, #1
+	bne	2f
+	and	r2, r1, #0xe000
+	strex	r12, r2, [r0]
+	cmp	r12, #0
+	bne	1b
+	mov	r0, #0
+	bx	lr
+2:	lsrs	r12, r2, #16
+	bne	3f
+	lsl	r12, r1, #20
+	cmp	r12, #0x200000
+	blo	3f
+	sub	r2, r1, #1
+	strex	r12, r2, [r0]
+	cmp	r12, #0
+	bne	1b
+	mov	r0, #0
+	bx	lr
+3:	clrex
+	.word	0xef000000
+	bx	lr
+`

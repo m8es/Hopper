@@ -29,7 +29,12 @@ type cFile struct {
 	std   int  // 1 stdout, 2 stderr
 	udp   bool // a datagram socket
 	null  bool // /dev/null: writes vanish
+	rand  bool // /dev/urandom or /dev/random: reads give random bytes
+	pipe  *pipeBuf
 }
+
+// pipeBuf is what one end of a pipe writes and the other reads.
+type pipeBuf struct{ b []byte }
 
 func registerLibc(m *Machine) {
 	o := m.objc
@@ -310,11 +315,11 @@ func registerLibc(m *Machine) {
 		return p
 	}
 	// numbers from text
-	reg("_atoi", func(m *Machine) { n, _ := parseCInt(m.cstring(m.Arg(0)), 10); m.Ret(uint32(int32(n))) })
+	reg("_atoi", func(m *Machine) { n, _ := parseCInt(m.cnum(m.Arg(0)), 10); m.Ret(uint32(int32(n))) })
 	reg("_atol", m.importFn("_atoi"))
-	reg("_atof", func(m *Machine) { f, _ := parseCFloat(m.cstring(m.Arg(0))); m.RetD(f) })
+	reg("_atof", func(m *Machine) { f, _ := parseCFloat(m.cnum(m.Arg(0))); m.RetD(f) })
 	reg("_strtod", func(m *Machine) {
-		s := m.cstring(m.Arg(0))
+		s := m.cnum(m.Arg(0))
 		f, n := parseCFloat(s)
 		if m.Arg(1) != 0 {
 			m.w32(m.Arg(1), m.Arg(0)+uint32(n))
@@ -322,7 +327,7 @@ func registerLibc(m *Machine) {
 		m.RetD(f)
 	})
 	reg("_strtof", func(m *Machine) {
-		s := m.cstring(m.Arg(0))
+		s := m.cnum(m.Arg(0))
 		f, n := parseCFloat(s)
 		if m.Arg(1) != 0 {
 			m.w32(m.Arg(1), m.Arg(0)+uint32(n))
@@ -330,7 +335,7 @@ func registerLibc(m *Machine) {
 		m.RetF(float32(f))
 	})
 	strtol := func(m *Machine) {
-		s := m.cstring(m.Arg(0))
+		s := m.cnum(m.Arg(0))
 		v, n := parseCInt(s, int(m.Arg(2)))
 		if m.Arg(1) != 0 {
 			m.w32(m.Arg(1), m.Arg(0)+uint32(n))
@@ -340,7 +345,7 @@ func registerLibc(m *Machine) {
 	reg("_strtol", strtol)
 	reg("_strtoul", strtol)
 	reg("_strtoll", func(m *Machine) {
-		v, n := parseCInt(m.cstring(m.Arg(0)), int(m.Arg(2)))
+		v, n := parseCInt(m.cnum(m.Arg(0)), int(m.Arg(2)))
 		if m.Arg(1) != 0 {
 			m.w32(m.Arg(1), m.Arg(0)+uint32(n))
 		}
@@ -595,7 +600,19 @@ func registerLibc(m *Machine) {
 	reg("_backtrace", func(m *Machine) { m.Ret(0) })
 	reg("_backtrace_symbols", func(m *Machine) { m.Ret(m.malloc(4)) })
 	reg("_uname", func(m *Machine) {
-		p := m.Arg(0) // 5 fields of 256 bytes
+		p := m.Arg(0)
+		if m.Android != nil {
+			// Linux's struct utsname: 6 fields of 65 bytes (Darwin's
+			// 256-byte fields ran 890 bytes past an Android app's buffer:
+			// Adobe AIR's stack check stopped it)
+			clear(m.bytes(p, 6*65))
+			for i, s := range []string{"Linux", "localhost", "3.4.0", "#1 SMP PREEMPT", "armv7l", "localdomain"} {
+				putStr(p+uint32(i)*65, s)
+			}
+			m.Ret(0)
+			return
+		}
+		// 5 fields of 256 bytes
 		for i, s := range []string{"Darwin", "iPad", "13.0.0", "Darwin Kernel Version 13.0.0", "iPad2,1"} {
 			putStr(p+uint32(i)*256, s)
 		}
@@ -887,6 +904,8 @@ func registerLibc(m *Machine) {
 		c.Jump(c.R[14])
 	})
 	reg("__longjmp", m.importFn("_longjmp"))
+	reg("_sigsetjmp", m.importFn("_setjmp"))
+	reg("_siglongjmp", m.importFn("_longjmp"))
 	// blocks
 	dataSymbols["__NSConcreteStackBlock"] = func(m *Machine) uint32 { return o.blockClass("__NSStackBlock__") }
 	dataSymbols["__NSConcreteGlobalBlock"] = func(m *Machine) uint32 { return o.blockClass("__NSGlobalBlock__") }

@@ -70,8 +70,9 @@ type Machine struct {
 	libs                []*ELFLib   // its libraries
 	jni                 *jniState   // its Java (jni.go)
 	glSetCurrent        func(g *glCtx)
-	rq                  *rasterQueue // triangles waiting to be drawn (glfast.go)
-	gpu                 *gpuState    // the PC's OpenGL, when it draws (gpu.go)
+	glTexImage          func(name uint32, rgba []byte, w, h int) // sets a texture's picture (gles.go)
+	rq                  *rasterQueue                             // triangles waiting to be drawn (glfast.go)
+	gpu                 *gpuState                                // the PC's OpenGL, when it draws (gpu.go)
 	// UseGPU asks for an Android game to be drawn by the PC's graphics
 	// card (set before AndroidStart; Hopper's own drawing stays if the
 	// card can't be used). GPULog is told what came of it.
@@ -92,18 +93,31 @@ type Machine struct {
 	// Android: the cell that holds the running thread's table of
 	// thread-specific values (and, after it, its id), and each thread's
 	// table
-	tlsOn     bool // Android: TPIDRURO holds the running thread's table
-	tlsTables map[uint32]uint32
-	guestCode uint32 // where the next routine of guestRoutine goes
-	importIdx map[string]int
-	heap      allocator
-	aligned   map[uint32]uint32 // memalign's addresses past the start of their block: the block
-	retHit    int               // return traps seen
-	retDone   []bool            // per active Call: its return trap was hit
-	depth     int               // nested calls from Go into guest code
-	Trace     bool
-	Lenient   bool           // unimplemented calls return 0 instead of stopping (for surveying an app)
-	missing   map[string]int // imports called that have no implementation
+	tlsOn       bool // Android: TPIDRURO holds the running thread's table
+	tlsTables   map[uint32]uint32
+	guestCode   uint32 // where the next routine of guestRoutine goes
+	importIdx   map[string]int
+	heap        allocator
+	codesAt     uint32            // where the heap's size codes are in guest memory (Android; guestalloc.go)
+	aligned     map[uint32]uint32 // memalign's addresses past the start of their block: the block
+	retHit      int               // return traps seen
+	retDone     []bool            // per active Call: its return trap was hit
+	depth       int               // nested calls from Go into guest code
+	Trace       bool
+	Lenient     bool   // unimplemented calls return 0 instead of stopping (for surveying an app)
+	lfAct       uint32 // a LeapFrog app's LFMainActivity object (leapfrog.go)
+	iw          bool   // an IceWave game (icewave.go)
+	iwButtons   uint32 // its button word
+	iwSounds    map[int32]*slObject
+	iwNext      int32
+	fp          bool     // a First Playable game (firstplayable.go)
+	na          *naState // a native activity (nativeactivity.go)
+	fpVideoDone bool
+	fpMusic     int32
+	xaPlayers   []*xaObject    // OpenMAX AL media players (openmaxal.go)
+	lfVideo     lfVideo        // the picture LeapFrog's video texture shows (lfvideo.go)
+	slPlayers   []*slObject    // OpenSL ES audio players (opensl.go)
+	missing     map[string]int // imports called that have no implementation
 
 	objc *objcRuntime
 
@@ -246,7 +260,41 @@ func NewMachine(app *App) (*Machine, error) {
 
 type nullBus struct{}
 
-func (nullBus) Read(addr uint32, size int) uint32     { return 0 }
+// Read gives zeros, except in the page Linux maps at the top of every ARM
+// process: its "kuser helpers", small routines at fixed addresses that
+// code built for old ARM cores calls for atomics and the thread pointer
+// (Adobe AIR's runtime calls __kuser_cmpxchg at 0xffff0fc0). The code
+// here is the kernel's own.
+func (nullBus) Read(addr uint32, size int) uint32 {
+	if addr >= 0xffff0f60 {
+		if w, ok := kuserPage[addr&^3]; ok {
+			return w
+		}
+	}
+	return 0
+}
+
+var kuserPage = func() map[uint32]uint32 {
+	p := map[uint32]uint32{}
+	put := func(a uint32, ws ...uint32) {
+		for i, w := range ws {
+			p[a+uint32(i)*4] = w
+		}
+	}
+	// __kuser_cmpxchg64(oldval *, newval *, ptr *)
+	put(0xffff0f60, 0xe92d00f0, 0xe1c040d0, 0xe1c160d0, 0xe1b20f9f, 0xe0303004, 0x00313005,
+		0x01a23f96, 0x03330001, 0x0afffff9, 0xe8bd00f0, 0xe2730000, 0xe12fff1e)
+	// __kuser_memory_barrier
+	put(0xffff0fa0, 0xf57ff05b, 0xe12fff1e)
+	// __kuser_cmpxchg(oldval, newval, ptr): 0 (and C set) if stored
+	put(0xffff0fc0, 0xe1923f9f, 0xe0533000, 0x01823f91, 0x03330001, 0x0afffffa, 0xe2730000, 0xe12fff1e)
+	// __kuser_get_tls
+	put(0xffff0fe0, 0xee1d0f70, 0xe12fff1e)
+	// __kuser_helper_version
+	put(0xffff0ffc, 3)
+	return p
+}()
+
 func (nullBus) Write(addr uint32, size int, v uint32) {}
 
 // stop halts the app with a reason.
@@ -577,6 +625,34 @@ func (m *Machine) cstring(a uint32) string {
 	e := a
 	for e < uint32(len(m.RAM)) && m.RAM[e] != 0 {
 		e++
+	}
+	return string(m.RAM[a:e])
+}
+
+// cnum reads the start of a string a number is parsed from: its leading
+// white space and at most 400 bytes more. A parser that steps through a
+// big text with strtod would otherwise copy the whole rest of the text at
+// each number.
+func (m *Machine) cnum(a uint32) string {
+	if a == 0 || !m.ok(a, 1) {
+		return ""
+	}
+	e := a
+	for e < uint32(len(m.RAM)) && (m.RAM[e] == ' ' || m.RAM[e] >= '\t' && m.RAM[e] <= '\r') {
+		e++
+	}
+	for lim := e + 400; e < uint32(len(m.RAM)) && e < lim && m.RAM[e] != 0; e++ {
+	}
+	return string(m.RAM[a:e])
+}
+
+// cstringMax reads a string of at most n bytes.
+func (m *Machine) cstringMax(a uint32, n int) string {
+	if a == 0 || !m.ok(a, 1) {
+		return ""
+	}
+	e := a
+	for lim := a + uint32(n); e < uint32(len(m.RAM)) && e < lim && m.RAM[e] != 0; e++ {
 	}
 	return string(m.RAM[a:e])
 }

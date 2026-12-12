@@ -16,6 +16,8 @@ type eglState struct {
 	frame   []byte // the last frame shown, RGBA top-down
 	back    []byte // the picture being copied out for the next (rasterWorkers)
 	frames  int    // frames shown so far
+	// the card was tried for an OpenGL ES 2 context (startGPUFor)
+	gpuTried bool
 }
 
 const (
@@ -174,6 +176,13 @@ func registerEGL(m *Machine) {
 		m.Ret(1)
 	})
 	reg("_eglCreateContext", func(m *Machine) {
+		api := uint32(1) // EGL_CONTEXT_CLIENT_VERSION, 1 if not given
+		for a := m.Arg(3); a != 0 && m.r32(a) != 0x3038; a += 8 {
+			if m.r32(a) == 0x3098 {
+				api = m.r32(a + 4)
+			}
+		}
+		m.startGPUFor(api)
 		var share *glShare
 		if s := e.ctxs[m.Arg(2)]; s != nil {
 			share = s.share
@@ -201,6 +210,28 @@ func registerEGL(m *Machine) {
 		m.Ret(1)
 	})
 	reg("_eglGetCurrentContext", func(m *Machine) { m.Ret(e.cur) })
+	// eglQueryContext(display, context, attribute, &value): engines ask it
+	// to tell whether their context still lives
+	reg("_eglQueryContext", func(m *Machine) {
+		g := e.ctxs[m.Arg(1)]
+		if g == nil {
+			m.Ret(0)
+			return
+		}
+		v := uint32(1) // EGL_CONFIG_ID: the first config
+		switch m.Arg(2) {
+		case 0x3097: // EGL_CONTEXT_CLIENT_TYPE
+			v = 0x30A0 // EGL_OPENGL_ES_API
+		case 0x3098: // EGL_CONTEXT_CLIENT_VERSION
+			v = g.api
+		case 0x3086: // EGL_RENDER_BUFFER
+			v = 0x3084 // EGL_BACK_BUFFER
+		}
+		if p := m.Arg(3); p != 0 {
+			m.w32(p, v)
+		}
+		m.Ret(1)
+	})
 	reg("_eglGetCurrentSurface", func(m *Machine) {
 		if e.cur == 0 {
 			m.Ret(0)
@@ -288,11 +319,6 @@ func registerEGL(m *Machine) {
 	reg("_ANativeWindow_getFormat", func(m *Machine) { m.Ret(1) })
 	reg("_ANativeWindow_setBuffersGeometry", func(m *Machine) { m.Ret(0) })
 	reg("_ANativeWindow_lock", func(m *Machine) { m.Ret(0xffffffea) })
-	// the app's looper never has events of its own (input comes through
-	// Java): ALOOPER_POLL_TIMEOUT, else a loop that polls until it gets
-	// none never ends
-	reg("_ALooper_pollAll", func(m *Machine) { m.Ret(0xfffffffd) })
-	reg("_ALooper_pollOnce", func(m *Machine) { m.Ret(0xfffffffd) })
 	reg("_ANativeWindow_unlockAndPost", func(m *Machine) { m.Ret(0) })
 }
 

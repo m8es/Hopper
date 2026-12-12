@@ -13,6 +13,7 @@ import (
 
 const (
 	glTEXTURE_2D       = 0x0DE1
+	glTEXTURE_EXTERNAL = 0x8D65 // GL_TEXTURE_EXTERNAL_OES: Android's video and camera pictures, drawn as 2D textures
 	glBLEND            = 0x0BE2
 	glALPHA_TEST       = 0x0BC0
 	glDEPTH_TEST       = 0x0B71
@@ -281,6 +282,15 @@ func registerGL(m *Machine) {
 		reg("_"+name+"OES", fn)
 	}
 	m.glSetCurrent = func(g *glCtx) { cur = g }
+	m.glTexImage = func(name uint32, rgba []byte, w, h int) {
+		g := c()
+		t := g.share.tex[name]
+		if t == nil {
+			t = &glTex{minF: 0x2601, magF: 0x2601, wrapS: 0x812F, wrapT: 0x812F}
+			g.share.tex[name] = t
+		}
+		t.w, t.h, t.format, t.pix = w, h, 0x1908, rgba // a new slice: queued draws keep the old one
+	}
 	// ---- EAGL ----
 	ctxCls := o.defineHost("EAGLContext", "NSObject", 4)
 	sg := o.defineHost("EAGLSharegroup", "NSObject", 4)
@@ -392,7 +402,7 @@ func registerGL(m *Machine) {
 	reg("_glGetError", func(m *Machine) { g := c(); m.Ret(g.err); g.err = 0 })
 	reg("_glEnable", func(m *Machine) {
 		g := c()
-		if m.Arg(0) == glTEXTURE_2D {
+		if t := m.Arg(0); t == glTEXTURE_2D || t == glTEXTURE_EXTERNAL {
 			g.texOn[g.active] = true
 			return
 		}
@@ -400,7 +410,7 @@ func registerGL(m *Machine) {
 	})
 	reg("_glDisable", func(m *Machine) {
 		g := c()
-		if m.Arg(0) == glTEXTURE_2D {
+		if t := m.Arg(0); t == glTEXTURE_2D || t == glTEXTURE_EXTERNAL {
 			g.texOn[g.active] = false
 			return
 		}
@@ -408,11 +418,16 @@ func registerGL(m *Machine) {
 	})
 	reg("_glIsEnabled", func(m *Machine) {
 		g := c()
-		if m.Arg(0) == glTEXTURE_2D {
+		switch v := m.Arg(0); v {
+		case glTEXTURE_2D, glTEXTURE_EXTERNAL:
 			m.Ret(b2w(g.texOn[g.active]))
-			return
+		case glTEXCOORD_ARRAY:
+			m.Ret(b2w(g.texArr[g.clientAct]))
+		case 0x8074, 0x8075, 0x8076: // the vertex, normal and colour arrays
+			m.Ret(b2w(g.arrays[v]))
+		default:
+			m.Ret(b2w(g.enabled[v]))
 		}
-		m.Ret(b2w(g.enabled[m.Arg(0)]))
 	})
 	reg("_glEnableClientState", func(m *Machine) {
 		g := c()
@@ -668,18 +683,42 @@ func registerGL(m *Machine) {
 		}
 		return []int32{0}
 	}
+	// the write masks: an engine that caches GL's state reads them at
+	// start and puts them back before it draws
+	masks := func(g *glCtx, pname uint32) ([]int32, bool) {
+		switch pname {
+		case 0x0C23: // COLOR_WRITEMASK
+			var v []int32
+			for _, b := range g.colorMask {
+				v = append(v, int32(b2w(b)))
+			}
+			return v, true
+		case 0x0B72: // DEPTH_WRITEMASK
+			return []int32{int32(b2w(g.depthMask))}, true
+		case 0x0B98, 0x8CA5: // STENCIL_WRITEMASK, STENCIL_BACK_WRITEMASK
+			return []int32{int32(g.st.writeMask)}, true
+		}
+		return nil, false
+	}
 	reg("_glGetIntegerv", func(m *Machine) {
-		for i, v := range ints(c(), m.Arg(0)) {
-			m.w32(m.Arg(1)+uint32(i)*4, uint32(v))
+		g := c()
+		v, ok := masks(g, m.Arg(0))
+		if !ok {
+			v = ints(g, m.Arg(0))
+		}
+		for i, x := range v {
+			m.w32(m.Arg(1)+uint32(i)*4, uint32(x))
 		}
 	})
 	reg("_glGetBooleanv", func(m *Machine) {
 		g := c()
-		v := g.enabled[m.Arg(0)]
-		if m.Arg(0) == 0x0B72 {
-			v = g.depthMask
+		if v, ok := masks(g, m.Arg(0)); ok {
+			for i, x := range v {
+				m.w8(m.Arg(1)+uint32(i), byte(b2w(x != 0)))
+			}
+			return
 		}
-		m.w8(m.Arg(1), byte(b2w(v)))
+		m.w8(m.Arg(1), byte(b2w(g.enabled[m.Arg(0)])))
 	})
 	reg("_glGetFloatv", func(m *Machine) {
 		g := c()
@@ -963,6 +1002,63 @@ func registerGL(m *Machine) {
 			e.scaleA = f
 		}
 	}
+	// glGetTexEnv{iv,fv,xv}: what glTexEnv set (LeapFrog's engine saves
+	// and puts back the mode around its drawing)
+	envGet := func(m *Machine, put func(i uint32, v float32, enum bool)) {
+		g := c()
+		e := &g.env[g.active]
+		if m.Arg(0) != 0x2300 {
+			return
+		}
+		switch p := m.Arg(1); {
+		case p == 0x2200:
+			put(0, float32(e.mode), true)
+		case p == 0x2201:
+			for i, v := range e.color {
+				put(uint32(i), v, false)
+			}
+		case p == 0x8571:
+			put(0, float32(e.combRGB), true)
+		case p == 0x8572:
+			put(0, float32(e.combA), true)
+		case p >= 0x8580 && p <= 0x8582:
+			put(0, float32(e.srcRGB[p-0x8580]), true)
+		case p >= 0x8588 && p <= 0x858A:
+			put(0, float32(e.srcA[p-0x8588]), true)
+		case p >= 0x8590 && p <= 0x8592:
+			put(0, float32(e.opRGB[p-0x8590]), true)
+		case p >= 0x8598 && p <= 0x859A:
+			put(0, float32(e.opA[p-0x8598]), true)
+		case p == 0x8573:
+			put(0, e.scaleRGB, false)
+		case p == 0x0D1C:
+			put(0, e.scaleA, false)
+		}
+	}
+	reg("_glGetTexEnviv", func(m *Machine) {
+		out := m.Arg(2)
+		envGet(m, func(i uint32, v float32, enum bool) {
+			if !enum && i < 4 && m.Arg(1) == 0x2201 { // colours map [0,1] to the whole int range
+				m.w32(out+4*i, uint32(int32(float64(v)*2147483647)))
+				return
+			}
+			m.w32(out+4*i, uint32(int32(v)))
+		})
+	})
+	reg("_glGetTexEnvfv", func(m *Machine) {
+		out := m.Arg(2)
+		envGet(m, func(i uint32, v float32, _ bool) { m.w32(out+4*i, math.Float32bits(v)) })
+	})
+	reg("_glGetTexEnvxv", func(m *Machine) {
+		out := m.Arg(2)
+		envGet(m, func(i uint32, v float32, enum bool) {
+			if enum {
+				m.w32(out+4*i, uint32(v))
+				return
+			}
+			m.w32(out+4*i, uint32(int32(v*65536)))
+		})
+	})
 	reg("_glTexEnvi", func(m *Machine) { envSet(m, m.Arg(2), float32(m.Arg(2))) })
 	reg("_glTexEnvf", func(m *Machine) { envSet(m, uint32(m.ArgF(2)), m.ArgF(2)) })
 	reg("_glTexEnvx", func(m *Machine) { envSet(m, m.Arg(2), float32(int32(m.Arg(2)))/65536) })
@@ -1240,6 +1336,13 @@ func registerGL(m *Machine) {
 	// ---- drawing ----
 	reg("_glClear", func(m *Machine) {
 		g := c()
+		if m.Android != nil && m.Android.IsLeapFrogApp() {
+			// A clear stands for a picture's worth of the GPU's time
+			// on the app's clock: titles that wait by drawing over and
+			// over until the time is up (a LeapFrog transition) would
+			// otherwise spin, their drawing costing no time at all.
+			m.skew += 2e-3
+		}
 		col, dep := g.target(g.drawFBO)
 		if col == nil {
 			return

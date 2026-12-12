@@ -81,6 +81,7 @@ var (
 	pFindWindowW        = user32.NewProc("FindWindowW")
 	dwmapi              = syscall.NewLazyDLL("dwmapi.dll")
 	pDwmFlush           = dwmapi.NewProc("DwmFlush")
+	pDwmTimingInfo      = dwmapi.NewProc("DwmGetCompositionTimingInfo")
 )
 
 const (
@@ -408,7 +409,23 @@ func paint(hwnd uintptr, sf *surface, stamp func() uint64, draw func(*ui.Canvas)
 	hdc, _, _ := pBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 	if c := sf.canvas; c != nil {
 		sf.lastStamp, sf.forceDraw = stamp(), false
+		if sf == &playSurf {
+			app.GPUScale = !presentOff && presentErr == "" && scaleErr == "" && app.GPUPresent() && os.Getenv("HOPPER_GPUSCALE") != "0"
+		}
 		draw(c)
+		if sf == &playSurf && app.GPUPic.Valid && presentScaledPlay(hwnd, &app.GPUPic, c.W, c.H) {
+			pEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+			return
+		}
+		if sf == &playSurf && app.GPUPic.Valid {
+			// the card couldn't enlarge it: drawn again on the canvas
+			app.GPUScale = false
+			draw(c)
+		}
+		if sf == &playSurf && presentPlay(hwnd, c.Pix, c.W, c.H) {
+			pEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+			return
+		}
 		bi := bitmapInfoHeader{biWidth: int32(c.W), biHeight: -int32(c.H), biPlanes: 1, biBitCount: 32}
 		bi.biSize = uint32(unsafe.Sizeof(bi))
 		pSetDIBitsToDevice.Call(hdc, 0, 0, uintptr(c.W), uintptr(c.H), 0, 0, 0, uintptr(c.H),
@@ -550,13 +567,18 @@ func playProc(hwnd, m, wp, lp uintptr) (ret uintptr) {
 		playSurf.forceDraw = true
 		return 0
 	case wmPaint:
+		t0 := time.Now()
 		paint(hwnd, &playSurf, app.PlayStamp, app.DrawPlay)
+		if sess := app.Sess; sess != nil {
+			sess.Painted(time.Since(t0))
+		}
 		return 0
 	case wmClose:
 		pDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
 		// Closing the game's window switches the tablet off (and saves it).
+		closePresenter()
 		hwndPlay = 0
 		app.Fullscreen = false
 		app.PlayClosed()
@@ -720,7 +742,7 @@ func main() {
 					compositor = false
 					continue
 				}
-				if app.NewFrame() {
+				if count, hz := dwmRefresh(); app.NewFrameCounted(count, hz) {
 					pInvalidateRect.Call(hwndPlay, 0, 0)
 				}
 				continue
@@ -762,4 +784,37 @@ func fnv32(s string) uint32 {
 		h = (h ^ uint32(s[i])) * 16777619
 	}
 	return h
+}
+
+// dwmRefresh asks the desktop compositor which of the monitor's refreshes
+// this is and the monitor's rate (DWM_TIMING_INFO's cRefresh and
+// rateRefresh); 0, 0 when it won't say.
+var dwmInfoSize uint32
+
+func dwmRefresh() (uint64, float64) {
+	if pDwmTimingInfo.Find() != nil || dwmInfoSize == 1 {
+		return 0, 0
+	}
+	var buf [512]byte // DWM_TIMING_INFO, packed: cbSize 0, rateRefresh 4, cRefresh 36
+	sizes := []uint32{dwmInfoSize}
+	if dwmInfoSize == 0 {
+		sizes = []uint32{292, 300, 296, 288, 304}
+	}
+	for _, n := range sizes {
+		*(*uint32)(unsafe.Pointer(&buf[0])) = n
+		if r, _, _ := pDwmTimingInfo.Call(0, uintptr(unsafe.Pointer(&buf[0]))); int32(r) >= 0 {
+			dwmInfoSize = n
+			num := *(*uint32)(unsafe.Pointer(&buf[4]))
+			den := *(*uint32)(unsafe.Pointer(&buf[8]))
+			count := *(*uint64)(unsafe.Pointer(&buf[36]))
+			if den == 0 || num == 0 {
+				return 0, 0
+			}
+			return count, float64(num) / float64(den)
+		}
+	}
+	if dwmInfoSize == 0 {
+		dwmInfoSize = 1 // none accepted: don't ask again
+	}
+	return 0, 0
 }

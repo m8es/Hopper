@@ -1328,6 +1328,13 @@ func (m *Machine) gl2Draw(g *glCtx, mode uint32, idx []int) {
 		for i := 1; i+1 < n; i++ {
 			tri(idx[0], idx[i], idx[i+1])
 		}
+	case 1, 2, 3:
+		lines(mode, idx, func(a, b int) {
+			if a < 0 || b < 0 || a > maxI || b > maxI || fp.skip {
+				return
+			}
+			d.line(*vert(a), *vert(b))
+		})
 	case 0:
 		for _, i := range idx {
 			if i < 0 || i > maxI {

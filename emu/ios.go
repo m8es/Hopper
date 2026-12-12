@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,9 +23,14 @@ import (
 // saves goes to Storage\iOS\<bundle ID>.
 
 type iosCore struct {
-	m         *ios.Machine
-	app       *ios.App
-	droid     *ios.AndroidApp // a Smart Cycle game (smartcycle.go) instead of an iOS app
+	m      *ios.Machine
+	app    *ios.App
+	droid  *ios.AndroidApp // a Smart Cycle game (smartcycle.go) instead of an iOS app
+	lf     bool            // the Android app is a LeapFrog tablet app (leapfrogapps.go)
+	lfKeys struct {
+		mu sync.Mutex
+		q  []lfKey
+	}
 	bike      *bikeKeys
 	touchDown bool
 	pix       []byte
@@ -38,6 +44,7 @@ type iosCore struct {
 	ring   [4]heldFrame
 	held   uint64 // pictures put in ring
 	shown  uint64 // the one iosFrame last showed, +1
+	disp   dispStats
 }
 
 // heldFrame is a picture held back to be shown at due (iosFrame).
@@ -46,6 +53,9 @@ type heldFrame struct {
 	w, h int
 	due  time.Time
 	seq  uint64 // its number, +1
+	// in step with the monitor (VsyncLock): the refresh it is due at
+	dueTick uint64
+	locked  bool
 }
 
 // SmoothFrames is how many pictures a Smart Cycle game is kept ahead of
@@ -142,6 +152,8 @@ func StartIOS(path, storageDir string) (*Session, error) {
 	if os.Getenv("HOPPER_GPU") != "0" {
 		m.UseGPU = true
 		m.GPULog = gpuLogger("iOS app")
+		// the card's finished shader programs are kept for the next run
+		ios.ShaderCacheDir = filepath.Join(dir, "ShaderCache")
 	}
 	c := &iosCore{m: m, app: a}
 	w, h := m.UprightSize()
@@ -192,6 +204,10 @@ func (s *Session) iosLoop() {
 	started := false
 	helpers, steps := 0, 0  // helper processors still to start, frames run
 	var lastStart time.Time // when the previous frame began
+	// in step with the monitor (vsyncStep): refreshes a frame lasts, the
+	// time that is, and the refresh the next frame begins at
+	lockN, lockDt, nextTick := 0, time.Duration(0), uint64(0)
+	var gameTime time.Duration // the games' time this second, for the speed
 	beat := new(atomic.Int64)
 	beat.Store(time.Now().UnixNano())
 	go hangWatch(s.stop, beat, s.io.m)
@@ -203,6 +219,7 @@ func (s *Session) iosLoop() {
 		}
 		iterAt := time.Now()
 		due := next // when this frame was meant to start
+		startTick := nextTick
 		beat.Store(iterAt.UnixNano())
 		s.mu.Lock()
 		paused, turbo := s.paused, s.turbo
@@ -212,7 +229,11 @@ func (s *Session) iosLoop() {
 			ok := s.guard(func() {
 				if !started {
 					started = true
-					if c.droid != nil {
+					if c.lf {
+						if err := m.LeapFrogStart(); err != nil && m.Halt == "" {
+							m.Halt = err.Error()
+						}
+					} else if c.droid != nil {
 						cores, _ := strconv.Atoi(DefaultCores)
 						if v, err := strconv.Atoi(os.Getenv("HOPPER_CORES")); err == nil && v >= 1 && v <= 8 {
 							cores = v
@@ -253,8 +274,15 @@ func (s *Session) iosLoop() {
 						dt = frame
 					}
 				}
+				if lockN > 0 {
+					dt = lockDt // exactly the refreshes it will be on the screen
+					gameTime += dt
+				}
 				lastStart = iterAt
-				if c.droid != nil {
+				if c.lf {
+					c.lfTakeKeys()
+					m.LeapFrogStep(dt)
+				} else if c.droid != nil {
 					if steps++; helpers > 0 && steps >= helperAfter && m.Halt == "" {
 						m.StartHelperCores(helpers, m.CPU.JITStats() != "")
 						helpers = 0
@@ -294,11 +322,13 @@ func (s *Session) iosLoop() {
 					}
 				})
 				s.nativeW, s.nativeH = c.w, c.h
-				if c.smooth > 0 && c.droid != nil {
+				if (c.smooth > 0 || lockN > 0) && c.droid != nil {
 					f := &c.ring[c.held%uint64(len(c.ring))]
 					f.pix = append(f.pix[:0], c.pix...)
 					f.w, f.h = c.w, c.h
 					f.due = due.Add(time.Duration(c.smooth+1) * frame)
+					f.locked = lockN > 0
+					f.dueTick = startTick + uint64(lockN*(c.smooth+1))
 					c.held++
 					f.seq = c.held
 				}
@@ -324,20 +354,43 @@ func (s *Session) iosLoop() {
 			continue
 		}
 		winFrames++
+		// a Smart Cycle game in step with the monitor: the next frame
+		// begins lockN refreshes after this one (at once if it is behind;
+		// much further behind, it starts again from the present refresh)
+		if n, d := s.vsyncStep(); n > 0 && c.droid != nil && !turbo && s.slowBy() == 1 {
+			cur := s.vb.tick.Load()
+			if lockN == 0 || nextTick == 0 {
+				nextTick = cur
+			}
+			nextTick += uint64(n)
+			if cur > nextTick+uint64(n*(c.smooth+2)) {
+				nextTick = cur + uint64(n)
+			}
+			lockN, lockDt = n, d
+			if s.waitVblanks(nextTick) {
+				next = time.Now()
+				goto timed
+			}
+		}
+		lockN, nextTick = 0, 0
 		next = next.Add(frame * s.slowBy())
-		now := time.Now()
-		if turbo {
+		if now := time.Now(); turbo {
 			next = now
 		} else if d := next.Sub(now); d > 0 {
 			s.sleepUntil(next)
 		} else if d < -200*time.Millisecond {
 			next = now
 		}
+	timed:
 		if el := time.Since(winStart); el >= time.Second {
 			s.mu.Lock()
-			s.setSpeed(float64(winFrames) * float64(frame) / float64(el))
+			if gameTime > 0 {
+				s.setSpeed(float64(gameTime) / float64(el))
+			} else {
+				s.setSpeed(float64(winFrames) * float64(frame) / float64(el))
+			}
 			s.mu.Unlock()
-			winStart, winFrames = time.Now(), 0
+			winStart, winFrames, gameTime = time.Now(), 0, 0
 		}
 	}
 }
@@ -359,7 +412,11 @@ func (s *Session) iosFrame() (pix []byte, w, h int, on bool, gen uint64) {
 			if f.seq == 0 || f.seq+uint64(len(c.ring)) <= c.held {
 				continue // empty, or written over
 			}
-			if !f.due.After(now) && (pick == nil || f.seq > pick.seq) {
+			isDue := !f.due.After(now)
+			if f.locked {
+				isDue = f.dueTick <= s.vb.tick.Load()
+			}
+			if isDue && (pick == nil || f.seq > pick.seq) {
 				pick = f
 			}
 			if oldest == nil || f.seq < oldest.seq {
@@ -377,6 +434,7 @@ func (s *Session) iosFrame() (pix []byte, w, h int, on bool, gen uint64) {
 		}
 		if pick != nil {
 			if pick.seq != c.shown {
+				c.disp.newPicture(s.vb.tick.Load(), pick.locked)
 				if len(s.frame) != len(pick.pix) {
 					s.frame = make([]byte, len(pick.pix))
 				}
@@ -416,6 +474,11 @@ func (s *Session) iosTouch(x, y int, down bool) {
 			return
 		}
 		c.touchDown = down
+		if c.lf {
+			kind := map[int]int{0: 0, 1: 2, 2: 1}[act] // down, up, move as LeapFrogTouch names them
+			s.guard(func() { c.m.LeapFrogTouch(kind, float64(x), float64(y)) })
+			return
+		}
 		s.guard(func() { c.m.AndroidTouch(act, float32(x), float32(y)) })
 		return
 	}

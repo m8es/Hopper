@@ -123,6 +123,23 @@ func (m *Machine) boot() {
 // UseTranslator turns on the ARM translator; false when it cannot be used.
 func (m *Machine) UseTranslator() bool { return m.CPU.EnableJIT() }
 
+// runSlice runs n instructions. Code in the SRAM (the loader that copies a
+// cartridge's kernel over the system software) runs an instruction at a
+// time, and when it jumps back into RAM every translation is forgotten:
+// the code there is new.
+func (m *Machine) runSlice(n int) {
+	for n > 0 && m.CPU.R[15]>>16 == sramBase>>16 {
+		m.CPU.Run(1)
+		n--
+		if m.CPU.R[15]>>16 != sramBase>>16 {
+			m.CPU.JITInvalidate(0, RAMSize)
+		}
+	}
+	if n > 0 {
+		m.CPU.Run(n)
+	}
+}
+
 // InsertCart puts a cartridge in (nil takes it out).
 func (m *Machine) InsertCart(c []byte) {
 	m.Cart = c
@@ -505,7 +522,7 @@ func (m *Machine) timerOn() bool { return m.regs[0xC0020040]&0x8000 != 0 }
 func (m *Machine) RunFrame() {
 	const slices = timerHz / 60
 	for i := 0; i < slices; i++ {
-		m.CPU.Run(InsPerFrame / slices)
+		m.runSlice(InsPerFrame / slices)
 		if m.timerOn() {
 			m.raise(irqTimer)
 		}

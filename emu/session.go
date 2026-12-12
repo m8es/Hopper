@@ -181,7 +181,10 @@ type Session struct {
 	fon       bool
 	vsyncs    atomic.Uint64
 	frameCh   chan struct{}
-	chunkOK   bool
+	// the monitor's refreshes as the window sees them (Vblank): how many,
+	// when the last was, the time between them (smoothed), and a signal
+	vb      vblank
+	chunkOK bool
 	// recovered: the newest storage was damaged or missing and the copy
 	// before it was used (Recovered reports it once)
 	recovered bool
@@ -955,6 +958,148 @@ func (s *Session) composeFrame() {
 // second of tablet time) or the timeout passes, and reports which.
 // FrameSignal is the channel FrameTick waits on.
 func (s *Session) FrameSignal() <-chan struct{} { return s.frameCh }
+
+// vblank follows the monitor's refreshes.
+type vblank struct {
+	tick   atomic.Uint64
+	last   atomic.Int64 // UnixNano of the latest
+	period atomic.Int64 // ns between refreshes, smoothed; 0 until known
+	// (only the window's refresh thread uses these)
+	est      int64  // when the latest refresh should have come
+	dwmCount uint64 // the compositor's refresh number last told
+	ch       chan struct{}
+	once     sync.Once
+}
+
+func (v *vblank) signal() chan struct{} {
+	v.once.Do(func() { v.ch = make(chan struct{}, 1) })
+	return v.ch
+}
+
+// Vblank tells the session the monitor has just begun a refresh (the
+// window calls it on each one it waits for). Smart Cycle games can then
+// run in step with the monitor (VsyncLock).
+func (s *Session) Vblank(t time.Time) {
+	v := &s.vb
+	now := t.UnixNano()
+	ticks := int64(1)
+	if prev := v.last.Load(); prev != 0 {
+		// refreshes between 2.5 and 40 ms apart (400 to 25 Hz) count;
+		// longer gaps (the window hidden, a stall) start afresh. The time
+		// is counted from the refresh as it should have come (est), so a
+		// late wake-up counts the refreshes it missed, and the early one
+		// after it doesn't count twice. The period is learnt from single
+		// gaps alone (never from the count, which it decides).
+		d := now - prev
+		p := v.period.Load()
+		switch {
+		case d < 0 || d > 40_000_000:
+			v.est = now
+		case p == 0:
+			if d >= 2_500_000 {
+				v.period.Store(d)
+			}
+			v.est = now
+		default:
+			k := (now - v.est + p/4) / p
+			if k <= 0 {
+				return // the same refresh again
+			}
+			ticks = min(k, 8)
+			v.est += k * p
+			v.est += (now - v.est) / 16 // keep to the refreshes' phase
+			if d > p*3/4 && d < p*5/4 || v.tick.Load() < 16 && d >= 2_500_000 {
+				v.period.Store(p + (d-p)/32)
+			}
+		}
+	} else {
+		v.est = now
+	}
+	v.last.Store(now)
+	v.tick.Add(uint64(ticks))
+	select {
+	case v.signal() <- struct{}{}:
+	default:
+	}
+}
+
+// VblankCount is Vblank told by the desktop compositor the number of the
+// monitor's refresh (count, ever rising) and the monitor's rate: exact,
+// with nothing to estimate.
+func (s *Session) VblankCount(count uint64, hz float64, t time.Time) {
+	v := &s.vb
+	if hz < 25 || hz > 1000 {
+		s.Vblank(t)
+		return
+	}
+	v.period.Store(int64(float64(time.Second) / hz))
+	v.last.Store(t.UnixNano())
+	v.est = t.UnixNano()
+	// the refreshes counted so far go on from where they are, by the
+	// compositor's count (a first count, or one that went back, only sets
+	// where counting starts)
+	if c := v.dwmCount; c != 0 && count > c && count-c <= 64 {
+		v.tick.Add(count - c)
+	} else if c == 0 || count != c {
+		v.tick.Add(1)
+	}
+	v.dwmCount = count
+	select {
+	case v.signal() <- struct{}{}:
+	default:
+	}
+}
+
+// VsyncLock (HOPPER_VSYNC=0 turns it off) has Smart Cycle games run a
+// frame every few of the monitor's refreshes rather than on a 60 Hz
+// clock of their own: the most frames a second up to 75 that divide the
+// refresh rate evenly (60 on a 60 Hz or 120 Hz monitor, 55 on 165 Hz, 72
+// on 144 Hz), each covering exactly the time it is on the screen. Unity
+// games run right at any frame rate, so every picture stays up for the
+// same number of refreshes, with no 3-3-3-2 pattern and no drift.
+var VsyncLock = true
+
+// RefreshHz, when not 0, is the monitor's refresh rate as the player set
+// it (Settings), used in place of the measured one to choose how many
+// refreshes a frame lasts (a compositor can run at another monitor's rate).
+var RefreshHz float64
+
+// vsyncStep is how many refreshes a frame lasts and how long that is, or
+// 0 when the monitor's refreshes aren't known (no compositor, the window
+// hidden, a stall).
+func (s *Session) vsyncStep() (int, time.Duration) {
+	if !VsyncLock || os.Getenv("HOPPER_VSYNC") == "0" {
+		return 0, 0
+	}
+	p := time.Duration(s.vb.period.Load()) // the refreshes as measured
+	if p <= 0 || time.Since(time.Unix(0, s.vb.last.Load())) > 100*time.Millisecond {
+		return 0, 0
+	}
+	choose := p
+	if RefreshHz > 0 {
+		choose = time.Duration(float64(time.Second) / RefreshHz)
+	}
+	n := 1
+	for time.Second/(choose*time.Duration(n)) > 75 {
+		n++
+	}
+	return n, p * time.Duration(n)
+}
+
+// waitVblanks waits for the monitor's refresh number tick; false if the
+// refreshes stopped coming (then the caller keeps time itself).
+func (s *Session) waitVblanks(tick uint64) bool {
+	for s.vb.tick.Load() < tick {
+		select {
+		case <-s.vb.signal():
+		case <-s.stop:
+			return true
+		case <-time.After(100 * time.Millisecond):
+			return false
+		}
+	}
+	return true
+}
 
 func (s *Session) FrameTick(timeout time.Duration) bool {
 	select {

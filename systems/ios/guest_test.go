@@ -232,11 +232,13 @@ func TestGuestMutex(t *testing.T) {
 			{true, 0, 0x2300, 0, 0x230001},
 			{true, 0x4000, 0x1000, 0, 0x104001},       // a recursive one's initial word
 			{true, 0x1000, 0x2300, 0, 0x231001},       // free, others waiting: they still are
-			{true, 0x230001, 0x2300, 0x77, 0x230001},  // its own: Hopper counts
+			{true, 0x230001, 0x2300, 0, 0x230002},     // its own: counted here
+			{true, 0x235fff, 0x2300, 0x77, 0x235fff},  // its own, the count full: Hopper
 			{true, 0x240001, 0x2300, 0x77, 0x240001},  // another's
 			{false, 0x230001, 0x2300, 0, 0},           // its own, once
 			{false, 0x234001, 0x2300, 0, 0x4000},      // keeps the type
-			{false, 0x230002, 0x2300, 0x77, 0x230002}, // twice: Hopper
+			{false, 0x230002, 0x2300, 0, 0x230001},    // twice: once less
+			{false, 0x235003, 0x2300, 0, 0x235002},    // thrice, waiters: once less
 			{false, 0x231001, 0x2300, 0x77, 0x231001}, // waiters: Hopper wakes them
 			{false, 0x240001, 0x2300, 0x77, 0x240001}, // another's
 		} {
@@ -247,6 +249,21 @@ func TestGuestMutex(t *testing.T) {
 			r0, w := run(jit, code, k.word, k.id)
 			if r0 != k.r0 || w != k.wordThen {
 				t.Errorf("lock %v word %#x by %#x (translated %v): r0 %#x word %#x, want %#x %#x", k.lock, k.word, k.id, jit, r0, w, k.r0, k.wordThen)
+			}
+		}
+	}
+}
+
+// guestFloor gives floor's answer for numbers under 2^30 (large ones go
+// to Hopper).
+func TestGuestFloor(t *testing.T) {
+	for _, jit := range []bool{false, true} {
+		for _, x := range []float64{0, 0.5, -0.5, 1, -1, 2.75, -2.75, 123456.78, -8388607.5, 1e-300, -1e-300, 0.999999, -0.999999, 1073741823.5, -1073741823.5, 3, -3} {
+			b := math.Float64bits(x)
+			c, _ := guestRun(t, jit, guestFloor, func([]byte) {}, uint32(b), uint32(b>>32), 0)
+			got := math.Float64frombits(uint64(c.R[0]) | uint64(c.R[1])<<32)
+			if got != math.Floor(x) {
+				t.Errorf("floor(%v) (translated %v) = %v, want %v", x, jit, got, math.Floor(x))
 			}
 		}
 	}

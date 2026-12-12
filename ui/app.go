@@ -14,7 +14,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.33.32"
+const Version = "0.34.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -100,6 +100,11 @@ type Settings struct {
 	// Smart Cycle: pictures held back so a slow frame is made up before
 	// it shows (0-2; emu.SmoothFrames)
 	SmartSmooth int `json:"smartCycleSmoothFrames"`
+	// RefreshRate is refreshRates' index: the monitor's refresh rate that
+	// Smart Cycle games keep step with (0 measured, the last off)
+	RefreshRate int `json:"refreshRate"`
+	// NoGPUPresent draws the play window with GDI instead of the graphics card
+	NoGPUPresent bool `json:"gpuPresentOff"`
 	// Updates
 	NoUpdateCheck   bool              `json:"noUpdateCheck"`
 	LastUpdateCheck time.Time         `json:"lastUpdateCheck"`
@@ -138,6 +143,7 @@ type App struct {
 	ToggleFullscreen func()
 	sc               scaler
 	fsHintAt         time.Time
+	fsSize           [2]int // the full-screen canvas the bars were last filled on
 	// Platform hooks for the second window and the desktop.
 	OpenPlay       func(title string) // open (or bring forward) the play window
 	ClosePlay      func()
@@ -219,21 +225,27 @@ type App struct {
 	bg             pending                                               // writes that must finish before Hopper exits
 	scr            struct{ x, y, w, h, rot, sw, sh, cx, cy, cw, ch int } // where the tablet screen was last drawn; cw > 0: only the part cx, cy, cw, ch of the panel (native pixels) is shown
 	exBuf          []byte                                                // the Explorer game's window cut out of the picture (full screen)
-	clickFwOK      bool
-	clickFwAt      time.Time
-	work           job       // slow setup work running on another thread
-	drops          dropQueue // dropped files waiting to be added
-	workSeen       int
-	upd            updater
-	tools          toolFetch         // the Beena subtitle tools being fetched
-	subsErrShown   string            // the last subtitle error shown
-	subsAll        *emu.BeenaSubsAll // making all Beena games' subtitles
-	subsAllAt      time.Time
-	vrShift        bool            // Shift is held (Shift+8 is the V.Reader's * key)
-	bookChecks     []emu.BookCheck // the working LeapPad books, as found in the folder
-	booksAt        time.Time
-	bookArts       map[string]*bookArt
-	autoChecked    bool
+	// GPUScale (set by the window when the graphics card shows the play
+	// window) lets a full-screen picture be enlarged by the card: drawing
+	// leaves it out of the canvas and says in GPUPic what goes where
+	GPUScale     bool
+	GPUPic       GPUPicture
+	gpuOK        bool // this drawing may hand the picture to the card
+	clickFwOK    bool
+	clickFwAt    time.Time
+	work         job       // slow setup work running on another thread
+	drops        dropQueue // dropped files waiting to be added
+	workSeen     int
+	upd          updater
+	tools        toolFetch         // the Beena subtitle tools being fetched
+	subsErrShown string            // the last subtitle error shown
+	subsAll      *emu.BeenaSubsAll // making all Beena games' subtitles
+	subsAllAt    time.Time
+	vrShift      bool            // Shift is held (Shift+8 is the V.Reader's * key)
+	bookChecks   []emu.BookCheck // the working LeapPad books, as found in the folder
+	booksAt      time.Time
+	bookArts     map[string]*bookArt
+	autoChecked  bool
 	// ProgramDir is the folder holding the program (updates are written
 	// there); InstallUpdate swaps a downloaded program in and restarts.
 	ProgramDir    string
@@ -289,6 +301,7 @@ func NewApp(dir string, scale float64) *App {
 	}
 	a.Set.SmartSmooth = max(0, min(a.Set.SmartSmooth, 2))
 	emu.SmoothFrames = strconv.Itoa(a.Set.SmartSmooth)
+	a.applyRefresh()
 	a.baseScale = scale
 	a.applyLook()
 	for _, sys := range emu.Systems {
@@ -609,6 +622,32 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
 		a.toast("Smart Cycle: Up pedals (Shift harder, Down backwards), Left and Right steer, Z and X are the handlebar buttons (Z moves the menus on), W A S D the joystick, Enter its button, Backspace Back. On a controller: the right trigger pedals, the stick steers, the direction pad is the joystick, the bumpers are the handlebar buttons.")
+	case "leapfrogapps":
+		if cart == "" {
+			a.toast("Choose a game or e-book from the list (put LeapFrog .apk files in Cartridges\\LeapFrogApps)")
+			return
+		}
+		s, err := emu.StartLeapFrogApp(filepath.Join(a.cartDirOf(sys), cart), filepath.Join(a.Dir, "Storage", sys.Folder))
+		if err != nil {
+			a.fail("starting the app", "LeapFrog app: "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("LeapFrog app: the mouse is your finger. Arrows are the joystick, Z and X the A and B buttons, H Hint, P Pause, Backspace Back.")
+	case "innotabapps":
+		if cart == "" {
+			a.toast("Choose a game or e-book from the list (put InnoTab .apk files in Cartridges\\InnoTabApps)")
+			return
+		}
+		s, err := emu.StartLeapFrogApp(filepath.Join(a.cartDirOf(sys), cart), filepath.Join(a.Dir, "Storage", sys.Folder))
+		if err != nil {
+			a.fail("starting the app", "InnoTab app: "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("InnoTab app: the mouse is your finger. Arrows are the direction pad, Z the OK button, Backspace Back.")
 	case "ios":
 		if cart == "" {
 			a.toast("Choose an app from the iOS list (put .ipa files in Cartridges\\iOS)")
@@ -1231,10 +1270,14 @@ func (a *App) viewRot() int {
 	if a.Sess != nil && a.Sess.Upright() {
 		return 0
 	}
-	if a.gameView() {
-		return a.Set.GameRotate & 3
+	turns := 0 // an app drawn for holding the tablet upright
+	if a.Sess != nil {
+		turns = a.Sess.AppTurns()
 	}
-	return a.Set.Rotate & 3
+	if a.gameView() {
+		return (a.Set.GameRotate + turns) & 3
+	}
+	return (a.Set.Rotate + turns) & 3
 }
 
 // gameView reports whether the game rotation is in force: a game is running
@@ -1591,9 +1634,24 @@ func (a *App) DrawPlay(c *Canvas) {
 	mh, mx, my := a.hits, a.mx, a.my
 	a.hits, a.mx, a.my = a.phits[:0], a.pmx, a.pmy
 	defer func() { a.phits, a.hits, a.mx, a.my = a.hits, mh, mx, my }()
+	a.GPUPic.Valid = false
 	if a.Fullscreen {
-		c.Fill(0, 0, c.W, c.H, 0x000000)
+		a.gpuOK = a.GPUScale && time.Since(a.fsHintAt) >= 4*time.Second
+		defer func() { a.gpuOK = false }()
+		// only the black bars are filled while the picture keeps its place
+		// (a whole 4K screen filled for each picture costs milliseconds)
+		prev, size := a.scr, [2]int{c.W, c.H}
+		if size != a.fsSize || time.Since(a.fsHintAt) < 4*time.Second {
+			c.Fill(0, 0, c.W, c.H, 0x000000)
+		} else {
+			fillAround(c, prev.x, prev.y, prev.w, prev.h)
+		}
 		a.drawScreen(c, 0, 0, c.W, c.H, true)
+		if a.scr.x != prev.x || a.scr.y != prev.y || a.scr.w != prev.w || a.scr.h != prev.h {
+			c.Fill(0, 0, c.W, c.H, 0x000000) // the picture moved: all of it again
+			a.drawScreen(c, 0, 0, c.W, c.H, true)
+		}
+		a.fsSize = size
 		if time.Since(a.fsHintAt) < 3*time.Second {
 			msg := "Esc or " + keyName(a.keyFor("fullscreen")) + " leaves full screen.  " + keyName(a.keyFor("controls")) + " shows the controls."
 			tw := a.F.Body.Width(msg) + a.px(40)
@@ -1751,6 +1809,9 @@ func (a *App) drawScreen(c *Canvas, x, y, w, h int, immersive bool) {
 			}
 			ty += a.px(28)
 		}
+	} else if on && a.gpuOK && immersive && rot == 0 && a.Set.Effect == EffectOff && a.Set.Filter != FilterEnhanced && !a.pointerShown() {
+		// the card enlarges it (GPUPic); the canvas there is not used
+		a.GPUPic = GPUPicture{Valid: true, Pix: pix, W: sw, H: sh, X: sx, Y: sy, DW: dw, DH: dh, Filter: a.Set.Filter}
 	} else if on {
 		img := a.sc.render(pix, sw, sh, gen, rot, a.Set.Filter, dw, dh)
 		c.blit32(img, dw, dh, sx, sy)
@@ -1805,6 +1866,19 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 			}
 		}
 		bar = []barButton{{"Back", tap("cancel")}, {"Bike button", tap("hleft")}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
+			{"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+	}
+	if a.Sess.IsLeapFrogApp() {
+		// the tablet's own on-screen buttons, and no save states (the
+		// apps keep their own progress)
+		sess := a.Sess
+		tap := func(name string) func() {
+			return func() {
+				sess.LeapFrogButton(name, true)
+				time.AfterFunc(150*time.Millisecond, func() { sess.LeapFrogButton(name, false) })
+			}
+		}
+		bar = []barButton{{"Back", tap("back")}, {"Hint", tap("hint")}, {"A", tap("a")}, {"B", tap("b")}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
 			{"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 	}
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
@@ -2062,6 +2136,15 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 		emu.SmoothFrames = strconv.Itoa(i)
 		a.save()
 	})
+	y += a.choice(c, x, y, w, "Monitor refresh rate", "Smart Cycle games keep step with it.", refreshNames, a.Set.RefreshRate, func(i int) {
+		a.Set.RefreshRate = i
+		a.applyRefresh()
+		a.save()
+	})
+	y += a.toggle(c, x, y, w, "Show games with the graphics card", "Puts each picture on the screen in step with the monitor. Turn off if the play window stays black.", !a.Set.NoGPUPresent, func() {
+		a.Set.NoGPUPresent = !a.Set.NoGPUPresent
+		a.save()
+	})
 	y += a.choice(c, x, y, w, "Volume", "Every console's sound. Each console's own volume is on the play window's bar.", volumeNames(), volumeIndex(a.masterVolume()), func(i int) {
 		a.Set.Volume = volumeSteps[i]
 		a.save()
@@ -2152,7 +2235,12 @@ func (a *App) drawStatus(c *Canvas, x, y, w int) {
 // It is called from a helper thread, not the window thread.
 // NewFrame reports, without waiting, whether the tablet has a picture the
 // play window has not been asked to show yet.
-func (a *App) NewFrame() bool {
+func (a *App) NewFrame() bool { return a.NewFrameCounted(0, 0) }
+
+// NewFrameCounted is NewFrame told by the desktop compositor which of the
+// monitor's refreshes this is (count) and its rate (hz); 0 when it can't
+// say, and the refreshes are counted by time instead.
+func (a *App) NewFrameCounted(count uint64, hz float64) bool {
 	s := a.Sess
 	if s == nil {
 		return false
@@ -2160,6 +2248,11 @@ func (a *App) NewFrame() bool {
 	select { // keep the tablet's frame signal from piling up
 	case <-s.FrameSignal():
 	default:
+	}
+	if count > 0 && hz > 0 {
+		s.VblankCount(count, hz, time.Now())
+	} else {
+		s.Vblank(time.Now())
 	}
 	_, _, _, _, gen := s.Frame()
 	if gen == a.tickGen {
@@ -2199,4 +2292,48 @@ func (a *App) connectCamera(s *emu.Session) {
 	cam := filepath.Join(a.Dir, "Camera")
 	os.MkdirAll(cam, 0o755)
 	s.SetCameraFolder(cam)
+}
+
+// refreshNames and refreshHz are the monitor refresh rates offered: Auto
+// (measured), a rate, or Off (games keep Hopper's own 60 Hz clock).
+var (
+	refreshNames = []string{"Auto", "60 Hz", "75 Hz", "120 Hz", "144 Hz", "165 Hz", "240 Hz", "360 Hz", "Off"}
+	refreshHz    = []float64{0, 60, 75, 120, 144, 165, 240, 360, -1}
+)
+
+func (a *App) applyRefresh() {
+	a.Set.RefreshRate = max(0, min(a.Set.RefreshRate, len(refreshHz)-1))
+	hz := refreshHz[a.Set.RefreshRate]
+	emu.VsyncLock = hz >= 0
+	emu.RefreshHz = max(hz, 0)
+}
+
+// GPUPresent reports whether the play window's pictures go to the screen
+// through the graphics card (Settings).
+func (a *App) GPUPresent() bool { return !a.Set.NoGPUPresent }
+
+// fillAround fills the canvas black outside the rectangle.
+func fillAround(c *Canvas, x, y, w, h int) {
+	x0, y0 := max(0, min(x, c.W)), max(0, min(y, c.H))
+	x1, y1 := max(x0, min(x+w, c.W)), max(y0, min(y+h, c.H))
+	c.Fill(0, 0, c.W, y0, 0x000000)
+	c.Fill(0, y1, c.W, c.H-y1, 0x000000)
+	c.Fill(0, y0, x0, y1-y0, 0x000000)
+	c.Fill(x1, y0, c.W-x1, y1-y0, 0x000000)
+}
+
+// GPUPicture is the tablet's picture for the graphics card to enlarge into
+// the full-screen canvas: its pixels (RGBA, W x H), the rectangle it fills
+// and the enlargement filter (FilterSharp, FilterSmooth, FilterPixel).
+type GPUPicture struct {
+	Valid        bool
+	Pix          []byte
+	W, H         int
+	X, Y, DW, DH int
+	Filter       int
+}
+
+func (a *App) pointerShown() bool {
+	_, _, show, _ := a.pointer()
+	return show
 }
