@@ -100,7 +100,11 @@ func (m *Machine) drawText(pix []uint32, l int, depth uint32) {
 	r := &m.ppu.r
 	t := textLayers[l]
 	ctrl, attr := r[t.ctrl], r[t.attr]
-	if ctrl&8 == 0 || attr>>12&3 != depth {
+	ld := attr >> 12 & 3
+	if m.byteMaps {
+		ld = attr >> 14 & 3 // the Zippity's layers keep their depth in bits 14-15
+	}
+	if ctrl&8 == 0 || ld != depth {
 		return
 	}
 	if ctrl&1 == 0 {
@@ -596,13 +600,13 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 					continue
 				}
 				v := uint32(m.b(a)) | uint32(m.b(a+1))<<8
-				if color == 3 { // YCbCr 4:2:2, two pixels in Y0 Cb Y1 Cr (Cb Y0 Cr Y1 on the Zippity)
+				if color == 3 { // YCbCr 4:2:2, two pixels in Y0 Cb Y1 Cr (Cr Y0 Cb Y1 on the Zippity)
 					q := tile + uint32(ty*tw+tx&^1)*2
 					if !m.in(q, 4) {
 						continue
 					}
-					if m.byteMaps { // the Zippity's: Cb Y0 Cr Y1
-						row[sx] = yuv(int32(m.b(q+1+uint32(tx&1)*2)), int32(m.b(q)), int32(m.b(q+2)))
+					if m.byteMaps { // the Zippity's: Cr Y0 Cb Y1
+						row[sx] = yuv(int32(m.b(q+1+uint32(tx&1)*2)), int32(m.b(q+2)), int32(m.b(q)))
 						continue
 					}
 					yy := m.b(q + uint32(tx&1)*2)
@@ -664,7 +668,11 @@ func (m *Machine) RenderFrame(regs []uint32) (pix []uint32, w, h int) {
 		p.pix = make([]uint32, p.w*p.h)
 	}
 	clear(p.pix)
-	for depth := uint32(0); depth < 4; depth++ {
+	for d := uint32(0); d < 4; d++ {
+		depth := d
+		if m.byteMaps {
+			depth = 3 - d // the Zippity's: depth 3 is the farthest back
+		}
 		for l := 0; l < 4; l++ {
 			m.drawText(p.pix, l, depth)
 		}

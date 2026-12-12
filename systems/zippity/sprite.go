@@ -1,18 +1,27 @@
 package zippity
 
-// The Zippity's sprites (read from how its system software builds them):
-// 512 entries of 32 bytes at PPU 0x2000, with sprite control at PPU 0x108
-// (bit 0 on, bits 8-15 the count in fours of entries). An entry:
+// The Zippity's sprites (read from how its system software builds them and
+// from the pictures they point at): 512 entries of 32 bytes at PPU 0x2000,
+// with sprite control at PPU 0x108 (bit 0 on, bits 8-15 the count in fours
+// of entries). An entry:
 //
-//	+0   halfword: picture address bits 0-15 (a byte address in RAM)
+//	+0   halfword: picture offset bits 0-15
 //	+2   halfword: left edge  } from the corner unit (see corners)
 //	+4   halfword: top edge   }
-//	+6   halfword: b0-1 colour depth (3: 8 bits a pixel), b2-3 flips,
-//	     b4-5 width and b6-7 height (8 << n), b8-11 palette (fewer than
-//	     8 bits a pixel), b12-13 depth, b15 palette bank bit 1
-//	+8   byte: b0-6 picture address bits 16-22, b7 palette bank bit 0
+//	+6   halfword: b0-1 colour code, b2-3 flips, b4-5 width and b6-7
+//	     height (8 << n), b8-11 palette (colour codes 0-2), b12 with
+//	     colour code 3: 8 bits a pixel, b12-13 depth, b15 palette bank
+//	     bit 1
+//	+8   byte: b0-6 picture offset bits 16-22, b7 palette bank bit 0
 //	+9   byte: b0-5 opacity (63 solid)
 //	+10, +12, +14: right and bottom edges (corners)
+//
+// A picture's offset counts from the segment at PPU 0x080, where the
+// software's sprite cache starts. Colour code 3 is either 8 bits a pixel
+// (b12 set: every line) or 16 bits a pixel, a palette index in the low byte
+// and an opacity in bits 8-13 with bit 14 set (every other line, a TV
+// field); both take 256 colours from the palette bank, and palette entries
+// with bit 15 set are see-through. Depth 3 is the farthest back.
 //
 // The software hands the PPU each sprite's four corners at 0x300-0x31C
 // (x from -320 to 320 left to right, y upward) and reads five halfwords
@@ -53,6 +62,7 @@ func (m *Machine) drawSprites(pix []uint32, w int, depth uint32) {
 		return
 	}
 	h := len(pix) / w
+	seg := m.ppu[0x080/4]
 	n := int(ctrl>>8&0xFF) * 4
 	if n == 0 || n > 512 {
 		n = 512
@@ -63,12 +73,9 @@ func (m *Machine) drawSprites(pix []uint32, w int, depth uint32) {
 		if a0>>12&3 != depth {
 			continue
 		}
-		// +8 bit 7 as address bit 23: with it clear, these sprites point
-		// at tables and text, not pictures (a guess; see the notes)
-		addr := e[0]&0xFFFF | (e[2]&0xFF)<<16
-		if addr == 0 {
-			continue
-		}
+		// the picture's offset from the segment (PPU 0x080, where the
+		// software's sprite cache starts)
+		addr := seg + (e[0]&0xFFFF | (e[2]&0x7F)<<16)
 		alpha := e[2] >> 8 & 63
 		if alpha == 0 {
 			continue
@@ -80,28 +87,23 @@ func (m *Machine) drawSprites(pix []uint32, w int, depth uint32) {
 			continue
 		}
 		// Pictures hold every other line (a TV field): sh/2 rows,
-		// stretched over the quad. Colour codes 0-2 are 2, 4 and 6 bits
-		// a pixel from a palette; code 3 is a 16-bit picture or a mask,
-		// as the palette field says.
+		// stretched over the quad, but 8-bit ones hold them all. Colour
+		// codes 0-2 are 2, 4 and 6 bits a pixel from a palette.
 		rows := max(sh/2, 1)
 		field := a0 >> 8 & 15
 		bank := a0>>15&1<<1 | e[2]>>7&1
 		format := fmtPalette
 		bpp := []int{2, 4, 6, 8}[a0&3]
-		if a0&3 == 3 {
-			switch field {
-			case 0:
-				format = fmtAlpha
-			case 3:
-				format, bpp = fmtRGB565, 16
-			case 9:
-				format, bpp = fmtRGB1555, 16
-			}
+		if a0&3 == 3 && a0&0x1000 == 0 {
+			format, bpp = fmtIndexAlpha, 16
+		}
+		if bpp == 8 {
+			rows = sh // 8-bit pictures hold every line
 		}
 		// palettes: 16-colour steps from the bank and field, or with 8
-		// bits a pixel, the bank's 256 colours
+		// bits a pixel (and colour code 3), the bank's 256 colours
 		palBase := int(bank<<4|field) * 16
-		if bpp == 8 {
+		if bpp >= 8 {
 			palBase = int(bank) * 256
 		}
 		flipX, flipY := a0&4 != 0, a0&8 != 0
@@ -133,24 +135,18 @@ func (m *Machine) drawSprites(pix []uint32, w int, depth uint32) {
 				var c uint32
 				a := alpha
 				switch format {
-				case fmtRGB565:
-					if v == 0 {
-						continue // black is see-through
-					}
-					r, g, b := v>>11, v>>5&63, v&31
-					c = (r<<3|r>>2)<<16 | (g<<2|g>>4)<<8 | (b<<3 | b>>2)
-				case fmtRGB1555:
-					if v&0x8000 != 0 || v == 0 {
+				case fmtIndexAlpha:
+					// a colour from the bank's 256 (low byte) and how
+					// solid it is (bits 8-13, with bit 14 set)
+					if v&0x4000 == 0 || v>>8&63 == 0 {
 						continue
 					}
-					c = rgb555(v)
-				case fmtAlpha:
-					// bit 6 set: bits 0-5 are how solid; the colour is not
-					// known yet (white)
-					if v&0x40 == 0 || v&63 == 0 {
+					pe := palBase + int(v&0xFF)
+					pv := m.ppu[0x1000/4+pe/2] >> (16 * (pe & 1)) & 0xFFFF
+					if pv&0x8000 != 0 {
 						continue
 					}
-					c, a = 0xFFFFFF, (v&63)*alpha/63
+					c, a = rgb555(pv), (v>>8&63)*alpha/63
 				default:
 					idx := int(v>>(bit&7)) & (1<<bpp - 1)
 					pe := palBase + idx
@@ -174,10 +170,8 @@ func (m *Machine) drawSprites(pix []uint32, w int, depth uint32) {
 
 // sprite picture formats
 const (
-	fmtPalette = iota
-	fmtAlpha
-	fmtRGB565
-	fmtRGB1555
+	fmtPalette    = iota
+	fmtIndexAlpha // 16 bits: a palette index and an opacity
 )
 
 func blend(dst, src, a uint32) uint32 {
