@@ -63,7 +63,9 @@ func (m *Machine) drawSprites(pix []uint32, w int, depth uint32) {
 		if a0>>12&3 != depth {
 			continue
 		}
-		addr := e[0]&0xFFFF | (e[2]&0x7F)<<16
+		// +8 bit 7 as address bit 23: with it clear, these sprites point
+		// at tables and text, not pictures (a guess; see the notes)
+		addr := e[0]&0xFFFF | (e[2]&0xFF)<<16
 		if addr == 0 {
 			continue
 		}
@@ -132,10 +134,13 @@ func (m *Machine) drawSprites(pix []uint32, w int, depth uint32) {
 				a := alpha
 				switch format {
 				case fmtRGB565:
+					if v == 0 {
+						continue // black is see-through
+					}
 					r, g, b := v>>11, v>>5&63, v&31
 					c = (r<<3|r>>2)<<16 | (g<<2|g>>4)<<8 | (b<<3 | b>>2)
 				case fmtRGB1555:
-					if v&0x8000 != 0 {
+					if v&0x8000 != 0 || v == 0 {
 						continue
 					}
 					c = rgb555(v)
