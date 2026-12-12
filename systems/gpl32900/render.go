@@ -689,7 +689,7 @@ func (m *Machine) RenderFrame(regs []uint32) (pix []uint32, w, h int) {
 // RenderFrame). xlat turns the console's bus addresses into offsets in ram
 // (an address outside it: any offset past the end).
 func NewRenderer(ram []byte, xlat func(uint32) uint32) *Machine {
-	return &Machine{RAM: ram, xlat: xlat, regs: map[uint32]uint32{}, seen: map[uint32]bool{}}
+	return &Machine{RAM: ram, rend: &rend{xlat: xlat}, regs: map[uint32]uint32{}, seen: map[uint32]bool{}}
 }
 
 // SetRenderMode sets, for a renderer (NewRenderer), the picture's size and

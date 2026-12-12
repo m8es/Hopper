@@ -26,6 +26,9 @@ var stateCodec = &snap.Codec{
 		"nandc.chips": true, "i2c.devs": true, "ovg.Log": true, "spu.out": true, "Machine.delaySkipped": true, "Machine.runs": true, "ppu.w": true, "ppu.h": true, "Machine.gsensor": true, "Machine.Camera": true, "Machine.camPix": true, "Machine.camCell": true,
 	},
 	SkipTypes: map[string]bool{"gpl32900.Machine": true},
+	// the translator and other things of the CPU's that are not the
+	// console's state: without this the layout changed with core/arm
+	Transient: map[string]bool{"CPU.cpuExtra": true, "Machine.rend": true},
 }
 
 const stateMagic = "HOPIT2S1"
