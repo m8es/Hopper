@@ -375,6 +375,13 @@ func (m *Machine) androidHostPath(p string) (string, bool) {
 			}
 		}
 	}
+	if a.IsInnoTabApp() {
+		// VTech's InnoTab layer keeps each player's data in /user.<id>
+		// (user.-1 when no one is signed in): the tablet's own folders
+		if strings.HasPrefix(p, "/user.") {
+			return path.Join(m.StorageDir, "InnoTab", p), true
+		}
+	}
 	return "", false
 }
 

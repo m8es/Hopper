@@ -2,6 +2,7 @@ package ios
 
 import (
 	"errors"
+	"os"
 	"math"
 	"time"
 )
@@ -134,6 +135,13 @@ func (m *Machine) nativeActivityStart() error {
 		return errors.New(m.Halt)
 	}
 	m.lfMakeContext(2)
+	if m.Android.IsInnoTabApp() {
+		// the guest's (no profile: user -1) app data folder, as the
+		// tablet's system software makes it
+		if dir, ok := m.androidHostPath("/user.-1/appdata"); ok {
+			os.MkdirAll(dir, 0o755)
+		}
+	}
 	na := m.na
 	na.callbacks = m.malloc(naCallbacks * 4)
 	clear(m.bytes(na.callbacks, naCallbacks*4))
