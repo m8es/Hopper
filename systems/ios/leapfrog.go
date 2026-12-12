@@ -152,7 +152,6 @@ func (m *Machine) LeapFrogStep(dt time.Duration) bool {
 	return m.Halt == ""
 }
 
-
 // LeapFrogTouch passes a touch (down, moving or up) at x, y in the
 // screen's pixels.
 func (m *Machine) LeapFrogTouch(kind int, x, y float64) {
