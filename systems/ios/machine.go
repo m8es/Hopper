@@ -601,6 +601,17 @@ func (m *Machine) cnum(a uint32) string {
 	return string(m.RAM[a:e])
 }
 
+// cstringMax reads a string of at most n bytes.
+func (m *Machine) cstringMax(a uint32, n int) string {
+	if a == 0 || !m.ok(a, 1) {
+		return ""
+	}
+	e := a
+	for lim := a + uint32(n); e < uint32(len(m.RAM)) && e < lim && m.RAM[e] != 0; e++ {
+	}
+	return string(m.RAM[a:e])
+}
+
 // newCString copies a string into a new heap block.
 func (m *Machine) newCString(s string) uint32 {
 	p := m.malloc(uint32(len(s) + 1))

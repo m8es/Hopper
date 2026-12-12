@@ -34,7 +34,8 @@ func registerStdio(m *Machine) {
 	m.files = map[uint32]*cFile{}
 	newFile := func(f *cFile) uint32 {
 		id := m.fileID(f)
-		p := m.malloc(88) // sizeof(FILE)
+		p := m.malloc(88)     // sizeof(FILE)
+		clear(m.bytes(p, 88)) // its flags word read by feof, among others
 		m.w32(p, id)
 		return p
 	}
@@ -676,7 +677,9 @@ func registerStdio(m *Machine) {
 		}
 		m.Ret(0)
 	})
-	reg("_sscanf", func(m *Machine) { m.Ret(uint32(m.scanf(m.cstring(m.Arg(0)), m.cstring(m.Arg(1)), 2))) })
+	// (at most 4 KB of the input: a parser stepping through a big text
+	// with sscanf would copy the rest of the text at every call)
+	reg("_sscanf", func(m *Machine) { m.Ret(uint32(m.scanf(m.cstringMax(m.Arg(0), 4096), m.cstring(m.Arg(1)), 2))) })
 	reg("_fscanf", func(m *Machine) {
 		f := m.fileOf(m.Arg(0))
 		if f == nil {

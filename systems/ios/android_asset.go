@@ -59,7 +59,8 @@ func registerAssets(m *Machine) {
 			return
 		}
 		id := m.fileID(&cFile{data: a.data[a.pos:]})
-		p := m.malloc(88) // sizeof(FILE)
+		p := m.malloc(88)     // sizeof(FILE)
+		clear(m.bytes(p, 88)) // its flags word read by feof, among others
 		m.w32(p, id)
 		m.Ret(p)
 	})

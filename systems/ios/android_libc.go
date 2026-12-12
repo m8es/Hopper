@@ -666,7 +666,8 @@ func registerAndroid(m *Machine) {
 		if f := strings.Fields(m.cstring(m.Arg(0))); len(f) == 2 && f[0] == "getprop" {
 			out = props[f[1]] + "\n"
 		}
-		p := m.malloc(88) // sizeof(FILE)
+		p := m.malloc(88)     // sizeof(FILE)
+		clear(m.bytes(p, 88)) // its flags word read by feof, among others
 		m.w32(p, m.fileID(&cFile{data: []byte(out)}))
 		m.Ret(p)
 	})
@@ -928,6 +929,7 @@ func registerAndroid(m *Machine) {
 		reg("___"+name+"f", func(m *Machine) { m.Ret(b2u(f(float64(m.ArgF(0))))) })
 	}
 
+	stdioFlags(m)
 	registerZlib(m)
 	registerSignals(m)
 	registerOpenSL(m)
@@ -1533,4 +1535,35 @@ var guestModff = []uint32{
 	0xe12fff1e, // 4c bx lr
 	guestHost,  // 50
 	0xe12fff1e, // 54 bx lr
+}
+
+// stdioFlags keeps bionic's FILE flags word (_flags, at 12) telling end
+// of file and error, as the reading calls leave them: bionic's feof and
+// ferror are macros that read it, so code built against them never asks
+// Hopper (a loop "while (!feof(f)) fgets(...)" never ended).
+func stdioFlags(m *Machine) {
+	const sEOF, sERR = 0x20, 0x40
+	for name, arg := range map[string]int{"_fgets": 2, "_fread": 3, "_fgetc": 0, "_getc": 0, "___srget": 0, "_fseek": 0,
+		"_fseeko": 0, "_rewind": 0, "_clearerr": 0, "_ungetc": 1, "_fscanf": 0, "_getline": 2, "_getdelim": 3, "_fgetpos": 0,
+		"_fsetpos": 0, "_fflush": 0} {
+		i, ok := m.importIdx[name]
+		if !ok || m.imports[i].fn == nil {
+			continue
+		}
+		fn, a := m.imports[i].fn, arg
+		m.Register(name, func(m *Machine) {
+			p := m.Arg(a)
+			fn(m)
+			if f := m.fileOf(p); f != nil && m.ok(p, 16) {
+				fl := m.r16(p+12) &^ (sEOF | sERR)
+				if f.eof {
+					fl |= sEOF
+				}
+				if f.err {
+					fl |= sERR
+				}
+				m.w16(p+12, fl)
+			}
+		})
+	}
 }
