@@ -89,6 +89,7 @@ type Machine struct {
 	CartIn  bool
 	Buttons uint32
 
+	snd    spu
 	frames uint64
 	pix    []uint32
 	pw, ph int
@@ -117,6 +118,9 @@ func (m *Machine) boot() {
 	}
 	m.CPU.Jump(0)
 }
+
+// UseTranslator turns on the ARM translator; false when it cannot be used.
+func (m *Machine) UseTranslator() bool { return m.CPU.EnableJIT() }
 
 // InsertCart puts a cartridge in (nil takes it out).
 func (m *Machine) InsertCart(c []byte) {
@@ -308,6 +312,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 					m.RAM[o] = b
 				}
 			}
+			if o := ramOff(dst); o >= 0 {
+				m.CPU.JITInvalidate(uint32(o), uint32(o)+n)
+			}
 			m.regs[addr] = v &^ 1
 		}
 	case 0xC0060000:
@@ -461,6 +468,9 @@ func (m *Machine) dma(base, ctl uint32) {
 		}
 		m.Write(dst+i*size, int(size), m.Read(s, int(size)))
 	}
+	if o := ramOff(dst); o >= 0 {
+		m.CPU.JITInvalidate(uint32(o), uint32(o)+n*size)
+	}
 	m.regs[base] = ctl &^ 3
 	m.dmaStat |= 1 << ch
 	m.raise(irqDMA)
@@ -497,6 +507,7 @@ func (m *Machine) RunFrame() {
 			m.raise(irqTimer)
 		}
 	}
+	m.spuRun()
 	m.frames++
 	if m.remote != 0 && m.frames%6 == 0 {
 		m.Remote(m.remote) // held buttons keep being sent
