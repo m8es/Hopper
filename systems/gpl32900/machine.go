@@ -95,6 +95,13 @@ type Machine struct {
 	camCell []uint32
 	Vsyncs  uint64
 	audioAt uint64
+	xlat    func(uint32) uint32 // NewRenderer
+	// OnDepth, for a renderer (NewRenderer), draws the sprites of one
+	// depth (0-3, back to front) in place of the InnoTab's sprites.
+	OnDepth func(pix []uint32, w int, depth uint32)
+	// SetRenderMode
+	renderW, renderH int
+	byteMaps         bool
 }
 
 func New() *Machine {

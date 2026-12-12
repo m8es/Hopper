@@ -73,11 +73,28 @@ func trig(v uint32) int {
 }
 
 func (m *Machine) word(a uint32) uint32 {
-	if uint64(a)+4 > uint64(len(m.RAM)) {
+	if !m.in(a, 4) {
 		return 0
 	}
-	return uint32(m.RAM[a]) | uint32(m.RAM[a+1])<<8 | uint32(m.RAM[a+2])<<16 | uint32(m.RAM[a+3])<<24
+	return uint32(m.b(a)) | uint32(m.b(a+1))<<8 | uint32(m.b(a+2))<<16 | uint32(m.b(a+3))<<24
 }
+
+// ramAt turns a bus address into an offset in RAM: the address itself,
+// unless another console's map is given (NewRenderer).
+func (m *Machine) ramAt(a uint32) uint32 {
+	if m.xlat != nil {
+		return m.xlat(a)
+	}
+	return a
+}
+
+// in reports whether n bytes at a are in RAM.
+func (m *Machine) in(a uint32, n int) bool {
+	return uint64(m.ramAt(a))+uint64(n) <= uint64(len(m.RAM))
+}
+
+// b reads the byte at a (in RAM: see in).
+func (m *Machine) b(a uint32) byte { return m.RAM[m.ramAt(a)] }
 
 func (m *Machine) drawText(pix []uint32, l int, depth uint32) {
 	r := &m.ppu.r
@@ -139,10 +156,10 @@ func (m *Machine) drawText(pix []uint32, l int, depth uint32) {
 					c = blend(row[sx], c, al)
 				}
 			} else {
-				if uint64(a)+2 > uint64(len(m.RAM)) {
+				if !m.in(a, 2) {
 					continue
 				}
-				v := uint32(m.RAM[a]) | uint32(m.RAM[a+1])<<8
+				v := uint32(m.b(a)) | uint32(m.b(a+1))<<8
 				switch color {
 				case 0: // RGB1555
 					if v&0x8000 == 0 {
@@ -368,10 +385,10 @@ type spr struct {
 func (m *Machine) spritePixel(d *uint32, sp *spr, tx, ty int) {
 	if sp.bpp == 16 {
 		a := sp.src + uint32(ty*sp.w+tx)*2
-		if uint64(a)+2 > uint64(len(m.RAM)) {
+		if !m.in(a, 2) {
 			return
 		}
-		v := uint32(m.RAM[a]) | uint32(m.RAM[a+1])<<8
+		v := uint32(m.b(a)) | uint32(m.b(a+1))<<8
 		al := v >> 12 * 17
 		if al == 0 {
 			return
@@ -399,10 +416,10 @@ func (m *Machine) spritePixel(d *uint32, sp *spr, tx, ty int) {
 	// palette pixels, packed from the top bit of each byte
 	bit := uint32(ty*sp.w+tx) * uint32(sp.bpp)
 	a := sp.src + bit/8
-	if uint64(a)+2 > uint64(len(m.RAM)) {
+	if !m.in(a, 2) {
 		return
 	}
-	word := uint32(m.RAM[a])<<8 | uint32(m.RAM[a+1])
+	word := uint32(m.b(a))<<8 | uint32(m.b(a+1))
 	idx := word >> (16 - uint32(sp.bpp) - bit%8) & (1<<sp.bpp - 1)
 	pv := sp.pal[(sp.palOff+idx)&0xff]
 	if pv&0x8000 != 0 {
@@ -492,12 +509,12 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 	}
 	// control bit 1 clear: each tile has its own attributes, a byte each
 	// in the attribute map (numbered maps only)
-	if hi {
+	if hi || m.byteMaps && seg != 0 {
 		// 32-bit entries, 16 a row: each a byte offset from the segment
 		// (0: no tile)
 		cols, rows = 16, 512/th
 	}
-	perTile := ctrl&2 == 0 && seg != 0 && !hi
+	perTile := ctrl&2 == 0 && seg != 0 && !hi && !m.byteMaps
 	ap := r[t.attrPtr]
 	lw, lh := cols*tw, rows*th
 	num := r[t.num]
@@ -513,6 +530,9 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 		cs, sn = 1024, 0
 	}
 	pal := sp.pal
+	if m.byteMaps {
+		pal = pal[256:] // the Zippity's layers take the palette's second half
+	}
 	for sy := 0; sy < m.ppu.h; sy++ {
 		row := pix[sy*m.ppu.w : (sy+1)*m.ppu.w]
 		fx := xpos<<11 + cs + sn*(2*sy+1)
@@ -525,16 +545,16 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 			fy -= 2 * sn
 			if key := (ly/th)*cols + lx/tw; key != lastKey {
 				lastKey = key
-				if hi {
+				if hi || m.byteMaps && seg != 0 {
 					tile = 0
 					if e := m.word(num + uint32(key)*4); e != 0 {
 						tile = seg + e
 					}
 				} else if seg == 0 {
 					tile = m.word(num + uint32(key)*4)
-				} else if a := num + uint32(key)*2; uint64(a)+2 <= uint64(len(m.RAM)) {
+				} else if a := num + uint32(key)*2; m.in(a, 2) {
 					tile = 0
-					if n := uint32(m.RAM[a]) | uint32(m.RAM[a+1])<<8; n != 0 {
+					if n := uint32(m.b(a)) | uint32(m.b(a+1))<<8; n != 0 {
 						tile = seg + n*tileBytes
 					}
 				}
@@ -542,8 +562,8 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 					// the tile's own attribute byte: palette bank (bits
 					// 0-3) and flips (bits 4-5), as the GPL16250 has it
 					var ex byte
-					if a := ap + uint32(key); a < uint32(len(m.RAM)) {
-						ex = m.RAM[a]
+					if a := ap + uint32(key); m.in(a, 1) {
+						ex = m.b(a)
 					}
 					flipX, flipY = ex&0x10 != 0, ex&0x20 != 0
 					if bpp < 8 {
@@ -563,7 +583,7 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 			}
 			if hi {
 				a := tile + uint32(ty*tw+tx)*pixBytes
-				if uint64(a)+uint64(pixBytes) > uint64(len(m.RAM)) {
+				if !m.in(a, int(pixBytes)) {
 					continue
 				}
 				if pixBytes == 4 {
@@ -575,14 +595,14 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 					}
 					continue
 				}
-				v := uint32(m.RAM[a]) | uint32(m.RAM[a+1])<<8
+				v := uint32(m.b(a)) | uint32(m.b(a+1))<<8
 				if color == 3 { // YCbCr 4:2:2, two pixels in Y0 Cb Y1 Cr
 					q := tile + uint32(ty*tw+tx&^1)*2
-					if uint64(q)+4 > uint64(len(m.RAM)) {
+					if !m.in(q, 4) {
 						continue
 					}
-					yy := m.RAM[q+uint32(tx&1)*2]
-					row[sx] = yuv(int32(yy), int32(m.RAM[q+1]), int32(m.RAM[q+3]))
+					yy := m.b(q + uint32(tx&1)*2)
+					row[sx] = yuv(int32(yy), int32(m.b(q+1)), int32(m.b(q+3)))
 					continue
 				}
 				if color == 0 {
@@ -596,10 +616,10 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 			}
 			if bpp == 8 {
 				a := tile + uint32(ty*tw+tx)
-				if a >= uint32(len(m.RAM)) {
+				if !m.in(a, 1) {
 					continue
 				}
-				pv := pal[m.RAM[a]]
+				pv := pal[m.b(a)]
 				if pv&0x8000 == 0 {
 					row[sx] = rgb555(pv)
 				}
@@ -609,4 +629,60 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 			m.spritePixel(&row[sx], &sp, tx, ty)
 		}
 	}
+}
+
+// RenderFrame draws one frame from the PPU registers regs (0x8000 bytes'
+// worth) with the machine's RAM as it is, and returns the picture
+// (0xRRGGBB, w x h). Other consoles with this PPU (the Zippity) use it with
+// their own RAM in place of the machine's. The frame buffer is not written.
+func (m *Machine) RenderFrame(regs []uint32) (pix []uint32, w, h int) {
+	copy(m.ppu.r[:], regs)
+	p := &m.ppu
+	r := &p.r
+	if m.byteMaps {
+		// the Zippity's palette: 16-bit colours, two a word; spread out
+		// one a word as the drawing reads them
+		for e := 0; e < 1024; e++ {
+			r[0x1000/4+e] = regs[0x1000/4+e/2] >> (16 * (e & 1)) & 0xffff
+		}
+	}
+	if r[ppuEnable]&1 == 0 {
+		return nil, 0, 0
+	}
+	p.w, p.h = ScreenW, ScreenH
+	if r[ppuEnable]&0x30000 == 0 {
+		p.w, p.h = 320, 240
+	}
+	if m.renderW != 0 {
+		p.w, p.h = m.renderW, m.renderH
+	}
+	if len(p.pix) != p.w*p.h {
+		p.pix = make([]uint32, p.w*p.h)
+	}
+	clear(p.pix)
+	for depth := uint32(0); depth < 4; depth++ {
+		for l := 0; l < 4; l++ {
+			m.drawText(p.pix, l, depth)
+		}
+		if m.OnDepth != nil {
+			m.OnDepth(p.pix, p.w, depth)
+		} else {
+			m.drawSprites(p.pix, depth)
+		}
+	}
+	return p.pix, p.w, p.h
+}
+
+// NewRenderer makes a machine used only to draw PPU frames from ram (see
+// RenderFrame). xlat turns the console's bus addresses into offsets in ram
+// (an address outside it: any offset past the end).
+func NewRenderer(ram []byte, xlat func(uint32) uint32) *Machine {
+	return &Machine{RAM: ram, xlat: xlat, regs: map[uint32]uint32{}, seen: map[uint32]bool{}}
+}
+
+// SetRenderMode sets, for a renderer (NewRenderer), the picture's size and
+// whether numbered tile maps hold 32-bit byte offsets, 16 a row, as the
+// Zippity's do (the InnoTab's hold 16-bit tile numbers).
+func (m *Machine) SetRenderMode(w, h int, byteMaps bool) {
+	m.renderW, m.renderH, m.byteMaps = w, h, byteMaps
 }
