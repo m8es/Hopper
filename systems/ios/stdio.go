@@ -1,6 +1,7 @@
 package ios
 
 import (
+	"crypto/rand"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -96,6 +97,10 @@ func registerStdio(m *Machine) {
 			m.Log("ios:   fopen %q %q", p, mode)
 		}
 		f := &cFile{}
+		if isRandomDevice(p) {
+			m.Ret(newFile(&cFile{rand: true}))
+			return
+		}
 		if strings.ContainsAny(mode, "wa+") {
 			hp, ok := m.hostPath(p)
 			if !ok {
@@ -146,6 +151,11 @@ func registerStdio(m *Machine) {
 			return
 		}
 		want := int(size * n)
+		if f.rand {
+			rand.Read(m.bytes(buf, uint32(want)))
+			m.Ret(n)
+			return
+		}
 		avail := len(f.data) - f.pos
 		if avail < 0 {
 			avail = 0
@@ -492,6 +502,10 @@ func registerStdio(m *Machine) {
 			m.Ret(m.fileID(&cFile{null: true}) + 2)
 			return
 		}
+		if isRandomDevice(p) {
+			m.Ret(m.fileID(&cFile{rand: true}) + 2)
+			return
+		}
 		f := &cFile{}
 		if flags&3 != 0 || flags&0x200 != 0 { // O_WRONLY/O_RDWR or O_CREAT
 			hp, ok := m.hostPath(p)
@@ -534,6 +548,11 @@ func registerStdio(m *Machine) {
 			copy(m.bytes(m.Arg(1), uint32(n)), pb.b[:n])
 			pb.b = pb.b[n:]
 			m.Ret(uint32(n))
+			return
+		}
+		if f.rand {
+			rand.Read(m.bytes(m.Arg(1), m.Arg(2)))
+			m.Ret(m.Arg(2))
 			return
 		}
 		n := min(int(m.Arg(2)), max(0, len(f.data)-f.pos))
@@ -756,6 +775,12 @@ func registerStdio(m *Machine) {
 	}
 	dirs := map[uint32]*dirStream{}
 	const direntSize = 1048
+	// Android apps read bionic's smaller struct dirent (a readdir_r
+	// buffer is only that big): the iOS layout put the names 2 bytes
+	// off, so Unity read "." as "" and, moving a folder by hand when
+	// rename failed, went down "dir/" forever (Smart Cycle Blaze's first
+	// start ran out of stack).
+	const bionicDirentSize = 280
 	reg("_opendir", func(m *Machine) {
 		p := m.cstring(m.Arg(0))
 		ok, isDir, _, _ := m.stat(p)
@@ -777,6 +802,27 @@ func registerStdio(m *Machine) {
 		}
 		name := d.names[d.next]
 		d.next++
+		typ := byte(8) // DT_REG
+		if name == "." || name == ".." {
+			typ = 4
+		} else if _, dir, _, _ := m.stat(strings.TrimSuffix(d.path, "/") + "/" + name); dir {
+			typ = 4 // DT_DIR
+		}
+		if m.Android != nil {
+			// bionic's: d_ino (8), d_off (8), d_reclen (2), d_type (1),
+			// d_name (256); 280 bytes with padding
+			if len(name) > 255 {
+				name = name[:255]
+			}
+			clear(m.bytes(ent, bionicDirentSize))
+			m.w32(ent, uint32(d.next))
+			m.w32(ent+8, uint32(d.next))
+			reclen := (19 + len(name) + 1 + 7) &^ 7
+			m.RAM[ent+16], m.RAM[ent+17] = byte(reclen), byte(reclen>>8)
+			m.RAM[ent+18] = typ
+			copy(m.RAM[ent+19:], name)
+			return true
+		}
 		if len(name) > 1023 {
 			name = name[:1023]
 		}
@@ -786,12 +832,6 @@ func registerStdio(m *Machine) {
 		reclen := (21 + len(name) + 1 + 3) &^ 3
 		m.RAM[ent+16], m.RAM[ent+17] = byte(reclen), byte(reclen>>8)
 		m.RAM[ent+18], m.RAM[ent+19] = byte(len(name)), byte(len(name)>>8)
-		typ := byte(8) // DT_REG
-		if name == "." || name == ".." {
-			typ = 4
-		} else if _, dir, _, _ := m.stat(strings.TrimSuffix(d.path, "/") + "/" + name); dir {
-			typ = 4 // DT_DIR
-		}
 		m.RAM[ent+20] = typ
 		copy(m.RAM[ent+21:], name)
 		return true
@@ -1071,4 +1111,13 @@ func (m *Machine) failErrno(e uint32) {
 		m.w32(m.errnoP, e)
 	}
 	m.Ret(0xffffffff)
+}
+
+// isRandomDevice is whether p is one of the kernel's random-number
+// devices. Mono's random number generator (Guid.NewGuid, Unity's
+// analytics IDs on a first start) reads /dev/urandom, and without it
+// raised an exception from inside the runtime that left Smart Cycle Blaze
+// broken at its first start.
+func isRandomDevice(p string) bool {
+	return p == "/dev/urandom" || p == "/dev/random"
 }

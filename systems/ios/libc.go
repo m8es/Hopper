@@ -29,6 +29,7 @@ type cFile struct {
 	std   int  // 1 stdout, 2 stderr
 	udp   bool // a datagram socket
 	null  bool // /dev/null: writes vanish
+	rand  bool // /dev/urandom or /dev/random: reads give random bytes
 	pipe  *pipeBuf
 }
 
