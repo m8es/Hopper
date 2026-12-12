@@ -111,6 +111,8 @@ func StartSmartCycle(path, storageDir string) (*Session, error) {
 	if os.Getenv("HOPPER_GPU") != "0" {
 		m.UseGPU = true
 		m.GPULog = gpuLogger("Smart Cycle game")
+		// the card's finished shader programs are kept for the next run
+		ios.ShaderCacheDir = filepath.Join(dir, "ShaderCache")
 		// the game's own errors (Unity's E/ and F/ lines), each once
 		gl, seen := m.GPULog, map[string]bool{}
 		var mu sync.Mutex

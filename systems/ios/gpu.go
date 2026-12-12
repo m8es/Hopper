@@ -47,6 +47,7 @@ type gpuState struct {
 	missing  map[string]bool
 	errs     map[string]int
 	src      map[uint32]string // shaders' sources, for the log
+	cache    *progCache        // finished programs kept between runs (gpucache.go)
 	// lines nudged half a pixel (nudgeLines): each vertex shader adds the
 	// uniform hopper_nudge to its position; its place in each program
 	nudgeLines bool
@@ -287,6 +288,10 @@ func (s *gpuState) stat(m *Machine, main, all time.Duration) {
 		s.log("gpu: 300 frames in %.1fs (%.0f a second): per frame %.1f ms, the game's frame %.1f (the card's calls %.1f in %d calls, picture back %.1f), threads %.1f; %dM instructions; translator: "+m.CPU.JITStats(),
 			wall.Seconds(), 300/wall.Seconds(), ms(s.stAll), ms(s.stMain), ms(s.glTime), s.glCalls/300, ms(s.readTime), ms(s.stAll-s.stMain), (m.CPU.Insns-s.stInsns)/300/1e6)
 		s.log("gpu:   the app's clock went on %.1fs (skew %.1fs of it)", m.clock()-s.stClock, m.skew-s.stSkew)
+		if c := s.cache; c != nil && c.hits+c.misses > 0 {
+			s.log("gpu:   shader programs: %d from the cache on disk, %d built", c.hits, c.misses)
+			c.hits, c.misses = 0, 0
+		}
 		s.stClock, s.stSkew = m.clock(), m.skew
 		if h := m.helper; h != nil {
 			s.log("gpu:   helper processors (%d): %dM instructions a frame; the main thread waited for them %.1f ms a frame (%d turns) and for the Machine %.1f ms",
@@ -426,6 +431,7 @@ func (m *Machine) startGPU(w, h int) error {
 		return string(b)
 	}
 	log("gpu: %s; %s; %s; %s", host.Info(), str(0x1F00), str(0x1F01), str(0x1F02))
+	s.cache = s.newProgCache(host.Info() + "|" + str(0x1F00) + "|" + str(0x1F01) + "|" + str(0x1F02) + "|" + fmt.Sprint(s.nudgeLines))
 	// OpenGL ES 3 takes ETC1 and ETC2 textures as they are
 	s.etc = s.es && strings.HasPrefix(str(0x1F02), "OpenGL ES 3") && os.Getenv("HOPPER_ETC") != "decode"
 	// (HOPPER_READBACK=now: wait for each frame's picture as before)
@@ -621,6 +627,9 @@ func (m *Machine) registerGPU() {
 		}
 		if len(s.src) < 4096 {
 			s.src[sh] = text
+		}
+		if s.cache != nil {
+			s.cache.shader[sh] = &cacheShader{src: text}
 		}
 		b := append([]byte(text), 0)
 		ptr := uintptr(unsafe.Pointer(&b[0]))
@@ -933,6 +942,7 @@ func (m *Machine) registerGPU() {
 		m.frames++
 		m.Ret(1)
 	})
+	m.registerProgCache(reg)
 }
 
 // readLater asks the card for this frame's picture without waiting for

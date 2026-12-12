@@ -225,21 +225,27 @@ type App struct {
 	bg             pending                                               // writes that must finish before Hopper exits
 	scr            struct{ x, y, w, h, rot, sw, sh, cx, cy, cw, ch int } // where the tablet screen was last drawn; cw > 0: only the part cx, cy, cw, ch of the panel (native pixels) is shown
 	exBuf          []byte                                                // the Explorer game's window cut out of the picture (full screen)
-	clickFwOK      bool
-	clickFwAt      time.Time
-	work           job       // slow setup work running on another thread
-	drops          dropQueue // dropped files waiting to be added
-	workSeen       int
-	upd            updater
-	tools          toolFetch         // the Beena subtitle tools being fetched
-	subsErrShown   string            // the last subtitle error shown
-	subsAll        *emu.BeenaSubsAll // making all Beena games' subtitles
-	subsAllAt      time.Time
-	vrShift        bool            // Shift is held (Shift+8 is the V.Reader's * key)
-	bookChecks     []emu.BookCheck // the working LeapPad books, as found in the folder
-	booksAt        time.Time
-	bookArts       map[string]*bookArt
-	autoChecked    bool
+	// GPUScale (set by the window when the graphics card shows the play
+	// window) lets a full-screen picture be enlarged by the card: drawing
+	// leaves it out of the canvas and says in GPUPic what goes where
+	GPUScale     bool
+	GPUPic       GPUPicture
+	gpuOK        bool // this drawing may hand the picture to the card
+	clickFwOK    bool
+	clickFwAt    time.Time
+	work         job       // slow setup work running on another thread
+	drops        dropQueue // dropped files waiting to be added
+	workSeen     int
+	upd          updater
+	tools        toolFetch         // the Beena subtitle tools being fetched
+	subsErrShown string            // the last subtitle error shown
+	subsAll      *emu.BeenaSubsAll // making all Beena games' subtitles
+	subsAllAt    time.Time
+	vrShift      bool            // Shift is held (Shift+8 is the V.Reader's * key)
+	bookChecks   []emu.BookCheck // the working LeapPad books, as found in the folder
+	booksAt      time.Time
+	bookArts     map[string]*bookArt
+	autoChecked  bool
 	// ProgramDir is the folder holding the program (updates are written
 	// there); InstallUpdate swaps a downloaded program in and restarts.
 	ProgramDir    string
@@ -1628,7 +1634,10 @@ func (a *App) DrawPlay(c *Canvas) {
 	mh, mx, my := a.hits, a.mx, a.my
 	a.hits, a.mx, a.my = a.phits[:0], a.pmx, a.pmy
 	defer func() { a.phits, a.hits, a.mx, a.my = a.hits, mh, mx, my }()
+	a.GPUPic.Valid = false
 	if a.Fullscreen {
+		a.gpuOK = a.GPUScale && time.Since(a.fsHintAt) >= 4*time.Second
+		defer func() { a.gpuOK = false }()
 		// only the black bars are filled while the picture keeps its place
 		// (a whole 4K screen filled for each picture costs milliseconds)
 		prev, size := a.scr, [2]int{c.W, c.H}
@@ -1800,6 +1809,9 @@ func (a *App) drawScreen(c *Canvas, x, y, w, h int, immersive bool) {
 			}
 			ty += a.px(28)
 		}
+	} else if on && a.gpuOK && immersive && rot == 0 && a.Set.Effect == EffectOff && a.Set.Filter != FilterEnhanced && !a.pointerShown() {
+		// the card enlarges it (GPUPic); the canvas there is not used
+		a.GPUPic = GPUPicture{Valid: true, Pix: pix, W: sw, H: sh, X: sx, Y: sy, DW: dw, DH: dh, Filter: a.Set.Filter}
 	} else if on {
 		img := a.sc.render(pix, sw, sh, gen, rot, a.Set.Filter, dw, dh)
 		c.blit32(img, dw, dh, sx, sy)
@@ -2308,4 +2320,20 @@ func fillAround(c *Canvas, x, y, w, h int) {
 	c.Fill(0, y1, c.W, c.H-y1, 0x000000)
 	c.Fill(0, y0, x0, y1-y0, 0x000000)
 	c.Fill(x1, y0, c.W-x1, y1-y0, 0x000000)
+}
+
+// GPUPicture is the tablet's picture for the graphics card to enlarge into
+// the full-screen canvas: its pixels (RGBA, W x H), the rectangle it fills
+// and the enlargement filter (FilterSharp, FilterSmooth, FilterPixel).
+type GPUPicture struct {
+	Valid        bool
+	Pix          []byte
+	W, H         int
+	X, Y, DW, DH int
+	Filter       int
+}
+
+func (a *App) pointerShown() bool {
+	_, _, show, _ := a.pointer()
+	return show
 }

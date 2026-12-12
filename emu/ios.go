@@ -152,6 +152,8 @@ func StartIOS(path, storageDir string) (*Session, error) {
 	if os.Getenv("HOPPER_GPU") != "0" {
 		m.UseGPU = true
 		m.GPULog = gpuLogger("iOS app")
+		// the card's finished shader programs are kept for the next run
+		ios.ShaderCacheDir = filepath.Join(dir, "ShaderCache")
 	}
 	c := &iosCore{m: m, app: a}
 	w, h := m.UprightSize()

@@ -89,6 +89,8 @@ func StartLeapFrogApp(path, storageDir string) (*Session, error) {
 	if os.Getenv("HOPPER_GPU") != "0" {
 		m.UseGPU = true
 		m.GPULog = gpuLogger("tablet app " + a.Package)
+		// the card's finished shader programs are kept for the next run
+		ios.ShaderCacheDir = filepath.Join(dir, "ShaderCache")
 	}
 	c := &iosCore{m: m, droid: a, lf: true, bike: &bikeKeys{}}
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,

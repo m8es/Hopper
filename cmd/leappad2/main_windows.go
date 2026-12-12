@@ -409,7 +409,19 @@ func paint(hwnd uintptr, sf *surface, stamp func() uint64, draw func(*ui.Canvas)
 	hdc, _, _ := pBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 	if c := sf.canvas; c != nil {
 		sf.lastStamp, sf.forceDraw = stamp(), false
+		if sf == &playSurf {
+			app.GPUScale = !presentOff && presentErr == "" && scaleErr == "" && app.GPUPresent() && os.Getenv("HOPPER_GPUSCALE") != "0"
+		}
 		draw(c)
+		if sf == &playSurf && app.GPUPic.Valid && presentScaledPlay(hwnd, &app.GPUPic, c.W, c.H) {
+			pEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+			return
+		}
+		if sf == &playSurf && app.GPUPic.Valid {
+			// the card couldn't enlarge it: drawn again on the canvas
+			app.GPUScale = false
+			draw(c)
+		}
 		if sf == &playSurf && presentPlay(hwnd, c.Pix, c.W, c.H) {
 			pEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 			return
