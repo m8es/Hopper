@@ -41,6 +41,7 @@ type slObject struct {
 	period  uint32 // HEADATNEWPOS every this many milliseconds
 	lastPos uint32
 	events  []uint32 // play events to tell the app (slPump)
+	mb      int16    // the volume level set, in millibels
 	// a recorder
 	recState uint32
 	ended    bool
@@ -466,13 +467,27 @@ func registerOpenSL(m *Machine) {
 	})
 	reg("sl:Volume.SetVolumeLevel", func(m *Machine) {
 		if o := objs[m.Arg(0)]; o != nil {
-			o.vol = float32(math.Pow(10, float64(int16(m.Arg(1)))/2000)) // millibels
+			o.mb = int16(m.Arg(1))
+			o.vol = float32(math.Pow(10, float64(o.mb)/2000)) // millibels
 		}
 		m.Ret(slSuccess)
 	})
-	reg("sl:Volume.GetVolumeLevel", func(m *Machine) { m.w32(m.Arg(1), 0); m.Ret(slSuccess) })
-	reg("sl:Volume.GetMaxVolumeLevel", func(m *Machine) { m.w32(m.Arg(1), 0); m.Ret(slSuccess) })
-	for _, n := range []string{"SetMute", "GetMute", "EnableStereoPosition", "IsEnabledStereoPosition", "SetStereoPosition", "GetStereoPosition"} {
+	// SLmillibel and SLpermille are 16 bits: writing a word overwrote
+	// what is next to them (VTech's newer InnoTab layer keeps the level
+	// beside its stack guard)
+	reg("sl:Volume.GetVolumeLevel", func(m *Machine) {
+		mb := int16(0)
+		if o := objs[m.Arg(0)]; o != nil {
+			mb = o.mb
+		}
+		m.w16(m.Arg(1), uint16(mb))
+		m.Ret(slSuccess)
+	})
+	reg("sl:Volume.GetMaxVolumeLevel", func(m *Machine) { m.w16(m.Arg(1), 0); m.Ret(slSuccess) })
+	reg("sl:Volume.GetStereoPosition", func(m *Machine) { m.w16(m.Arg(1), 0); m.Ret(slSuccess) })
+	reg("sl:Volume.GetMute", func(m *Machine) { m.w32(m.Arg(1), 0); m.Ret(slSuccess) })
+	reg("sl:Volume.IsEnabledStereoPosition", func(m *Machine) { m.w32(m.Arg(1), 0); m.Ret(slSuccess) })
+	for _, n := range []string{"SetMute", "EnableStereoPosition", "SetStereoPosition"} {
 		reg("sl:Volume."+n, func(m *Machine) { m.Ret(slSuccess) })
 	}
 	reg("sl:Config.SetConfiguration", func(m *Machine) { m.Ret(slSuccess) })
