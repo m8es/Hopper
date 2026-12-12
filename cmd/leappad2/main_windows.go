@@ -550,7 +550,11 @@ func playProc(hwnd, m, wp, lp uintptr) (ret uintptr) {
 		playSurf.forceDraw = true
 		return 0
 	case wmPaint:
+		t0 := time.Now()
 		paint(hwnd, &playSurf, app.PlayStamp, app.DrawPlay)
+		if sess := app.Sess; sess != nil {
+			sess.Painted(time.Since(t0))
+		}
 		return 0
 	case wmClose:
 		pDestroyWindow.Call(hwnd)

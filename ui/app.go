@@ -100,6 +100,9 @@ type Settings struct {
 	// Smart Cycle: pictures held back so a slow frame is made up before
 	// it shows (0-2; emu.SmoothFrames)
 	SmartSmooth int `json:"smartCycleSmoothFrames"`
+	// RefreshRate is refreshRates' index: the monitor's refresh rate that
+	// Smart Cycle games keep step with (0 measured, the last off)
+	RefreshRate int `json:"refreshRate"`
 	// Updates
 	NoUpdateCheck   bool              `json:"noUpdateCheck"`
 	LastUpdateCheck time.Time         `json:"lastUpdateCheck"`
@@ -289,6 +292,7 @@ func NewApp(dir string, scale float64) *App {
 	}
 	a.Set.SmartSmooth = max(0, min(a.Set.SmartSmooth, 2))
 	emu.SmoothFrames = strconv.Itoa(a.Set.SmartSmooth)
+	a.applyRefresh()
 	a.baseScale = scale
 	a.applyLook()
 	for _, sys := range emu.Systems {
@@ -2105,6 +2109,11 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 		emu.SmoothFrames = strconv.Itoa(i)
 		a.save()
 	})
+	y += a.choice(c, x, y, w, "Monitor refresh rate", "Smart Cycle games run in step with it, so motion stays even. Auto measures it.", refreshNames, a.Set.RefreshRate, func(i int) {
+		a.Set.RefreshRate = i
+		a.applyRefresh()
+		a.save()
+	})
 	y += a.choice(c, x, y, w, "Volume", "Every console's sound. Each console's own volume is on the play window's bar.", volumeNames(), volumeIndex(a.masterVolume()), func(i int) {
 		a.Set.Volume = volumeSteps[i]
 		a.save()
@@ -2204,6 +2213,7 @@ func (a *App) NewFrame() bool {
 	case <-s.FrameSignal():
 	default:
 	}
+	s.Vblank(time.Now())
 	_, _, _, _, gen := s.Frame()
 	if gen == a.tickGen {
 		return false
@@ -2242,4 +2252,18 @@ func (a *App) connectCamera(s *emu.Session) {
 	cam := filepath.Join(a.Dir, "Camera")
 	os.MkdirAll(cam, 0o755)
 	s.SetCameraFolder(cam)
+}
+
+// refreshNames and refreshHz are the monitor refresh rates offered: Auto
+// (measured), a rate, or Off (games keep Hopper's own 60 Hz clock).
+var (
+	refreshNames = []string{"Auto", "60 Hz", "75 Hz", "120 Hz", "144 Hz", "165 Hz", "240 Hz", "360 Hz", "Off"}
+	refreshHz    = []float64{0, 60, 75, 120, 144, 165, 240, 360, -1}
+)
+
+func (a *App) applyRefresh() {
+	a.Set.RefreshRate = max(0, min(a.Set.RefreshRate, len(refreshHz)-1))
+	hz := refreshHz[a.Set.RefreshRate]
+	emu.VsyncLock = hz >= 0
+	emu.RefreshHz = max(hz, 0)
 }
