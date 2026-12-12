@@ -41,11 +41,13 @@ type slObject struct {
 	period  uint32 // HEADATNEWPOS every this many milliseconds
 	lastPos uint32
 	events  []uint32 // play events to tell the app (slPump)
-	ended   bool
-	paused  bool // SL_PLAYSTATE_PAUSED (not playing, not stopped)
-	pfCB    uint32
-	pfCtx   uint32
-	pfSent  bool
+	// a recorder
+	recState uint32
+	ended    bool
+	paused   bool // SL_PLAYSTATE_PAUSED (not playing, not stopped)
+	pfCB     uint32
+	pfCtx    uint32
+	pfSent   bool
 }
 
 // slFile is a sound file a player plays, being decoded.
@@ -141,6 +143,9 @@ func registerOpenSL(m *Machine) {
 	seekVT := table("Seek", "SetPosition", "SetLoop", "GetLoop")
 	pfVT := table("Prefetch", "GetPrefetchStatus", "GetFillLevel", "RegisterCallback", "SetCallbackEventsMask",
 		"GetCallbackEventsMask", "SetFillUpdatePeriod", "GetFillUpdatePeriod")
+	recVT := table("Record", "SetRecordState", "GetRecordState", "SetDurationLimit", "GetPosition", "RegisterCallback",
+		"SetCallbackEventsMask", "GetCallbackEventsMask", "SetMarkerPosition", "ClearMarkerPosition", "GetMarkerPosition",
+		"SetPositionUpdatePeriod", "GetPositionUpdatePeriod")
 	var nextID uint32 = 0x5100
 	newObj := func(kind string) (*slObject, uint32) {
 		nextID++
@@ -157,6 +162,13 @@ func registerOpenSL(m *Machine) {
 			newItf(o, "ANDROIDCONFIGURATION", cfgVT)
 			newItf(o, "SEEK", seekVT)
 			newItf(o, "PREFETCHSTATUS", pfVT)
+		case "recorder":
+			// a microphone that hears nothing: buffers are taken and
+			// never filled
+			newItf(o, "RECORD", recVT)
+			bq := newItf(o, "BUFFERQUEUE", bqVT)
+			o.itfs["ANDROIDSIMPLEBUFFERQUEUE"] = bq
+			newItf(o, "ANDROIDCONFIGURATION", cfgVT)
 		}
 		return o, p
 	}
@@ -258,7 +270,35 @@ func registerOpenSL(m *Machine) {
 		x.addPull(o.id, func(n int, buf []float32) { m.slRender(o, n, buf) })
 		m.Ret(slSuccess)
 	})
-	for _, n := range []string{"CreateLEDDevice", "CreateVibraDevice", "CreateAudioRecorder", "CreateMidiPlayer", "CreateListener",
+	reg("sl:Engine.CreateAudioRecorder", func(m *Machine) {
+		_, p := newObj("recorder")
+		m.w32(m.Arg(1), p)
+		m.Log("android: OpenSL recorder (silent)")
+		m.Ret(slSuccess)
+	})
+	reg("sl:Record.SetRecordState", func(m *Machine) {
+		if o := objs[m.Arg(0)]; o != nil {
+			o.recState = m.Arg(1)
+		}
+		m.Ret(slSuccess)
+	})
+	reg("sl:Record.GetRecordState", func(m *Machine) {
+		st := uint32(1) // SL_RECORDSTATE_STOPPED
+		if o := objs[m.Arg(0)]; o != nil && o.recState != 0 {
+			st = o.recState
+		}
+		m.w32(m.Arg(1), st)
+		m.Ret(slSuccess)
+	})
+	reg("sl:Record.GetPosition", func(m *Machine) { m.w32(m.Arg(1), 0); m.Ret(slSuccess) })
+	reg("sl:Record.GetMarkerPosition", func(m *Machine) { m.w32(m.Arg(1), 0); m.Ret(slSuccess) })
+	reg("sl:Record.GetCallbackEventsMask", func(m *Machine) { m.w32(m.Arg(1), 0); m.Ret(slSuccess) })
+	reg("sl:Record.GetPositionUpdatePeriod", func(m *Machine) { m.w32(m.Arg(1), 1000); m.Ret(slSuccess) })
+	for _, n := range []string{"SetDurationLimit", "RegisterCallback", "SetCallbackEventsMask", "SetMarkerPosition",
+		"ClearMarkerPosition", "SetPositionUpdatePeriod"} {
+		reg("sl:Record."+n, func(m *Machine) { m.Ret(slSuccess) })
+	}
+	for _, n := range []string{"CreateLEDDevice", "CreateVibraDevice", "CreateMidiPlayer", "CreateListener",
 		"Create3DGroup", "CreateMetadataExtractor", "CreateExtensionObject", "QuerySupportedInterfaces", "QuerySupportedExtension"} {
 		reg("sl:Engine."+n, func(m *Machine) { m.Ret(slFeatureUnsupport) })
 	}
