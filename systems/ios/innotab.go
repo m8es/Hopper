@@ -40,6 +40,13 @@ var innoTabTitles = map[string]string{
 	"m57_126800_000_303": "Flipsies: Surf and Spell with Sandy",
 	"m57_126800_200_045": "Movie Maker",
 	"MMB_A":              "My Magic Beanstalk",
+	// VTech's MobiGo-branded Android titles (their label is "MobiGoApp")
+	"m57_126800_300_039": "MobiGo 039 (science: Let's Start)",
+	"m57_126800_300_040": "MobiGo 040 (memory: monster blocks)",
+	"m57_126800_300_050": "MobiGo 050 (vegetable garden)",
+	"m57_126800_300_054": "Teddy Tower",
+	"m57_126800_300_063": "MobiGo 063 (puppy and kitten)",
+	"m57_126800_300_069": "MobiGo 069 (space rocks)",
 	"m58_126800_500_009": "Eco-Explorers In Africa",
 	"m58_126800_500_021": "The Ugly Duckling",
 	"m58_126800_500_032": "Jack and the Beanstalk",
