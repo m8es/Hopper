@@ -34,14 +34,16 @@ type slObject struct {
 	id       uint32
 	// a player of a file (an Android file descriptor or URI source),
 	// decoded in the background: what Android's own decoders do
-	file    *slFile
-	frame   float64 // the play head, in the file's frames
-	loop    bool
-	mask    uint32 // play events asked for
-	period  uint32 // HEADATNEWPOS every this many milliseconds
-	lastPos uint32
-	events  []uint32 // play events to tell the app (slPump)
-	mb      int16    // the volume level set, in millibels
+	file     *slFile
+	frame    float64 // the play head, in the file's frames
+	loop     bool
+	mask     uint32 // play events asked for
+	period   uint32 // HEADATNEWPOS every this many milliseconds
+	lastPos  uint32
+	events   []uint32 // play events to tell the app (slPump)
+	mb       int16    // the volume level set, in millibels
+	bufsDone uint32   // buffers played (BufferQueue.GetState's playIndex)
+	dry      bool     // the queue ran out (HEADATEND said) and nothing was enqueued since
 	// a recorder
 	recState uint32
 	ended    bool
@@ -448,6 +450,7 @@ func registerOpenSL(m *Machine) {
 	reg("sl:BufferQueue.Enqueue", func(m *Machine) {
 		if o := objs[m.Arg(0)]; o != nil {
 			o.queue = append(o.queue, slBuf{m.Arg(1), m.Arg(2)})
+			o.dry = false
 		}
 		m.Ret(slSuccess)
 	})
@@ -458,12 +461,12 @@ func registerOpenSL(m *Machine) {
 		m.Ret(slSuccess)
 	})
 	reg("sl:BufferQueue.GetState", func(m *Machine) {
-		n := uint32(0)
+		n, done := uint32(0), uint32(0)
 		if o := objs[m.Arg(0)]; o != nil {
-			n = uint32(len(o.queue))
+			n, done = uint32(len(o.queue)), o.bufsDone
 		}
 		m.w32(m.Arg(1), n)
-		m.w32(m.Arg(1)+4, 0)
+		m.w32(m.Arg(1)+4, done) // playIndex: the buffers played so far
 		m.Ret(slSuccess)
 	})
 	reg("sl:BufferQueue.RegisterCallback", func(m *Machine) {
@@ -519,15 +522,23 @@ func (m *Machine) slRender(o *slObject, n int, buf []float32) {
 	step := float64(o.rate) / AudioRate
 	for i := 0; i < n; i++ {
 		for len(o.queue) > 0 && o.pos+bps > int(o.queue[0].size) {
-			done := o.queue[0]
 			o.queue = o.queue[1:]
 			o.pos = 0
-			_ = done
+			o.bufsDone++
 			if o.cb != 0 {
 				m.Call(o.cb, o.itfs["BUFFERQUEUE"], o.ctx) // it enqueues the next buffer
 			}
 			if len(o.queue) == 0 {
-				return // starved: silence
+				// starved: silence. The play head is at the end of what
+				// was queued (VTech's InnoTab layer waits for this to end
+				// its sound streams)
+				if !o.dry {
+					o.dry = true
+					if o.mask&1 != 0 { // SL_PLAYEVENT_HEADATEND
+						o.events = append(o.events, 1)
+					}
+				}
+				return
 			}
 		}
 		if len(o.queue) == 0 {
