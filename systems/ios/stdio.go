@@ -529,6 +529,13 @@ func registerStdio(m *Machine) {
 			m.Ret(0)
 			return
 		}
+		if pb := f.pipe; pb != nil {
+			n := min(int(m.Arg(2)), len(pb.b))
+			copy(m.bytes(m.Arg(1), uint32(n)), pb.b[:n])
+			pb.b = pb.b[n:]
+			m.Ret(uint32(n))
+			return
+		}
 		n := min(int(m.Arg(2)), max(0, len(f.data)-f.pos))
 		copy(m.bytes(m.Arg(1), uint32(n)), f.data[f.pos:f.pos+n])
 		f.pos += n
@@ -552,6 +559,11 @@ func registerStdio(m *Machine) {
 		}
 		f := fdFile(fd)
 		if f != nil && f.null {
+			m.Ret(n)
+			return
+		}
+		if f != nil && f.pipe != nil {
+			f.pipe.b = append(f.pipe.b, m.bytes(p, n)...)
 			m.Ret(n)
 			return
 		}

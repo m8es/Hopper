@@ -666,9 +666,11 @@ func registerAndroid(m *Machine) {
 	reg("_epoll_ctl", ret0)
 	reg("_epoll_wait", func(m *Machine) { m.Ret(0); m.block(float64(int32(m.Arg(3))) / 1000) })
 	reg("_pipe", func(m *Machine) {
-		// descriptors are file ids + 2
-		m.w32(m.Arg(0), m.fileID(&cFile{})+2)
-		m.w32(m.Arg(0)+4, m.fileID(&cFile{})+2)
+		// descriptors are file ids + 2; both ends share the bytes in
+		// between (native_app_glue's commands go through one)
+		pb := &pipeBuf{}
+		m.w32(m.Arg(0), m.fileID(&cFile{pipe: pb})+2)
+		m.w32(m.Arg(0)+4, m.fileID(&cFile{pipe: pb})+2)
 		m.Ret(0)
 	})
 	reg("_poll", func(m *Machine) { m.Ret(0) })
@@ -1420,6 +1422,7 @@ func (m *Machine) guestMem() {
 	m.guestRoutine("_strlen", guestStrlen...)
 	m.guestRoutine("_memcmp", guestMemcmp...)
 	m.guestRoutine("_modff", guestModff...)
+	m.guestRoutine("_floor", guestFloor...)
 }
 
 // The routines: __aeabi_memcpy(dest, src, n), __aeabi_memset(dest, n, c),
@@ -1635,6 +1638,29 @@ var guestModff = []uint32{
 	0xe12fff1e, // 4c bx lr
 	guestHost,  // 50
 	0xe12fff1e, // 54 bx lr
+}
+
+// guestFloor is floor(x) (a double, in r0:r1) by conversions when |x| is
+// under 2^30: the whole part toward zero, less one when that came out
+// above x. Larger numbers, infinities and NaNs go to the function here.
+// (VTech's InnoTab layer calls floor millions of times a second.)
+var guestFloor = []uint32{
+	0xe1a02081, // 00 mov r2, r1, lsl #1
+	0xe1a02aa2, // 04 mov r2, r2, lsr #21: the exponent
+	0xe2422b01, // 08 sub r2, r2, #1024
+	0xe352001e, // 0c cmp r2, #30
+	0xaa000008, // 10 bge 38: the function here
+	0xec410b10, // 14 vmov d0, r0, r1
+	0xeebd1bc0, // 18 vcvt.s32.f64 s2, d0 (toward zero)
+	0xeeb81bc1, // 1c vcvt.f64.s32 d1, s2
+	0xeeb41bc0, // 20 vcmpe.f64 d1, d0
+	0xeef1fa10, // 24 vmrs APSR_nzcv, fpscr
+	0xeeb72b00, // 28 vmov.f64 d2, #1.0
+	0xce311b42, // 2c vsubgt.f64 d1, d1, d2
+	0xec510b11, // 30 vmov r0, r1, d1
+	0xe12fff1e, // 34 bx lr
+	guestHost,  // 38
+	0xe12fff1e, // 3c bx lr
 }
 
 // stdioFlags keeps bionic's FILE flags word (_flags, at 12) telling end

@@ -310,11 +310,6 @@ func registerEGL(m *Machine) {
 	reg("_ANativeWindow_getFormat", func(m *Machine) { m.Ret(1) })
 	reg("_ANativeWindow_setBuffersGeometry", func(m *Machine) { m.Ret(0) })
 	reg("_ANativeWindow_lock", func(m *Machine) { m.Ret(0xffffffea) })
-	// the app's looper never has events of its own (input comes through
-	// Java): ALOOPER_POLL_TIMEOUT, else a loop that polls until it gets
-	// none never ends
-	reg("_ALooper_pollAll", func(m *Machine) { m.Ret(0xfffffffd) })
-	reg("_ALooper_pollOnce", func(m *Machine) { m.Ret(0xfffffffd) })
 	reg("_ANativeWindow_unlockAndPost", func(m *Machine) { m.Ret(0) })
 }
 

@@ -340,6 +340,19 @@ func (m *Machine) glDraw(g *glCtx, mode uint32, idx []int) {
 		for i := 1; i+1 < n; i++ {
 			tri(idx[0], idx[i], idx[i+1])
 		}
+	case 1, 2, 3:
+		lines(mode, idx, func(a, b int) {
+			if a < 0 || b < 0 || a > maxI || b > maxI {
+				return
+			}
+			va, vb := *vert(a), *vert(b)
+			for k, u := range unitMap {
+				if k != u {
+					va.tc[k], vb.tc[k] = va.tc[u], vb.tc[u]
+				}
+			}
+			d.line(va, vb)
+		})
 	case 0: // POINTS: small squares
 		s := g.pointSize
 		for _, i := range idx {
@@ -353,6 +366,53 @@ func (m *Machine) glDraw(g *glCtx, mode uint32, idx []int) {
 			cx := (v.x/v.w+1)*d.vp[2]/2 + d.vp[0]
 			cy := (v.y/v.w+1)*d.vp[3]/2 + d.vp[1]
 			d.rect(cx-s/2, cy-s/2, cx+s/2, cy+s/2, v.z/v.w*0.5+0.5, v.col)
+		}
+	}
+}
+
+// line draws a segment as a quad a pixel wide (GL_LINES and the strips),
+// as the hardware draws a line of width 1: VTech's InnoTab layer draws
+// its backgrounds a row at a time this way.
+func (d *drawState) line(a, b glVert) {
+	if a.w <= 0 || b.w <= 0 {
+		return
+	}
+	ax, ay := (a.x/a.w+1)*d.vp[2]/2, (a.y/a.w+1)*d.vp[3]/2
+	bx, by := (b.x/b.w+1)*d.vp[2]/2, (b.y/b.w+1)*d.vp[3]/2
+	dx, dy := bx-ax, by-ay
+	l := float32(math.Sqrt(float64(dx*dx + dy*dy)))
+	if l == 0 {
+		return
+	}
+	// half a pixel across the line, and half along at each end so that
+	// the end pixels are covered as by GL's diamond rule
+	nx, ny := -dy/l*0.5, dx/l*0.5
+	ex, ey := dx/l*0.5, dy/l*0.5
+	off := func(v glVert, ox, oy float32) glVert {
+		v.x += ox * 2 / d.vp[2] * v.w
+		v.y += oy * 2 / d.vp[3] * v.w
+		return v
+	}
+	a1, a2 := off(a, nx-ex, ny-ey), off(a, -nx-ex, -ny-ey)
+	b1, b2 := off(b, nx+ex, ny+ey), off(b, -nx+ex, -ny+ey)
+	d.clipTriangle(a1, b1, b2)
+	d.clipTriangle(a1, b2, a2)
+}
+
+// lines draws GL_LINES (1), GL_LINE_LOOP (2) and GL_LINE_STRIP (3).
+func lines(mode uint32, idx []int, seg func(a, b int)) {
+	n := len(idx)
+	switch mode {
+	case 1:
+		for i := 0; i+1 < n; i += 2 {
+			seg(idx[i], idx[i+1])
+		}
+	case 2, 3:
+		for i := 0; i+1 < n; i++ {
+			seg(idx[i], idx[i+1])
+		}
+		if mode == 2 && n > 2 {
+			seg(idx[n-1], idx[0])
 		}
 	}
 }

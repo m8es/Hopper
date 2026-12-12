@@ -75,6 +75,9 @@ func (m *Machine) LeapFrogStart() error {
 	if m.isFirstPlayable() {
 		return m.firstPlayableStart()
 	}
+	if !m.Android.IsLeapFrogApp() && m.isNativeActivity() {
+		return m.nativeActivityStart()
+	}
 	m.RunInitialisers()
 	jl := m.LibSymbol("JNI_OnLoad")
 	if jl == 0 {
@@ -150,6 +153,9 @@ func (m *Machine) LeapFrogStep(dt time.Duration) bool {
 	if m.fp {
 		return m.firstPlayableStep(dt)
 	}
+	if m.na != nil {
+		return m.nativeActivityStep(dt)
+	}
 	if m.Halt != "" {
 		return false
 	}
@@ -179,6 +185,10 @@ func (m *Machine) LeapFrogTouch(kind int, x, y float64) {
 	}
 	if m.fp {
 		m.firstPlayableTouch(kind, x, y)
+		return
+	}
+	if m.na != nil {
+		m.nativeActivityTouch(kind, x, y)
 		return
 	}
 	fx, fy := math.Float32bits(float32(x)), math.Float32bits(float32(y))

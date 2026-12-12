@@ -29,7 +29,11 @@ type cFile struct {
 	std   int  // 1 stdout, 2 stderr
 	udp   bool // a datagram socket
 	null  bool // /dev/null: writes vanish
+	pipe  *pipeBuf
 }
+
+// pipeBuf is what one end of a pipe writes and the other reads.
+type pipeBuf struct{ b []byte }
 
 func registerLibc(m *Machine) {
 	o := m.objc

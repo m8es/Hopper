@@ -108,7 +108,8 @@ type Machine struct {
 	iwButtons   uint32 // its button word
 	iwSounds    map[int32]*slObject
 	iwNext      int32
-	fp          bool // a First Playable game (firstplayable.go)
+	fp          bool     // a First Playable game (firstplayable.go)
+	na          *naState // a native activity (nativeactivity.go)
 	fpVideoDone bool
 	fpMusic     int32
 	xaPlayers   []*xaObject    // OpenMAX AL media players (openmaxal.go)

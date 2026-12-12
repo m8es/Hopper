@@ -251,3 +251,18 @@ func TestGuestMutex(t *testing.T) {
 		}
 	}
 }
+
+// guestFloor gives floor's answer for numbers under 2^30 (large ones go
+// to Hopper).
+func TestGuestFloor(t *testing.T) {
+	for _, jit := range []bool{false, true} {
+		for _, x := range []float64{0, 0.5, -0.5, 1, -1, 2.75, -2.75, 123456.78, -8388607.5, 1e-300, -1e-300, 0.999999, -0.999999, 1073741823.5, -1073741823.5, 3, -3} {
+			b := math.Float64bits(x)
+			c, _ := guestRun(t, jit, guestFloor, func([]byte) {}, uint32(b), uint32(b>>32), 0)
+			got := math.Float64frombits(uint64(c.R[0]) | uint64(c.R[1])<<32)
+			if got != math.Floor(x) {
+				t.Errorf("floor(%v) (translated %v) = %v, want %v", x, jit, got, math.Floor(x))
+			}
+		}
+	}
+}
