@@ -46,6 +46,14 @@ func registerGLFixed(m *Machine) {
 		m.Register("_"+c.x, h)
 		m.Register("_"+c.x+"OES", h)
 	}
+	// lighting and the rest of ES 1's fixed-function extras, which
+	// Hopper's drawing leaves out (as it does their float forms)
+	for _, n := range []string{"glMaterialx", "glMaterialxv", "glLightx", "glLightxv", "glLightModelxv", "glTexParameterxv",
+		"glPointParameterx", "glPointParameterxv", "glClipPlanex", "glTexEnvxv", "glFogxv"} {
+		if _, ok := m.importIdx["_"+n]; !ok || m.imports[m.importIdx["_"+n]].fn == nil {
+			m.Register("_"+n, func(m *Machine) {})
+		}
+	}
 	// a matrix of 16 fixed numbers: copy it out as floats
 	var tmp uint32
 	for _, n := range []string{"LoadMatrix", "MultMatrix"} {

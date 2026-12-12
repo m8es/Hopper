@@ -134,6 +134,10 @@ func registerOpenSL(m *Machine) {
 	volVT := table("Volume", "SetVolumeLevel", "GetVolumeLevel", "GetMaxVolumeLevel", "SetMute", "GetMute",
 		"EnableStereoPosition", "IsEnabledStereoPosition", "SetStereoPosition", "GetStereoPosition")
 	cfgVT := table("Config", "SetConfiguration", "GetConfiguration")
+	anyVT := table("Any", "M0", "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11", "M12", "M13", "M14", "M15")
+	for i := 0; i < 16; i++ {
+		reg("sl:Any.M"+itoa32(uint32(i)), func(m *Machine) { m.Ret(slSuccess) })
+	}
 	seekVT := table("Seek", "SetPosition", "SetLoop", "GetLoop")
 	pfVT := table("Prefetch", "GetPrefetchStatus", "GetFillLevel", "RegisterCallback", "SetCallbackEventsMask",
 		"GetCallbackEventsMask", "SetFillUpdatePeriod", "GetFillUpdatePeriod")
@@ -172,6 +176,12 @@ func registerOpenSL(m *Machine) {
 	reg("sl:Object.GetInterface", func(m *Machine) {
 		o := objs[m.Arg(0)]
 		name := iids[m.Arg(1)]
+		if o != nil && o.itfs[name] == 0 && o.kind != "engine" && name != "" && name != "NULL" {
+			// an interface Hopper does not keep (effects, playback rate,
+			// metadata...): one whose every method succeeds and changes
+			// nothing
+			newItf(o, name, anyVT)
+		}
 		if o == nil || o.itfs[name] == 0 {
 			m.Ret(slFeatureUnsupport)
 			return

@@ -138,8 +138,13 @@ func (m *Machine) LeapFrogStep(dt time.Duration) bool {
 	m.advance(min(max(int64(dt.Seconds()*tickRate+0.5), tickRate/240), tickRate/15))
 	m.runJavaQueue()
 	t0 := time.Now()
+	f0 := m.frames
 	m.lfCall("naDrawFrame()V")
-	m.lfSwap()
+	if m.frames == f0 && m.Halt == "" {
+		// GLSurfaceView swaps after onDrawFrame (some titles swap
+		// themselves, from their own loop)
+		m.importFn("_eglSwapBuffers")(m)
+	}
 	m.runThreads(300000)
 	m.runThreadsFor(t0, max(min(dt, time.Second/60)*3/4, time.Since(t0)*2))
 	m.xaPump()
@@ -147,30 +152,6 @@ func (m *Machine) LeapFrogStep(dt time.Duration) bool {
 	return m.Halt == ""
 }
 
-// lfSwap shows the frame just drawn (GLSurfaceView swaps after onDrawFrame).
-func (m *Machine) lfSwap() {
-	e := m.egl
-	g := e.ctxs[e.cur]
-	if g == nil {
-		return
-	}
-	m.rq.flush()
-	col, _ := g.target(0)
-	if col == nil {
-		return
-	}
-	e.frameMu.Lock()
-	if len(e.frame) != len(col.pix) {
-		e.frame = make([]byte, len(col.pix))
-	}
-	row := col.w * 4
-	for y := 0; y < col.h; y++ { // GL's rows go bottom-up
-		copy(e.frame[(col.h-1-y)*row:(col.h-y)*row], col.pix[y*row:(y+1)*row])
-	}
-	e.frames++
-	e.frameMu.Unlock()
-	m.frames++
-}
 
 // LeapFrogTouch passes a touch (down, moving or up) at x, y in the
 // screen's pixels.
