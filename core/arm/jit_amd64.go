@@ -177,7 +177,7 @@ func (c *CPU) EnableJIT() bool {
 		binary.LittleEndian.PutUint64(mem[128+8*(i&1):], 0x3ff0000000000000) // 1, as a double
 	}
 	jitWatchFaults(mem)
-	c.jit = &jit{mem: mem, used: jitConsts, coldAt: len(mem), lim: uint32(len(c.Ram) - 8), tab: make([]jitEnt, 1<<jitTabBits), pages: map[uint32]bool{}, guard: c.nullGuard, thumbOn: true}
+	c.jit = &jit{mem: mem, used: jitConsts, coldAt: len(mem), lim: uint32(len(c.Ram) - 8), tab: make([]jitEnt, 1<<jitTabBits), pages: map[uint32]bool{}, guard: c.nullGuard, thumbOn: JITThumbDefault}
 	return true
 }
 

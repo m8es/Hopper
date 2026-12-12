@@ -52,3 +52,6 @@ func (c *CPU) JITThumb(on bool) {}
 
 // JITThumbOn is false here.
 func (c *CPU) JITThumbOn() bool { return false }
+
+// JITThumbDefault has no effect here.
+var JITThumbDefault = true

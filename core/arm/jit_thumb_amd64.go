@@ -890,6 +890,10 @@ func (j *jit) exitInterworkThumb(count int) {
 	}, arm)
 }
 
+// JITThumbDefault is whether EnableJIT turns the translation of Thumb code
+// on.
+var JITThumbDefault = true
+
 // JITThumb turns the translation of Thumb code on or off (EnableJIT turns
 // it on).
 func (c *CPU) JITThumb(on bool) {
