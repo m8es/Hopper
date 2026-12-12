@@ -46,3 +46,9 @@ func (c *CPU) JITBackgroundOn() bool { return false }
 
 // JITBackgroundWork is nothing here.
 func (c *CPU) JITBackgroundWork() (int, time.Duration) { return 0, 0 }
+
+// JITThumb does nothing here.
+func (c *CPU) JITThumb(on bool) {}
+
+// JITThumbOn is false here.
+func (c *CPU) JITThumbOn() bool { return false }

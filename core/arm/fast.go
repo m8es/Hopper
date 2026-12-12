@@ -146,6 +146,14 @@ func (c *CPU) runARM(n int) int {
 func (c *CPU) runThumb(n int) int {
 	i := 0
 	for i < n && c.T && !c.Halted && !c.IRQLine && !c.FIQLine {
+		if c.jit != nil && c.IT == 0 {
+			// translated code first, as runARM does
+			if k := c.jit.run(c, n-i); k > 0 {
+				i += k
+				c.jitTries = 6
+				continue
+			}
+		}
 		pc := c.R[15]
 		if pc>>12 != c.xTag || pc&0xffe == 0xffe {
 			c.step() // maps the page, or an instruction across two pages
@@ -171,7 +179,7 @@ func (c *CPU) runThumb(n int) int {
 				} else {
 					c.branch = false
 					pc = c.R[15]
-					leave = !c.T
+					leave = !c.T || c.jit != nil
 				}
 			} else {
 				if c.IT == 0 || c.condPass(c.IT>>4) {
@@ -183,7 +191,7 @@ func (c *CPU) runThumb(n int) int {
 				} else {
 					c.branch = false
 					pc = c.R[15]
-					leave = !c.T
+					leave = !c.T || c.jit != nil
 				}
 			}
 			if c.itAdv && c.IT != 0 {
@@ -196,6 +204,10 @@ func (c *CPU) runThumb(n int) int {
 			i++
 			// (T only changes with a branch, checked above)
 			if leave || pc>>12 != tag || pc&0xffe == 0xffe || c.Halted || c.IRQLine || c.FIQLine || c.xTag != tag {
+				break
+			}
+			if c.jitTries > 0 && c.IT == 0 {
+				c.jitTries--
 				break
 			}
 		}

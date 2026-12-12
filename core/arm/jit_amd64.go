@@ -112,7 +112,11 @@ type jit struct {
 	writes  uint64
 	allGen  uint64
 	pageGen map[uint32]uint64
-	bg      *jitBG // translating on another goroutine, when on
+	bg      *jitBG              // translating on another goroutine, when on
+	thumb   bool                // the block in hand is Thumb code (jit_thumb_amd64.go)
+	tMax    int                 // (tests) the most instructions in a Thumb block
+	thumbOn bool                // Thumb code is translated too (JITThumb)
+	tAddrs  map[uint32][]uint32 // a Thumb block's instruction addresses, by key (the checker)
 }
 
 // jitCFix is a jump in buf (its rel32 at at) to cbuf's offset to.
@@ -173,7 +177,7 @@ func (c *CPU) EnableJIT() bool {
 		binary.LittleEndian.PutUint64(mem[128+8*(i&1):], 0x3ff0000000000000) // 1, as a double
 	}
 	jitWatchFaults(mem)
-	c.jit = &jit{mem: mem, used: jitConsts, coldAt: len(mem), lim: uint32(len(c.Ram) - 8), tab: make([]jitEnt, 1<<jitTabBits), pages: map[uint32]bool{}, guard: c.nullGuard}
+	c.jit = &jit{mem: mem, used: jitConsts, coldAt: len(mem), lim: uint32(len(c.Ram) - 8), tab: make([]jitEnt, 1<<jitTabBits), pages: map[uint32]bool{}, guard: c.nullGuard, thumbOn: true}
 	return true
 }
 
@@ -356,6 +360,14 @@ func (j *jit) run(c *CPU, budget int) int {
 			}
 		}
 		pc := c.R[15]
+		if c.T {
+			// Thumb blocks are keyed by address | 1, and start only
+			// outside an IT block
+			if c.IT != 0 || !j.thumbOn {
+				break
+			}
+			pc |= 1
+		}
 		e := j.find(pc)
 		if e == nil {
 			j.stats.cold++
@@ -414,7 +426,7 @@ func (j *jit) run(c *CPU, budget int) int {
 					if at := (*uint32)(unsafe.Pointer(site - 11)); *at == 0xffffffff {
 						*(*int32)(unsafe.Pointer(site - 5)) += jitICStub
 					}
-					*(*uint32)(unsafe.Pointer(site - 11)) = pc
+					*(*uint32)(unsafe.Pointer(site - 11)) = c.R[15]
 				}
 			}
 			var k uint32
@@ -475,7 +487,7 @@ func (j *jit) run(c *CPU, budget int) int {
 		if site == 1 {
 			// the interpreter's turn, for the one instruction the block
 			// stopped at: here and now when it can be, and then on
-			if total >= budget || !c.oneARM() {
+			if c.T || total >= budget || !c.oneARM() {
 				break
 			}
 			j.stats.none++
@@ -486,7 +498,7 @@ func (j *jit) run(c *CPU, budget int) int {
 			}
 			continue
 		}
-		if n == 0 || c.T || total >= budget {
+		if n == 0 || total >= budget || (c.T && !j.thumbOn) {
 			break
 		}
 	}
@@ -855,6 +867,10 @@ func (j *jit) exitBack(pc uint32, count int) {
 // Thumb. ret says this is how functions return: then, when a call (see
 // call) is waiting for it, it goes back to that.
 func (j *jit) exitInterwork(count int, ret bool) {
+	if j.thumb {
+		j.exitInterworkThumb(count)
+		return
+	}
 	j.b(0xF6, 0xC2, 0x01) // test dl, 1
 	thumb, _ := j.toCold(0x0F, 0x85)
 	j.b(0x83, 0xE2, 0xFC) // and edx, ^3
@@ -2006,7 +2022,7 @@ func (j *jit) forgetAll() {
 }
 
 func (j *jit) compile(c *CPU, pc uint32) (uintptr, int) {
-	r := j.gen(c.Ram, pc, c.sharedMem)
+	r := j.genAny(c.Ram, pc, c.sharedMem)
 	if r == nil {
 		return jitNone, 0
 	}
@@ -2031,6 +2047,15 @@ type jitResult struct {
 	bailAt       map[int]int
 	submit       uint64 // j.writes when it was asked for (jitBG)
 	bails, insns int
+	addrs        []uint32 // Thumb: each instruction's address, and the end's
+}
+
+// genAny translates the block whose key is pc: Thumb when bit 0 is set.
+func (j *jit) genAny(ram []byte, pc uint32, shared bool) *jitResult {
+	if pc&1 != 0 {
+		return j.genThumb(ram, pc&^1, shared)
+	}
+	return j.gen(ram, pc, shared)
 }
 
 // gen translates the block at pc from ram (shared: another processor
@@ -2177,6 +2202,12 @@ func (j *jit) install(r *jitResult) (uintptr, int) {
 		j.pages[p] = true
 		j.deps[p] = append(j.deps[p], pc)
 	}
+	if r.addrs != nil && j.verify != nil {
+		if j.tAddrs == nil {
+			j.tAddrs = map[uint32][]uint32{}
+		}
+		j.tAddrs[pc] = r.addrs
+	}
 	j.stats.blocks++
 	j.stats.insns += n
 	return base, n
@@ -2194,9 +2225,17 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		fpscr      uint32
 		xv         bool
 		xa         uint32
+		it         uint32
 	}
-	get := func() state { return state{c.R, c.N, c.Z, c.C, c.V, c.T, c.Q, c.D, c.FPSCR, c.exclValid, c.exclAddr} }
+	get := func() state {
+		return state{c.R, c.N, c.Z, c.C, c.V, c.T, c.Q, c.D, c.FPSCR, c.exclValid, c.exclAddr, c.IT}
+	}
 	before := get()
+	var snap []byte
+	var snapCPSR uint32
+	if jitMismatchHook != nil {
+		snap, snapCPSR = append([]byte(nil), c.Ram...), c.CPSR()
+	}
 	c.journal = c.journal[:0]
 	c.journalOn = true
 	saved := c.jit
@@ -2204,9 +2243,14 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 	// the interpreter, an instruction at a time, as far as the block's
 	// instructions go in a row
 	ni := 0
+	addrs := j.tAddrs[pc]
 	for ; ni < blockLen; ni++ {
 		at := c.R[15]
-		if at != pc+4*uint32(ni) || c.T {
+		if pc&1 != 0 {
+			if ni >= len(addrs) || at != addrs[ni] || !c.T {
+				break
+			}
+		} else if at != pc+4*uint32(ni) || c.T {
 			break
 		}
 		c.step()
@@ -2231,7 +2275,7 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		copy(c.Ram[e.addr:], e.old[:e.n])
 	}
 	c.R, c.N, c.Z, c.C, c.V, c.T, c.Q = before.r, before.n, before.z, before.c, before.v, before.t, before.q
-	c.D, c.FPSCR, c.exclValid, c.exclAddr = before.d, before.fpscr, before.xv, before.xa
+	c.D, c.FPSCR, c.exclValid, c.exclAddr, c.IT = before.d, before.fpscr, before.xv, before.xa, before.it
 	njk, _ := jitCall(code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim, 1<<20, &c.R[15], &c.T, nil)
 	nj := int(njk)
 	got := get()
@@ -2252,14 +2296,17 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		c.jit = saved
 		got = get()
 	}
+	if got != want && jitMismatchHook != nil {
+		jitMismatchHook(snap, before.r, snapCPSR)
+	}
 	if got != want {
 		code := ""
 		for k := 0; k < blockLen; k++ {
-			code += fmt.Sprintf(" %08x", binary.LittleEndian.Uint32(c.Ram[pc+4*uint32(k):]))
+			code += fmt.Sprintf(" %08x", binary.LittleEndian.Uint32(c.Ram[(pc&^1)+4*uint32(k):]))
 		}
 		j.verify("code at " + fmt.Sprintf("%#x:", pc) + code)
-		j.verify(fmt.Sprintf("block %#x (%d instructions): got r %x nzcv %v%v%v%v t %v fpscr %x, want r %x nzcv %v%v%v%v t %v fpscr %x; before r %x",
-			pc, ni, got.r, got.n, got.z, got.c, got.v, got.t, got.fpscr, want.r, want.n, want.z, want.c, want.v, want.t, want.fpscr, before.r))
+		j.verify(fmt.Sprintf("block %#x (%d instructions): got r %x nzcv %v%v%v%v t %v it %x fpscr %x, want r %x nzcv %v%v%v%v t %v it %x fpscr %x; before r %x",
+			pc, ni, got.r, got.n, got.z, got.c, got.v, got.t, got.it, got.fpscr, want.r, want.n, want.z, want.c, want.v, want.t, want.it, want.fpscr, before.r))
 		for i := range got.d {
 			if got.d[i] != want.d[i] {
 				j.verify(fmt.Sprintf("  d%d: got %016x, want %016x, before %016x", i, got.d[i], want.d[i], before.d[i]))
@@ -2270,16 +2317,20 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		if string(c.Ram[w.addr:w.addr+uint32(len(w.new))]) != string(w.new) {
 			code := ""
 			for k := 0; k < blockLen; k++ {
-				code += fmt.Sprintf(" %08x", binary.LittleEndian.Uint32(c.Ram[pc+4*uint32(k):]))
+				code += fmt.Sprintf(" %08x", binary.LittleEndian.Uint32(c.Ram[(pc&^1)+4*uint32(k):]))
 			}
 			j.verify(fmt.Sprintf("block %#x: memory at %#x is % x, want % x; code%s", pc, w.addr, c.Ram[w.addr:w.addr+uint32(len(w.new))], w.new, code))
 			copy(c.Ram[w.addr:], w.new)
 		}
 	}
 	c.R, c.N, c.Z, c.C, c.V, c.T, c.Q = want.r, want.n, want.z, want.c, want.v, want.t, want.q
-	c.D, c.FPSCR, c.exclValid, c.exclAddr = want.d, want.fpscr, want.xv, want.xa
+	c.D, c.FPSCR, c.exclValid, c.exclAddr, c.IT = want.d, want.fpscr, want.xv, want.xa, want.it
 	return ni
 }
+
+// jitMismatchHook (tests) is told the state before a block that the
+// checker found wrong.
+var jitMismatchHook func(ram []byte, r [16]uint32, cpsr uint32)
 
 // JITVerify makes the translator check every block against the
 // interpreter and tell report of differences (slow: for tests).
@@ -4135,7 +4186,7 @@ func (b *jitBG) loop(ram []byte) {
 		b.jobs = b.jobs[1:]
 		b.mu.Unlock()
 		t0 := time.Now()
-		r := b.w.gen(ram, job.pc, job.shared)
+		r := b.w.genAny(ram, job.pc, job.shared)
 		d := time.Since(t0)
 		if r == nil {
 			r = &jitResult{pc: job.pc, n: -1}
