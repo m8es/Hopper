@@ -203,7 +203,17 @@ func registerStdio(m *Machine) {
 	reg("_fseek", func(m *Machine) { seek(m, int64(int32(m.Arg(1))), m.Arg(2)) })
 	// off_t is 64-bit. Apple's armv7 ABI doesn't align it to an even register
 	// pair, so it takes r1:r2 and whence is in r3.
-	reg("_fseeko", func(m *Machine) { seek(m, int64(uint64(m.Arg(1))|uint64(m.Arg(2))<<32), m.Arg(3)) })
+	// On Android (bionic, 32-bit ARM) off_t is 32-bit: fseeko is fseek,
+	// and fseeko64 takes its 64-bit offset in the even pair r2:r3 (the
+	// AAPCS aligns it), with whence on the stack.
+	reg("_fseeko", func(m *Machine) {
+		if m.Android != nil {
+			seek(m, int64(int32(m.Arg(1))), m.Arg(2))
+			return
+		}
+		seek(m, int64(uint64(m.Arg(1))|uint64(m.Arg(2))<<32), m.Arg(3))
+	})
+	reg("_fseeko64", func(m *Machine) { seek(m, int64(uint64(m.Arg(2))|uint64(m.Arg(3))<<32), m.Arg(4)) })
 	reg("_ftell", func(m *Machine) {
 		if f := m.fileOf(m.Arg(0)); f != nil {
 			m.Ret(uint32(f.pos))
@@ -212,6 +222,22 @@ func registerStdio(m *Machine) {
 		m.Ret(0xffffffff)
 	})
 	reg("_ftello", func(m *Machine) {
+		f := m.fileOf(m.Arg(0))
+		if m.Android != nil { // a 32-bit off_t
+			if f == nil {
+				m.Ret(0xffffffff)
+				return
+			}
+			m.Ret(uint32(f.pos))
+			return
+		}
+		if f != nil {
+			m.Ret64(uint64(f.pos))
+			return
+		}
+		m.Ret64(^uint64(0))
+	})
+	reg("_ftello64", func(m *Machine) {
 		if f := m.fileOf(m.Arg(0)); f != nil {
 			m.Ret64(uint64(f.pos))
 			return
