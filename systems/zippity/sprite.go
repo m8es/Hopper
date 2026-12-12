@@ -77,12 +77,30 @@ func (m *Machine) drawSprites(pix []uint32, w int, depth uint32) {
 		if x1 < x0 || y1 < y0 {
 			continue
 		}
+		// Pictures hold every other line (a TV field): sh/2 rows,
+		// stretched over the quad. Colour codes 0-2 are 2, 4 and 6 bits
+		// a pixel from a palette; code 3 is a 16-bit picture or a mask,
+		// as the palette field says.
+		rows := max(sh/2, 1)
+		field := a0 >> 8 & 15
+		bank := a0>>15&1<<1 | e[2]>>7&1
+		format := fmtPalette
 		bpp := []int{2, 4, 6, 8}[a0&3]
-		// the palette: a 2-bit bank (a0 bit 15 high, +8 bit 7 low) of 256
-		// colours, which is how the system software loads them
-		palBase := int(a0>>15&1<<1|e[2]>>7&1) * 256
-		if bpp < 8 {
-			palBase += int(a0>>8&15) << bpp
+		if a0&3 == 3 {
+			switch field {
+			case 0:
+				format = fmtAlpha
+			case 3:
+				format, bpp = fmtRGB565, 16
+			case 9:
+				format, bpp = fmtRGB1555, 16
+			}
+		}
+		// palettes: 16-colour steps from the bank and field, or with 8
+		// bits a pixel, the bank's 256 colours
+		palBase := int(bank<<4|field) * 16
+		if bpp == 8 {
+			palBase = int(bank) * 256
 		}
 		flipX, flipY := a0&4 != 0, a0&8 != 0
 		dw, dh := x1-x0+1, y1-y0+1
@@ -91,9 +109,9 @@ func (m *Machine) drawSprites(pix []uint32, w int, depth uint32) {
 			if sy < 0 || sy >= h {
 				continue
 			}
-			ty := dy * sh / dh
+			ty := dy * rows / dh
 			if flipY {
-				ty = sh - 1 - ty
+				ty = rows - 1 - ty
 			}
 			for dx := 0; dx < dw; dx++ {
 				sx := x0 + dx
@@ -106,33 +124,56 @@ func (m *Machine) drawSprites(pix []uint32, w int, depth uint32) {
 				}
 				bit := (ty*sw + tx) * bpp
 				o := memAt(addr + uint32(bit>>3))
-				if int(o) >= len(m.mem) {
+				if int(o)+1 >= len(m.mem) {
 					continue
 				}
-				var idx int
-				if bpp == 8 {
-					idx = int(m.mem[o])
-				} else {
-					v := int(m.mem[o])
-					if o+1 < uint32(len(m.mem)) {
-						v |= int(m.mem[o+1]) << 8
+				v := uint32(m.mem[o]) | uint32(m.mem[o+1])<<8
+				var c uint32
+				a := alpha
+				switch format {
+				case fmtRGB565:
+					r, g, b := v>>11, v>>5&63, v&31
+					c = (r<<3|r>>2)<<16 | (g<<2|g>>4)<<8 | (b<<3 | b>>2)
+				case fmtRGB1555:
+					if v&0x8000 != 0 {
+						continue
 					}
-					idx = v >> (bit & 7) & (1<<bpp - 1)
+					c = rgb555(v)
+				case fmtAlpha:
+					// bit 6 set: bits 0-5 are how solid; the colour is not
+					// known yet (white)
+					if v&0x40 == 0 || v&63 == 0 {
+						continue
+					}
+					c, a = 0xFFFFFF, (v&63)*alpha/63
+				default:
+					idx := int(v>>(bit&7)) & (1<<bpp - 1)
+					pe := palBase + idx
+					if pe >= 2048 {
+						continue
+					}
+					pv := m.ppu[0x1000/4+pe/2] >> (16 * (pe & 1)) & 0xFFFF
+					if pv&0x8000 != 0 {
+						continue
+					}
+					c = rgb555(pv)
 				}
-				pe := palBase + idx
-				pv := m.ppu[0x1000/4+pe/2] >> (16 * (pe & 1)) & 0xFFFF
-				if pv&0x8000 != 0 {
-					continue
-				}
-				c := rgb555(pv)
-				if alpha < 63 {
-					c = blend(pix[sy*w+sx], c, alpha)
+				if a < 63 {
+					c = blend(pix[sy*w+sx], c, a)
 				}
 				pix[sy*w+sx] = c
 			}
 		}
 	}
 }
+
+// sprite picture formats
+const (
+	fmtPalette = iota
+	fmtAlpha
+	fmtRGB565
+	fmtRGB1555
+)
 
 func blend(dst, src, a uint32) uint32 {
 	var out uint32
