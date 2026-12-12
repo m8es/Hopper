@@ -381,3 +381,14 @@ func init() {
 	javaMethods["*.getActiveProfile()I"] = func(c *jcall) uint64 { return 0 }
 	javaMethods["*.getActiveProfileUntranslated()I"] = func(c *jcall) uint64 { return 0 }
 }
+
+// die() is how LeapFrog's engine asks its activity to close (the app's
+// own Exit, or Home): the app has ended.
+func init() {
+	javaMethods["com/unity3d/player/UnityPlayerActivity.die()V"] = func(c *jcall) uint64 {
+		if c.m.Android != nil && c.m.Android.IsLeapFrogApp() {
+			c.m.stop("the app exited (0)")
+		}
+		return 0
+	}
+}

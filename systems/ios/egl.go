@@ -201,6 +201,28 @@ func registerEGL(m *Machine) {
 		m.Ret(1)
 	})
 	reg("_eglGetCurrentContext", func(m *Machine) { m.Ret(e.cur) })
+	// eglQueryContext(display, context, attribute, &value): engines ask it
+	// to tell whether their context still lives
+	reg("_eglQueryContext", func(m *Machine) {
+		g := e.ctxs[m.Arg(1)]
+		if g == nil {
+			m.Ret(0)
+			return
+		}
+		v := uint32(1) // EGL_CONFIG_ID: the first config
+		switch m.Arg(2) {
+		case 0x3097: // EGL_CONTEXT_CLIENT_TYPE
+			v = 0x30A0 // EGL_OPENGL_ES_API
+		case 0x3098: // EGL_CONTEXT_CLIENT_VERSION
+			v = g.api
+		case 0x3086: // EGL_RENDER_BUFFER
+			v = 0x3084 // EGL_BACK_BUFFER
+		}
+		if p := m.Arg(3); p != 0 {
+			m.w32(p, v)
+		}
+		m.Ret(1)
+	})
 	reg("_eglGetCurrentSurface", func(m *Machine) {
 		if e.cur == 0 {
 			m.Ret(0)

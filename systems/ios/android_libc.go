@@ -1148,6 +1148,47 @@ func registerZlib(m *Machine) {
 		}
 		m.Ret(pump(m, z, s, m.Arg(1)))
 	}
+	// uncompress(dest, &destLen, src, srcLen) and compress2: one go
+	reg("_uncompress", func(m *Machine) {
+		dst, lenP, src, n := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
+		r, err := zlib.NewReader(bytes.NewReader(m.bytes(src, n)))
+		if err != nil {
+			m.Ret(zDataError)
+			return
+		}
+		out, err := io.ReadAll(r)
+		if err != nil && err != io.ErrUnexpectedEOF {
+			m.Ret(zDataError)
+			return
+		}
+		room := m.r32(lenP)
+		if uint32(len(out)) > room {
+			copy(m.bytes(dst, room), out)
+			m.w32(lenP, room)
+			m.Ret(zBufError)
+			return
+		}
+		copy(m.bytes(dst, uint32(len(out))), out)
+		m.w32(lenP, uint32(len(out)))
+		m.Ret(zOK)
+	})
+	compress := func(m *Machine) {
+		dst, lenP, src, n := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
+		var b bytes.Buffer
+		w := zlib.NewWriter(&b)
+		w.Write(m.bytes(src, n))
+		w.Close()
+		if uint32(b.Len()) > m.r32(lenP) {
+			m.Ret(zBufError)
+			return
+		}
+		copy(m.bytes(dst, uint32(b.Len())), b.Bytes())
+		m.w32(lenP, uint32(b.Len()))
+		m.Ret(zOK)
+	}
+	reg("_compress", compress)
+	reg("_compress2", compress)
+	reg("_compressBound", func(m *Machine) { n := m.Arg(0); m.Ret(n + n>>12 + n>>14 + n>>25 + 13) })
 	reg("_inflate", step)
 	reg("_deflate", step)
 	end := func(m *Machine) { delete(streams, m.Arg(0)); m.Ret(zOK) }

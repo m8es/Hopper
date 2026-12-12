@@ -647,6 +647,14 @@ func registerStdio(m *Machine) {
 		}
 		m.Ret(uint32(len(s)))
 	})
+	reg("_asprintf", func(m *Machine) {
+		s := m.cformat(m.cstring(m.Arg(1)), &varargs{m: m, idx: 2}, false)
+		p := m.newCString(s)
+		if m.Arg(0) != 0 {
+			m.w32(m.Arg(0), p)
+		}
+		m.Ret(uint32(len(s)))
+	})
 	reg("_getcwd", func(m *Machine) {
 		dir := m.bundlePath()
 		buf, n := m.Arg(0), m.Arg(1)
