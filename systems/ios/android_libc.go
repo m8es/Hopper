@@ -7,6 +7,7 @@ import (
 	"compress/zlib"
 	"crypto/sha1"
 	"encoding/binary"
+	"fmt"
 	"hash"
 	"hash/crc32"
 	"io"
@@ -654,13 +655,72 @@ func registerAndroid(m *Machine) {
 
 	// ---- no network ---- (bind succeeds, as on iOS: a socket that is
 	// bound reaches nobody all the same, and Boost.Asio throws on the error)
-	for _, n := range []string{"getaddrinfo", "getnameinfo", "gethostbyname", "getpeername", "recvmsg", "sendmsg", "sendfile", "inet_pton"} {
+	for _, n := range []string{"getaddrinfo", "getnameinfo", "gethostbyname", "getpeername", "recvmsg", "sendmsg", "sendfile"} {
 		reg("_"+n, retM1)
 	}
+	// getsockname: Linux's sockaddr_in (a 16-bit family, no length byte
+	// as on iOS); a bound socket is on 127.0.0.1
+	reg("_getsockname", func(m *Machine) {
+		if a, l := m.Arg(1), m.Arg(2); a != 0 && l != 0 {
+			clear(m.bytes(a, min(m.r32(l), 16)))
+			m.w16(a, 2)            // AF_INET
+			m.w32(a+4, 0x0100007f) // 127.0.0.1
+			m.w32(l, 16)
+		}
+		m.Ret(0)
+	})
 	reg("_freeaddrinfo", ret0)
 	reg("_gai_strerror", func(m *Machine) { m.Ret(m.newCString("no network")) })
-	reg("_inet_addr", func(m *Machine) { m.Ret(^uint32(0)) })
-	reg("_inet_ntop", ret0)
+	parseIP := func(str string) (uint32, bool) {
+		var a [4]int
+		if n, _ := fmt.Sscanf(str, "%d.%d.%d.%d", &a[0], &a[1], &a[2], &a[3]); n != 4 {
+			return 0, false
+		}
+		return uint32(a[0]&255 | (a[1]&255)<<8 | (a[2]&255)<<16 | (a[3]&255)<<24), true
+	}
+	reg("_inet_addr", func(m *Machine) {
+		if v, ok := parseIP(m.cstring(m.Arg(0))); ok {
+			m.Ret(v)
+			return
+		}
+		m.Ret(^uint32(0))
+	})
+	// inet_ntop(af, src, dst, size) and inet_pton(af, src, dst), IPv4
+	reg("_inet_ntop", func(m *Machine) {
+		af, src, dst, n := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
+		var str string
+		switch af {
+		case 2:
+			a := m.r32(src)
+			str = fmt.Sprintf("%d.%d.%d.%d", a&255, a>>8&255, a>>16&255, a>>24)
+		case 10:
+			str = "::1"
+		default:
+			m.w32(m.errnoP, 97) // EAFNOSUPPORT
+			m.Ret(0)
+			return
+		}
+		if uint32(len(str))+1 > n {
+			m.w32(m.errnoP, 28) // ENOSPC
+			m.Ret(0)
+			return
+		}
+		copy(m.bytes(dst, uint32(len(str))+1), str+"\x00")
+		m.Ret(dst)
+	})
+	reg("_inet_pton", func(m *Machine) {
+		if m.Arg(0) != 2 {
+			m.Ret(0)
+			return
+		}
+		v, ok := parseIP(m.cstring(m.Arg(1)))
+		if !ok {
+			m.Ret(0)
+			return
+		}
+		m.w32(m.Arg(2), v)
+		m.Ret(1)
+	})
 	reg("_gethostname", func(m *Machine) { copy(m.bytes(m.Arg(0), 10), "localhost\x00"); m.Ret(0) })
 
 	// ---- files ----

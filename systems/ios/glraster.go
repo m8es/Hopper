@@ -154,6 +154,17 @@ func halfToFloat(h uint16) float32 {
 	return math.Float32frombits(sign | (exp+112)<<23 | man<<13)
 }
 
+// nullArr reports an array whose address is a null pointer.
+func (g *glCtx) nullArr(p *glPointer) bool {
+	base := p.ptr
+	if p.buffer != 0 {
+		if b := g.share.buf[p.buffer]; b != nil {
+			base += b.addr
+		}
+	}
+	return base < 0x1000
+}
+
 func (m *Machine) fetch(g *glCtx, p *glPointer, i, k int, norm bool) float32 {
 	base := p.ptr
 	if p.buffer != 0 {
@@ -223,6 +234,17 @@ func (m *Machine) glDraw(g *glCtx, mode uint32, idx []int) {
 	}
 	if !g.arrays[glVERTEX_ARRAY] {
 		return
+	}
+	// A client array left at a null pointer (no buffer bound) is skipped,
+	// as the drivers on the devices do; Gerk titles draw a frame whose
+	// buffer was freed for one frame at a scene change.
+	if g.nullArr(&g.vtx) || (g.arrays[glCOLOR_ARRAY] && g.nullArr(&g.col)) {
+		return
+	}
+	for u := 0; u < 2; u++ {
+		if g.texArr[u] && g.texOn[u] && g.nullArr(&g.tc[u]) {
+			return
+		}
 	}
 	d := g.drawSetup()
 	if d == nil {

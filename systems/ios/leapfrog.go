@@ -374,6 +374,11 @@ func init() {
 	javaMethods["*.getActiveProfile()I"] = func(c *jcall) uint64 { return 0 }
 	javaMethods["*.getActiveProfileUntranslated()I"] = func(c *jcall) uint64 { return 0 }
 	javaMethods["*.getProfileGrade(I)I"] = func(c *jcall) uint64 { return uint64(lfGrade) }
+	// LFWireless (two tablets racing over Wi-Fi): no network here, the
+	// tablet's own address only
+	javaMethods["*.getLocalWirelessAddress()Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("192.168.1.2") }
+	javaMethods["*.getBroadcastAddress()Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("192.168.1.255") }
+	javaMethods["*.getAllMilestones(I)Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("") }
 }
 
 // die() is how LeapFrog's engine asks its activity to close (the app's
