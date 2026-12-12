@@ -310,11 +310,11 @@ func registerLibc(m *Machine) {
 		return p
 	}
 	// numbers from text
-	reg("_atoi", func(m *Machine) { n, _ := parseCInt(m.cstring(m.Arg(0)), 10); m.Ret(uint32(int32(n))) })
+	reg("_atoi", func(m *Machine) { n, _ := parseCInt(m.cnum(m.Arg(0)), 10); m.Ret(uint32(int32(n))) })
 	reg("_atol", m.importFn("_atoi"))
-	reg("_atof", func(m *Machine) { f, _ := parseCFloat(m.cstring(m.Arg(0))); m.RetD(f) })
+	reg("_atof", func(m *Machine) { f, _ := parseCFloat(m.cnum(m.Arg(0))); m.RetD(f) })
 	reg("_strtod", func(m *Machine) {
-		s := m.cstring(m.Arg(0))
+		s := m.cnum(m.Arg(0))
 		f, n := parseCFloat(s)
 		if m.Arg(1) != 0 {
 			m.w32(m.Arg(1), m.Arg(0)+uint32(n))
@@ -322,7 +322,7 @@ func registerLibc(m *Machine) {
 		m.RetD(f)
 	})
 	reg("_strtof", func(m *Machine) {
-		s := m.cstring(m.Arg(0))
+		s := m.cnum(m.Arg(0))
 		f, n := parseCFloat(s)
 		if m.Arg(1) != 0 {
 			m.w32(m.Arg(1), m.Arg(0)+uint32(n))
@@ -330,7 +330,7 @@ func registerLibc(m *Machine) {
 		m.RetF(float32(f))
 	})
 	strtol := func(m *Machine) {
-		s := m.cstring(m.Arg(0))
+		s := m.cnum(m.Arg(0))
 		v, n := parseCInt(s, int(m.Arg(2)))
 		if m.Arg(1) != 0 {
 			m.w32(m.Arg(1), m.Arg(0)+uint32(n))
@@ -340,7 +340,7 @@ func registerLibc(m *Machine) {
 	reg("_strtol", strtol)
 	reg("_strtoul", strtol)
 	reg("_strtoll", func(m *Machine) {
-		v, n := parseCInt(m.cstring(m.Arg(0)), int(m.Arg(2)))
+		v, n := parseCInt(m.cnum(m.Arg(0)), int(m.Arg(2)))
 		if m.Arg(1) != 0 {
 			m.w32(m.Arg(1), m.Arg(0)+uint32(n))
 		}

@@ -22,6 +22,7 @@ type xaObject struct {
 	mask            uint32
 	ended           bool
 	idle            int // frames playing with nothing to do
+	played          int // frames playing
 }
 
 type xaBuf struct{ ctx, data, size, items, nItems uint32 }
@@ -153,6 +154,9 @@ func registerOpenMAXAL(m *Machine) {
 			if o.state != xaPlayPlaying {
 				o.idle = 0
 			}
+			if o.state == xaPlayStopped {
+				o.played, o.ended = 0, false
+			}
 		}
 		m.Ret(xaSuccess)
 	})
@@ -200,7 +204,7 @@ func registerOpenMAXAL(m *Machine) {
 	})
 	reg("xa:BQ.Clear", func(m *Machine) {
 		if o := objs[m.Arg(0)]; o != nil {
-			o.queue, o.eos, o.ended = nil, false, false
+			o.queue, o.eos, o.ended, o.played = nil, false, false, 0
 		}
 		m.Ret(xaSuccess)
 	})
@@ -273,12 +277,16 @@ func (m *Machine) xaPump() {
 				m.Call(o.bqCB, o.itfs["ANDROIDBUFFERQUEUESOURCE"], o.bqCtx, b.ctx, b.data, b.size, b.size, 0, 0)
 			}
 		}
+		// Without pictures a video is ended soon: at the end of its
+		// stream, after a second with nothing new, or after two seconds
+		// of play whatever the app still sends
 		if len(q) == 0 {
 			o.idle++
 		} else {
 			o.idle = 0
 		}
-		if o.eos || o.idle > 180 {
+		o.played++
+		if o.eos || o.idle > 60 || o.played > 120 {
 			// at the end of its content a player pauses itself (OpenMAX AL
 			// 1.0.1, 8.32): LeapFrog's IsVideoPlaying asks for PLAYING
 			o.ended = true

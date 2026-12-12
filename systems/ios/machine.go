@@ -584,6 +584,23 @@ func (m *Machine) cstring(a uint32) string {
 	return string(m.RAM[a:e])
 }
 
+// cnum reads the start of a string a number is parsed from: its leading
+// white space and at most 400 bytes more. A parser that steps through a
+// big text with strtod would otherwise copy the whole rest of the text at
+// each number.
+func (m *Machine) cnum(a uint32) string {
+	if a == 0 || !m.ok(a, 1) {
+		return ""
+	}
+	e := a
+	for e < uint32(len(m.RAM)) && (m.RAM[e] == ' ' || m.RAM[e] >= '\t' && m.RAM[e] <= '\r') {
+		e++
+	}
+	for lim := e + 400; e < uint32(len(m.RAM)) && e < lim && m.RAM[e] != 0; e++ {
+	}
+	return string(m.RAM[a:e])
+}
+
 // newCString copies a string into a new heap block.
 func (m *Machine) newCString(s string) uint32 {
 	p := m.malloc(uint32(len(s) + 1))
