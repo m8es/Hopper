@@ -3,7 +3,6 @@ package ios
 import (
 	"errors"
 	"math"
-	"strings"
 	"time"
 )
 
@@ -93,18 +92,13 @@ func (a *AndroidApp) nativeActivityLib() string {
 	if err != nil {
 		return ""
 	}
-	strs := stringPool(b)
-	for i, s := range strs {
-		if s == "android.app.lib_name" {
-			// the value is among the strings that follow
-			for _, v := range strs[i+1:] {
-				if v != "" && !strings.ContainsAny(v, ". /") {
-					return "lib" + v + ".so"
-				}
-			}
+	lib := ""
+	axmlElements(b, func(tag string, attrs map[string]string) {
+		if tag == "meta-data" && attrs["name"] == "android.app.lib_name" && lib == "" && attrs["value"] != "" {
+			lib = "lib" + attrs["value"] + ".so"
 		}
-	}
-	return ""
+	})
+	return lib
 }
 
 // isNativeActivity reports whether the loaded app's activity is native.

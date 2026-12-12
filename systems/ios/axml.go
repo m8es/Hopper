@@ -126,3 +126,60 @@ func poolString(c []byte, o int, utf8 bool) string {
 	}
 	return string(utf16.Decode(u))
 }
+
+// axmlElements calls fn with each element of a compiled XML file: its tag
+// and its attributes (string values; others as "").
+func axmlElements(b []byte, fn func(tag string, attrs map[string]string)) {
+	le := binary.LittleEndian
+	if len(b) < 8 || le.Uint16(b) != 0x0003 {
+		return
+	}
+	var strs []string
+	str := func(i uint32) string {
+		if int(i) < len(strs) {
+			return strs[i]
+		}
+		return ""
+	}
+	p := int(le.Uint16(b[2:]))
+	for p+8 <= len(b) {
+		typ, hdr, size := le.Uint16(b[p:]), int(le.Uint16(b[p+2:])), int(le.Uint32(b[p+4:]))
+		if size < 8 || p+size > len(b) {
+			return
+		}
+		c := b[p : p+size]
+		switch typ {
+		case 0x0001: // string pool
+			n := int(le.Uint32(c[8:]))
+			flags := le.Uint32(c[16:])
+			start := int(le.Uint32(c[20:]))
+			utf8 := flags&(1<<8) != 0
+			for i := 0; i < n && 28+4*i+4 <= len(c); i++ {
+				strs = append(strs, poolString(c, start+int(le.Uint32(c[28+4*i:])), utf8))
+			}
+		case 0x0102: // start element
+			if hdr+20 > len(c) {
+				break
+			}
+			e := c[hdr:]
+			attrs := map[string]string{}
+			attrStart, attrSize, count := int(le.Uint16(e[8:])), int(le.Uint16(e[10:])), int(le.Uint16(e[12:]))
+			for i := 0; i < count; i++ {
+				a := attrStart + i*attrSize
+				if a+20 > len(e) {
+					break
+				}
+				raw := le.Uint32(e[a+8:])
+				val := ""
+				if raw != 0xffffffff {
+					val = str(raw)
+				} else if e[a+15] == 0x03 {
+					val = str(le.Uint32(e[a+16:]))
+				}
+				attrs[str(le.Uint32(e[a+4:]))] = val
+			}
+			fn(str(le.Uint32(e[4:])), attrs)
+		}
+		p += size
+	}
+}
