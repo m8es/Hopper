@@ -233,6 +233,10 @@ func registerStdio(m *Machine) {
 	}
 	reg("_fgetc", getc)
 	reg("_getc", getc)
+	// bionic's getc and putc macros keep a count in the FILE (word 1) and
+	// call these when it runs out; Hopper's FILEs keep it at 0, so every
+	// character comes here
+	reg("___srget", getc)
 	reg("_ungetc", func(m *Machine) {
 		if f := m.fileOf(m.Arg(1)); f != nil && f.pos > 0 {
 			f.pos--
@@ -270,6 +274,7 @@ func registerStdio(m *Machine) {
 		m.Ret(m.Arg(0) & 0xff)
 	})
 	reg("_putc", m.importFn("_fputc"))
+	reg("___swbuf", m.importFn("_fputc")) // bionic's putc when its count runs out
 	reg("_fputs", func(m *Machine) {
 		if f := m.fileOf(m.Arg(1)); f != nil {
 			out(f, m.cstring(m.Arg(0)))

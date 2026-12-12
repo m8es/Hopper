@@ -408,11 +408,16 @@ func registerGL(m *Machine) {
 	})
 	reg("_glIsEnabled", func(m *Machine) {
 		g := c()
-		if m.Arg(0) == glTEXTURE_2D {
+		switch v := m.Arg(0); v {
+		case glTEXTURE_2D:
 			m.Ret(b2w(g.texOn[g.active]))
-			return
+		case glTEXCOORD_ARRAY:
+			m.Ret(b2w(g.texArr[g.clientAct]))
+		case 0x8074, 0x8075, 0x8076: // the vertex, normal and colour arrays
+			m.Ret(b2w(g.arrays[v]))
+		default:
+			m.Ret(b2w(g.enabled[v]))
 		}
-		m.Ret(b2w(g.enabled[m.Arg(0)]))
 	})
 	reg("_glEnableClientState", func(m *Machine) {
 		g := c()
@@ -963,6 +968,63 @@ func registerGL(m *Machine) {
 			e.scaleA = f
 		}
 	}
+	// glGetTexEnv{iv,fv,xv}: what glTexEnv set (LeapFrog's engine saves
+	// and puts back the mode around its drawing)
+	envGet := func(m *Machine, put func(i uint32, v float32, enum bool)) {
+		g := c()
+		e := &g.env[g.active]
+		if m.Arg(0) != 0x2300 {
+			return
+		}
+		switch p := m.Arg(1); {
+		case p == 0x2200:
+			put(0, float32(e.mode), true)
+		case p == 0x2201:
+			for i, v := range e.color {
+				put(uint32(i), v, false)
+			}
+		case p == 0x8571:
+			put(0, float32(e.combRGB), true)
+		case p == 0x8572:
+			put(0, float32(e.combA), true)
+		case p >= 0x8580 && p <= 0x8582:
+			put(0, float32(e.srcRGB[p-0x8580]), true)
+		case p >= 0x8588 && p <= 0x858A:
+			put(0, float32(e.srcA[p-0x8588]), true)
+		case p >= 0x8590 && p <= 0x8592:
+			put(0, float32(e.opRGB[p-0x8590]), true)
+		case p >= 0x8598 && p <= 0x859A:
+			put(0, float32(e.opA[p-0x8598]), true)
+		case p == 0x8573:
+			put(0, e.scaleRGB, false)
+		case p == 0x0D1C:
+			put(0, e.scaleA, false)
+		}
+	}
+	reg("_glGetTexEnviv", func(m *Machine) {
+		out := m.Arg(2)
+		envGet(m, func(i uint32, v float32, enum bool) {
+			if !enum && i < 4 && m.Arg(1) == 0x2201 { // colours map [0,1] to the whole int range
+				m.w32(out+4*i, uint32(int32(float64(v)*2147483647)))
+				return
+			}
+			m.w32(out+4*i, uint32(int32(v)))
+		})
+	})
+	reg("_glGetTexEnvfv", func(m *Machine) {
+		out := m.Arg(2)
+		envGet(m, func(i uint32, v float32, _ bool) { m.w32(out+4*i, math.Float32bits(v)) })
+	})
+	reg("_glGetTexEnvxv", func(m *Machine) {
+		out := m.Arg(2)
+		envGet(m, func(i uint32, v float32, enum bool) {
+			if enum {
+				m.w32(out+4*i, uint32(v))
+				return
+			}
+			m.w32(out+4*i, uint32(int32(v*65536)))
+		})
+	})
 	reg("_glTexEnvi", func(m *Machine) { envSet(m, m.Arg(2), float32(m.Arg(2))) })
 	reg("_glTexEnvf", func(m *Machine) { envSet(m, uint32(m.ArgF(2)), m.ArgF(2)) })
 	reg("_glTexEnvx", func(m *Machine) { envSet(m, m.Arg(2), float32(int32(m.Arg(2)))/65536) })

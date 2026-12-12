@@ -3,6 +3,10 @@ package ios
 import (
 	"encoding/binary"
 	"math"
+	"strings"
+	"sync"
+
+	"leapemu/core/vorbis"
 )
 
 // OpenSL ES for Android apps (Wwise plays through it): an engine, output
@@ -25,8 +29,54 @@ type slObject struct {
 	frac     float64 // resampling position
 	cb, ctx  uint32  // buffer queue callback
 	playCB   uint32
+	ctx2     uint32 // the play callback's context
 	vol      float32
 	id       uint32
+	// a player of a file (an Android file descriptor or URI source),
+	// decoded in the background: what Android's own decoders do
+	file    *slFile
+	frame   float64 // the play head, in the file's frames
+	loop    bool
+	mask    uint32 // play events asked for
+	period  uint32 // HEADATNEWPOS every this many milliseconds
+	lastPos uint32
+	events  []uint32 // play events to tell the app (slPump)
+	ended   bool
+	paused  bool // SL_PLAYSTATE_PAUSED (not playing, not stopped)
+	pfCB    uint32
+	pfCtx   uint32
+	pfSent  bool
+}
+
+// slFile is a sound file a player plays, being decoded.
+type slFile struct {
+	mu    sync.Mutex
+	snd   *vorbis.Sound
+	ready bool
+	err   error
+}
+
+func (f *slFile) sound() *vorbis.Sound {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.ready {
+		return nil
+	}
+	return f.snd
+}
+
+// decodeSLFile starts decoding a player's file. Ogg Vorbis is what the
+// apps play this way; anything else plays as silence of no length.
+func decodeSLFile(data []byte) *slFile {
+	f := &slFile{}
+	b := append([]byte(nil), data...)
+	go func() {
+		s, err := vorbis.Decode(b)
+		f.mu.Lock()
+		f.snd, f.err, f.ready = s, err, true
+		f.mu.Unlock()
+	}()
+	return f
 }
 
 type slBuf struct{ addr, size uint32 }
@@ -84,6 +134,9 @@ func registerOpenSL(m *Machine) {
 	volVT := table("Volume", "SetVolumeLevel", "GetVolumeLevel", "GetMaxVolumeLevel", "SetMute", "GetMute",
 		"EnableStereoPosition", "IsEnabledStereoPosition", "SetStereoPosition", "GetStereoPosition")
 	cfgVT := table("Config", "SetConfiguration", "GetConfiguration")
+	seekVT := table("Seek", "SetPosition", "SetLoop", "GetLoop")
+	pfVT := table("Prefetch", "GetPrefetchStatus", "GetFillLevel", "RegisterCallback", "SetCallbackEventsMask",
+		"GetCallbackEventsMask", "SetFillUpdatePeriod", "GetFillUpdatePeriod")
 	var nextID uint32 = 0x5100
 	newObj := func(kind string) (*slObject, uint32) {
 		nextID++
@@ -98,6 +151,8 @@ func registerOpenSL(m *Machine) {
 			o.itfs["ANDROIDSIMPLEBUFFERQUEUE"] = bq
 			newItf(o, "VOLUME", volVT)
 			newItf(o, "ANDROIDCONFIGURATION", cfgVT)
+			newItf(o, "SEEK", seekVT)
+			newItf(o, "PREFETCHSTATUS", pfVT)
 		}
 		return o, p
 	}
@@ -130,6 +185,12 @@ func registerOpenSL(m *Machine) {
 		if o := objs[m.Arg(0)]; o != nil {
 			o.playing = false
 			m.mix().removePull(o.id)
+			for i, x := range m.slPlayers {
+				if x == o {
+					m.slPlayers = append(m.slPlayers[:i], m.slPlayers[i+1:]...)
+					break
+				}
+			}
 		}
 		m.Ret(0)
 	})
@@ -148,13 +209,41 @@ func registerOpenSL(m *Machine) {
 		src := m.Arg(2)
 		format := m.r32(src + 4)
 		o.rate, o.channels, o.bits = 44100, 2, 16
-		if format != 0 && m.r32(format) == 2 { // SL_DATAFORMAT_PCM
+		if loc := m.r32(src); loc != 0 {
+			switch m.r32(loc) {
+			case 0x800007BC: // SL_DATALOCATOR_ANDROIDFD: fd, offset, length
+				fd := int32(m.r32(loc + 4))
+				off := int64(m.r32(loc+8)) | int64(m.r32(loc+12))<<32
+				n := int64(m.r32(loc+16)) | int64(m.r32(loc+20))<<32
+				if f := m.files[uint32(fd-2)]; fd >= 2 && f != nil {
+					d := f.data
+					if off >= 0 && off <= int64(len(d)) {
+						d = d[off:]
+					}
+					if n >= 0 && n < int64(len(d)) { // -1: to the end
+						d = d[:n]
+					}
+					o.file = decodeSLFile(d)
+				}
+			case 1: // SL_DATALOCATOR_URI
+				uri := strings.TrimPrefix(m.cstring(m.r32(loc+4)), "file://")
+				if b, ok := m.androidFile(uri); ok {
+					o.file = decodeSLFile(b)
+				}
+			}
+		}
+		if o.file != nil {
+			m.Log("android: OpenSL file player")
+		} else if format != 0 && m.r32(format) == 2 { // SL_DATAFORMAT_PCM
 			o.channels = int(m.r32(format + 4))
 			o.rate = int(m.r32(format+8) / 1000) // milliHertz
 			o.bits = int(m.r32(format + 12))
 		}
-		m.Log("android: OpenSL player at %d Hz, %d channels, %d bits", o.rate, o.channels, o.bits)
+		if o.file == nil {
+			m.Log("android: OpenSL player at %d Hz, %d channels, %d bits", o.rate, o.channels, o.bits)
+		}
 		m.w32(m.Arg(1), p)
+		m.slPlayers = append(m.slPlayers, o)
 		x := m.mix()
 		x.addPull(o.id, func(n int, buf []float32) { m.slRender(o, n, buf) })
 		m.Ret(slSuccess)
@@ -168,23 +257,127 @@ func registerOpenSL(m *Machine) {
 	reg("sl:Engine.IsExtensionSupported", func(m *Machine) { m.w32(m.Arg(2), 0); m.Ret(slSuccess) })
 	reg("sl:Play.SetPlayState", func(m *Machine) {
 		if o := objs[m.Arg(0)]; o != nil {
-			o.playing = m.Arg(1) == 3 // SL_PLAYSTATE_PLAYING
+			st := m.Arg(1)
+			o.playing = st == 3 // SL_PLAYSTATE_PLAYING
+			o.paused = st == 2
+			if st == 1 { // STOPPED: back to the start
+				o.frame, o.lastPos, o.ended = 0, 0, false
+			}
+			if o.playing && o.ended { // played again from the end
+				o.frame, o.lastPos, o.ended = 0, 0, false
+			}
 		}
 		m.Ret(slSuccess)
 	})
 	reg("sl:Play.GetPlayState", func(m *Machine) {
-		st := uint32(2)
-		if o := objs[m.Arg(0)]; o != nil && o.playing {
-			st = 3
+		st := uint32(1)
+		if o := objs[m.Arg(0)]; o != nil {
+			switch {
+			case o.playing:
+				st = 3
+			case o.paused || o.file == nil:
+				st = 2
+			}
 		}
 		m.w32(m.Arg(1), st)
 		m.Ret(slSuccess)
 	})
-	for _, n := range []string{"GetDuration", "GetPosition", "GetCallbackEventsMask", "GetMarkerPosition", "GetPositionUpdatePeriod"} {
-		reg("sl:Play."+n, func(m *Machine) { m.w32(m.Arg(1), 0); m.Ret(slSuccess) })
-	}
-	for _, n := range []string{"RegisterCallback", "SetCallbackEventsMask", "SetMarkerPosition", "ClearMarkerPosition", "SetPositionUpdatePeriod"} {
+	reg("sl:Play.GetDuration", func(m *Machine) {
+		d := uint32(0xffffffff) // SL_TIME_UNKNOWN
+		if o := objs[m.Arg(0)]; o != nil && o.file != nil {
+			if s := o.file.sound(); s != nil && s.Rate > 0 {
+				d = uint32(int64(s.Frames()) * 1000 / int64(s.Rate))
+			}
+		}
+		m.w32(m.Arg(1), d)
+		m.Ret(slSuccess)
+	})
+	reg("sl:Play.GetPosition", func(m *Machine) {
+		var v uint32
+		if o := objs[m.Arg(0)]; o != nil {
+			v = o.posMs()
+		}
+		m.w32(m.Arg(1), v)
+		m.Ret(slSuccess)
+	})
+	reg("sl:Play.RegisterCallback", func(m *Machine) {
+		if o := objs[m.Arg(0)]; o != nil {
+			o.playCB, o.ctx2 = m.Arg(1), m.Arg(2)
+		}
+		m.Ret(slSuccess)
+	})
+	reg("sl:Play.SetCallbackEventsMask", func(m *Machine) {
+		if o := objs[m.Arg(0)]; o != nil {
+			o.mask = m.Arg(1)
+		}
+		m.Ret(slSuccess)
+	})
+	reg("sl:Play.GetCallbackEventsMask", func(m *Machine) {
+		var v uint32
+		if o := objs[m.Arg(0)]; o != nil {
+			v = o.mask
+		}
+		m.w32(m.Arg(1), v)
+		m.Ret(slSuccess)
+	})
+	reg("sl:Play.SetPositionUpdatePeriod", func(m *Machine) {
+		if o := objs[m.Arg(0)]; o != nil {
+			o.period = m.Arg(1)
+		}
+		m.Ret(slSuccess)
+	})
+	reg("sl:Play.GetPositionUpdatePeriod", func(m *Machine) {
+		var v uint32
+		if o := objs[m.Arg(0)]; o != nil {
+			v = o.period
+		}
+		m.w32(m.Arg(1), v)
+		m.Ret(slSuccess)
+	})
+	reg("sl:Play.GetMarkerPosition", func(m *Machine) { m.w32(m.Arg(1), 0); m.Ret(slSuccess) })
+	for _, n := range []string{"SetMarkerPosition", "ClearMarkerPosition"} {
 		reg("sl:Play."+n, func(m *Machine) { m.Ret(slSuccess) })
+	}
+	reg("sl:Seek.SetPosition", func(m *Machine) {
+		if o := objs[m.Arg(0)]; o != nil && o.file != nil {
+			ms := m.Arg(1)
+			rate := 44100
+			if s := o.file.sound(); s != nil {
+				rate = s.Rate
+			}
+			o.frame = float64(ms) * float64(rate) / 1000
+			o.lastPos, o.ended = ms, false
+		}
+		m.Ret(slSuccess)
+	})
+	reg("sl:Seek.SetLoop", func(m *Machine) {
+		if o := objs[m.Arg(0)]; o != nil {
+			o.loop = m.Arg(1) != 0
+		}
+		m.Ret(slSuccess)
+	})
+	reg("sl:Seek.GetLoop", func(m *Machine) {
+		var v uint32
+		if o := objs[m.Arg(0)]; o != nil && o.loop {
+			v = 1
+		}
+		m.w32(m.Arg(1), v)
+		m.w32(m.Arg(2), 0)
+		m.w32(m.Arg(3), 0xffffffff)
+		m.Ret(slSuccess)
+	})
+	reg("sl:Prefetch.GetPrefetchStatus", func(m *Machine) { m.w32(m.Arg(1), 2); m.Ret(slSuccess) }) // SUFFICIENTDATA
+	reg("sl:Prefetch.GetFillLevel", func(m *Machine) { m.w32(m.Arg(1), 1000); m.Ret(slSuccess) })
+	reg("sl:Prefetch.RegisterCallback", func(m *Machine) {
+		if o := objs[m.Arg(0)]; o != nil {
+			o.pfCB, o.pfCtx = m.Arg(1), m.Arg(2)
+		}
+		m.Ret(slSuccess)
+	})
+	reg("sl:Prefetch.GetCallbackEventsMask", func(m *Machine) { m.w32(m.Arg(1), 0); m.Ret(slSuccess) })
+	reg("sl:Prefetch.GetFillUpdatePeriod", func(m *Machine) { m.w32(m.Arg(1), 100); m.Ret(slSuccess) })
+	for _, n := range []string{"SetCallbackEventsMask", "SetFillUpdatePeriod"} {
+		reg("sl:Prefetch."+n, func(m *Machine) { m.Ret(slSuccess) })
 	}
 	reg("sl:BufferQueue.Enqueue", func(m *Machine) {
 		if o := objs[m.Arg(0)]; o != nil {
@@ -235,6 +428,10 @@ func (m *Machine) slRender(o *slObject, n int, buf []float32) {
 	if !o.playing {
 		return
 	}
+	if o.file != nil {
+		o.renderFile(n, buf)
+		return
+	}
 	bps := o.bits / 8 * o.channels // bytes a frame
 	if bps <= 0 || o.rate <= 0 {
 		return
@@ -283,6 +480,87 @@ func (m *Machine) slRender(o *slObject, n int, buf []float32) {
 		for o.frac >= 1 {
 			o.frac--
 			o.pos += bps
+		}
+	}
+}
+
+// posMs is a player's play head in milliseconds.
+func (o *slObject) posMs() uint32 {
+	if o.file == nil {
+		return 0
+	}
+	s := o.file.sound()
+	if s == nil || s.Rate == 0 {
+		return 0
+	}
+	return uint32(o.frame * 1000 / float64(s.Rate))
+}
+
+// renderFile mixes n frames of a file player's sound into buf.
+func (o *slObject) renderFile(n int, buf []float32) {
+	s := o.file.sound()
+	if s == nil {
+		return // still decoding: the head waits
+	}
+	frames := s.Frames()
+	if frames == 0 || s.Channels == 0 {
+		o.finish()
+		return
+	}
+	step := float64(s.Rate) / AudioRate
+	ch := s.Channels
+	for i := 0; i < n; i++ {
+		f := int(o.frame)
+		if f >= frames {
+			if o.loop {
+				o.frame -= float64(frames)
+				f = int(o.frame)
+			} else {
+				o.finish()
+				return
+			}
+		}
+		l := s.Samples[f*ch]
+		r := l
+		if ch > 1 {
+			r = s.Samples[f*ch+1]
+		}
+		buf[2*i] += l * o.vol
+		buf[2*i+1] += r * o.vol
+		o.frame += step
+	}
+	if o.period > 0 && o.mask&0x10 != 0 { // SL_PLAYEVENT_HEADATNEWPOS
+		if p := o.posMs(); p >= o.lastPos+o.period {
+			o.lastPos = p - p%o.period
+			o.events = append(o.events, 0x10)
+		}
+	}
+}
+
+// finish ends a file player's play at the end of its sound: it pauses
+// there (OpenSL ES 1.0.1) and says so.
+func (o *slObject) finish() {
+	o.playing, o.paused, o.ended = false, true, true
+	if o.mask&1 != 0 { // SL_PLAYEVENT_HEADATEND
+		o.events = append(o.events, 1)
+	}
+}
+
+// slPump tells the apps' players' callbacks what happened while sound was
+// made: a player's end, its play head moving.
+func (m *Machine) slPump() {
+	for _, o := range append([]*slObject(nil), m.slPlayers...) {
+		if o.pfCB != 0 && !o.pfSent && o.file != nil && o.file.sound() != nil && m.Halt == "" {
+			o.pfSent = true
+			// SL_PREFETCHEVENT_STATUSCHANGE | FILLLEVELCHANGE
+			m.Call(o.pfCB, o.itfs["PREFETCHSTATUS"], o.pfCtx, 3)
+		}
+		ev := o.events
+		o.events = nil
+		for _, e := range ev {
+			if o.playCB != 0 && m.Halt == "" {
+				m.Call(o.playCB, o.itfs["PLAY"], o.ctx2, e)
+			}
 		}
 	}
 }

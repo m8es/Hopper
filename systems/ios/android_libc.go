@@ -659,6 +659,23 @@ func registerAndroid(m *Machine) {
 		copy(m.bytes(m.Arg(1), uint32(len(v))+1), v+"\x00")
 		m.Ret(uint32(len(v)))
 	})
+	// popen: no shell; "getprop" answers from the properties above and
+	// anything else reads as nothing
+	reg("_popen", func(m *Machine) {
+		out := ""
+		if f := strings.Fields(m.cstring(m.Arg(0))); len(f) == 2 && f[0] == "getprop" {
+			out = props[f[1]] + "\n"
+		}
+		p := m.malloc(88) // sizeof(FILE)
+		m.w32(p, m.fileID(&cFile{data: []byte(out)}))
+		m.Ret(p)
+	})
+	reg("_pclose", func(m *Machine) {
+		if p := m.Arg(0); p != 0 {
+			delete(m.files, m.r32(p))
+		}
+		m.Ret(0)
+	})
 	logcat := func(m *Machine, prio uint32, tag, msg string) {
 		m.Log("android: %s/%s: %s", string("??VDIWEF"[min(prio, 7)]), tag, strings.TrimRight(msg, "\n"))
 	}
@@ -914,6 +931,7 @@ func registerAndroid(m *Machine) {
 	registerZlib(m)
 	registerSignals(m)
 	registerOpenSL(m)
+	registerOpenMAXAL(m)
 	registerAssets(m)
 	androidGLExtensions(m)
 }
@@ -1008,6 +1026,7 @@ type zstream struct {
 	in      bytes.Buffer
 	out     []byte
 	done    bool
+	held    uint32 // input bytes copied into in but not reported as consumed
 }
 
 func registerZlib(m *Machine) {
@@ -1023,12 +1042,26 @@ func registerZlib(m *Machine) {
 	// z_stream (32-bit): next_in 0, avail_in 4, total_in 8, next_out 12,
 	// avail_out 16, total_out 20, msg 24, state 28, ..., adler 48
 	pump := func(m *Machine, z uint32, s *zstream, flush uint32) uint32 {
-		if n := m.r32(z + 4); n > 0 {
-			s.in.Write(m.bytes(m.r32(z), n))
-			m.w32(z, m.r32(z)+n)
-			m.w32(z+4, 0)
-			m.w32(z+8, m.r32(z+8)+n)
+		// Input is taken whole, but real zlib takes no more than the
+		// output it has room for needs: once the stream is complete with
+		// output still to give, a byte stays unconsumed, so a reader
+		// (libpng) that fetches more input whenever none is left asks for
+		// the rest of the output instead
+		if n := m.r32(z + 4); n > s.held {
+			s.in.Write(m.bytes(m.r32(z)+s.held, n-s.held))
+			s.held = n
 		}
+		defer func() {
+			keep := uint32(0)
+			if s.done && len(s.out) > 0 && s.held > 0 {
+				keep = 1
+			}
+			used := s.held - keep
+			m.w32(z, m.r32(z)+used)
+			m.w32(z+4, m.r32(z+4)-used)
+			m.w32(z+8, m.r32(z+8)+used)
+			s.held = keep
+		}()
 		if !s.done && (!s.deflate || flush == zFinish) {
 			var out []byte
 			var err error

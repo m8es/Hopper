@@ -103,6 +103,9 @@ type Machine struct {
 	depth     int               // nested calls from Go into guest code
 	Trace     bool
 	Lenient   bool           // unimplemented calls return 0 instead of stopping (for surveying an app)
+	lfAct     uint32         // a LeapFrog app's LFMainActivity object (leapfrog.go)
+	xaPlayers []*xaObject    // OpenMAX AL media players (openmaxal.go)
+	slPlayers []*slObject    // OpenSL ES audio players (opensl.go)
 	missing   map[string]int // imports called that have no implementation
 
 	objc *objcRuntime

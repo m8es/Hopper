@@ -337,6 +337,9 @@ func (m *Machine) androidFile(p string) ([]byte, bool) {
 			return b, true
 		}
 	}
+	if b, ok := m.lfAsset(p); ok {
+		return b, true
+	}
 	return nil, false
 }
 
@@ -355,6 +358,17 @@ func (m *Machine) androidHostPath(p string) (string, bool) {
 				sub = "external"
 			}
 			return path.Join(m.StorageDir, sub, rel), true
+		}
+	}
+	if a.IsLeapFrogApp() {
+		// LeapFrog's engine keeps the tablet's own folders: /LF (settings,
+		// the system's files) and /Local (each player's saves), on the
+		// tablet under /sdcard
+		p = strings.TrimPrefix(p, "/sdcard")
+		for _, root := range []string{"/LF", "/Local"} {
+			if p == root || strings.HasPrefix(p, root+"/") {
+				return path.Join(m.StorageDir, "LeapFrog", p), true
+			}
 		}
 	}
 	return "", false
