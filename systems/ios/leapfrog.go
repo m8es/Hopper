@@ -68,6 +68,9 @@ func (m *Machine) LeapFrogStart() error {
 	// black in titles that draw their frame to a texture first (Photo
 	// Fracture, the Get Ready for Kindergarten books), not yet understood
 	m.rq.async = false
+	if m.isIceWave() {
+		return m.iceWaveStart()
+	}
 	m.RunInitialisers()
 	jl := m.LibSymbol("JNI_OnLoad")
 	if jl == 0 {
@@ -137,6 +140,9 @@ func (m *Machine) lfMakeContext(api uint32) {
 // time: naDrawFrame, the swap GLSurfaceView does after it, and the other
 // threads' turn. It reports whether the app is still running.
 func (m *Machine) LeapFrogStep(dt time.Duration) bool {
+	if m.iw {
+		return m.iceWaveStep(dt)
+	}
 	if m.Halt != "" {
 		return false
 	}
@@ -160,6 +166,10 @@ func (m *Machine) LeapFrogStep(dt time.Duration) bool {
 // LeapFrogTouch passes a touch (down, moving or up) at x, y in the
 // screen's pixels.
 func (m *Machine) LeapFrogTouch(kind int, x, y float64) {
+	if m.iw {
+		m.iceWaveTouch(kind, x, y)
+		return
+	}
 	fx, fy := math.Float32bits(float32(x)), math.Float32bits(float32(y))
 	switch kind {
 	case 0:
@@ -175,6 +185,10 @@ func (m *Machine) LeapFrogTouch(kind int, x, y float64) {
 // "B", "Back", "Hint", "Home", "Pause", or "Joystick" with dir (the
 // direction code the app expects).
 func (m *Machine) LeapFrogButton(name string, down bool, dir int) {
+	if m.iw {
+		m.iceWaveButton(name, down, dir)
+		return
+	}
 	verb := "naRelease"
 	if down {
 		verb = "naPress"
@@ -254,14 +268,22 @@ func (a *AndroidApp) LeapFrogTitle() string {
 // next after the licence warning every one of LeapFrog's apps has.
 func lfTitle(arsc []byte) string {
 	strs := stringPool(arsc)
-	for i, s := range strs {
-		if strings.HasPrefix(s, "Oops, you do not have a license") && i+1 < len(strs) {
-			if t := strings.TrimSpace(strs[i+1]); t != "" && len(t) < 80 {
-				return t
+	after := func(mark func(string) bool) string {
+		for i, s := range strs {
+			if mark(s) && i+1 < len(strs) {
+				if t := strings.TrimSpace(strs[i+1]); t != "" && len(t) < 80 && t != "sans-serif" {
+					return t
+				}
 			}
 		}
+		return ""
 	}
-	return ""
+	if t := after(func(s string) bool { return strings.HasPrefix(s, "Oops, you do not have a license") }); t != "" {
+		return t
+	}
+	// apps made by other studios (IceWave's) have the app's name after
+	// the template's greeting
+	return after(func(s string) bool { return s == "Hello World!" })
 }
 
 // LeapFrogKind says what sort of LeapFrog app this is: "ebook", "game"
@@ -285,10 +307,13 @@ func lfKind(manifest []byte) string {
 	return kind
 }
 
-// LeapFrogEngine reports whether the app is built on LeapFrog's own
-// engine (what LeapFrogStart runs); others use Adobe AIR or other makers'
-// engines.
+// LeapFrogEngine reports whether the app is built on an engine
+// LeapFrogStart runs: LeapFrog's own, or Frima Studio's IceWave; others
+// use Adobe AIR or other makers' engines.
 func (a *AndroidApp) LeapFrogEngine() bool {
+	if b, err := a.ReadFile("classes.dex"); err == nil && isIceWaveDex(b) {
+		return true
+	}
 	for _, l := range a.Libraries() {
 		if b := path.Base(l); b == "libnative-activity.so" || strings.HasPrefix(b, "libAP_") {
 			return true
@@ -335,6 +360,10 @@ func ReadLeapFrogAppInfo(p string) (LeapFrogAppInfo, error) {
 			info.Title = lfTitle(read(f))
 		case strings.HasPrefix(n, "lib/armeabi"):
 			if b := path.Base(n); b == "libnative-activity.so" || strings.HasPrefix(b, "libAP_") {
+				info.Engine = true
+			}
+		case n == "classes.dex":
+			if isIceWaveDex(read(f)) {
 				info.Engine = true
 			}
 		case !strings.HasPrefix(n, "assets/") || !strings.HasSuffix(strings.ToLower(n), ".png"):

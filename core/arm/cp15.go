@@ -226,6 +226,17 @@ func (c *CPU) coproc(load bool, cp, op1, crn, crm, op2 uint32, rt int) bool {
 					return true
 				}
 			}
+			// the performance monitor's cycle counter (PMCCNTR) and its
+			// user enable (PMUSERENR): what a kernel that lets user code
+			// read the counter shows (Adobe AIR's runtime reads it)
+			if load && crn == 9 && op1 == 0 && op2 == 0 && (crm == 13 || crm == 14) {
+				v := uint32(1)
+				if crm == 13 {
+					v = uint32(c.Insns)
+				}
+				c.setRegMRC(rt, v)
+				return true
+			}
 			if !load && crn == 7 { // ISB/DSB/DMB legacy encodings allowed in user
 				return true
 			}

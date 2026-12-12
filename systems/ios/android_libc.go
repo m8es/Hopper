@@ -531,6 +531,21 @@ func registerAndroid(m *Machine) {
 		m.Ret(d)
 	})
 	reg("_wmemmove", m.importFn("_wmemcpy"))
+	reg("_wmemcmp", func(m *Machine) {
+		a, b, n := m.Arg(0), m.Arg(1), m.Arg(2)
+		for i := uint32(0); i < n; i++ {
+			x, y := int32(m.r32(a+i*4)), int32(m.r32(b+i*4))
+			if x != y {
+				if x < y {
+					m.Ret(0xffffffff)
+				} else {
+					m.Ret(1)
+				}
+				return
+			}
+		}
+		m.Ret(0)
+	})
 	reg("_wmemset", func(m *Machine) {
 		d, c, n := m.Arg(0), m.Arg(1), m.Arg(2)
 		for i := uint32(0); i < n; i++ {
