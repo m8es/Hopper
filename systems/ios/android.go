@@ -363,7 +363,11 @@ func (m *Machine) androidHostPath(p string) (string, bool) {
 	if a.IsLeapFrogApp() {
 		// LeapFrog's engine keeps the tablet's own folders: /LF (settings,
 		// the system's files) and /Local (each player's saves), on the
-		// tablet under /sdcard
+		// tablet under /sdcard, where the engine works (its relative
+		// paths start there)
+		if !strings.HasPrefix(p, "/") {
+			p = "/" + p
+		}
 		p = strings.TrimPrefix(p, "/sdcard")
 		for _, root := range []string{"/LF", "/Local"} {
 			if p == root || strings.HasPrefix(p, root+"/") {

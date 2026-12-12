@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"os"
 	"path"
 	"strings"
 	"time"
@@ -50,6 +51,13 @@ func (m *Machine) lfCall(method string, args ...uint32) (uint32, bool) {
 // and resume.
 func (m *Machine) LeapFrogStart() error {
 	m.egl.surfW, m.egl.surfH = lfScreenW, lfScreenH
+	// the player's folder for this title, as the tablet makes it when
+	// the title is installed (/Local/<player>/0x<product id>/)
+	if id := lfProductID(m.Android.Package); id != "" {
+		if dir, ok := m.androidHostPath("/Local/0/" + id); ok {
+			os.MkdirAll(dir, 0o755)
+		}
+	}
 	if m.UseGPU {
 		if err := m.StartGPU(); err != nil && m.GPULog != nil {
 			m.GPULog("gpu: not used: " + err.Error())
@@ -380,6 +388,7 @@ func init() {
 	javaMethods["*.getSystemLocale()Ljava/lang/String;"] = func(c *jcall) uint64 { return c.Str2("en-us") }
 	javaMethods["*.getActiveProfile()I"] = func(c *jcall) uint64 { return 0 }
 	javaMethods["*.getActiveProfileUntranslated()I"] = func(c *jcall) uint64 { return 0 }
+	javaMethods["*.getProfileGrade(I)I"] = func(c *jcall) uint64 { return uint64(lfGrade) }
 }
 
 // die() is how LeapFrog's engine asks its activity to close (the app's
@@ -391,4 +400,17 @@ func init() {
 		}
 		return 0
 	}
+}
+
+var lfGrade = 1
+
+// lfProductID is the product id in a LeapFrog package name
+// (com.leapfrog.ANDS.app.x001B0099.AP_LAP1: 0x001B0099).
+func lfProductID(pkg string) string {
+	for _, p := range strings.Split(pkg, ".") {
+		if len(p) == 9 && p[0] == 'x' {
+			return "0x" + p[1:]
+		}
+	}
+	return ""
 }
