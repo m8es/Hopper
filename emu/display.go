@@ -86,6 +86,11 @@ func (s *Session) Painted(took time.Duration) {
 		}
 		fmt.Fprintf(&b, "; drawing %.1f ms avg, %.1f max, %d over a refresh; GC %d pauses, longest %.2f ms",
 			float64(d.paintSum)/float64(d.paintN)/1e6, float64(d.paintMax)/1e6, d.paintLate, n, mx*1e3)
+		if s.vb.dwmCount != 0 {
+			b.WriteString("; refreshes counted by the compositor")
+		} else {
+			b.WriteString("; refreshes counted by time")
+		}
 		if PresentInfo != nil {
 			b.WriteString("; " + PresentInfo())
 		}

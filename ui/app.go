@@ -143,6 +143,7 @@ type App struct {
 	ToggleFullscreen func()
 	sc               scaler
 	fsHintAt         time.Time
+	fsSize           [2]int // the full-screen canvas the bars were last filled on
 	// Platform hooks for the second window and the desktop.
 	OpenPlay       func(title string) // open (or bring forward) the play window
 	ClosePlay      func()
@@ -1628,8 +1629,20 @@ func (a *App) DrawPlay(c *Canvas) {
 	a.hits, a.mx, a.my = a.phits[:0], a.pmx, a.pmy
 	defer func() { a.phits, a.hits, a.mx, a.my = a.hits, mh, mx, my }()
 	if a.Fullscreen {
-		c.Fill(0, 0, c.W, c.H, 0x000000)
+		// only the black bars are filled while the picture keeps its place
+		// (a whole 4K screen filled for each picture costs milliseconds)
+		prev, size := a.scr, [2]int{c.W, c.H}
+		if size != a.fsSize || time.Since(a.fsHintAt) < 4*time.Second {
+			c.Fill(0, 0, c.W, c.H, 0x000000)
+		} else {
+			fillAround(c, prev.x, prev.y, prev.w, prev.h)
+		}
 		a.drawScreen(c, 0, 0, c.W, c.H, true)
+		if a.scr.x != prev.x || a.scr.y != prev.y || a.scr.w != prev.w || a.scr.h != prev.h {
+			c.Fill(0, 0, c.W, c.H, 0x000000) // the picture moved: all of it again
+			a.drawScreen(c, 0, 0, c.W, c.H, true)
+		}
+		a.fsSize = size
 		if time.Since(a.fsHintAt) < 3*time.Second {
 			msg := "Esc or " + keyName(a.keyFor("fullscreen")) + " leaves full screen.  " + keyName(a.keyFor("controls")) + " shows the controls."
 			tw := a.F.Body.Width(msg) + a.px(40)
@@ -2210,7 +2223,12 @@ func (a *App) drawStatus(c *Canvas, x, y, w int) {
 // It is called from a helper thread, not the window thread.
 // NewFrame reports, without waiting, whether the tablet has a picture the
 // play window has not been asked to show yet.
-func (a *App) NewFrame() bool {
+func (a *App) NewFrame() bool { return a.NewFrameCounted(0, 0) }
+
+// NewFrameCounted is NewFrame told by the desktop compositor which of the
+// monitor's refreshes this is (count) and its rate (hz); 0 when it can't
+// say, and the refreshes are counted by time instead.
+func (a *App) NewFrameCounted(count uint64, hz float64) bool {
 	s := a.Sess
 	if s == nil {
 		return false
@@ -2219,7 +2237,11 @@ func (a *App) NewFrame() bool {
 	case <-s.FrameSignal():
 	default:
 	}
-	s.Vblank(time.Now())
+	if count > 0 && hz > 0 {
+		s.VblankCount(count, hz, time.Now())
+	} else {
+		s.Vblank(time.Now())
+	}
 	_, _, _, _, gen := s.Frame()
 	if gen == a.tickGen {
 		return false
@@ -2277,3 +2299,13 @@ func (a *App) applyRefresh() {
 // GPUPresent reports whether the play window's pictures go to the screen
 // through the graphics card (Settings).
 func (a *App) GPUPresent() bool { return !a.Set.NoGPUPresent }
+
+// fillAround fills the canvas black outside the rectangle.
+func fillAround(c *Canvas, x, y, w, h int) {
+	x0, y0 := max(0, min(x, c.W)), max(0, min(y, c.H))
+	x1, y1 := max(x0, min(x+w, c.W)), max(y0, min(y+h, c.H))
+	c.Fill(0, 0, c.W, y0, 0x000000)
+	c.Fill(0, y1, c.W, c.H-y1, 0x000000)
+	c.Fill(0, y0, x0, y1-y0, 0x000000)
+	c.Fill(x1, y0, c.W-x1, y1-y0, 0x000000)
+}

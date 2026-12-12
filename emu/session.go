@@ -964,13 +964,11 @@ type vblank struct {
 	tick   atomic.Uint64
 	last   atomic.Int64 // UnixNano of the latest
 	period atomic.Int64 // ns between refreshes, smoothed; 0 until known
-	// a refresh counted a while ago, to measure the period over seconds
-	// (only Vblank's thread uses them)
-	anchorAt   int64
-	anchorTick uint64
-	est        int64 // when the latest refresh should have come
-	ch         chan struct{}
-	once       sync.Once
+	// (only the window's refresh thread uses these)
+	est      int64  // when the latest refresh should have come
+	dwmCount uint64 // the compositor's refresh number last told
+	ch       chan struct{}
+	once     sync.Once
 }
 
 func (v *vblank) signal() chan struct{} {
@@ -990,7 +988,8 @@ func (s *Session) Vblank(t time.Time) {
 		// longer gaps (the window hidden, a stall) start afresh. The time
 		// is counted from the refresh as it should have come (est), so a
 		// late wake-up counts the refreshes it missed, and the early one
-		// after it doesn't count twice.
+		// after it doesn't count twice. The period is learnt from single
+		// gaps alone (never from the count, which it decides).
 		d := now - prev
 		p := v.period.Load()
 		switch {
@@ -1009,25 +1008,42 @@ func (s *Session) Vblank(t time.Time) {
 			ticks = min(k, 8)
 			v.est += k * p
 			v.est += (now - v.est) / 16 // keep to the refreshes' phase
-			if v.tick.Load() < 64 && d >= 2_500_000 {
-				v.period.Store(p + (d-p)/16) // a first guess, refined below
+			if d > p*3/4 && d < p*5/4 || v.tick.Load() < 16 && d >= 2_500_000 {
+				v.period.Store(p + (d-p)/32)
 			}
 		}
 	} else {
 		v.est = now
 	}
 	v.last.Store(now)
-	tick := v.tick.Add(uint64(ticks))
-	// over 2 seconds or more the count of refreshes gives the period
-	// exactly, whatever the waiting thread's lateness
-	if v.anchorAt == 0 || now-v.anchorAt > 10_000_000_000 || now < v.anchorAt {
-		v.anchorAt, v.anchorTick = now, tick
-	} else if el := now - v.anchorAt; el >= 2_000_000_000 && tick > v.anchorTick {
-		if p, q := v.period.Load(), el/int64(tick-v.anchorTick); p == 0 || q > p*9/10 && q < p*11/10 {
-			v.period.Store(q)
-		}
-		v.anchorAt, v.anchorTick = now, tick
+	v.tick.Add(uint64(ticks))
+	select {
+	case v.signal() <- struct{}{}:
+	default:
 	}
+}
+
+// VblankCount is Vblank told by the desktop compositor the number of the
+// monitor's refresh (count, ever rising) and the monitor's rate: exact,
+// with nothing to estimate.
+func (s *Session) VblankCount(count uint64, hz float64, t time.Time) {
+	v := &s.vb
+	if hz < 25 || hz > 1000 {
+		s.Vblank(t)
+		return
+	}
+	v.period.Store(int64(float64(time.Second) / hz))
+	v.last.Store(t.UnixNano())
+	v.est = t.UnixNano()
+	// the refreshes counted so far go on from where they are, by the
+	// compositor's count (a first count, or one that went back, only sets
+	// where counting starts)
+	if c := v.dwmCount; c != 0 && count > c && count-c <= 64 {
+		v.tick.Add(count - c)
+	} else if c == 0 || count != c {
+		v.tick.Add(1)
+	}
+	v.dwmCount = count
 	select {
 	case v.signal() <- struct{}{}:
 	default:

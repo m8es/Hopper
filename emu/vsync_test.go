@@ -47,6 +47,17 @@ func TestVsyncStep(t *testing.T) {
 	if got := s.vb.tick.Load() - t0; got != 2 {
 		t.Errorf("late wake-up: %d ticks, want 2", got)
 	}
+	// counted by the compositor: its numbers, whatever the times
+	s = &Session{}
+	for i := uint64(0); i < 20; i++ {
+		s.VblankCount(1000+i*2, 240, time.Now()) // every other refresh seen
+	}
+	if got := s.vb.tick.Load(); got != 1+19*2 {
+		t.Errorf("compositor count: %d ticks, want %d", got, 1+19*2)
+	}
+	if n, d := s.vsyncStep(); n != 4 || d < 16*time.Millisecond || d > 17*time.Millisecond {
+		t.Errorf("compositor count: %d refreshes, %v", n, d)
+	}
 	s = &Session{} // no refreshes seen: the session keeps its own time
 	if n, _ := s.vsyncStep(); n != 0 {
 		t.Errorf("no refreshes: %d", n)
