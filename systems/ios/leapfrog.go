@@ -63,6 +63,11 @@ func (m *Machine) LeapFrogStart() error {
 			m.GPULog("gpu: not used: " + err.Error())
 		}
 	}
+	// Triangles are drawn as they come, not queued behind the app: with
+	// the queue a strip of the picture scaled to the screen came out
+	// black in titles that draw their frame to a texture first (Photo
+	// Fracture, the Get Ready for Kindergarten books), not yet understood
+	m.rq.async = false
 	m.RunInitialisers()
 	jl := m.LibSymbol("JNI_OnLoad")
 	if jl == 0 {

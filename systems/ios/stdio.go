@@ -150,7 +150,10 @@ func registerStdio(m *Machine) {
 			avail = 0
 		}
 		if want > avail {
-			want = avail - avail%int(size)
+			// a short read: the bytes there are still read, a part of an
+			// element too (an app reading a 4-byte file as one 9-byte
+			// record uses them), but only whole elements are counted
+			want = avail
 			f.eof = true
 		}
 		copy(m.bytes(buf, uint32(want)), f.data[f.pos:f.pos+want])
