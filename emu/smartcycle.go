@@ -373,7 +373,9 @@ func gpuLogger(what string) func(string) {
 	if f, err := os.Create(filepath.Join(filepath.Dir(exe), "hopper-crash.log")); err == nil {
 		debug.SetCrashOutput(f, debug.CrashOptions{})
 	}
-	if os.Getenv("HOPPER_PROFILE") != "0" && strings.Contains(strings.ToLower(filepath.Base(exe)), "night") {
+	// (starting and stopping a profile holds the whole program up for a
+	// moment, a hitch every 20 seconds, so only when asked for)
+	if os.Getenv("HOPPER_PROFILE") == "1" {
 		ios.GPUProfile = filepath.Join(filepath.Dir(exe), "hopper-gpu.prof")
 	}
 	os.WriteFile(path, []byte(time.Now().Format("2006-01-02 15:04:05")+" "+what+" started\r\n"), 0o644)

@@ -409,6 +409,10 @@ func paint(hwnd uintptr, sf *surface, stamp func() uint64, draw func(*ui.Canvas)
 	if c := sf.canvas; c != nil {
 		sf.lastStamp, sf.forceDraw = stamp(), false
 		draw(c)
+		if sf == &playSurf && presentPlay(hwnd, c.Pix, c.W, c.H) {
+			pEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+			return
+		}
 		bi := bitmapInfoHeader{biWidth: int32(c.W), biHeight: -int32(c.H), biPlanes: 1, biBitCount: 32}
 		bi.biSize = uint32(unsafe.Sizeof(bi))
 		pSetDIBitsToDevice.Call(hdc, 0, 0, uintptr(c.W), uintptr(c.H), 0, 0, 0, uintptr(c.H),
@@ -561,6 +565,7 @@ func playProc(hwnd, m, wp, lp uintptr) (ret uintptr) {
 		return 0
 	case wmDestroy:
 		// Closing the game's window switches the tablet off (and saves it).
+		closePresenter()
 		hwndPlay = 0
 		app.Fullscreen = false
 		app.PlayClosed()

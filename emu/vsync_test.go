@@ -23,7 +23,23 @@ func TestVsyncStep(t *testing.T) {
 			t.Errorf("%v Hz: %d refreshes, %v; want %d", c.hz, n, d, c.n)
 		}
 	}
-	s := &Session{} // no refreshes seen: the session keeps its own time
+	// a late wake-up two refreshes on counts as two, and leaves the rate be
+	s := &Session{}
+	p := time.Second / 240
+	at := time.Now().Add(-102 * p)
+	for i := 0; i < 100; i++ {
+		s.Vblank(at)
+		at = at.Add(p)
+	}
+	t0 := s.vb.tick.Load()
+	s.Vblank(at.Add(p)) // one refresh missed
+	if got := s.vb.tick.Load() - t0; got != 2 {
+		t.Errorf("missed refresh: %d ticks, want 2", got)
+	}
+	if n, _ := s.vsyncStep(); n != 4 {
+		t.Errorf("after a missed refresh: %d refreshes a frame, want 4", n)
+	}
+	s = &Session{} // no refreshes seen: the session keeps its own time
 	if n, _ := s.vsyncStep(); n != 0 {
 		t.Errorf("no refreshes: %d", n)
 	}

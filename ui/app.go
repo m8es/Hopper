@@ -103,6 +103,8 @@ type Settings struct {
 	// RefreshRate is refreshRates' index: the monitor's refresh rate that
 	// Smart Cycle games keep step with (0 measured, the last off)
 	RefreshRate int `json:"refreshRate"`
+	// NoGPUPresent draws the play window with GDI instead of the graphics card
+	NoGPUPresent bool `json:"gpuPresentOff"`
 	// Updates
 	NoUpdateCheck   bool              `json:"noUpdateCheck"`
 	LastUpdateCheck time.Time         `json:"lastUpdateCheck"`
@@ -2109,9 +2111,13 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 		emu.SmoothFrames = strconv.Itoa(i)
 		a.save()
 	})
-	y += a.choice(c, x, y, w, "Monitor refresh rate", "Smart Cycle games run in step with it, so motion stays even. Auto measures it.", refreshNames, a.Set.RefreshRate, func(i int) {
+	y += a.choice(c, x, y, w, "Monitor refresh rate", "Smart Cycle games keep step with it.", refreshNames, a.Set.RefreshRate, func(i int) {
 		a.Set.RefreshRate = i
 		a.applyRefresh()
+		a.save()
+	})
+	y += a.toggle(c, x, y, w, "Show games with the graphics card", "Puts each picture on the screen in step with the monitor. Turn off if the play window stays black.", !a.Set.NoGPUPresent, func() {
+		a.Set.NoGPUPresent = !a.Set.NoGPUPresent
 		a.save()
 	})
 	y += a.choice(c, x, y, w, "Volume", "Every console's sound. Each console's own volume is on the play window's bar.", volumeNames(), volumeIndex(a.masterVolume()), func(i int) {
@@ -2267,3 +2273,7 @@ func (a *App) applyRefresh() {
 	emu.VsyncLock = hz >= 0
 	emu.RefreshHz = max(hz, 0)
 }
+
+// GPUPresent reports whether the play window's pictures go to the screen
+// through the graphics card (Settings).
+func (a *App) GPUPresent() bool { return !a.Set.NoGPUPresent }

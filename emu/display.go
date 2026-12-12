@@ -25,6 +25,9 @@ type dispStats struct {
 	gc        []uint64 // the GC pause histogram at since
 }
 
+// PresentInfo, when set, says how the window puts pictures on the screen.
+var PresentInfo func() string
+
 // newPicture notes a new picture going up at refresh tick (fmu held).
 func (d *dispStats) newPicture(tick uint64, locked bool) {
 	if d.lastTick != 0 && tick > d.lastTick {
@@ -83,6 +86,9 @@ func (s *Session) Painted(took time.Duration) {
 		}
 		fmt.Fprintf(&b, "; drawing %.1f ms avg, %.1f max, %d over a refresh; GC %d pauses, longest %.2f ms",
 			float64(d.paintSum)/float64(d.paintN)/1e6, float64(d.paintMax)/1e6, d.paintLate, n, mx*1e3)
+		if PresentInfo != nil {
+			b.WriteString("; " + PresentInfo())
+		}
 		line = b.String()
 		*d = dispStats{lastTick: d.lastTick, since: time.Now(), gc: counts}
 	}
