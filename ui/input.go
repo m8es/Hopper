@@ -229,6 +229,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.scKey(vk, down) {
 		return true
 	}
+	if a.lfKey(vk, down) {
+		return true
+	}
 	if a.pnpKey(vk, down) {
 		return true
 	}
@@ -1023,6 +1026,10 @@ func (a *App) SaveSlot(slot int) {
 		a.toast("Save states are not available for Smart Cycle games yet (the games save their own progress)")
 		return
 	}
+	if !ok && a.Sess.IsLeapFrogApp() {
+		a.toast("Save states are not available for LeapFrog apps yet (the apps save their own progress)")
+		return
+	}
 	if !ok {
 		a.toast("The tablet cannot be saved while it is being set up")
 		return
@@ -1644,6 +1651,23 @@ func (a *App) scKey(vk uint32, down bool) bool {
 	}
 	a.testKeySent("Smart Cycle", name, down)
 	a.Sess.SmartCycleButton(name, down)
+	return true
+}
+
+// lfKey passes the PC keyboard to a LeapFrog tablet app: the arrows are
+// the joystick, Z (or Enter) and X the A and B buttons, H Hint, P Pause
+// and Backspace Back.
+func (a *App) lfKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsLeapFrogApp() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x26: "up", 0x28: "down", 0x25: "left", 0x27: "right", 'Z': "a", 0x0d: "a", 'X': "b",
+		'H': "hint", 'P': "pause", 0x08: "back"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("LeapFrog app", name, down)
+	a.Sess.LeapFrogButton(name, down)
 	return true
 }
 

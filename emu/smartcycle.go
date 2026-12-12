@@ -256,7 +256,7 @@ func sign(v float64) float64 {
 }
 
 // IsSmartCycle reports whether this session is running a Smart Cycle game.
-func (s *Session) IsSmartCycle() bool { return s.io != nil && s.io.droid != nil }
+func (s *Session) IsSmartCycle() bool { return s.io != nil && s.io.droid != nil && !s.io.lf }
 
 // SmartCycleButton presses or releases one of the bike's controls:
 // "pedal", "back" (pedal backwards), "fast" (pedal hard), "steerleft",

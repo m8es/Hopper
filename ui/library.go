@@ -114,7 +114,25 @@ func (a *App) scanGames(force bool) {
 				names[strings.ToLower(strings.TrimSuffix(e.Name(), filepath.Ext(e.Name())))] = e.Name()
 			}
 		}
+		type cartEnt struct {
+			name string // inside the folder (a sub-folder's files: "Games/x.apk")
+			e    os.DirEntry
+		}
+		var files []cartEnt
 		for _, e := range ents {
+			files = append(files, cartEnt{e.Name(), e})
+			if e.IsDir() && sys.ID == "leapfrogapps" {
+				// LeapFrog apps sorted into folders (Games, E-books)
+				sub, _ := os.ReadDir(filepath.Join(dir, e.Name()))
+				for _, f := range sub {
+					if !f.IsDir() {
+						files = append(files, cartEnt{e.Name() + "/" + f.Name(), f})
+					}
+				}
+			}
+		}
+		for _, ce := range files {
+			e := ce.e
 			ext := strings.ToLower(filepath.Ext(e.Name()))
 			if e.IsDir() || ext == ".txt" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tmp" {
 				continue
@@ -123,7 +141,7 @@ func (a *App) scanGames(force bool) {
 			if err != nil {
 				continue
 			}
-			p := filepath.Join(dir, e.Name())
+			p := filepath.Join(dir, filepath.FromSlash(ce.name))
 			base := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
 			pic := names[strings.ToLower(base)]
 			if pic != "" {
@@ -149,7 +167,7 @@ func (a *App) scanGames(force bool) {
 				list = append(list, g)
 				continue
 			}
-			g := &game{sys: sys, file: e.Name(), path: p, title: base, mod: stamp, size: fi.Size()}
+			g := &game{sys: sys, file: ce.name, path: p, title: base, mod: stamp, size: fi.Size()}
 			var icon []byte
 			if sys.ID == "didj" {
 				if strings.HasPrefix(e.Name(), ".") || ext == ".png" || ext == ".jpg" || ext == ".txt" || ext == ".json" {
@@ -167,6 +185,15 @@ func (a *App) scanGames(force bool) {
 				info, err := emu.SmartCycleGameInfo(p)
 				if err != nil {
 					continue
+				}
+				g.title, g.version, g.readable, g.status, icon = info.Title, info.Version, info.Playable, info.Status, info.Icon
+			} else if sys.ID == "leapfrogapps" {
+				if ext != ".apk" {
+					continue
+				}
+				info, err := emu.LeapFrogAppFileInfo(p)
+				if err != nil || info.Kind == "other" {
+					continue // not an app, or one of the tablet's own tools
 				}
 				g.title, g.version, g.readable, g.status, icon = info.Title, info.Version, info.Playable, info.Status, info.Icon
 			} else if sys.ID == "ios" {
@@ -935,6 +962,12 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		if g.sys.ID == "smartcycle" {
 			badge = "Game"
 		}
+		if g.sys.ID == "leapfrogapps" {
+			badge = "App"
+			if g.status == "E-book" || g.status == "Game" {
+				badge = g.status
+			}
+		}
 		if !playable || a.sysTab == "" {
 			// in All games, which console the card starts (consoles that
 			// share a cartridge folder list the same file each)
@@ -947,6 +980,8 @@ func (a *App) drawGameCard(c *Canvas, x, y, w, h, artH int, g *game, top int, ov
 		meta := ""
 		switch {
 		case (g.sys.ID == "ios" || g.sys.ID == "smartcycle") && playable:
+			meta = g.status
+		case g.sys.ID == "leapfrogapps" && !playable:
 			meta = g.status
 		case !playable:
 			meta = "not playable yet"
@@ -1130,7 +1165,7 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = ok, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
-	case "ios", "smartcycle", "leappad1", "plugnplay", "telestory", "smartv":
+	case "ios", "smartcycle", "leapfrogapps", "leappad1", "plugnplay", "telestory", "smartv":
 		return true // no firmware: Hopper supplies iOS itself; LeapPad books carry their own
 	case "vsmile", "vsmilemotion":
 		_, err := emu.FindVSmileBIOS(filepath.Join(a.Dir, "Firmware", sys.Folder))

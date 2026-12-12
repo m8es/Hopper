@@ -609,6 +609,19 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
 		a.toast("Smart Cycle: Up pedals (Shift harder, Down backwards), Left and Right steer, Z and X are the handlebar buttons (Z moves the menus on), W A S D the joystick, Enter its button, Backspace Back. On a controller: the right trigger pedals, the stick steers, the direction pad is the joystick, the bumpers are the handlebar buttons.")
+	case "leapfrogapps":
+		if cart == "" {
+			a.toast("Choose a game or e-book from the list (put LeapFrog .apk files in Cartridges\\LeapFrogApps)")
+			return
+		}
+		s, err := emu.StartLeapFrogApp(filepath.Join(a.cartDirOf(sys), cart), filepath.Join(a.Dir, "Storage", sys.Folder))
+		if err != nil {
+			a.fail("starting the app", "LeapFrog app: "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("LeapFrog app: the mouse is your finger. Arrows are the joystick, Z and X the A and B buttons, H Hint, P Pause, Backspace Back.")
 	case "ios":
 		if cart == "" {
 			a.toast("Choose an app from the iOS list (put .ipa files in Cartridges\\iOS)")
@@ -1805,6 +1818,19 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 			}
 		}
 		bar = []barButton{{"Back", tap("cancel")}, {"Bike button", tap("hleft")}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
+			{"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+	}
+	if a.Sess.IsLeapFrogApp() {
+		// the tablet's own on-screen buttons, and no save states (the
+		// apps keep their own progress)
+		sess := a.Sess
+		tap := func(name string) func() {
+			return func() {
+				sess.LeapFrogButton(name, true)
+				time.AfterFunc(150*time.Millisecond, func() { sess.LeapFrogButton(name, false) })
+			}
+		}
+		bar = []barButton{{"Back", tap("back")}, {"Hint", tap("hint")}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
 			{"Full screen", a.toggleFS}, {"Controls", a.showControls}}
 	}
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright

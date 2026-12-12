@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,9 +23,14 @@ import (
 // saves goes to Storage\iOS\<bundle ID>.
 
 type iosCore struct {
-	m         *ios.Machine
-	app       *ios.App
-	droid     *ios.AndroidApp // a Smart Cycle game (smartcycle.go) instead of an iOS app
+	m      *ios.Machine
+	app    *ios.App
+	droid  *ios.AndroidApp // a Smart Cycle game (smartcycle.go) instead of an iOS app
+	lf     bool            // the Android app is a LeapFrog tablet app (leapfrogapps.go)
+	lfKeys struct {
+		mu sync.Mutex
+		q  []lfKey
+	}
 	bike      *bikeKeys
 	touchDown bool
 	pix       []byte
@@ -212,7 +218,11 @@ func (s *Session) iosLoop() {
 			ok := s.guard(func() {
 				if !started {
 					started = true
-					if c.droid != nil {
+					if c.lf {
+						if err := m.LeapFrogStart(); err != nil && m.Halt == "" {
+							m.Halt = err.Error()
+						}
+					} else if c.droid != nil {
 						cores, _ := strconv.Atoi(DefaultCores)
 						if v, err := strconv.Atoi(os.Getenv("HOPPER_CORES")); err == nil && v >= 1 && v <= 8 {
 							cores = v
@@ -254,7 +264,10 @@ func (s *Session) iosLoop() {
 					}
 				}
 				lastStart = iterAt
-				if c.droid != nil {
+				if c.lf {
+					c.lfTakeKeys()
+					m.LeapFrogStep(dt)
+				} else if c.droid != nil {
 					if steps++; helpers > 0 && steps >= helperAfter && m.Halt == "" {
 						m.StartHelperCores(helpers, m.CPU.JITStats() != "")
 						helpers = 0
@@ -416,6 +429,11 @@ func (s *Session) iosTouch(x, y int, down bool) {
 			return
 		}
 		c.touchDown = down
+		if c.lf {
+			kind := map[int]int{0: 0, 1: 2, 2: 1}[act] // down, up, move as LeapFrogTouch names them
+			s.guard(func() { c.m.LeapFrogTouch(kind, float64(x), float64(y)) })
+			return
+		}
 		s.guard(func() { c.m.AndroidTouch(act, float32(x), float32(y)) })
 		return
 	}
