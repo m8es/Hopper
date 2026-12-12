@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.34.0 (12 December 2026)
+- New system: **LeapFrog tablet apps** (Cartridges\LeapFrogApps). LeapFrog's Android games and
+  e-books for the LeapPad tablets run as apps: those made with LeapFrog's own engine, Frima's
+  IceWave and First Playable's engine, with their videos and sound. Apps made with Adobe AIR
+  (Jim and the Lost Gems, Cool Blox) don't run: they check a LeapFrog licence first.
+- New system: **InnoTab MAX apps** (Cartridges\InnoTabApps). VTech's Android InnoTab games and
+  e-books reach their title screens and play; portrait titles turn upright; e-books turn their
+  pages as the narration ends. The MobiGo-branded titles have their names.
+- Smart Cycle: **smooth motion on any monitor.** Each game frame now starts on one of the
+  monitor's refreshes and stays up for a whole number of them (4 at 240 Hz, 2 at 120 or 144, 3
+  at 165), and the play window is shown through the graphics card (Direct3D). A test build's
+  pause every 20 seconds is gone too. Settings has "Monitor refresh rate" (Auto finds it) and
+  "Show games with the graphics card"; hopper-gpu.log has a "display:" line every 5 seconds.
+- Full screen: the graphics card enlarges the game's picture (Pixel perfect, Smooth and Sharp),
+  so each frame costs about a third of what it did.
+- The graphics card's finished shader programs are kept in each app's ShaderCache folder: from
+  the second run on, games start and load levels with fewer pauses (SpongeBob's first frame
+  went from 0.67 to 0.31 seconds).
+- Smart Cycle Blaze starts from scratch again: with no saved data it stopped at its first
+  screen (since about 0.33.30).
+- Android apps: faster on slower PCs: small memory requests and nested locks are handled
+  without leaving the app's code; files, folders, seeking, compressed data and system calls
+  behave as Android's do in more cases; Thumb code is translated (InnoTab titles about 8 times
+  faster); OpenGL ES 2 tablet apps are drawn by the graphics card.
+- iOS books: about a third faster (Thumb code translated).
+- Zippity: sprites from the sprite cache, the 8-bit and 16-bit picture formats and layer depth
+  (Disney Princess's and Princess and the Frog's title screens have their real colours); the
+  translator is on (about 2.5 times faster). **Zippity save states from 0.33.32 don't load.**
+- **Save states:** Beena and InnoTab 2 states no longer change with Hopper's processor
+  translator. States saved with 0.33.24 or earlier load again; those saved with 0.33.27 to
+  0.33.32 don't.
+
 ## 0.33.32 (11 December 2026)
 - New console: the **iQuest**, LeapFrog's 2003 keyboard handheld. Its system ROM's main menu
   (Chapter Challenge, Pop Quiz, Address Book, Schedule, Notepad, Dictionary, Calculator, Anagram
