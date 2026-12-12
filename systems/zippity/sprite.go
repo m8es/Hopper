@@ -8,9 +8,9 @@ package zippity
 //	+2   halfword: left edge  } from the corner unit (see corners)
 //	+4   halfword: top edge   }
 //	+6   halfword: b0-1 colour depth (3: 8 bits a pixel), b2-3 flips,
-//	     b4-5 width and b6-7 height (8 << n), b8-11 palette, b12-13 depth,
-//	     b15 palette bit 5
-//	+8   byte: b0-6 picture address bits 16-22, b7 palette bit 4
+//	     b4-5 width and b6-7 height (8 << n), b8-11 palette (fewer than
+//	     8 bits a pixel), b12-13 depth, b15 palette bank bit 1
+//	+8   byte: b0-6 picture address bits 16-22, b7 palette bank bit 0
 //	+9   byte: b0-5 opacity (63 solid)
 //	+10, +12, +14: right and bottom edges (corners)
 //
@@ -78,14 +78,11 @@ func (m *Machine) drawSprites(pix []uint32, w int, depth uint32) {
 			continue
 		}
 		bpp := []int{2, 4, 6, 8}[a0&3]
-		// the palette, in 16-colour steps: a0 bits 8-11, with bit 4 from
-		// +8 bit 7 and bit 5 from a0 bit 15
-		palBase := int(a0>>8&15|(e[2]>>7&1)<<4|(a0>>15&1)<<5) * 16
-		if bpp == 8 {
-			palBase = int(a0>>8&1) * 256
-		}
+		// the palette: a 2-bit bank (a0 bit 15 high, +8 bit 7 low) of 256
+		// colours, which is how the system software loads them
+		palBase := int(a0>>15&1<<1|e[2]>>7&1) * 256
 		if bpp < 8 {
-			palBase = int(a0>>8&15) << bpp
+			palBase += int(a0>>8&15) << bpp
 		}
 		flipX, flipY := a0&4 != 0, a0&8 != 0
 		dw, dh := x1-x0+1, y1-y0+1

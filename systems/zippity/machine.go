@@ -63,6 +63,10 @@ type Machine struct {
 	mem  []byte
 	NAND []byte // the console's NAND, 2112-byte pages
 	Cart []byte // the cartridge: 528-byte pages, or nil
+	// NANDDirty is set when the system software changes the console's NAND
+	// (it copies a cartridge's files into its own storage).
+	NANDDirty bool
+	remote    uint32 // the remote's buttons held
 
 	regs map[uint32]uint32
 	pend uint32 // pending IRQ lines, bit n-1 for IRQ n
@@ -412,6 +416,7 @@ func (m *Machine) nandWrite(size int, v uint32) {
 	if m.ncmd != 0x80 || m.onCart() {
 		return
 	}
+	m.NANDDirty = true
 	for i := 0; i < size; i++ {
 		if col := m.ncol + m.ncur; col < pageSize {
 			if o := m.npage*pageSize + col; o < len(m.NAND) {
@@ -428,6 +433,7 @@ func (m *Machine) nandErase() {
 	if m.onCart() {
 		return
 	}
+	m.NANDDirty = true
 	row := int(m.nalo&0xFFFF | m.nahi<<16)
 	o := row &^ 63 * pageSize
 	for i := o; i < o+64*pageSize && i < len(m.NAND); i++ {
@@ -469,6 +475,15 @@ func (m *Machine) Remote(buttons uint32) {
 	m.raise(irqUART)
 }
 
+// SetRemote sets the remote's buttons held (10 bits) and sends the packet
+// when they change; the receiver also repeats it now and then (RunFrame).
+func (m *Machine) SetRemote(buttons uint32) {
+	if buttons != m.remote {
+		m.remote = buttons
+		m.Remote(buttons)
+	}
+}
+
 // timerOn reports whether the kernel has started its tick timer.
 func (m *Machine) timerOn() bool { return m.regs[0xC0020040]&0x8000 != 0 }
 
@@ -483,6 +498,9 @@ func (m *Machine) RunFrame() {
 		}
 	}
 	m.frames++
+	if m.remote != 0 && m.frames%6 == 0 {
+		m.Remote(m.remote) // held buttons keep being sent
+	}
 	m.vblank()
 }
 

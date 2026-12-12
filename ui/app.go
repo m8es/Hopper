@@ -781,6 +781,20 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
 		a.toast("iQuest: the PC keyboard is its keyboard; Backspace is Del and Esc is Menu. When it switches itself off, any key turns it on again")
+	case "zippity":
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartZippity(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path)
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("Zippity: early work. The arrow keys and Home are the remote's buttons; a cartridge takes about 45 seconds to start")
 	case "vreader":
 		path := ""
 		if cart != "" {
