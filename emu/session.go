@@ -968,6 +968,7 @@ type vblank struct {
 	// (only Vblank's thread uses them)
 	anchorAt   int64
 	anchorTick uint64
+	est        int64 // when the latest refresh should have come
 	ch         chan struct{}
 	once       sync.Once
 }
@@ -984,25 +985,38 @@ func (s *Session) Vblank(t time.Time) {
 	v := &s.vb
 	now := t.UnixNano()
 	ticks := int64(1)
-	if prev := v.last.Swap(now); prev != 0 {
+	if prev := v.last.Load(); prev != 0 {
 		// refreshes between 2.5 and 40 ms apart (400 to 25 Hz) count;
-		// longer gaps (the window hidden, a stall) don't. A gap of a few
-		// whole refreshes (the waiting thread was late) counts as that
-		// many, so the count keeps step with the monitor.
-		if d := now - prev; d >= 2_500_000 && d <= 40_000_000 {
-			p := v.period.Load()
-			if p > 0 {
-				if k := (d + p/2) / p; k >= 2 && k <= 8 {
-					ticks, d = k, d/k
-				}
-			}
-			if p == 0 {
+		// longer gaps (the window hidden, a stall) start afresh. The time
+		// is counted from the refresh as it should have come (est), so a
+		// late wake-up counts the refreshes it missed, and the early one
+		// after it doesn't count twice.
+		d := now - prev
+		p := v.period.Load()
+		switch {
+		case d < 0 || d > 40_000_000:
+			v.est = now
+		case p == 0:
+			if d >= 2_500_000 {
 				v.period.Store(d)
-			} else if d > p*3/4 && d < p*5/4 || v.tick.Load() < 64 {
-				v.period.Store(p + (d-p)/32)
+			}
+			v.est = now
+		default:
+			k := (now - v.est + p/4) / p
+			if k <= 0 {
+				return // the same refresh again
+			}
+			ticks = min(k, 8)
+			v.est += k * p
+			v.est += (now - v.est) / 16 // keep to the refreshes' phase
+			if v.tick.Load() < 64 && d >= 2_500_000 {
+				v.period.Store(p + (d-p)/16) // a first guess, refined below
 			}
 		}
+	} else {
+		v.est = now
 	}
+	v.last.Store(now)
 	tick := v.tick.Add(uint64(ticks))
 	// over 2 seconds or more the count of refreshes gives the period
 	// exactly, whatever the waiting thread's lateness
