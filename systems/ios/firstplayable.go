@@ -148,13 +148,13 @@ func init() {
 			return h
 		}
 		javaMethods[cls+"IsSoundPlaying(I)I"] = func(c *jcall) uint64 {
-			if o := c.m.iwSounds[c.Int(0)]; o != nil && o.playing {
+			if o := c.m.iwSounds[c.Int(0)]; o != nil && o.playing && !o.file.failed() {
 				return 1
 			}
 			return 0
 		}
 		javaMethods[cls+"IsMusicPlaying()I"] = func(c *jcall) uint64 {
-			if o := c.m.iwSounds[c.m.fpMusic]; o != nil && o.playing {
+			if o := c.m.iwSounds[c.m.fpMusic]; o != nil && o.playing && !o.file.failed() {
 				return 1
 			}
 			return 0

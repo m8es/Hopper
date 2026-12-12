@@ -67,6 +67,14 @@ func (f *slFile) sound() *vorbis.Sound {
 	return f.snd
 }
 
+// failed reports a file that could not be decoded (it plays as silence
+// of no length).
+func (f *slFile) failed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ready && f.snd == nil
+}
+
 // decodeSLFile starts decoding a player's file. Ogg Vorbis is what the
 // apps play this way; anything else plays as silence of no length.
 func decodeSLFile(data []byte) *slFile {
@@ -550,6 +558,9 @@ func (o *slObject) posMs() uint32 {
 func (o *slObject) renderFile(n int, buf []float32) {
 	s := o.file.sound()
 	if s == nil {
+		if o.file.failed() {
+			o.finish()
+		}
 		return // still decoding: the head waits
 	}
 	frames := s.Frames()
