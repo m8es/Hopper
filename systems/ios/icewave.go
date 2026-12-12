@@ -53,6 +53,7 @@ func (m *Machine) iceWaveStart() error {
 	}
 	m.lfAct = m.jni.ref(&jobj{cls: iwClass})
 	m.lfMakeContext(2)
+	m.startGPUFor(2)
 	// onSurfaceCreated, then onSurfaceChanged (the last number is the
 	// screen's density in dots an inch)
 	m.iwCall("EngineResizeScreen", uint32(m.egl.surfW), uint32(m.egl.surfH), 160)

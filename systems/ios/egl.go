@@ -16,6 +16,8 @@ type eglState struct {
 	frame   []byte // the last frame shown, RGBA top-down
 	back    []byte // the picture being copied out for the next (rasterWorkers)
 	frames  int    // frames shown so far
+	// the card was tried for an OpenGL ES 2 context (startGPUFor)
+	gpuTried bool
 }
 
 const (
@@ -174,6 +176,13 @@ func registerEGL(m *Machine) {
 		m.Ret(1)
 	})
 	reg("_eglCreateContext", func(m *Machine) {
+		api := uint32(1) // EGL_CONTEXT_CLIENT_VERSION, 1 if not given
+		for a := m.Arg(3); a != 0 && m.r32(a) != 0x3038; a += 8 {
+			if m.r32(a) == 0x3098 {
+				api = m.r32(a + 4)
+			}
+		}
+		m.startGPUFor(api)
 		var share *glShare
 		if s := e.ctxs[m.Arg(2)]; s != nil {
 			share = s.share

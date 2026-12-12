@@ -60,11 +60,6 @@ func (m *Machine) LeapFrogStart() error {
 			os.MkdirAll(dir, 0o755)
 		}
 	}
-	if m.UseGPU {
-		if err := m.StartGPU(); err != nil && m.GPULog != nil {
-			m.GPULog("gpu: not used: " + err.Error())
-		}
-	}
 	// Triangles are drawn as they come, not queued behind the app: with
 	// the queue a strip of the picture scaled to the screen came out
 	// black in titles that draw their frame to a texture first (Photo
@@ -114,6 +109,7 @@ func (m *Machine) LeapFrogStart() error {
 		m.egl.surfW, m.egl.surfH = int(w), int(h)
 		m.lfMakeContext(api)
 	}
+	m.startGPUFor(api) // (at the surface's own size)
 	surf := m.jni.ref(&jobj{cls: "android/view/Surface"})
 	m.lfCall("naLFGLSurfaceViewSurfaceCreated(Landroid/view/Surface;)V", surf)
 	m.lfCall("naLFGLSurfaceViewSurfaceChanged(Landroid/view/Surface;)V", surf)

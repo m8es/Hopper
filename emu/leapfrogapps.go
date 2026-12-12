@@ -82,6 +82,14 @@ func StartLeapFrogApp(path, storageDir string) (*Session, error) {
 		arm.JITKeepDenormals(os.Getenv("HOPPER_DENORMALS") == "1")
 		m.CPU.EnableJIT()
 	}
+	// Apps that draw with OpenGL ES 2 (VTech's InnoTab layer, Frima's
+	// IceWave, LeapFrog's titles that ask for it) are drawn by the PC's
+	// graphics card when it can be used; ES 1 apps keep Hopper's own
+	// drawing. HOPPER_GPU=0 keeps Hopper's own for all.
+	if os.Getenv("HOPPER_GPU") != "0" {
+		m.UseGPU = true
+		m.GPULog = gpuLogger("tablet app " + a.Package)
+	}
 	c := &iosCore{m: m, droid: a, lf: true, bike: &bikeKeys{}}
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: 1024, nativeH: 600}
