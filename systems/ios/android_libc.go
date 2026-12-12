@@ -298,6 +298,7 @@ func registerAndroid(m *Machine) {
 		0xe12fff1e, // bx lr
 	)
 	m.guestMem()
+	m.guestAlloc()
 	// mutexes: free ones taken and ones taken once let go of here (see
 	// mxCount in threads.go); the rest in Hopper
 	m.guestRoutine("_pthread_mutex_lock", guestMutexLock...)
@@ -1680,52 +1681,24 @@ var guestMemset = []uint32{
 }
 
 // pthread_mutex_lock(mu): a free mutex is taken here (its word becomes
-// the thread's id >> 8 << 16 | 1, the bits 12-15 kept); any other, and a
+// the thread's id >> 8 << 16 | 1, the bits 12-15 kept), and one the
+// thread holds already is counted once more (to 0xfff); another's, and a
 // change another processor beat, go to Hopper.
-var guestMutexLock = []uint32{
-	0xee1d3f70, // 00 mrc p15, 0, r3, c13, c0, 3: the thread's table
-	0xe5133004, // 04 ldr r3, [r3, #-4]: its id
-	0xe1a03423, // 08 lsr r3, r3, #8
-	0xe1a03803, // 0c lsl r3, r3, #16
-	0xe1901f9f, // 10 ldrex r1, [r0]
-	0xe1b02821, // 14 movs r2, r1, lsr #16: taken?
-	0x1a000008, // 18 bne 40
-	0xe1812003, // 1c orr r2, r1, r3
-	0xe3822001, // 20 orr r2, r2, #1
-	0xe180cf92, // 24 strex r12, r2, [r0]
-	0xe35c0000, // 28 cmp r12, #0
-	0x1afffff7, // 2c bne 10
-	0xf57ff05b, // 30 dmb ish
-	0xe3a00000, // 34 mov r0, #0
-	0xe12fff1e, // 38 bx lr
-	0xe1a00000, // 3c
-	0xf57ff01f, // 40 clrex
-	guestHost,  // 44
-	0xe12fff1e, // 48 bx lr
+var guestMutexLock = []uint32{ // (source: guestMutexLockSrc)
+	0xee1d3f70, 0xe5133004, 0xe1a03423, 0xe1a03803, 0xe1901f9f, 0xe1b02821, 0x1a000007, 0xe1812003,
+	0xe3822001, 0xe180cf92, 0xe35c0000, 0x1afffff7, 0xf57ff05b, 0xe3a00000, 0xe12fff1e, 0xe0212003,
+	0xe1b02822, 0x1a000009, 0xe1a02a01, 0xe3720601, 0x0a000006, 0xe2812001, 0xe180cf92, 0xe35c0000,
+	0x1affffea, 0xf57ff05b, 0xe3a00000, 0xe12fff1e, 0xf57ff01f, guestHost, 0xe12fff1e,
 }
 
 // pthread_mutex_unlock(mu): one this thread took once, with nobody
-// waiting, is let go of here; the rest go to Hopper.
-var guestMutexUnlock = []uint32{
-	0xee1d3f70, // 00 mrc p15, 0, r3, c13, c0, 3
-	0xe5133004, // 04 ldr r3, [r3, #-4]
-	0xe1a03423, // 08 lsr r3, r3, #8
-	0xe1a03803, // 0c lsl r3, r3, #16
-	0xf57ff05b, // 10 dmb ish
-	0xe1901f9f, // 14 ldrex r1, [r0]
-	0xe0212003, // 18 eor r2, r1, r3
-	0xe3c22a0e, // 1c bic r2, r2, #0xe000
-	0xe3520001, // 20 cmp r2, #1: this thread's, once, nobody waiting?
-	0x1a000005, // 24 bne 40
-	0xe2012a0e, // 28 and r2, r1, #0xe000
-	0xe180cf92, // 2c strex r12, r2, [r0]
-	0xe35c0000, // 30 cmp r12, #0
-	0x1afffff6, // 34 bne 14
-	0xe3a00000, // 38 mov r0, #0
-	0xe12fff1e, // 3c bx lr
-	0xf57ff01f, // 40 clrex
-	guestHost,  // 44
-	0xe12fff1e, // 48 bx lr
+// waiting, is let go of here, and one it took several times is counted
+// down; the rest go to Hopper.
+var guestMutexUnlock = []uint32{ // (source: guestMutexUnlockSrc)
+	0xee1d3f70, 0xe5133004, 0xe1a03423, 0xe1a03803, 0xf57ff05b, 0xe1901f9f, 0xe0212003, 0xe3c22a0e,
+	0xe3520001, 0x1a000005, 0xe2012a0e, 0xe180cf92, 0xe35c0000, 0x1afffff6, 0xe3a00000, 0xe12fff1e,
+	0xe1b0c822, 0x1a000008, 0xe1a0ca01, 0xe35c0602, 0x3a000005, 0xe2412001, 0xe180cf92, 0xe35c0000,
+	0x1affffeb, 0xe3a00000, 0xe12fff1e, 0xf57ff01f, guestHost, 0xe12fff1e,
 }
 
 // memset(s, c, n), C's (it returns s; the largest are done here)
@@ -1880,3 +1853,78 @@ func stdioFlags(m *Machine) {
 		})
 	}
 }
+
+// The mutex routines' source (assembled with llvm-mc -triple=armv7a):
+// a free mutex, or one the thread holds already (a count below 0xfff), is
+// taken there; one the thread holds is let go of (once with nobody
+// waiting, or one count of several); the rest go to Hopper.
+const guestMutexLockSrc = `	.syntax unified
+	.arm
+lock:
+	mrc	p15, 0, r3, c13, c0, 3
+	ldr	r3, [r3, #-4]
+	lsr	r3, r3, #8
+	lsl	r3, r3, #16
+1:	ldrex	r1, [r0]
+	movs	r2, r1, lsr #16
+	bne	2f
+	orr	r2, r1, r3
+	orr	r2, r2, #1
+	strex	r12, r2, [r0]
+	cmp	r12, #0
+	bne	1b
+	dmb	ish
+	mov	r0, #0
+	bx	lr
+2:	eor	r2, r1, r3
+	lsrs	r2, r2, #16
+	bne	3f
+	lsl	r2, r1, #20
+	cmn	r2, #0x100000
+	beq	3f
+	add	r2, r1, #1
+	strex	r12, r2, [r0]
+	cmp	r12, #0
+	bne	1b
+	dmb	ish
+	mov	r0, #0
+	bx	lr
+3:	clrex
+	.word	0xef000000
+	bx	lr
+`
+
+const guestMutexUnlockSrc = `	.syntax unified
+	.arm
+unlock:
+	mrc	p15, 0, r3, c13, c0, 3
+	ldr	r3, [r3, #-4]
+	lsr	r3, r3, #8
+	lsl	r3, r3, #16
+	dmb	ish
+1:	ldrex	r1, [r0]
+	eor	r2, r1, r3
+	bic	r2, r2, #0xe000
+	cmp	r2, #1
+	bne	2f
+	and	r2, r1, #0xe000
+	strex	r12, r2, [r0]
+	cmp	r12, #0
+	bne	1b
+	mov	r0, #0
+	bx	lr
+2:	lsrs	r12, r2, #16
+	bne	3f
+	lsl	r12, r1, #20
+	cmp	r12, #0x200000
+	blo	3f
+	sub	r2, r1, #1
+	strex	r12, r2, [r0]
+	cmp	r12, #0
+	bne	1b
+	mov	r0, #0
+	bx	lr
+3:	clrex
+	.word	0xef000000
+	bx	lr
+`

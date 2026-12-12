@@ -45,6 +45,18 @@ func (h *allocator) init(base, limit uint32) {
 	h.largeFree = map[uint32][]uint32{}
 }
 
+// initInRAM is init with the size codes kept in the guest's own memory,
+// at the top of the room given (which the heap then stops short of), so
+// that the guest's malloc and free (guestAlloc) can read and mark them.
+// It returns where the codes are.
+func (h *allocator) initInRAM(base, limit uint32, ram []byte) uint32 {
+	n := ((limit-base)/16 + 4095) &^ 4095
+	top := limit - n
+	h.init(base, top)
+	h.codes = ram[top : top+(top-base+15)/16 : top+(top-base+15)/16]
+	return top
+}
+
 // sizeCode is a size's code: 1-32 for 16-512 bytes in steps of 16, 33-39
 // for 1-64 KB powers of two, 255 for any other (larger ones, and runs of
 // freed blocks joined together, which can be of any size).
@@ -74,16 +86,20 @@ func (h *allocator) size(p uint32) (uint32, bool) {
 	if p < h.base || p&15 != 0 || int((p-h.base)/16) >= len(h.codes) {
 		return 0, false
 	}
-	switch c := h.codes[(p-h.base)/16]; c {
-	case 0:
-		return 0, false
-	case 255:
+	switch c := h.codes[(p-h.base)/16]; {
+	case c == 0 || c&cachedCode != 0 && c != 255:
+		return 0, false // none, or freed into the guest's cache
+	case c == 255:
 		r, ok := h.largeSize[p]
 		return r, ok
 	default:
 		return codeSize(c), true
 	}
 }
+
+// cachedCode marks a small block's code while the block waits, freed, in
+// the guest's own cache (guestAlloc): to Hopper it is no block then.
+const cachedCode = 0x40
 
 func (h *allocator) setSize(p, r uint32) {
 	c := sizeCode(r)

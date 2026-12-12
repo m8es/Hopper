@@ -402,7 +402,7 @@ func NewAndroidMachine(app *AndroidApp, storage string) (*Machine, error) {
 		missing: map[string]int{}, Log: func(string, ...any) {}, App: &App{byName: map[string]*zip.File{}}}
 	m.start = time.Now()
 	dropDoubledCopies(storage)
-	m.heap.init(androidHeapBase, androidRAM)
+	m.codesAt = m.heap.initInRAM(androidHeapBase, androidRAM, m.RAM)
 	m.initCPU()
 	m.objc = newObjC(m)
 	registerAll(m)

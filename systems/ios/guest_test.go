@@ -232,11 +232,13 @@ func TestGuestMutex(t *testing.T) {
 			{true, 0, 0x2300, 0, 0x230001},
 			{true, 0x4000, 0x1000, 0, 0x104001},       // a recursive one's initial word
 			{true, 0x1000, 0x2300, 0, 0x231001},       // free, others waiting: they still are
-			{true, 0x230001, 0x2300, 0x77, 0x230001},  // its own: Hopper counts
+			{true, 0x230001, 0x2300, 0, 0x230002},     // its own: counted here
+			{true, 0x235fff, 0x2300, 0x77, 0x235fff},  // its own, the count full: Hopper
 			{true, 0x240001, 0x2300, 0x77, 0x240001},  // another's
 			{false, 0x230001, 0x2300, 0, 0},           // its own, once
 			{false, 0x234001, 0x2300, 0, 0x4000},      // keeps the type
-			{false, 0x230002, 0x2300, 0x77, 0x230002}, // twice: Hopper
+			{false, 0x230002, 0x2300, 0, 0x230001},    // twice: once less
+			{false, 0x235003, 0x2300, 0, 0x235002},    // thrice, waiters: once less
 			{false, 0x231001, 0x2300, 0x77, 0x231001}, // waiters: Hopper wakes them
 			{false, 0x240001, 0x2300, 0x77, 0x240001}, // another's
 		} {

@@ -98,6 +98,7 @@ type Machine struct {
 	guestCode   uint32 // where the next routine of guestRoutine goes
 	importIdx   map[string]int
 	heap        allocator
+	codesAt     uint32            // where the heap's size codes are in guest memory (Android; guestalloc.go)
 	aligned     map[uint32]uint32 // memalign's addresses past the start of their block: the block
 	retHit      int               // return traps seen
 	retDone     []bool            // per active Call: its return trap was hit
