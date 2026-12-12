@@ -8,11 +8,12 @@
 //   - RAM: 64 MB at 0, also seen at 0x20000000; on-chip SRAM 64 KB at
 //     0xF8000000.
 //   - NAND controller at 0xD0900000 (DMA at +0, the chip interface at
-//     +0x140..+0x150). GPIO 0xC0000108 bits 4-5 pick the chip: 0 the
-//     console's own, 1 the cartridge.
-//   - The cartridge is a plain FAT16 image written page by page (2048 bytes
-//     a page, spare areas blank): the kernel mounts it as drive b: and loads
-//     b:\kernel.bin.
+//     +0x140..+0x150). GPIO 0xC0000108 bit 4 picks the cartridge (the
+//     kernel sets bits 4-5 to 1 or 3 for it, 0 for the console's chip).
+//   - A cartridge is a 64 MB NAND chip with 512-byte pages; a dump holds the
+//     pages with their 16 spare bytes, 528 bytes each. Its data is a plain
+//     FAT16 volume, page n being sector n: the kernel mounts it as drive b:
+//     and loads b:\kernel.bin.
 //   - The remotes' receiver sends 4-byte packets on the UART at 0xC0060000
 //     (3200 baud, IRQ 14): w0 = b0|b1<<8, w1 = w0^1, the 10 buttons in w0
 //     bits 3-7 and 11-15.
@@ -34,7 +35,7 @@ const (
 	ramAlias = 0x20000000
 	sramBase = 0xF8000000
 	pageSize = 2112 // the console NAND's page with its spare area
-	cartPage = 2048 // a cartridge page (its spare is blank)
+	cartPage = 528  // a cartridge page: 512 bytes and 16 spare
 
 	// IRQ numbers (1-32)
 	irqTimer = 9
@@ -61,7 +62,7 @@ type Machine struct {
 	SRAM []byte // 64 KB, just after RAM in mem
 	mem  []byte
 	NAND []byte // the console's NAND, 2112-byte pages
-	Cart []byte // the cartridge: linear pages, or nil
+	Cart []byte // the cartridge: 528-byte pages, or nil
 
 	regs map[uint32]uint32
 	pend uint32 // pending IRQ lines, bit n-1 for IRQ n
@@ -310,37 +311,61 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 		if len(m.Log) > 1<<16 {
 			m.Log = append(m.Log[:0], m.Log[1<<15:]...)
 		}
+	case 0xD0900150:
+		m.nandWrite(size, v)
 	case 0xD0900144:
+		if v&0xFF == 0xD0 && m.ncmd == 0x60 {
+			m.nandErase()
+		}
 		m.ncmd, m.ncur = v&0xFF, 0
 	case 0xD0900148:
 		m.nalo, m.ncur = v, 0
 	case 0xD090014C:
 		m.nahi, m.ncur = v, 0
 		m.ncol, m.npage = int(m.nalo&0xFFFF), int(v)
+		if m.onCart() {
+			// 512-byte pages: the low address register holds the column
+			// byte and the page's low byte, the high one the rest
+			m.ncol, m.npage = int(m.nalo&0xFF), int(m.nalo>>8&0xFF|v<<8)
+		}
 	case 0xD0100030, 0xD0100038:
 		m.sync()
 	}
 }
 
 // onCart reports whether the NAND controller is on the cartridge.
-func (m *Machine) onCart() bool { return (m.regs[0xC0000108]>>4)&3 == 1 }
+func (m *Machine) onCart() bool { return m.regs[0xC0000108]>>4&1 != 0 }
 
 // The NAND chips' IDs: the console's MT29F2G08 and, for a cartridge, a
-// 64 MB part with 2 KB pages (the kernel's driver takes device code F2).
+// SanDisk (45) 64 MB part with 512-byte pages (device code 76: 4096 blocks
+// of 32 pages of 512 + 16 bytes). The kernel treats a 45 76 cartridge as
+// its own kind (0x31C14 returns 2), read straight through with no flash
+// translation layer; any other chip it expects to carry one.
 var (
 	consoleNandID = []byte{0x2C, 0xDA, 0x80, 0x15, 0x50}
-	cartNandID    = []byte{0x2C, 0xF2, 0x80, 0x15, 0x50}
+	cartNandID    = []byte{0x45, 0x76, 0x5A, 0x3F}
 )
 
 func (m *Machine) nandRead(size int) uint32 {
-	cart := m.onCart()
+	dev := m.regs[0xC0000108] >> 4 & 3
+	cart := dev&1 != 0 // 1, and 3 as the kernel also selects it
+	if cart {
+		dev = 1
+	}
 	if m.ncmd == 0x90 {
 		size = 1
 	}
 	var v uint32
 	for i := 0; i < size; i++ {
 		by := byte(0xFF)
+		if dev > 1 { // no chip
+			m.ncur++
+			v |= uint32(by) << (8 * i)
+			continue
+		}
 		switch m.ncmd {
+		case 0x70: // status: ready, not protected, passed
+			by = 0xE0
 		case 0x90:
 			id := consoleNandID
 			if cart {
@@ -353,14 +378,23 @@ func (m *Machine) nandRead(size int) uint32 {
 			if m.ncur < len(id) {
 				by = id[m.ncur]
 			}
-		case 0x30, 0x00:
+		case 0x30, 0x00, 0x01, 0x50:
 			col := m.ncol + m.ncur
 			if cart {
+				// 512-byte pages: 00 reads from the column, 01 from the
+				// second half, 50 from the 16 spare bytes
+				switch m.ncmd {
+				case 0x01:
+					col += 256
+				case 0x50:
+					col += 512
+				}
 				if col < cartPage {
 					if o := m.npage*cartPage + col; o < len(m.Cart) {
 						by = m.Cart[o]
 					}
 				}
+			} else if m.ncmd == 0x50 || m.ncmd == 0x01 {
 			} else if o := m.npage*pageSize + col; o < len(m.NAND) {
 				by = m.NAND[o]
 			}
@@ -369,6 +403,36 @@ func (m *Machine) nandRead(size int) uint32 {
 		v |= uint32(by) << (8 * i)
 	}
 	return v
+}
+
+// nandWrite takes data for a page being programmed (command 80) on the
+// console's chip; the cartridge cannot be written. Bits only go from 1 to
+// 0, as on flash.
+func (m *Machine) nandWrite(size int, v uint32) {
+	if m.ncmd != 0x80 || m.onCart() {
+		return
+	}
+	for i := 0; i < size; i++ {
+		if col := m.ncol + m.ncur; col < pageSize {
+			if o := m.npage*pageSize + col; o < len(m.NAND) {
+				m.NAND[o] &= byte(v >> (8 * i))
+			}
+		}
+		m.ncur++
+	}
+}
+
+// nandErase erases the console chip's block (64 pages) holding the page
+// given with command 60.
+func (m *Machine) nandErase() {
+	if m.onCart() {
+		return
+	}
+	row := int(m.nalo&0xFFFF | m.nahi<<16)
+	o := row &^ 63 * pageSize
+	for i := o; i < o+64*pageSize && i < len(m.NAND); i++ {
+		m.NAND[i] = 0xFF
+	}
 }
 
 // dma runs a DMA channel at once: n transfers of a byte, or a halfword
