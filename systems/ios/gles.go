@@ -1302,6 +1302,13 @@ func registerGL(m *Machine) {
 	// ---- drawing ----
 	reg("_glClear", func(m *Machine) {
 		g := c()
+		if m.Android != nil && m.Android.IsLeapFrogApp() {
+			// A clear stands for a picture's worth of the GPU's time
+			// on the app's clock: titles that wait by drawing over and
+			// over until the time is up (a LeapFrog transition) would
+			// otherwise spin, their drawing costing no time at all.
+			m.skew += 2e-3
+		}
 		col, dep := g.target(g.drawFBO)
 		if col == nil {
 			return
