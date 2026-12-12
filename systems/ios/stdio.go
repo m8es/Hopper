@@ -115,6 +115,9 @@ func registerStdio(m *Machine) {
 				f.pos = len(f.data)
 			}
 			os.MkdirAll(filepath.Dir(hp), 0o755)
+			if _, err := os.Stat(hp); err != nil || strings.Contains(mode, "w") {
+				os.WriteFile(hp, f.data, 0o644)
+			}
 		} else {
 			b, err := m.readGuestFile(p)
 			if err != nil {
@@ -545,20 +548,27 @@ func registerStdio(m *Machine) {
 			return
 		}
 		f := &cFile{}
-		if flags&3 != 0 || flags&0x200 != 0 { // O_WRONLY/O_RDWR or O_CREAT
+		// (Darwin's flag bits: Android's open translates Linux's)
+		const oCreat, oTrunc, oAppend = 0x200, 0x400, 8
+		if flags&3 != 0 || flags&oCreat != 0 { // O_WRONLY/O_RDWR or O_CREAT
 			hp, ok := m.hostPath(p)
 			if !ok {
 				m.failErrno(13) // EACCES: outside what the app may write
 				return
 			}
 			f.write = hp
-			if flags&0x400 == 0 { // not O_TRUNC
+			if flags&oTrunc == 0 {
 				f.data, _ = os.ReadFile(hp)
 			}
-			if flags&8 != 0 { // O_APPEND
+			if flags&oAppend != 0 {
 				f.pos = len(f.data)
 			}
 			os.MkdirAll(filepath.Dir(hp), 0o755)
+			// the file is there from now on, as it is on a phone (its
+			// contents are written back when it is closed)
+			if _, err := os.Stat(hp); err != nil || flags&oTrunc != 0 {
+				os.WriteFile(hp, f.data, 0o644)
+			}
 		} else {
 			b, err := m.readGuestFile(p)
 			if err != nil {
