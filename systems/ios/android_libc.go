@@ -673,7 +673,44 @@ func registerAndroid(m *Machine) {
 		m.w32(m.Arg(0)+4, m.fileID(&cFile{pipe: pb})+2)
 		m.Ret(0)
 	})
-	reg("_poll", func(m *Machine) { m.Ret(0) })
+	// poll(fds, n, timeout ms): a pipe with bytes in it is readable, and
+	// files are always ready; with nothing ready the thread waits out the
+	// timeout (a thread polling with a timeout spun here, 25 million times
+	// in ten seconds)
+	reg("_poll", func(m *Machine) {
+		fds, n, timeout := m.Arg(0), m.Arg(1), int32(m.Arg(2))
+		ready := uint32(0)
+		if n > 1024 || !m.ok(fds, n*8) {
+			n = 0 // a sleep (poll(NULL, 0, ms)), or nothing to look at
+		}
+		for i := uint32(0); i < n; i++ {
+			p := fds + i*8
+			fd, ev := m.r32(p), uint16(m.r32(p+4))
+			rev := uint16(0)
+			if f := m.files[fd-2]; fd >= 3 && f != nil {
+				if f.pipe != nil {
+					if len(f.pipe.b) > 0 {
+						rev = ev & 1 // POLLIN
+					}
+					rev |= ev & 4 // POLLOUT
+				} else {
+					rev = ev & 5
+				}
+			}
+			m.w16(p+6, rev)
+			if rev != 0 {
+				ready++
+			}
+		}
+		m.Ret(ready)
+		if ready == 0 && timeout != 0 {
+			if timeout < 0 {
+				m.block(1.0 / 120)
+			} else {
+				m.block(float64(timeout) / 1000)
+			}
+		}
+	})
 	reg("_select", func(m *Machine) { m.Ret(0) })
 
 	// ---- no network ---- (bind succeeds, as on iOS: a socket that is
