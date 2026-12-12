@@ -55,6 +55,9 @@ func (c *CPU) runARM(n int) int {
 			if k := c.jit.run(c, n-i); k > 0 {
 				i += k
 				c.jitTries = 6
+				if c.IRQLine || c.FIQLine {
+					break // back to Run, which takes the interrupt
+				}
 				continue
 			}
 		}
