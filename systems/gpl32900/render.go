@@ -596,9 +596,13 @@ func (m *Machine) drawTiles(pix []uint32, t textRegs, ctrl, attr uint32) {
 					continue
 				}
 				v := uint32(m.b(a)) | uint32(m.b(a+1))<<8
-				if color == 3 { // YCbCr 4:2:2, two pixels in Y0 Cb Y1 Cr
+				if color == 3 { // YCbCr 4:2:2, two pixels in Y0 Cb Y1 Cr (Cb Y0 Cr Y1 on the Zippity)
 					q := tile + uint32(ty*tw+tx&^1)*2
 					if !m.in(q, 4) {
+						continue
+					}
+					if m.byteMaps { // the Zippity's: Cb Y0 Cr Y1
+						row[sx] = yuv(int32(m.b(q+1+uint32(tx&1)*2)), int32(m.b(q)), int32(m.b(q+2)))
 						continue
 					}
 					yy := m.b(q + uint32(tx&1)*2)
