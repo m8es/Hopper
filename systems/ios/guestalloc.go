@@ -1,6 +1,10 @@
 package ios
 
-import "os"
+import (
+	"os"
+	"sync/atomic"
+	"unsafe"
+)
 
 // Android apps' malloc, calloc and free for small blocks (up to 512
 // bytes) run as the app's own code: a freed block goes into a cache of
@@ -90,6 +94,7 @@ func (m *Machine) guestAlloc() {
 	}
 	h := &m.heap
 	k := m.codesAt - h.base/16
+	h.drain = func() []freed { return m.drainGuestCache(t) }
 	ma := m.guestRoutine("_malloc", guestAllocWords(guestMalloc, t, k, h.base, h.limit)...)
 	m.guestRoutine("_free", guestAllocWords(guestFree, t, k, h.base, h.limit)...)
 	if ma != 0 {
@@ -98,4 +103,36 @@ func (m *Machine) guestAlloc() {
 		c[4] = 0xea000000 | (ma-(here+4*4+8))>>2&0xffffff
 		m.guestRoutine("_calloc", c...)
 	}
+}
+
+// drainGuestCache takes every block out of the guest's cache at t and
+// gives them back to Hopper as freed blocks (when Hopper's heap runs out
+// of room, so they can be joined into larger runs). Nothing is taken if a
+// thread holds the cache at that moment.
+func (m *Machine) drainGuestCache(t uint32) []freed {
+	lock := (*uint32)(unsafe.Pointer(&m.RAM[t]))
+	if !atomic.CompareAndSwapUint32(lock, 0, 1) {
+		return nil
+	}
+	defer atomic.StoreUint32(lock, 0)
+	h := &m.heap
+	var out []freed
+	for c := uint32(1); c <= 32; c++ {
+		p := m.r32(t + 4*c)
+		for n := 0; p != 0 && n < 2048; n++ {
+			if p < h.base || p&15 != 0 || int((p-h.base)/16) >= len(h.codes) {
+				break // not a block: the list ends here
+			}
+			i := (p - h.base) / 16
+			if h.codes[i] != uint8(cachedCode|c) {
+				break
+			}
+			h.codes[i] = 0
+			out = append(out, freed{p, c * 16})
+			p = m.r32(p)
+		}
+		m.w32(t+4*c, 0)
+		m.w32(t+0x84+4*c, 0)
+	}
+	return out
 }

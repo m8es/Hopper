@@ -30,6 +30,9 @@ type allocator struct {
 	quar      []freed // freed blocks not yet reusable, oldest first
 	quarHead  int
 	quarBytes uint32
+	// drain, when set, empties the guest's own cache of freed small
+	// blocks (guestalloc.go) back to Hopper, so they can be joined
+	drain func() []freed
 }
 
 type freed struct{ p, size uint32 }
@@ -109,12 +112,24 @@ func (h *allocator) setSize(p, r uint32) {
 	}
 }
 
+func (h *allocator) codesIndex(p uint32) int { return int(p-h.base) / 16 }
+
 func (h *allocator) dropSize(p uint32) {
 	i := (p - h.base) / 16
 	if h.codes[i] == 255 {
 		delete(h.largeSize, p)
 	}
 	h.codes[i] = 0
+}
+
+// pushGap keeps unused room of any size (a multiple of 16) as freed
+// blocks of sizes the lists take.
+func (h *allocator) pushGap(p, n uint32) {
+	for n > 0 {
+		r := min(n, 512)
+		h.pushFree(r, p)
+		p, n = p+r, n-r
+	}
 }
 
 func (h *allocator) pushFree(r, p uint32) {
@@ -181,20 +196,33 @@ func (h *allocator) alloc(n uint32) uint32 {
 		}
 		return h.fromFreed(n)
 	}
+	if p > h.next {
+		// the gap the alignment leaves is free room: kept, so that runs
+		// around it can be joined later
+		h.pushGap(h.next, p-h.next)
+	}
 	h.next = p + r
 	h.setSize(p, r)
 	h.used += r
 	return p
 }
 
-// fromFreed makes room once the heap has none fresh left: freed large
-// blocks that lie side by side are joined, and the largest run becomes
+// fromFreed makes room once the heap has none fresh left: freed blocks
+// that lie side by side are joined, and the largest run becomes
 // the room new blocks are cut from. (Blocks are otherwise reused only at
 // their exact size, so a game that frees and allocates large blocks of
 // ever-changing sizes used the whole heap up with little of it in use.)
 func (h *allocator) fromFreed(n uint32) uint32 {
 	var runs []freed
-	for c := sizeCode(4096); c < uint8(len(h.free)); c++ {
+	if h.drain != nil {
+		for _, b := range h.drain() {
+			h.used -= b.size
+			runs = append(runs, b)
+		}
+	}
+	// small freed blocks too: lying between large ones, they kept runs
+	// apart (Blaze stopped asking for 4 MB with 104 MB in use)
+	for c := uint8(1); c < uint8(len(h.free)); c++ {
 		for _, p := range h.free[c] {
 			runs = append(runs, freed{p, codeSize(c)})
 		}

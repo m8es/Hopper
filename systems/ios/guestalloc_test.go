@@ -147,3 +147,43 @@ func TestAllocatorCachedCode(t *testing.T) {
 		t.Fatal("a cached block released")
 	}
 }
+
+// When the heap runs out, small freed blocks (Hopper's and the guest
+// cache's) are joined with the large ones around them.
+func TestFromFreedJoinsSmallBlocks(t *testing.T) {
+	var h allocator
+	ram := make([]byte, 1<<24)
+	h.initInRAM(0x100000, 0x100000+0x110000, ram)
+	// the heap filled with 64 KB blocks, each followed by a 16-byte one
+	var big, small []uint32
+	for {
+		b := h.alloc(64 << 10)
+		if b == 0 {
+			break
+		}
+		s := h.alloc(16)
+		big, small = append(big, b), append(small, s)
+		if s == 0 {
+			break
+		}
+	}
+	// everything freed: the guest's cache holds the small blocks
+	for _, b := range big {
+		h.release(b)
+	}
+	var cached []freed
+	for _, s := range small {
+		if s != 0 {
+			h.codes[h.codesIndex(s)] |= cachedCode
+			cached = append(cached, freed{s, 16})
+		}
+	}
+	h.drain = func() []freed { c := cached; cached = nil; return c }
+	h.quar, h.quarHead, h.quarBytes = nil, 0, 0
+	for _, b := range big {
+		h.pushFree(64<<10, b)
+	}
+	if p := h.alloc(512 << 10); p == 0 {
+		t.Fatal("no 512 KB block from a heap of freed 64 KB and 16-byte blocks")
+	}
+}
