@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.34.2 (13 December 2026)
+- Reset progress works again for a Smart Cycle game (or another Android or iOS app) that has
+  run since Hopper started: it stopped with "Access is denied" because Hopper kept a file in the
+  game's folder open. Moving a folder is also tried again for a moment when a sync program such
+  as OneDrive holds one of its files.
+
 ## 0.34.1 (13 December 2026)
 - Smart Cycle and the other Android apps: no more "out of memory" stops while plenty of memory
   is free (a tester's Blaze stopped asking for 4 MB with 104 MB in use). Freed memory in small
