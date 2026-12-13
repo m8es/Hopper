@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.34.1 (13 December 2026)
+- Smart Cycle and the other Android apps: no more "out of memory" stops while plenty of memory
+  is free (a tester's Blaze stopped asking for 4 MB with 104 MB in use). Freed memory in small
+  pieces is now joined back into larger runs when a game needs a big block.
+
 ## 0.34.0 (12 December 2026)
 - New system: **LeapFrog tablet apps** (Cartridges\LeapFrogApps). LeapFrog's Android games and
   e-books for the LeapPad tablets run as apps: those made with LeapFrog's own engine, Frima's
