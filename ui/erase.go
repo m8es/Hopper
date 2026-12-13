@@ -169,7 +169,7 @@ func (a *App) moveToErased(sysID string, files []string) (int, string, error) {
 		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
 			return n, dest, err
 		}
-		if err := os.Rename(f, to); err != nil {
+		if err := renameRetry(f, to); err != nil {
 			return n, dest, err
 		}
 		n++
@@ -395,5 +395,19 @@ func (a *App) dropMemoryResumes(sysID string, n *int, dest *string) error {
 		*dest = d
 	}
 	*n += k
+	return err
+}
+
+// renameRetry is os.Rename tried again for up to two seconds: on Windows a
+// file a sync program (OneDrive) or a just-closed game still has open makes
+// a folder's move fail for a moment with "Access is denied".
+func renameRetry(from, to string) error {
+	var err error
+	for i := 0; i < 10; i++ {
+		if err = os.Rename(from, to); err == nil || os.IsNotExist(err) {
+			return err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	return err
 }

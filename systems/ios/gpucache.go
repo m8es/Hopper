@@ -25,7 +25,6 @@ type progCache struct {
 	dir    string
 	driver string
 	good   map[string]bool // shaders known to compile (by source hash)
-	goodF  *os.File
 	shader map[uint32]*cacheShader
 	prog   map[uint32]*cacheProg
 	hits   int
@@ -75,7 +74,6 @@ func (s *gpuState) newProgCache(driver string) *progCache {
 			c.good[l] = true
 		}
 	}
-	c.goodF, _ = os.OpenFile(filepath.Join(dir, "compiled.txt"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	return c
 }
 
@@ -85,8 +83,12 @@ func (c *progCache) markGood(src string) {
 		return
 	}
 	c.good[k] = true
-	if c.goodF != nil {
-		c.goodF.WriteString(k + "\n")
+	// opened for each line and closed again: a file left open keeps
+	// Windows from moving the app's folder (Reset progress said "Access is
+	// denied" after a game had run)
+	if f, err := os.OpenFile(filepath.Join(c.dir, "compiled.txt"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		f.WriteString(k + "\n")
+		f.Close()
 	}
 }
 
