@@ -102,7 +102,8 @@ func vrDumperBoot(card []byte, profile string) ([]byte, error) {
 	}
 	start := "\n# Hopper: copy book cartridges to the SD card's HOPPER folder\n" +
 		"/bin/sh " + vrHelperDir + "/paint.sh < /dev/null > /dev/null 2>&1 &\n" +
-		"/bin/sh " + vrHelperDir + "/loop.sh < /dev/null > /dev/null 2>&1 &"
+		"/bin/sh " + vrHelperDir + "/loop.sh < /dev/null > /dev/null 2>&1 &\n" +
+		"/bin/sh " + vrHelperDir + "/hello.sh < /dev/null > /dev/null 2>&1 &"
 	profile = profile[:at] + start + profile[at:]
 	files := map[string][]byte{"etc/profile": []byte(profile)}
 	for n, s := range vrDumperScripts() {
@@ -112,7 +113,14 @@ func vrDumperBoot(card []byte, profile string) ([]byte, error) {
 		files["tmp/hopper/"+n+".raw"] = vrBanner(text)
 	}
 	files["tmp/hopper/now.raw"] = vrBanner(vrBanners["ready"])
-	initrd := vrCpio(files, []string{"tmp", "tmp/hopper"})
+	// gzipped (the kernel unpacks it): the whole file then stays as small
+	// as vrdump's, which works on real V.Readers (the boot ROM may load
+	// only so much)
+	var gz bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&gz, gzip.BestCompression)
+	zw.Write(vrCpio(files, []string{"tmp", "tmp/hopper"}))
+	zw.Close()
+	initrd := gz.Bytes()
 
 	const stubLen = 0x400
 	keyOff := uint32(stubLen)
@@ -244,6 +252,25 @@ func vrDumperScripts() map[string]string {
 	cp = strings.Replace(cp, "busybox cat $1 > $2/$N.PRT && busybox mv $2/$N.PRT $2/$N.BIN\n",
 		"busybox cat $1 > $2/$N.PRT && busybox mv $2/$N.PRT $2/$N.BIN && busybox cp "+d+"/done.raw "+d+"/now.raw || busybox cp "+d+"/failed.raw "+d+"/now.raw\n", 1)
 	files["copy.sh"] = cp
+	// HOPPER\BOOT.TXT on the card says the dumper started, with what the
+	// console sees (written once, as soon as the card's HOPPER folder is
+	// there), so a card that shows no banner can be told apart from one the
+	// console never started from
+	files["hello.sh"] = "busybox sleep 5\n" +
+		"busybox test -f " + d + "/hello && exit 0\n" +
+		"busybox stat -c \"/bin/sh " + d + "/log.sh %n\" /mnt/*/HOPPER > " + d + "/logs.sh\n" +
+		"/bin/sh " + d + "/logs.sh\n" +
+		"exec /bin/sh " + d + "/hello.sh\n"
+	files["log.sh"] = "busybox test \"$1\" = /mnt/nand1-1/HOPPER && exit 0\n" +
+		"busybox test \"$1\" = /mnt/nand1-2/HOPPER && exit 0\n" +
+		"busybox test \"$1\" = /mnt/nand2-1/HOPPER && exit 0\n" +
+		"busybox echo Hopper V.Reader dumper started > $1/BOOT.TXT\n" +
+		"busybox uptime >> $1/BOOT.TXT\n" +
+		"busybox cat /proc/mounts >> $1/BOOT.TXT\n" +
+		"busybox ls -l /dev/fb0 /dev/sda /dev/sdb /dev/sdc >> $1/BOOT.TXT 2>&1\n" +
+		"busybox dmesg >> $1/BOOT.TXT 2>&1\n" +
+		"busybox sync\n" +
+		"busybox echo yes > " + d + "/hello\n"
 	return files
 }
 

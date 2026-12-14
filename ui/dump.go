@@ -33,7 +33,9 @@ func (a *App) dumpActions(sys emu.System) []struct {
 		// cartridge. Hopper's dumper card (built from the owner's own update
 		// card, run by the console from the SD card at power-on) copies
 		// books onto the card and installs nothing.
-		return []act{{"Make the dumper card", a.makeVReaderDumperCard}, {"Bring in books from the SD card", a.importVReaderCopies}}
+		// vrdump (1Cadio's, downloaded by the owner) boots the same way and
+		// is known to work on a real V.Reader: offered as the other way.
+		return []act{{"Make the dumper card", a.makeVReaderDumperCard}, {"Put vrdump on the SD card instead", a.makeVrdumpCard}, {"Bring in books from the SD card", a.importVReaderCopies}}
 	}
 	return nil
 }

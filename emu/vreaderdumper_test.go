@@ -2,10 +2,12 @@ package emu
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -55,7 +57,7 @@ func TestVReaderDumperBoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prof, _ := cpioFile(boot[binary.LittleEndian.Uint32(boot[0x30:]):], "etc/profile")
+	prof, _ := cpioFile(gunzipped(t, boot[binary.LittleEndian.Uint32(boot[0x30:]):]), "etc/profile")
 	if !bytes.Contains(prof, []byte("/tmp/hopper/loop.sh")) || !bytes.Contains(prof, []byte("insmod /usr/nanddrv.ko")) {
 		t.Fatalf("profile:\n%s", prof)
 	}
@@ -156,4 +158,27 @@ func TestVReaderDumperCopies(t *testing.T) {
 		}
 	}
 	t.Logf("copied %d sectors", n)
+	if g, err := fatfs.Open(m.SDImage()); err == nil {
+		if b, err := g.ReadFile("HOPPER/BOOT.TXT"); err != nil || !bytes.HasPrefix(b, []byte("Hopper V.Reader dumper started")) {
+			t.Fatalf("no start-up note on the card (%v)", err)
+		} else {
+			t.Logf("BOOT.TXT, %d bytes:\n%.600s", len(b), b)
+		}
+	}
+}
+
+// gunzipped is the dumper's start-up files (gzipped) as a plain cpio.
+func gunzipped(t *testing.T, b []byte) []byte {
+	if len(b) < 2 || b[0] != 0x1f || b[1] != 0x8b {
+		return b
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
