@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"leapemu/fatfs"
 	"leapemu/systems/w55va91"
 )
 
@@ -334,4 +335,35 @@ var vrGlyphs = map[rune][5]byte{
 	'Y': {0x07, 0x08, 0x70, 0x08, 0x07}, 'Z': {0x61, 0x51, 0x49, 0x45, 0x43},
 	'-': {0x08, 0x08, 0x08, 0x08, 0x08}, ',': {0x00, 0x50, 0x30, 0x00, 0x00},
 	' ': {},
+}
+
+// VReaderDumperCardImage is a whole SD card image to write onto a card with
+// a disk-image writer: VTech's own update card image (the owner's), whose
+// start (before its FAT partition) holds the loaders that the V.Reader's
+// boot ROM runs from a card at power-on, with its SDBoot\SDBoot.bin (VTech's
+// flash writer) replaced by Hopper's dumper, its sample book removed for
+// room and a HOPPER folder added. A card with only the files on it is
+// started from only by consoles whose own loader looks at the card (those
+// updated by VTech's update card); this one is started by the boot ROM
+// itself, as VTech's update card is. Nothing on the card writes to the
+// console's flash.
+func VReaderDumperCardImage(card []byte) ([]byte, error) {
+	boot, err := VReaderDumperBoot(card)
+	if err != nil {
+		return nil, err
+	}
+	img := append([]byte(nil), card...)
+	if len(img) < 0x4400 || string(img[512+0x4001:512+0x4004]) != "UBW" {
+		return nil, errors.New("the V.Reader update card image has no boot loaders at its start (Set up page: use VTech's own update card image)")
+	}
+	f, err := fatfs.Open(img)
+	if err != nil {
+		return nil, fmt.Errorf("the V.Reader update card image: %v", err)
+	}
+	f.WriteFile("NAND1-1/Books/Title_1.bin", nil) // the sample book: room for copies
+	if err := f.WriteFile("SDBoot/SDBoot.bin", boot); err != nil {
+		return nil, fmt.Errorf("putting the dumper on the card image: %v", err)
+	}
+	f.MkDir("", "HOPPER") // (already there: fine)
+	return img, nil
 }

@@ -182,3 +182,41 @@ func gunzipped(t *testing.T, b []byte) []byte {
 	}
 	return out
 }
+
+// The card image: VTech's loaders at the start kept, Hopper's dumper as
+// SDBoot\SDBoot.bin, the sample book gone and a HOPPER folder.
+func TestVReaderDumperCardImage(t *testing.T) {
+	path := os.Getenv("VREADER_CARD")
+	if path == "" {
+		t.Skip("VREADER_CARD not set")
+	}
+	card, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := VReaderDumperCardImage(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := int(binary.LittleEndian.Uint32(card[446+8:])) * 512
+	if !bytes.Equal(img[:part], card[:part]) {
+		t.Fatal("the loaders before the FAT partition changed")
+	}
+	boot, _ := VReaderDumperBoot(card)
+	f, err := fatfs.Open(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := f.ReadFile("SDBoot/SDBoot.bin"); err != nil || !bytes.Equal(b, boot) {
+		t.Fatalf("SDBoot.bin is not the dumper (%v)", err)
+	}
+	if b, _ := f.ReadFile("NAND1-1/Books/Title_1.bin"); len(b) != 0 {
+		t.Fatalf("the sample book is still there (%d bytes)", len(b))
+	}
+	if err := f.AddFile("HOPPER", "X.TXT", []byte("x")); err != nil {
+		t.Fatalf("no HOPPER folder: %v", err)
+	}
+	if _, err := VReaderDumperCardImage(card[:0x4000]); err == nil {
+		t.Fatal("a card image without loaders taken")
+	}
+}
