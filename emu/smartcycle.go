@@ -56,6 +56,8 @@ func SmartCycleGameInfo(path string) (SmartCycleGame, error) {
 	g.Icon = a.Icon()
 	if !a.HasUnity() {
 		g.Playable, g.Status = false, "Not a Unity game"
+	} else if a.MissingOBB() {
+		g.Playable, g.Status = false, "Needs its .obb file"
 	}
 	return g, nil
 }
@@ -81,6 +83,10 @@ func StartSmartCycle(path, storageDir string) (*Session, error) {
 	if !a.HasUnity() {
 		a.Close()
 		return nil, errors.New("this app is not a Unity game; only the Smart Cycle's Unity games run")
+	}
+	if a.MissingOBB() {
+		a.Close()
+		return nil, fmt.Errorf("this is only the game's .apk: most of %s's files come in a separate file, %s, which was not found. Use the .xapk download (it has both), or put the .obb in the same folder as the .apk", filepath.Base(path), a.OBBName())
 	}
 	dir := filepath.Join(storageDir, safeName(a.Package))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
