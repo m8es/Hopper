@@ -293,13 +293,37 @@ func registerFoundation2(m *Machine) {
 		}
 		m.Ret(mainBundle)
 	}
-	bundle.inst["bundlePath"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newString(m.bundlePath()))) }
+	// bundleWithPath: gives a bundle for a folder (a .bundle inside the
+	// app); every other bundle is the app's own
+	paths := map[uint32]string{}
+	pathOf := func(self uint32) string {
+		if p := paths[self]; p != "" {
+			return p
+		}
+		return m.bundlePath()
+	}
+	bundle.class["bundleWithPath:"] = func(m *Machine, self, sel uint32) {
+		p := strings.TrimSuffix(o.str(m.Arg(2)), "/")
+		if ok, dir, _, _ := m.stat(p); !ok || !dir {
+			m.Ret(0) // nil, as for a folder that isn't there
+			return
+		}
+		if p == m.bundlePath() {
+			r, _ := o.msgSend(self, "mainBundle")
+			m.Ret(r)
+			return
+		}
+		b := o.alloc(bundle.cls)
+		paths[b] = p
+		m.Ret(auto(b))
+	}
+	bundle.inst["bundlePath"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newString(pathOf(self)))) }
 	bundle.inst["resourcePath"] = bundle.inst["bundlePath"]
 	bundle.inst["executablePath"] = func(m *Machine, self, sel uint32) {
 		m.Ret(auto(o.newString(m.bundlePath() + "/" + m.App.Executable)))
 	}
 	bundle.inst["bundleIdentifier"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newString(m.App.BundleID))) }
-	bundle.inst["bundleURL"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newURL(m.bundlePath(), true))) }
+	bundle.inst["bundleURL"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newURL(pathOf(self), true))) }
 	var infoDict uint32
 	bundle.inst["infoDictionary"] = func(m *Machine, self, sel uint32) {
 		if infoDict == 0 {
@@ -313,7 +337,7 @@ func registerFoundation2(m *Machine) {
 		d, _ := o.msgSend(self, "infoDictionary")
 		m.Ret(o.dictGet(d, m.Arg(2)))
 	}
-	findRes := func(name, ext, dir string) string {
+	findRes := func(self uint32, name, ext, dir string) string {
 		if ext != "" && !strings.HasPrefix(ext, ".") {
 			ext = "." + ext
 		}
@@ -332,28 +356,28 @@ func registerFoundation2(m *Machine) {
 			}
 		}
 		for _, c := range cands {
-			if ok, _, _, _ := m.stat(m.bundlePath() + "/" + c); ok {
-				return m.bundlePath() + "/" + c
+			if ok, _, _, _ := m.stat(pathOf(self) + "/" + c); ok {
+				return pathOf(self) + "/" + c
 			}
 		}
 		return ""
 	}
 	bundle.inst["pathForResource:ofType:"] = func(m *Machine, self, sel uint32) {
-		if p := findRes(o.str(m.Arg(2)), o.str(m.Arg(3)), ""); p != "" {
+		if p := findRes(self, o.str(m.Arg(2)), o.str(m.Arg(3)), ""); p != "" {
 			m.Ret(auto(o.newString(p)))
 			return
 		}
 		m.Ret(0)
 	}
 	bundle.inst["pathForResource:ofType:inDirectory:"] = func(m *Machine, self, sel uint32) {
-		if p := findRes(o.str(m.Arg(2)), o.str(m.Arg(3)), o.str(m.Arg(4))); p != "" {
+		if p := findRes(self, o.str(m.Arg(2)), o.str(m.Arg(3)), o.str(m.Arg(4))); p != "" {
 			m.Ret(auto(o.newString(p)))
 			return
 		}
 		m.Ret(0)
 	}
 	bundle.inst["URLForResource:withExtension:"] = func(m *Machine, self, sel uint32) {
-		if p := findRes(o.str(m.Arg(2)), o.str(m.Arg(3)), ""); p != "" {
+		if p := findRes(self, o.str(m.Arg(2)), o.str(m.Arg(3)), ""); p != "" {
 			m.Ret(auto(o.newURL(p, true)))
 			return
 		}
@@ -361,7 +385,7 @@ func registerFoundation2(m *Machine) {
 	}
 	bundle.inst["pathsForResourcesOfType:inDirectory:"] = func(m *Machine, self, sel uint32) {
 		ext, dir := o.str(m.Arg(2)), o.str(m.Arg(3))
-		base := m.bundlePath()
+		base := pathOf(self)
 		if dir != "" {
 			base += "/" + dir
 		}
@@ -379,17 +403,17 @@ func registerFoundation2(m *Machine) {
 		if table == "" {
 			table = "Localizable"
 		}
-		t, ok := stringsTables[table]
+		t, ok := stringsTables[pathOf(self)+"|"+table]
 		if !ok {
 			t = map[string]any{}
-			if p := findRes(table, "strings", ""); p != "" {
+			if p := findRes(self, table, "strings", ""); p != "" {
 				if b, err := m.readGuestFile(p); err == nil {
 					if v, err := parseStringsFile(b); err == nil {
 						t = v
 					}
 				}
 			}
-			stringsTables[table] = t
+			stringsTables[pathOf(self)+"|"+table] = t
 		}
 		if s, ok := t[o.str(key)].(string); ok {
 			m.Ret(auto(o.newString(s)))
