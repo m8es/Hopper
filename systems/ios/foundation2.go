@@ -225,6 +225,11 @@ func registerFoundation2(m *Machine) {
 			m.Ret(0)
 		}
 	}
+	for _, k := range []string{"user", "password", "port", "fragment", "parameterString"} {
+		if _, ok := u.inst[k]; !ok {
+			u.inst[k] = func(m *Machine, self, sel uint32) { m.Ret(0) } // none in the URLs apps open here
+		}
+	}
 	u.inst["host"] = func(m *Machine, self, sel uint32) {
 		x, _ := o.state[self].(*nsURL)
 		if x != nil {

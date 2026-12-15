@@ -132,9 +132,6 @@ func registerRuntime2(m *Machine) {
 	reg("_dispatch_group_wait", func(m *Machine) { m.Ret(0) })
 	reg("_dispatch_group_enter", func(m *Machine) {})
 	reg("_dispatch_group_leave", func(m *Machine) {})
-	reg("_dispatch_semaphore_create", func(m *Machine) { m.Ret(m.malloc(16)) })
-	reg("_dispatch_semaphore_wait", func(m *Machine) { m.Ret(0) })
-	reg("_dispatch_semaphore_signal", func(m *Machine) { m.Ret(0) })
 	reg("_dispatch_queue_get_label", func(m *Machine) { m.Ret(m.objc.constCString("com.apple.main-thread")) })
 	reg("_dispatch_get_specific", func(m *Machine) { m.Ret(0) })
 	reg("_dispatch_source_create", func(m *Machine) { m.Ret(m.malloc(32)) })
@@ -482,6 +479,53 @@ func registerRuntime2(m *Machine) {
 		m.Ret(uint32(int32(m.Arg(0)) % int32(m.Arg(1))))
 	})
 	a64 := func(m *Machine, i int) uint64 { return uint64(m.Arg(i)) | uint64(m.Arg(i+1))<<32 }
+	// the divide-and-remainder helpers: quotient returned, remainder through
+	// the pointer (32-bit: r2; 64-bit: the stack after the two pairs);
+	// division by zero gives 0 and 0, as the others here do
+	reg("___udivmodsi4", func(m *Machine) {
+		a, b, q, r := m.Arg(0), m.Arg(1), uint32(0), uint32(0)
+		if b != 0 {
+			q, r = a/b, a%b
+		}
+		if p := m.Arg(2); p != 0 {
+			m.w32(p, r)
+		}
+		m.Ret(q)
+	})
+	reg("___divmodsi4", func(m *Machine) {
+		a, b, q, r := int32(m.Arg(0)), int32(m.Arg(1)), int32(0), int32(0)
+		if b != 0 && !(a == math.MinInt32 && b == -1) {
+			q, r = a/b, a%b
+		} else if b == -1 {
+			q = a // MinInt32 / -1 overflows to itself
+		}
+		if p := m.Arg(2); p != 0 {
+			m.w32(p, uint32(r))
+		}
+		m.Ret(uint32(q))
+	})
+	reg("___udivmoddi4", func(m *Machine) {
+		a, b, q, r := a64(m, 0), a64(m, 2), uint64(0), uint64(0)
+		if b != 0 {
+			q, r = a/b, a%b
+		}
+		if p := m.Arg(4); p != 0 {
+			m.w64(p, r)
+		}
+		m.Ret64(q)
+	})
+	reg("___divmoddi4", func(m *Machine) {
+		a, b, q, r := int64(a64(m, 0)), int64(a64(m, 2)), int64(0), int64(0)
+		if b != 0 && !(a == math.MinInt64 && b == -1) {
+			q, r = a/b, a%b
+		} else if b == -1 {
+			q = a
+		}
+		if p := m.Arg(4); p != 0 {
+			m.w64(p, uint64(r))
+		}
+		m.Ret64(uint64(q))
+	})
 	reg("___moddi3", func(m *Machine) {
 		a, b := int64(a64(m, 0)), int64(a64(m, 2))
 		if b == 0 {

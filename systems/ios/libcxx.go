@@ -1,5 +1,7 @@
 package ios
 
+import "bytes"
+
 // libc++'s std::string (std::__1::basic_string<char>), which apps built
 // with iOS 7's SDK import (Finding Nemo) where older ones used libstdc++
 // (cxx3.go). Apps inline much of it, so the layout is libc++'s own for
@@ -252,6 +254,159 @@ func registerLibcxx(m *Machine) {
 			}
 		}
 		m.Ret(lcxxNpos)
+	})
+	// setBytes makes s hold b, its room growing as appending does
+	setBytes := func(m *Machine, s uint32, b []byte) {
+		need := uint32(len(b))
+		minCap := uint32(0)
+		if c := m.lcxxCap(s); need > c {
+			minCap = max(need, 2*c)
+		}
+		m.lcxxSet(s, b, minCap, false)
+	}
+	clampPos := func(m *Machine, s, pos uint32) (uint32, bool) {
+		if n := m.lcxxSize(s); pos > n {
+			m.stop("std::string position out of range (libc++ would throw out_of_range)")
+			return 0, false
+		}
+		return pos, true
+	}
+	// find(c, pos) const, find(s, pos, n) const, rfind(s, pos, n) const
+	reg(k+"4findEcm", func(m *Machine) {
+		b := m.bytes(m.lcxxData(m.Arg(0)), m.lcxxSize(m.Arg(0)))
+		for i := int(m.Arg(2)); i >= 0 && i < len(b); i++ {
+			if b[i] == byte(m.Arg(1)) {
+				m.Ret(uint32(i))
+				return
+			}
+		}
+		m.Ret(lcxxNpos)
+	})
+	reg(k+"4findEPKcmm", func(m *Machine) {
+		b := m.bytes(m.lcxxData(m.Arg(0)), m.lcxxSize(m.Arg(0)))
+		pat, pos := m.bytes(m.Arg(1), m.Arg(3)), m.Arg(2)
+		if pos > uint32(len(b)) {
+			m.Ret(lcxxNpos)
+			return
+		}
+		if i := bytes.Index(b[pos:], pat); i >= 0 {
+			m.Ret(pos + uint32(i))
+			return
+		}
+		m.Ret(lcxxNpos)
+	})
+	reg(k+"5rfindEPKcmm", func(m *Machine) {
+		b := m.bytes(m.lcxxData(m.Arg(0)), m.lcxxSize(m.Arg(0)))
+		pat, pos := m.bytes(m.Arg(1), m.Arg(3)), m.Arg(2)
+		end := min(uint64(pos)+uint64(len(pat)), uint64(len(b)))
+		if i := bytes.LastIndex(b[:end], pat); i >= 0 {
+			m.Ret(uint32(i))
+			return
+		}
+		m.Ret(lcxxNpos)
+	})
+	// compare(s) const, compare(pos, n, s) const: <0, 0 or >0
+	cmpTo := func(a, b []byte) uint32 { return uint32(int32(bytes.Compare(a, b))) }
+	reg(k+"7compareEPKc", func(m *Machine) {
+		m.Ret(cmpTo(m.bytes(m.lcxxData(m.Arg(0)), m.lcxxSize(m.Arg(0))), []byte(m.cstring(m.Arg(1)))))
+	})
+	reg(k+"7compareEmmPKc", func(m *Machine) {
+		s := m.Arg(0)
+		pos, ok := clampPos(m, s, m.Arg(1))
+		if !ok {
+			return
+		}
+		b := m.bytes(m.lcxxData(s), m.lcxxSize(s))[pos:]
+		b = b[:min(uint32(len(b)), m.Arg(2))]
+		m.Ret(cmpTo(b, []byte(m.cstring(m.Arg(3)))))
+	})
+	reg("__ZNKSt3__121__basic_string_commonILb1EE20__throw_length_errorEv", func(m *Machine) {
+		m.stop("std::string too long (libc++ threw length_error)")
+	})
+	reg("__ZNKSt3__121__basic_string_commonILb1EE20__throw_out_of_rangeEv", func(m *Machine) {
+		m.stop("std::string position out of range (libc++ threw out_of_range)")
+	})
+	// erase(pos, n), append(n, c), insert(pos, s[, n]), resize(n, c),
+	// replace(pos, n, s): all return this (resize returns nothing)
+	reg(p+"5eraseEmm", func(m *Machine) {
+		s := m.Arg(0)
+		pos, ok := clampPos(m, s, m.Arg(1))
+		if !ok {
+			return
+		}
+		b := m.lcxxBytes(s)
+		end := pos + min(m.Arg(2), uint32(len(b))-pos)
+		m.lcxxSet(s, append(b[:pos], b[end:]...), 0, false)
+		m.Ret(s)
+	})
+	reg(p+"6appendEmc", func(m *Machine) {
+		s := m.Arg(0)
+		appendBytes(m, s, bytes.Repeat([]byte{byte(m.Arg(2))}, int(m.Arg(1))))
+		m.Ret(s)
+	})
+	insert := func(m *Machine, s, pos uint32, ins []byte) {
+		if _, ok := clampPos(m, s, pos); !ok {
+			return
+		}
+		b := m.lcxxBytes(s)
+		setBytes(m, s, append(append(append([]byte(nil), b[:pos]...), ins...), b[pos:]...))
+		m.Ret(s)
+	}
+	reg(p+"6insertEmPKc", func(m *Machine) {
+		insert(m, m.Arg(0), m.Arg(1), []byte(m.cstring(m.Arg(2))))
+	})
+	reg(p+"6insertEmPKcm", func(m *Machine) {
+		insert(m, m.Arg(0), m.Arg(1), append([]byte(nil), m.bytes(m.Arg(2), m.Arg(3))...))
+	})
+	reg(p+"6resizeEmc", func(m *Machine) {
+		s, n := m.Arg(0), m.Arg(1)
+		b := m.lcxxBytes(s)
+		if n <= uint32(len(b)) {
+			m.lcxxSet(s, b[:n], 0, false)
+			return
+		}
+		setBytes(m, s, append(b, bytes.Repeat([]byte{byte(m.Arg(2))}, int(n)-len(b))...))
+	})
+	reg(p+"7replaceEmmPKc", func(m *Machine) {
+		s := m.Arg(0)
+		pos, ok := clampPos(m, s, m.Arg(1))
+		if !ok {
+			return
+		}
+		b := m.lcxxBytes(s)
+		end := pos + min(m.Arg(2), uint32(len(b))-pos)
+		setBytes(m, s, append(append(append([]byte(nil), b[:pos]...), m.cstring(m.Arg(3))...), b[end:]...))
+		m.Ret(s)
+	})
+	// __grow_by(old_cap, delta_cap, old_sz, n_copy, n_del, n_add): a new
+	// long buffer keeping the first n_copy characters, then a gap of n_add,
+	// then what followed the n_del removed; the caller fills the gap and
+	// sets the size
+	reg(p+"9__grow_byEmmmmmm", func(m *Machine) {
+		s, oldCap, delta, oldSz := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
+		nCopy, nDel, nAdd := m.Arg(4), m.Arg(5), m.Arg(6)
+		old := m.bytes(m.lcxxData(s), oldSz)
+		nb := make([]byte, 0, oldSz-nDel+nAdd)
+		nb = append(nb, old[:nCopy]...)
+		nb = append(nb, make([]byte, nAdd)...)
+		nb = append(nb, old[nCopy+nDel:]...)
+		want := lcxxRecommend(max(oldCap+delta, 2*oldCap))
+		var freeOld uint32
+		if m.lcxxLong(s) {
+			freeOld = m.r32(s + 8)
+		}
+		d := m.malloc(want + 1)
+		if d == 0 {
+			return
+		}
+		copy(m.RAM[d:], nb)
+		m.RAM[d+uint32(len(nb))] = 0
+		m.w32(s, (want+1)|1)
+		m.w32(s+4, uint32(len(nb)))
+		m.w32(s+8, d)
+		if freeOld != 0 {
+			m.free(freeOld)
+		}
 	})
 	reg("__ZNSt3__112__next_primeEm", func(m *Machine) { m.Ret(lcxxNextPrime(m.Arg(0))) })
 	reg("_pthread_setcancelstate", func(m *Machine) {

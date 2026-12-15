@@ -104,6 +104,10 @@ func registerUIKit(m *Machine) {
 	screen.inst["brightness"] = func(m *Machine, self, sel uint32) { m.RetF(0.8) }
 	screen.inst["setBrightness:"] = func(m *Machine, self, sel uint32) {}
 	screen.inst["currentMode"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
+	screen.inst["preferredMode"] = screen.inst["currentMode"] // nil, as currentMode
+	screen.inst["setCurrentMode:"] = func(m *Machine, self, sel uint32) {}
+	screen.inst["setOverscanCompensation:"] = func(m *Machine, self, sel uint32) {}
+	screen.inst["overscanCompensation"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	screen.inst["availableModes"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newArray(nil, false))) }
 	screen.inst["displayLinkWithTarget:selector:"] = func(m *Machine, self, sel uint32) {
 		m.Ret(auto(m.newDisplayLink(m.Arg(2), m.Arg(3))))

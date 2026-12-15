@@ -863,6 +863,29 @@ func registerThreads(m *Machine) {
 		semWait(m, float64(m.Arg(1))+float64(m.Arg(2))/1e9)
 	})
 	reg("_semaphore_destroy", func(m *Machine) { delete(sems, m.Arg(0)); m.Ret(0) })
+	// GCD semaphores: the same counts, keyed by the semaphore object. They
+	// were stubs that never waited, so Unity 5's main thread went on before
+	// its AsyncReadManager thread had read anything (Finding Nemo: "Could
+	// not preload global game manager #0"), and its workers spun.
+	reg("_dispatch_semaphore_create", func(m *Machine) {
+		p := m.malloc(16)
+		sems[p] = int(int32(m.Arg(0)))
+		m.Ret(p)
+	})
+	reg("_dispatch_semaphore_signal", func(m *Machine) { sems[m.Arg(0)]++; m.Ret(0) })
+	reg("_dispatch_semaphore_wait", func(m *Machine) {
+		// (dsema, dispatch_time_t timeout in r1:r2: Apple's ABI doesn't
+		// align it); FOREVER is ~0, NOW is 0, else absolute nanoseconds
+		when := uint64(m.Arg(1)) | uint64(m.Arg(2))<<32
+		timeout := -1.0
+		if when != math.MaxUint64 {
+			timeout = max(float64(when)/1e9-m.clock(), 0)
+		}
+		semWait(m, timeout)
+		if m.CPU.R[0] == 49 { // timed out (KERN_OPERATION_TIMED_OUT): GCD says non-zero
+			m.Ret(1)
+		}
+	})
 	// ---- Mach thread ports, for garbage collectors (Boehm's in Mono) ----
 	// A thread's port is its pthread handle | 3. Other threads never run
 	// while one does, so suspending and resuming need do nothing.

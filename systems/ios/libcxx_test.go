@@ -1,6 +1,10 @@
 package ios
 
-import "testing"
+import (
+	"testing"
+
+	"leapemu/core/arm"
+)
 
 // libc++ strings: short ones in place, long ones with libc++'s capacities;
 // a long one shrunk keeps its buffer; next_prime as libc++'s.
@@ -31,5 +35,72 @@ func TestLibcxxString(t *testing.T) {
 		if got := lcxxNextPrime(c[0]); got != c[1] {
 			t.Errorf("next_prime(%d) = %d, want %d", c[0], got, c[1])
 		}
+	}
+}
+
+// The libc++ string members added for Finding Nemo, called as an app does.
+func TestLibcxxMembers(t *testing.T) {
+	m := &Machine{RAM: make([]byte, 0x1800000)}
+	m.CPU = arm.New(m.RAM, 0, nil)
+	m.importIdx = map[string]int{}
+	m.heap.init(0x1500000, 0x1800000)
+	registerLibcxx(m)
+	call := func(name string, args ...uint32) uint32 {
+		for i, a := range args {
+			if i < 4 {
+				m.CPU.R[i] = a
+			} else {
+				m.w32(m.CPU.R[13]+uint32(4*(i-4)), a)
+			}
+		}
+		m.imports[m.importIdx[name]].fn(m)
+		return m.CPU.R[0]
+	}
+	m.CPU.R[13] = 0x1000
+	s, cs := uint32(0x2000), uint32(0x3000)
+	cstr := func(v string) uint32 { copy(m.RAM[cs:], v+"\x00"); return cs }
+	str := func() string { return string(m.lcxxBytes(s)) }
+	m.lcxxSet(s, []byte("hello world"), 0, true)
+	if r := call(lcxxPrefixK+"4findEcm", s, 'o', 5); r != 7 {
+		t.Errorf("find('o', 5) = %d", r)
+	}
+	if r := call(lcxxPrefixK+"4findEcm", s, 'z', 0); r != lcxxNpos {
+		t.Errorf("find('z') = %#x", r)
+	}
+	if r := call(lcxxPrefixK+"4findEPKcmm", s, cstr("wor"), 0, 3); r != 6 {
+		t.Errorf("find(\"wor\") = %d", r)
+	}
+	if r := call(lcxxPrefixK+"5rfindEPKcmm", s, cstr("o"), lcxxNpos, 1); r != 7 {
+		t.Errorf("rfind(\"o\") = %d", r)
+	}
+	if r := int32(call(lcxxPrefixK+"7compareEPKc", s, cstr("hello world"))); r != 0 {
+		t.Errorf("compare equal = %d", r)
+	}
+	if r := int32(call(lcxxPrefixK+"7compareEmmPKc", s, 6, 5, cstr("world"))); r != 0 {
+		t.Errorf("compare(6, 5, world) = %d", r)
+	}
+	call(lcxxPrefix+"5eraseEmm", s, 5, lcxxNpos)
+	if str() != "hello" {
+		t.Errorf("erase: %q", str())
+	}
+	call(lcxxPrefix+"6insertEmPKc", s, 0, cstr(">> "))
+	call(lcxxPrefix+"6appendEmc", s, 3, '!')
+	if str() != ">> hello!!!" {
+		t.Errorf("insert/append: %q", str())
+	}
+	call(lcxxPrefix+"7replaceEmmPKc", s, 3, 5, cstr("bye"))
+	if str() != ">> bye!!!" {
+		t.Errorf("replace: %q", str())
+	}
+	call(lcxxPrefix+"6resizeEmc", s, 12, '.')
+	if str() != ">> bye!!!..." {
+		t.Errorf("resize: %q", str())
+	}
+	// __grow_by keeps 3, drops 3, leaves a gap of 4; the caller sets the size
+	m.lcxxSet(s, []byte("abcdefghij"), 0, false)
+	call(lcxxPrefix+"9__grow_byEmmmmmm", s, m.lcxxCap(s), 20, 10, 3, 3, 4)
+	b := m.lcxxBytes(s)
+	if !m.lcxxLong(s) || m.lcxxCap(s) < 30 || string(b[:3]) != "abc" || string(b[7:]) != "ghij" {
+		t.Errorf("__grow_by: %q cap %d", b, m.lcxxCap(s))
 	}
 }
