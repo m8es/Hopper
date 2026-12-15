@@ -52,16 +52,22 @@ Add a `System` with its ID, name, `Folder` (used under Cartridges, Firmware and 
 - **ui/library.go:** the cartridge check (`<Name>CartOK`) where carts are listed.
 - **ui/input.go:** the key map, if the play bar's buttons aren't enough.
 
-## 5. Save states (optional, later)
+The iQuest (emu/iquest.go) is the worked example: about 150 lines for the whole adapter, including its keyboard, flash and save states.
 
-FrameCore sessions say "save states are not available for this console yet". For states:
+## 5. Save states (optional)
 
-- give the machine a `core/snap` layout;
-- add a `statelayout_test.go` that pins its signature (see "How save states work" in the project notes: anything that isn't console state goes in a Transient field);
-- add the console's branch to `Session.SaveState` and `LoadState`.
+A FrameCore without them says "save states are not available for this console yet". To have them, implement `emu.StateCore` as well:
+
+| Method | What it does |
+|---|---|
+| `CaptureState(meta) io.WriterTo` | snapshot the machine now (with the session's description, `meta`), to be written out later |
+| `ReadState(r) (meta, restore, err)` | read one back; `restore` puts it into the machine |
+
+The session writes and reads the files, describes them (version, cartridge, time, uptime) and refuses a state saved with another cartridge. Give the machine a `core/snap` layout, and add a `statelayout_test.go` that pins its signature (see "How save states work" in the project notes: anything that isn't console state goes in a Transient field). For thumbnails on the Save states page, add a reader to `ReadStateInfo`, as `readIQuestStateInfo` does.
 
 ## Checklist
 
 - `go vet ./...`, plus `go test ./systems/<name> ./emu ./ui` in a clean worktree;
+- a session test that skips without the owner's ROM (see TestIQuestSession: an environment variable names the ROM);
 - `GOOS=windows go build ./cmd/leappad2`;
 - a changelog line under the next version.

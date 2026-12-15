@@ -21,7 +21,6 @@ import (
 	"leapemu/firmware"
 	"leapemu/guest"
 	"leapemu/systems/gpl16250"
-	"leapemu/systems/iquest"
 	"leapemu/systems/lf2000"
 	"leapemu/systems/spg2xx"
 	"leapemu/systems/vflash"
@@ -747,10 +746,6 @@ func (s *Session) Stop() {
 		s.coreStop()
 		return
 	}
-	if s.iq != nil {
-		s.iquestStop()
-		return
-	}
 	if s.zp != nil {
 		s.zippityStop()
 		return
@@ -826,11 +821,6 @@ func (s *Session) Uptime() time.Duration {
 		defer s.mu.Unlock()
 		return s.coreUptime()
 	}
-	if s.iq != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.iquestUptime()
-	}
 	if s.zp != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -891,9 +881,6 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	}
 	if s.core != nil {
 		return s.coreFrame()
-	}
-	if s.iq != nil {
-		return s.iquestFrame()
 	}
 	if s.zp != nil {
 		return s.zippityFrame()
@@ -1210,12 +1197,6 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 		s.mu.Unlock()
 		return
 	}
-	if s.iq != nil {
-		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "menu", lf2000.BtnVolUp: "+", lf2000.BtnVolDown: "-"}[b]; n != "" {
-			s.IQuestKey(n, down)
-		}
-		return
-	}
 	if s.zp != nil {
 		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "home"}[b]; n != "" {
 			s.ZippityButton(n, down)
@@ -1475,9 +1456,6 @@ func (s *Session) InsertCart(path string) error {
 	if s.core != nil {
 		return errors.New("this console's cartridges are started from the library, not swapped in while one runs")
 	}
-	if s.iq != nil {
-		return errors.New("an iQuest cartridge is started from the library, not swapped in while one runs")
-	}
 	if s.zp != nil {
 		return errors.New("a Zippity cartridge is started from the library, not swapped in while one runs")
 	}
@@ -1629,11 +1607,6 @@ func (s *Session) Stats() Stats {
 		defer s.mu.Unlock()
 		return Stats{s.coreUptime(), 0, 0, s.hostMIPS}
 	}
-	if s.iq != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return Stats{s.iquestUptime(), 0, 0, s.hostMIPS}
-	}
 	if s.zp != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1704,10 +1677,7 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 		return s.beenaSave(path, version, done)
 	}
 	if s.core != nil {
-		return false // not yet for FrameCore consoles
-	}
-	if s.iq != nil {
-		return s.iquestSave(path, version, done)
+		return s.coreSave(path, version, done)
 	}
 	if s.zp != nil {
 		return s.zippitySave(path, version, done)
@@ -1974,10 +1944,7 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 		return s.beenaLoad(path)
 	}
 	if s.core != nil {
-		return "", errCoreNoStates
-	}
-	if s.iq != nil {
-		return s.iquestLoad(path)
+		return s.coreLoad(path)
 	}
 	if s.zp != nil {
 		return s.zippityLoad(path)
@@ -2122,9 +2089,6 @@ func (s *Session) NativeSize() (w, h int) {
 		s.fmu.Lock()
 		defer s.fmu.Unlock()
 		return s.core.w, s.core.h
-	}
-	if s.iq != nil {
-		return iquest.ScreenW, iquest.ScreenH
 	}
 	if s.zp != nil {
 		return zippity.ScreenW, zippity.ScreenH

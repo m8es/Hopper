@@ -1,7 +1,11 @@
 package emu
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"os"
 	"time"
 
 	"leapemu/systems/lf2000"
@@ -33,6 +37,19 @@ type FrameCore interface {
 	Keep()
 }
 
+// StateCore is a FrameCore with save states; the session writes and reads
+// the files, describes them (version, cartridge, time, uptime: StateInfo
+// as JSON in meta) and refuses one saved with another cartridge.
+type StateCore interface {
+	FrameCore
+	// CaptureState takes the machine's state now, with meta, to be
+	// written out later (by another goroutine).
+	CaptureState(meta []byte) io.WriterTo
+	// ReadState reads what CaptureState's writer wrote: its meta, and
+	// restore, which puts it into the machine.
+	ReadState(r io.Reader) (meta []byte, restore func() error, err error)
+}
+
 // FrameTime is how long a FrameCore's frame lasts.
 const FrameTime = time.Second / 60
 
@@ -49,10 +66,11 @@ type frameCoreRun struct {
 	kept   time.Time
 }
 
-// StartFrameCore runs c in a new session.
-func StartFrameCore(c FrameCore) *Session {
+// StartFrameCore runs c in a new session; cart is the cartridge's file
+// name ("" for none), which save states are tied to.
+func StartFrameCore(c FrameCore, cart string) *Session {
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
-		frameCh: make(chan struct{}, 1)}
+		frameCh: make(chan struct{}, 1), cartName: cart}
 	s.core = &frameCoreRun{c: c, kept: time.Now()}
 	s.core.pix, s.core.w, s.core.h = c.Screen(nil)
 	s.nativeW, s.nativeH = s.core.w, s.core.h
@@ -150,3 +168,60 @@ func (s *Session) coreFrame() (pix []byte, w, h int, on bool, gen uint64) {
 }
 
 var errCoreNoStates = errors.New("save states are not available for this console yet")
+
+// coreSave starts writing a save state (false: the console has none).
+func (s *Session) coreSave(path, version string, done func(error)) bool {
+	sc, ok := s.core.c.(StateCore)
+	if !ok {
+		return false
+	}
+	s.mu.Lock()
+	info := StateInfo{Version: version, Cart: s.cartName, Saved: time.Now(), Uptime: s.coreUptime().Seconds()}
+	meta, _ := json.Marshal(info)
+	st := sc.CaptureState(meta)
+	s.mu.Unlock()
+	go func() {
+		err := writeStateFile(path, func(f *os.File) error { _, err := st.WriteTo(f); return err })
+		if done != nil {
+			done(err)
+		}
+	}()
+	return true
+}
+
+// coreLoad loads a save state, if it was saved with the same cartridge.
+func (s *Session) coreLoad(path string) (string, error) {
+	sc, ok := s.core.c.(StateCore)
+	if !ok {
+		return "", errCoreNoStates
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	meta, restore, err := sc.ReadState(f)
+	if err != nil {
+		return "", err
+	}
+	var info StateInfo
+	json.Unmarshal(meta, &info)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if info.Cart != s.cartName {
+		if info.Cart == "" {
+			return "", errors.New("this state was saved without a cartridge; start the console on its own first")
+		}
+		return "", fmt.Errorf("this state belongs to %s; start that cartridge first", info.Cart)
+	}
+	if err := restore(); err != nil {
+		return "", err
+	}
+	r := s.core
+	s.fmu.Lock()
+	r.pix, r.w, r.h = r.c.Screen(r.pix)
+	r.picGen++
+	s.fmu.Unlock()
+	s.setOff(false)
+	return info.Cart, nil
+}

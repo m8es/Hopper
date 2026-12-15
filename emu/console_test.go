@@ -41,7 +41,7 @@ func (c *testCore) Keep()                     { c.kept.Add(1) }
 // when stopped.
 func TestFrameCoreSession(t *testing.T) {
 	c := &testCore{}
-	s := StartFrameCore(c)
+	s := StartFrameCore(c, "")
 	if w, h := s.NativeSize(); w != 4 || h != 2 {
 		t.Errorf("native size %dx%d", w, h)
 	}
