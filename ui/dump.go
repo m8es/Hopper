@@ -154,7 +154,7 @@ func (a *App) makeVReaderDumperImage() {
 		if a.OpenFolder != nil {
 			a.OpenFolder(outDir)
 		}
-		return "Made \"V.Reader dumper card.img\" (256 MB) in Hopper's Dump folder (now open). Write it onto an SD card with Rufus or balenaEtcher (this erases the card), then: V.Reader off and unplugged, card in, switch on; \"HOPPER DUMPER READY\" shows at the top. Put a book in and wait for DONE. Then put the card in the PC and press \"Bring in books from the SD card\". The note (i) has the details.", nil
+		return "Made \"V.Reader dumper card.img\" (256 MB) in Hopper's Dump folder (now open). Take the SD card out of the V.Reader, put it in a card reader on the PC and write the image onto it with balenaEtcher or Rufus (this erases the card; never pick a drive named \"vtech\", and never write it while the card is in the V.Reader), then: V.Reader off and unplugged, card in, switch on; \"HOPPER DUMPER READY\" shows at the top. Put a book in and wait for DONE. Then put the card in the PC and press \"Bring in books from the SD card\". The note (i) has the details.", nil
 	})
 }
 
