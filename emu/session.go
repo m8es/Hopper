@@ -25,7 +25,6 @@ import (
 	"leapemu/systems/spg2xx"
 	"leapemu/systems/vflash"
 	"leapemu/systems/w55va91"
-	"leapemu/systems/zippity"
 )
 
 type Options struct {
@@ -747,10 +746,6 @@ func (s *Session) Stop() {
 		s.coreStop()
 		return
 	}
-	if s.zp != nil {
-		s.zippityStop()
-		return
-	}
 	if s.vf != nil {
 		s.vflashStop()
 		return
@@ -818,11 +813,6 @@ func (s *Session) Uptime() time.Duration {
 		defer s.mu.Unlock()
 		return s.coreUptime()
 	}
-	if s.zp != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.zippityUptime()
-	}
 	if s.vf != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -873,9 +863,6 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	}
 	if s.core != nil {
 		return s.coreFrame()
-	}
-	if s.zp != nil {
-		return s.zippityFrame()
 	}
 	if s.vf != nil {
 		return s.vflashFrame()
@@ -1186,12 +1173,6 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 		s.mu.Unlock()
 		return
 	}
-	if s.zp != nil {
-		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "home"}[b]; n != "" {
-			s.ZippityButton(n, down)
-		}
-		return
-	}
 	if s.vf != nil {
 		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "exit"}[b]; n != "" {
 			s.VFlashButton(n, down)
@@ -1269,7 +1250,7 @@ func (s *Session) Touch(x, y int, down bool) {
 		s.mu.Unlock()
 		return
 	}
-	if s.iq != nil || s.zp != nil {
+	if s.iq != nil {
 		return
 	}
 	if s.vf != nil {
@@ -1435,9 +1416,6 @@ func (s *Session) InsertCart(path string) error {
 	if s.core != nil {
 		return errors.New("this console's cartridges are started from the library, not swapped in while one runs")
 	}
-	if s.zp != nil {
-		return errors.New("a Zippity cartridge is started from the library, not swapped in while one runs")
-	}
 	if s.vf != nil {
 		return errors.New("a V.Flash disc is started from the library, not swapped in while one runs")
 	}
@@ -1477,7 +1455,7 @@ func (s *Session) EjectCart() {
 		s.vreaderInsert("")
 		return
 	}
-	if s.io != nil || s.lp != nil || s.bn != nil || s.vf != nil || s.iq != nil || s.zp != nil || s.core != nil {
+	if s.io != nil || s.lp != nil || s.bn != nil || s.vf != nil || s.iq != nil || s.core != nil {
 		return
 	}
 	if s.it != nil {
@@ -1583,11 +1561,6 @@ func (s *Session) Stats() Stats {
 		defer s.mu.Unlock()
 		return Stats{s.coreUptime(), 0, 0, s.hostMIPS}
 	}
-	if s.zp != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return Stats{s.zippityUptime(), 0, 0, s.hostMIPS}
-	}
 	if s.vf != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1649,9 +1622,6 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 	}
 	if s.core != nil {
 		return s.coreSave(path, version, done)
-	}
-	if s.zp != nil {
-		return s.zippitySave(path, version, done)
 	}
 	if s.vf != nil {
 		return s.vflashSave(path, version, done)
@@ -1914,9 +1884,6 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	if s.core != nil {
 		return s.coreLoad(path)
 	}
-	if s.zp != nil {
-		return s.zippityLoad(path)
-	}
 	if s.vf != nil {
 		return s.vflashLoad(path)
 	}
@@ -2055,9 +2022,6 @@ func (s *Session) NativeSize() (w, h int) {
 		defer s.fmu.Unlock()
 		return s.core.w, s.core.h
 	}
-	if s.zp != nil {
-		return zippity.ScreenW, zippity.ScreenH
-	}
 	if s.vf != nil {
 		return vflash.ScreenW, vflash.ScreenH
 	}
@@ -2098,7 +2062,7 @@ func (s *Session) Recovered() bool {
 
 // small reports a console that does not run the LeapPad2 core.
 func (s *Session) small() bool {
-	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil || s.vf != nil || s.iq != nil || s.zp != nil || s.core != nil
+	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil || s.vf != nil || s.iq != nil || s.core != nil
 }
 
 // frameDone is called by the console loops, with the session locked, each

@@ -224,6 +224,7 @@ func (s *Session) coreLoad(path string) (string, error) {
 		return "", err
 	}
 	r := s.core
+	r.frames = uint64(info.Uptime/FrameTime.Seconds() + 0.5) // the uptime goes back with it
 	s.fmu.Lock()
 	r.pix, r.w, r.h = r.c.Screen(r.pix)
 	r.picGen++
