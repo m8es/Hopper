@@ -126,7 +126,7 @@ func registerUIKit(m *Machine) {
 	dev.inst["model"] = str(model)
 	dev.inst["localizedModel"] = str(model)
 	dev.inst["systemName"] = str("iPhone OS")
-	dev.inst["systemVersion"] = str("6.1")
+	dev.inst["systemVersion"] = str(systemVersion(m.App.MinOS))
 	dev.inst["name"] = str("Hopper")
 	dev.inst["uniqueIdentifier"] = str("0000000000000000000000000000000000000000")
 	dev.inst["userInterfaceIdiom"] = func(m *Machine, self, sel uint32) { m.Ret(b2w(isPad)) }
@@ -316,3 +316,19 @@ func (m *Machine) Frames() int { return m.frames }
 func deg(r float32) float32 { return r * 180 / math.Pi }
 
 var _ = fmt.Sprint
+
+// systemVersion is the iOS version Hopper reports: 6.1, or the app's
+// MinimumOSVersion when that is later (an app never runs on an older iOS
+// than it asks for; Finding Nemo, for iOS 7, checks).
+func systemVersion(minOS string) string {
+	parse := func(v string) (int, int) {
+		var a, b int
+		fmt.Sscanf(v, "%d.%d", &a, &b)
+		return a, b
+	}
+	ma, mb := parse(minOS)
+	if ma > 6 || ma == 6 && mb > 1 {
+		return fmt.Sprintf("%d.%d", ma, mb)
+	}
+	return "6.1"
+}
