@@ -738,10 +738,6 @@ func (s *Session) Stop() {
 		s.iosStop()
 		return
 	}
-	if s.bn != nil {
-		s.beenaStop()
-		return
-	}
 	if s.core != nil {
 		s.coreStop()
 		return
@@ -803,11 +799,6 @@ func (s *Session) Uptime() time.Duration {
 		defer s.mu.Unlock()
 		return s.iosUptime()
 	}
-	if s.bn != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.beenaUptime()
-	}
 	if s.core != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -857,9 +848,6 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	}
 	if s.io != nil {
 		return s.iosFrame()
-	}
-	if s.bn != nil {
-		return s.beenaFrame()
 	}
 	if s.core != nil {
 		return s.coreFrame()
@@ -1161,12 +1149,6 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 		s.IXLButton(map[lf2000.Button]string{lf2000.BtnHome: "home", lf2000.BtnVolUp: "volup", lf2000.BtnVolDown: "voldown"}[b], down)
 		return
 	}
-	if s.bn != nil {
-		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "red"}[b]; n != "" {
-			s.BeenaPad(false, n, down)
-		}
-		return
-	}
 	if s.core != nil {
 		s.mu.Lock()
 		s.core.c.Button(b, down)
@@ -1238,10 +1220,6 @@ func (s *Session) Touch(x, y int, down bool) {
 	}
 	if s.io != nil {
 		s.iosTouch(x, y, down)
-		return
-	}
-	if s.bn != nil {
-		s.beenaTouch(x, y, down)
 		return
 	}
 	if s.core != nil {
@@ -1410,9 +1388,6 @@ func (s *Session) InsertCart(path string) error {
 	if s.io != nil {
 		return errors.New("an iOS app is started from the library, not swapped in while one runs")
 	}
-	if s.bn != nil {
-		return errors.New("a Beena cartridge is started from the library, not swapped in while one runs")
-	}
 	if s.core != nil {
 		return errors.New("this console's cartridges are started from the library, not swapped in while one runs")
 	}
@@ -1551,11 +1526,6 @@ func (s *Session) Stats() Stats {
 		defer s.mu.Unlock()
 		return Stats{s.iosUptime(), 0, 0, s.hostMIPS}
 	}
-	if s.bn != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return Stats{s.beenaUptime(), 0, 0, s.hostMIPS}
-	}
 	if s.core != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1616,9 +1586,6 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 	}
 	if s.io != nil {
 		return false // not yet for iOS apps
-	}
-	if s.bn != nil {
-		return s.beenaSave(path, version, done)
 	}
 	if s.core != nil {
 		return s.coreSave(path, version, done)
@@ -1877,9 +1844,6 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	}
 	if s.io != nil {
 		return "", errors.New("save states are not available for iOS apps yet")
-	}
-	if s.bn != nil {
-		return s.beenaLoad(path)
 	}
 	if s.core != nil {
 		return s.coreLoad(path)

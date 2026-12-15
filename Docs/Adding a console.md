@@ -53,7 +53,7 @@ Add a `System` with its ID, name, `Folder` (used under Cartridges, Firmware and 
 - **ui/library.go:** the cartridge check (`<Name>CartOK`) where carts are listed.
 - **ui/input.go:** the key map, if the play bar's buttons aren't enough.
 
-The iQuest (emu/iquest.go) is the worked example: about 150 lines for the whole adapter, including its keyboard, flash and save states. The three Pixters (emu/pixter.go) are a second one: one core for three models, with a cartridge file kept open (`Close`) and the save-state files of before they moved to FrameCore. The Zippity (emu/zippity.go) writes its 264 MB NAND only in `Close`, and keeps its own state-file format (with a thumbnail) through `StateCore`.
+The iQuest (emu/iquest.go) is the worked example: about 150 lines for the whole adapter, including its keyboard, flash and save states. The three Pixters (emu/pixter.go) are a second one: one core for three models, with a cartridge file kept open (`Close`) and the save-state files of before they moved to FrameCore. The Zippity (emu/zippity.go) writes its 264 MB NAND only in `Close`, and keeps its own state-file format (with a thumbnail) through `StateCore`. The Beena (emu/beena.go) keeps its own extra calls (pads, book pages, subtitles) on the Session beside the core.
 
 ## 5. Save states (optional)
 
