@@ -55,6 +55,11 @@ func registerMisc2(m *Machine) {
 		}
 		m.Ret(0)
 	})
+	if m.Android == nil { // Darwin's (Android's are in android_libc.go)
+		reg("_pthread_setschedparam", func(m *Machine) { m.Ret(0) })
+		reg("_sched_get_priority_min", func(m *Machine) { m.Ret(15) })
+		reg("_sched_get_priority_max", func(m *Machine) { m.Ret(47) })
+	}
 	reg("___floatdisf", func(m *Machine) { m.RetF(float32(i64(m))) })
 	reg("___floatdidf", func(m *Machine) { m.RetD(float64(i64(m))) })
 	reg("___floatundisf", func(m *Machine) { m.RetF(float32(u64(m))) })
