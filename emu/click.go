@@ -515,7 +515,7 @@ func sgnF(v float64) int {
 func (s *Session) clickLoop() {
 	defer close(s.done)
 	const frame = time.Second / 60
-	next := time.Now()
+	var pacer framePacer
 	winStart, winFrames := time.Now(), 0
 	for {
 		select {
@@ -581,20 +581,12 @@ func (s *Session) clickLoop() {
 		s.mu.Unlock()
 		if paused {
 			time.Sleep(20 * time.Millisecond)
-			next = time.Now()
+			pacer.reset()
 			winStart, winFrames = time.Now(), 0
 			continue
 		}
 		winFrames++
-		next = next.Add(frame * s.slowBy())
-		now := time.Now()
-		if turbo {
-			next = now
-		} else if d := next.Sub(now); d > 0 {
-			s.sleepUntil(next)
-		} else if d < -200*time.Millisecond {
-			next = now
-		}
+		pacer.wait(s, frame, turbo)
 		if el := time.Since(winStart); el >= time.Second {
 			s.mu.Lock()
 			s.setSpeed(float64(winFrames) * float64(frame) / float64(el))

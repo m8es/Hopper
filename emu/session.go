@@ -161,6 +161,7 @@ type Session struct {
 	amu       sync.Mutex
 	mic       mic
 	abuf      []byte     // sound waiting to be played: 32 kHz 16-bit stereo
+	aphase    float64    // PullAudioStretched: how far into the next sample it is
 	mips      float64    // emulated processor speed now in force
 	hd        int        // internal 3D resolution multiplier asked for
 	tiltWant  [2]float64 // lean asked for (right, toward), as sines
@@ -1344,12 +1345,52 @@ func (s *Session) audioIn(pcm []byte) {
 func (s *Session) AudioBuffered() int { s.amu.Lock(); defer s.amu.Unlock(); return len(s.abuf) }
 
 // PullAudio moves up to len(dst) bytes of waiting sound into dst.
-func (s *Session) PullAudio(dst []byte) int {
+func (s *Session) PullAudio(dst []byte) int { return s.PullAudioStretched(dst, 1) }
+
+// PullAudioStretched is PullAudio taking ratio times as much of the
+// console's sound as it gives (by linear interpolation): a ratio a little
+// over 1 when sound is piling up, a little under when it runs short, so a
+// console whose frames keep step with the monitor (a hair off its own
+// rate) or with a clock a hair off the sound card's never runs dry or
+// drops sound. Within half a percent the change of pitch can't be heard.
+func (s *Session) PullAudioStretched(dst []byte, ratio float64) int {
 	s.amu.Lock()
-	n := copy(dst, s.abuf) &^ 3
-	s.abuf = append(s.abuf[:0], s.abuf[n:]...)
-	s.amu.Unlock()
-	return n
+	defer s.amu.Unlock()
+	if ratio == 1 && s.aphase == 0 {
+		n := copy(dst, s.abuf) &^ 3
+		s.abuf = append(s.abuf[:0], s.abuf[n:]...)
+		return n
+	}
+	in := len(s.abuf) / 4 // stereo frames waiting
+	out := len(dst) / 4
+	// output frame i reads input frames j and j+1 at pos = phase + i*ratio
+	if maxOut := int((float64(in-1) - s.aphase) / ratio); maxOut < out {
+		out = max(maxOut, 0)
+	}
+	if out == 0 {
+		return 0
+	}
+	sample := func(frame, ch int) float64 {
+		o := frame*4 + ch*2
+		return float64(int16(uint16(s.abuf[o]) | uint16(s.abuf[o+1])<<8))
+	}
+	for i := 0; i < out; i++ {
+		pos := s.aphase + float64(i)*ratio
+		j := int(pos)
+		f := pos - float64(j)
+		for ch := 0; ch < 2; ch++ {
+			v := int16(math.Round(sample(j, ch)*(1-f) + sample(j+1, ch)*f))
+			dst[i*4+ch*2], dst[i*4+ch*2+1] = byte(v), byte(uint16(v)>>8)
+		}
+	}
+	end := s.aphase + float64(out)*ratio
+	used := int(end)
+	s.aphase = end - float64(used)
+	if used > in {
+		used, s.aphase = in, 0
+	}
+	s.abuf = append(s.abuf[:0], s.abuf[used*4:]...)
+	return out * 4
 }
 
 // AudioRate is the sample rate of PullAudio's 16-bit stereo data.
