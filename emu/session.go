@@ -629,12 +629,19 @@ func (s *Session) loop() {
 	const slice = 4 * time.Millisecond
 	next := time.Now()
 	winStart, winVirt := time.Now(), time.Duration(0)
+	// In step with the monitor: the tablet's display interrupt comes every
+	// 1/60 s of its time, whatever it is doing, so when the monitor's
+	// refreshes fit (60, 120, 240 Hz) the slices of a frame run back to
+	// back and the loop waits for the refresh its picture is due on;
+	// otherwise each slice keeps time by the clock.
+	locked, lockTick := false, uint64(0)
 	for {
 		select {
 		case <-s.stop:
 			return
 		default:
 		}
+		frameNow := false
 		s.mu.Lock()
 		paused, turbo := s.paused || s.off, s.turbo || s.stage != StageNone && s.stage != StageFailed
 		if !paused {
@@ -660,6 +667,7 @@ func (s *Session) loop() {
 				}
 			}
 			if s.m.Vsyncs != v0 {
+				frameNow = true
 				s.frameDone()
 				s.composeFrame()
 				select {
@@ -675,18 +683,40 @@ func (s *Session) loop() {
 			time.Sleep(20 * time.Millisecond)
 			next = time.Now()
 			winStart, winVirt = time.Now(), 0
+			locked, lockTick = false, 0
 			continue
 		}
 		winVirt += slice
+		if !turbo && s.slowBy() == 1 && (frameNow || locked) {
+			if !frameNow {
+				next = time.Now() // between pictures: on with the next slice
+				goto timed
+			}
+			if n, ok := s.refreshesPerFrame(time.Second / 60); ok {
+				cur := s.vb.tick.Load()
+				if lockTick == 0 {
+					lockTick = cur
+				}
+				lockTick += uint64(n)
+				if cur > lockTick+uint64(2*n) {
+					lockTick = cur + uint64(n)
+				}
+				if s.waitVblanks(lockTick) {
+					locked, next = true, time.Now()
+					goto timed
+				}
+			}
+			locked, lockTick = false, 0
+		}
 		next = next.Add(slice * s.slowBy())
-		now := time.Now()
-		if turbo {
+		if now := time.Now(); turbo {
 			next = now
 		} else if d := next.Sub(now); d > 0 {
 			s.sleepUntil(next)
 		} else if d < -200*time.Millisecond {
 			next = now // too slow to keep up; don't try to catch up
 		}
+	timed:
 		if el := time.Since(winStart); el >= time.Second {
 			s.mu.Lock()
 			s.setSpeed(float64(winVirt) / float64(el))
