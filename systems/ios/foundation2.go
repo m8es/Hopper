@@ -902,6 +902,7 @@ func registerFoundation2(m *Machine) {
 	// ---- NSThread ----
 	th := o.defineHost("NSThread", "NSObject", 4)
 	th.inst["isMainThread"] = func(m *Machine, self, sel uint32) { m.Ret(b2w(m.curThread == nil)) }
+	th.class["isMultiThreaded"] = func(m *Machine, self, sel uint32) { m.Ret(1) }
 	var mainThread uint32
 	th.class["currentThread"] = func(m *Machine, self, sel uint32) {
 		if mainThread == 0 {
@@ -986,6 +987,7 @@ func registerFoundation2(m *Machine) {
 		}
 		m.Ret(proc)
 	}
+	pi.inst["processIdentifier"] = func(m *Machine, self, sel uint32) { m.Ret(100) } // as getpid
 	pi.inst["processName"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newString(m.App.Executable))) }
 	pi.inst["globallyUniqueString"] = func(m *Machine, self, sel uint32) {
 		m.uniq++

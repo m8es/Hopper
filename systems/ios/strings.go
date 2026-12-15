@@ -199,6 +199,16 @@ func registerStrings(m *Machine, str *hostClass) {
 		}
 		m.Ret(cmp(a, b))
 	}
+	str.inst["compare:options:range:"] = func(m *Machine, self, sel uint32) { // range: (loc, len) on the stack
+		u := o.strU(self)
+		lo := min(int(m.Arg(4)), len(u))
+		hi := min(lo+int(m.Arg(5)), len(u))
+		a, b := string(utf16.Decode(u[lo:hi])), o.str(m.Arg(2))
+		if m.Arg(3)&1 != 0 {
+			a, b = strings.ToLower(a), strings.ToLower(b)
+		}
+		m.Ret(cmp(a, b))
+	}
 	str.inst["caseInsensitiveCompare:"] = func(m *Machine, self, sel uint32) {
 		m.Ret(cmp(strings.ToLower(o.str(self)), strings.ToLower(o.str(m.Arg(2)))))
 	}

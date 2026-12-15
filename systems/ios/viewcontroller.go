@@ -223,6 +223,7 @@ func registerViewControllers(m *Machine) {
 				o.release(c)
 			}
 		}
+		delete(m.appeared, self) // no disappear calls to a freed controller
 		delete(o.state, self)
 		m.free(self)
 	}

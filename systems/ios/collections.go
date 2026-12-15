@@ -75,6 +75,9 @@ func (o *objcRuntime) keyOf(obj uint32) string {
 		}
 		return "n:" + strconv.FormatInt(n.int(), 10)
 	}
+	if v, ok := o.state[obj].(*nsValue); ok { // NSValues are equal by contents
+		return fmt.Sprintf("v:%x", v.b)
+	}
 	return fmt.Sprintf("p:%x", obj)
 }
 
@@ -862,6 +865,25 @@ func registerCollections(m *Machine) {
 	dict.inst["count"] = func(m *Machine, self, sel uint32) { m.Ret(uint32(len(o.dict(self).keys))) }
 	dict.inst["objectForKey:"] = func(m *Machine, self, sel uint32) { m.Ret(o.dictGet(self, m.Arg(2))) }
 	dict.inst["valueForKey:"] = dict.inst["objectForKey:"]
+	// enumerateKeysAndObjectsUsingBlock: ^(key, obj, BOOL *stop)
+	dict.inst["enumerateKeysAndObjectsUsingBlock:"] = func(m *Machine, self, sel uint32) {
+		blk := m.Arg(2)
+		keys := append([]uint32(nil), o.dict(self).keys...)
+		stop := m.malloc(4)
+		m.w32(stop, 0)
+		for _, k := range keys {
+			v, _ := o.msgSend(self, "objectForKey:", k)
+			o.callBlock(blk, k, v, stop)
+			if m.Halt != "" || m.r32(stop)&0xff != 0 {
+				break
+			}
+		}
+		m.free(stop)
+	}
+	dict.inst["enumerateKeysAndObjectsWithOptions:usingBlock:"] = func(m *Machine, self, sel uint32) {
+		m.CPU.R[2] = m.Arg(3)
+		dict.inst["enumerateKeysAndObjectsUsingBlock:"](m, self, sel)
+	}
 	dict.inst["allKeys"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newArray(o.dict(self).keys, false))) }
 	dict.inst["allKeysForObject:"] = func(m *Machine, self, sel uint32) {
 		d := o.dict(self)
@@ -1211,6 +1233,17 @@ func registerCollections(m *Machine) {
 		}
 	}
 	val.inst["nonretainedObjectValue"] = val.inst["pointerValue"]
+	// equal by contents, as dictionary keys too (Unity's DisplayManager
+	// keys its screens by valueWithPointer:)
+	val.inst["isEqual:"] = func(m *Machine, self, sel uint32) { m.Ret(b2w(o.keyOf(self) == o.keyOf(m.Arg(2)))) }
+	val.inst["isEqualToValue:"] = val.inst["isEqual:"]
+	val.inst["hash"] = func(m *Machine, self, sel uint32) {
+		h := uint32(2166136261)
+		for _, c := range []byte(o.keyOf(self)) {
+			h = (h ^ uint32(c)) * 16777619
+		}
+		m.Ret(h)
+	}
 	// CGPoint, CGSize, CGRect, CGAffineTransform, UIEdgeInsets, NSRange
 	structVal := func(n int) Method {
 		return func(m *Machine, self, sel uint32) {
