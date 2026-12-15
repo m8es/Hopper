@@ -293,6 +293,7 @@ func (m *Machine) runFrame(dt int64) {
 	if m.Halt != "" || !m.ui.running {
 		return
 	}
+	t0 := time.Now()
 	m.objc.pushPool()
 	tok := uint32(len(m.objc.pools))
 	m.runTimers()
@@ -312,6 +313,12 @@ func (m *Machine) runFrame(dt int64) {
 	m.advance(dt)
 	m.mixFrame()
 	m.runThreads(300000)
+	// what is left of a 60th of a second goes to the other threads, as for
+	// Android apps (or as long again as the frame took): Unity 5 loads
+	// its scenes on a worker thread ("UnityPreload"), which a fixed slice a
+	// frame starved (Finding Nemo stayed black)
+	frame := min(time.Duration(dt)*time.Second/tickRate, time.Second/60)
+	m.runThreadsFor(t0, max(frame*3/4, time.Since(t0)*2))
 }
 
 // Frames is how many frames have run.

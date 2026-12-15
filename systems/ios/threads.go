@@ -714,10 +714,13 @@ func registerThreads(m *Machine) {
 		}
 		if m.curThread != nil {
 			m.Ret(0)
-			if m.Android != nil && m.depth == m.threadDepth && !m.CPU.T {
+			if m.depth == m.threadDepth && !m.CPU.T {
 				// it sleeps without the mutex, and takes it again when it
 				// wakes: it resumes at pthread_mutex_lock(mu), which
-				// returns 0 to the caller as pthread_cond_wait does
+				// returns 0 to the caller as pthread_cond_wait does (iOS
+				// threads too: they used to keep the mutex while they
+				// slept, and Finding Nemo's Unity preload thread spun on
+				// Boehm's allocation lock under the GC finalizer's wait)
 				if s := mtx[mu]; s != nil && s.waiting && !woken {
 					m.wakeWaiters(mu) // the mutex it let go of
 				}

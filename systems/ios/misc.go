@@ -468,6 +468,22 @@ func registerMisc(m *Machine) {
 	str.inst["initWithBytesNoCopy:length:encoding:freeWhenDone:"] = str.inst["initWithBytes:length:encoding:"]
 	obj := o.hosts["NSObject"]
 	obj.inst["setValue:forKey:"] = func(m *Machine, self, sel uint32) { m.setValueForKey(self, o.str(m.Arg(3)), m.Arg(2)) }
+	// setValuesForKeysWithDictionary: setValue:forKey: for each entry
+	// (NSNull as nil), so a dictionary's own setValue:forKey: is used
+	obj.inst["setValuesForKeysWithDictionary:"] = func(m *Machine, self, sel uint32) {
+		d := o.dict(m.Arg(2))
+		if d == nil {
+			return
+		}
+		null, _ := o.msgSend(o.hosts["NSNull"].cls, "null")
+		for _, k := range append([]uint32(nil), d.keys...) {
+			v := d.vals[o.keyOf(k)]
+			if v == null {
+				v = 0
+			}
+			o.msgSend(self, "setValue:forKey:", v, k)
+		}
+	}
 	vc := o.hosts["UIViewController"]
 	vc.inst["wantsFullScreenLayout"] = func(m *Machine, self, sel uint32) { m.Ret(1) }
 	// ---- Security (keychain): empty ----

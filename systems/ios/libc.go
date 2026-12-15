@@ -833,12 +833,32 @@ func registerLibc(m *Machine) {
 		}
 		m.Ret(0)
 	})
-	keys := map[uint32]uint32{}
+	// thread-specific data: a value per thread and key (it was one per key
+	// for every thread, so IL2CPP took Unity's preload thread for the main
+	// one, never registered it with its collector, and Boehm's GC aborted
+	// with "Collecting from unknown thread": Finding Nemo)
+	type tlsKey struct{ thread, key uint32 }
+	keys := map[tlsKey]uint32{}
 	var nextKey uint32 = 100
-	reg("_pthread_key_delete", func(m *Machine) { m.Ret(0) })
+	reg("_pthread_key_delete", func(m *Machine) {
+		for k := range keys {
+			if k.key == m.Arg(0) {
+				delete(keys, k)
+			}
+		}
+		m.Ret(0)
+	})
 	reg("_pthread_key_create", func(m *Machine) { m.w32(m.Arg(0), nextKey); nextKey++; m.Ret(0) })
-	reg("_pthread_getspecific", func(m *Machine) { m.Ret(keys[m.Arg(0)]) })
-	reg("_pthread_setspecific", func(m *Machine) { keys[m.Arg(0)] = m.Arg(1); m.Ret(0) })
+	reg("_pthread_getspecific", func(m *Machine) { m.Ret(keys[tlsKey{m.curThreadID(), m.Arg(0)}]) })
+	reg("_pthread_setspecific", func(m *Machine) {
+		k := tlsKey{m.curThreadID(), m.Arg(0)}
+		if v := m.Arg(1); v != 0 {
+			keys[k] = v
+		} else {
+			delete(keys, k)
+		}
+		m.Ret(0)
+	})
 	reg("_pthread_cond_wait", func(m *Machine) { m.stop("the app waited on a condition (threads aren't supported yet)") })
 	reg("_pthread_create", func(m *Machine) {
 		m.Log("ios: pthread_create: running the thread's function now")
