@@ -82,6 +82,7 @@ type Machine struct {
 	glWrap         bool      // GL calls registered from now on draw the queue first
 	egl            *eglState // Android's EGL (egl.go)
 	sigActs        map[uint32]sigAction
+	segvFrames     []uint32 // the frames of SIGSEGV handlers running (androidsegv.go), innermost last
 	javaQueue      []func() // Java work posted to other threads (android_java.go)
 	inJavaQueue    bool
 	activity       uint32  // the activity object's handle
