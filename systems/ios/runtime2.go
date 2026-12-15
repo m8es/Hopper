@@ -622,7 +622,7 @@ func registerRuntime2(m *Machine) {
 	alert := o.defineHost("UIAlertView", "UIView", 4)
 	type alertState struct {
 		delegate, title, message uint32
-		buttons                 []uint32
+		buttons                  []uint32
 	}
 	stateOf := func(self uint32) *alertState {
 		st, _ := o.state[self+3].(*alertState)
