@@ -75,9 +75,7 @@ func registerLibc(m *Machine) {
 	mset := func(m *Machine) {
 		d, c, n := m.Arg(0), byte(m.Arg(1)), m.Arg(2)
 		if b := m.bytes(d, n); b != nil {
-			for i := range b {
-				b[i] = c
-			}
+			fillBytes(b, c)
 		}
 		m.Ret(d)
 	}
@@ -87,8 +85,13 @@ func registerLibc(m *Machine) {
 		d, p, n := m.Arg(0), m.Arg(1), m.Arg(2)
 		pat := append([]byte(nil), m.bytes(p, 16)...)
 		b := m.bytes(d, n)
-		for i := range b {
-			b[i] = pat[i%16]
+		if len(b) <= 16 {
+			copy(b, pat)
+			return
+		}
+		copy(b, pat)
+		for k := 16; k < len(b); k *= 2 {
+			copy(b[k:], b[:k])
 		}
 	})
 	reg("_bzero", func(m *Machine) { clear(m.bytes(m.Arg(0), m.Arg(1))) })
@@ -1150,4 +1153,24 @@ func strftime(f string, t time.Time) string {
 		}
 	}
 	return sb.String()
+}
+
+// fillBytes sets every byte of b to c. Apps clear megabytes a frame this
+// way (Hot Wheels' Array.Clear calls: some 85 MB a frame), and a plain
+// loop does about 3.5 GB/s where clear and doubling copies do 35-50.
+func fillBytes(b []byte, c byte) {
+	if len(b) < 64 {
+		for i := range b {
+			b[i] = c
+		}
+		return
+	}
+	if c == 0 {
+		clear(b)
+		return
+	}
+	b[0] = c
+	for k := 1; k < len(b); k *= 2 {
+		copy(b[k:], b[:k])
+	}
 }

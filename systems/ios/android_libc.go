@@ -129,10 +129,7 @@ func registerAndroid(m *Machine) {
 	memset := func(m *Machine) {
 		d, n, c := m.Arg(0), m.Arg(1), byte(m.Arg(2))
 		if m.ok(d, n) {
-			b := m.RAM[d : d+n]
-			for i := range b {
-				b[i] = c
-			}
+			fillBytes(m.RAM[d:d+n], c)
 		}
 	}
 	reg("___aeabi_memset", memset)
