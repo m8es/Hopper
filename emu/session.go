@@ -119,6 +119,7 @@ type Session struct {
 	px       *pixterCore   // set when the session is a Pixter
 	vf       *vflashCore   // set when the session is a V.Flash
 	core     *frameCoreRun // set when the session runs a FrameCore (console.go)
+	cdisp    consoleDisp   // how evenly the pictures reach the screen (display.go)
 	iq       *iquestCore   // set when the session is an iQuest
 	zp       *zippityCore  // set when the session is a Zippity
 	offWhy   string        // why the console stopped by itself, when it says more than "switched itself off"
@@ -2143,6 +2144,7 @@ func (s *Session) small() bool {
 // time a frame is finished.
 func (s *Session) frameDone() {
 	s.vsyncs.Add(1)
+	s.consolePicture()
 	if s.stepLeft > 0 {
 		if s.stepLeft--; s.stepLeft == 0 {
 			s.setPaused(true)

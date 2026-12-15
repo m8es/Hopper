@@ -2,8 +2,11 @@ package emu
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime/metrics"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -46,6 +49,7 @@ func (d *dispStats) newPicture(tick uint64, locked bool) {
 func (s *Session) Painted(took time.Duration) {
 	c := s.io
 	if c == nil || c.droid == nil || c.lf {
+		s.consolePainted(took)
 		return
 	}
 	period := time.Duration(s.vb.period.Load())
@@ -113,4 +117,92 @@ func gcPauses() ([]uint64, []float64) {
 	}
 	h := sm[0].Value.Float64Histogram()
 	return append([]uint64(nil), h.Counts...), h.Buckets
+}
+
+// consoleDisp is dispStats for the consoles (every session but the
+// Android and iOS apps, which count their own in Painted): a picture is
+// counted when its frame is finished (frameDone), and every 5 seconds a
+// "display:" line goes to hopper-gpu.log, which then shows whether the
+// pictures stayed up for even numbers of refreshes.
+type consoleDisp struct {
+	mu    sync.Mutex
+	d     dispStats
+	lines int
+}
+
+// consolePicture counts a finished frame (frameDone).
+func (s *Session) consolePicture() {
+	if s.io != nil {
+		return
+	}
+	tick := s.vb.tick.Load()
+	if tick == 0 {
+		return // the window isn't counting refreshes
+	}
+	_, locked := s.refreshesPerFrame(time.Second / 60)
+	s.cdisp.mu.Lock()
+	s.cdisp.d.newPicture(tick, locked)
+	s.cdisp.mu.Unlock()
+}
+
+func (s *Session) consolePainted(took time.Duration) {
+	period := time.Duration(s.vb.period.Load())
+	cd := &s.cdisp
+	cd.mu.Lock()
+	d := &cd.d
+	d.paintN++
+	d.paintSum += took
+	d.paintMax = max(d.paintMax, took)
+	if period > 0 && took > period {
+		d.paintLate++
+	}
+	if d.since.IsZero() {
+		d.since = time.Now()
+	}
+	var line string
+	if el := time.Since(d.since); el >= 5*time.Second && d.pictures > 0 {
+		var b strings.Builder
+		hz := 0.0
+		if period > 0 {
+			hz = float64(time.Second) / float64(period)
+		}
+		fmt.Fprintf(&b, "display: %.1f Hz, %d pictures in %.1fs (%d in step); refreshes each stayed up:", hz, d.pictures, el.Seconds(), d.locked)
+		for i, v := range d.hist {
+			if v > 0 {
+				fmt.Fprintf(&b, " %dx%d", i, v)
+			}
+		}
+		fmt.Fprintf(&b, "; drawing %.1f ms avg, %.1f max, %d over a refresh; speed %.3f", float64(d.paintSum)/float64(d.paintN)/1e6, float64(d.paintMax)/1e6, d.paintLate, s.Speed())
+		if PresentInfo != nil {
+			b.WriteString("; " + PresentInfo())
+		}
+		line = b.String()
+		*d = dispStats{lastTick: d.lastTick, since: time.Now()}
+	}
+	first := cd.lines == 0
+	if line != "" {
+		cd.lines++
+	}
+	n := cd.lines
+	cd.mu.Unlock()
+	if line != "" && n <= 2000 {
+		appendGPULog(line, first)
+	}
+}
+
+// appendGPULog adds a line to hopper-gpu.log beside the program (a new
+// log, headed "console started", with the first line).
+func appendGPULog(line string, first bool) {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	path := filepath.Join(filepath.Dir(exe), "hopper-gpu.log")
+	if first {
+		os.WriteFile(path, []byte(time.Now().Format("2006-01-02 15:04:05")+" console started\r\n"), 0o644)
+	}
+	if f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		f.WriteString(line + "\r\n")
+		f.Close()
+	}
 }
