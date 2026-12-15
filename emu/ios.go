@@ -354,10 +354,13 @@ func (s *Session) iosLoop() {
 			continue
 		}
 		winFrames++
-		// a Smart Cycle game in step with the monitor: the next frame
-		// begins lockN refreshes after this one (at once if it is behind;
-		// much further behind, it starts again from the present refresh)
-		if n, d := s.vsyncStep(); n > 0 && c.droid != nil && !turbo && s.slowBy() == 1 {
+		// in step with the monitor (Smart Cycle games, iOS and tablet
+		// apps alike: their frames stand for the real time they take, so
+		// a frame of lockN refreshes is that much of their time): the next
+		// frame begins lockN refreshes after this one (at once if it is
+		// behind; much further behind, it starts again from the present
+		// refresh)
+		if n, d := s.vsyncStep(); n > 0 && !turbo && s.slowBy() == 1 {
 			cur := s.vb.tick.Load()
 			if lockN == 0 || nextTick == 0 {
 				nextTick = cur
