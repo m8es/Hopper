@@ -701,14 +701,22 @@ func registerFoundation2(m *Machine) {
 	// ---- NSNotificationCenter ----
 	nc := o.defineHost("NSNotificationCenter", "NSObject", 4)
 	notif := o.defineHost("NSNotification", "NSObject", 4)
-	var defCenter uint32
+	// One default center per class: an app's subclass that doesn't
+	// override +defaultCenter (Brave's PlanetNotificationCenter) gets an
+	// instance of itself, as on iOS. Observers are shared by them all.
+	defCenter := map[uint32]uint32{}
 	var observers []notifObserver
 	nc.class["defaultCenter"] = func(m *Machine, self, sel uint32) {
-		if defCenter == 0 {
-			defCenter = o.alloc(nc.cls)
-			o.refs[defCenter] = 1 << 30
+		if !o.isClassKind(self, nc.cls) {
+			self = nc.cls
 		}
-		m.Ret(defCenter)
+		c := defCenter[self]
+		if c == 0 {
+			c = o.alloc(self)
+			o.refs[c] = 1 << 30
+			defCenter[self] = c
+		}
+		m.Ret(c)
 	}
 	nc.inst["addObserver:selector:name:object:"] = func(m *Machine, self, sel uint32) {
 		observers = append(observers, notifObserver{obs: m.Arg(2), sel: m.Arg(3), name: m.Arg(4), object: m.Arg(5), nameStr: o.str(m.Arg(4))})

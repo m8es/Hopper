@@ -382,11 +382,12 @@ func registerRuntime2(m *Machine) {
 	// ---- NSTimer, the init form ----
 	tm := o.hosts["NSTimer"]
 	tm.inst["initWithFireDate:interval:target:selector:userInfo:repeats:"] = func(m *Machine, self, sel uint32) {
-		// (date, interval[double], target, sel, userInfo, repeats): the
-		// double sits in words 3-4 (aligned), the rest follow
-		interval := m.ArgD(4)
+		// (date, interval[double], target, sel, userInfo, repeats): Apple's
+		// armv7 ABI doesn't align the double, so it is in r3 and the first
+		// stack word, and the rest follow it (Brave's page timers)
+		interval := m.ArgD(3)
 		t, _ := o.msgSend(o.hosts["NSTimer"].cls, "timerWithTimeInterval:target:selector:userInfo:repeats:",
-			uint32(math.Float64bits(interval)), uint32(math.Float64bits(interval)>>32), m.Arg(6), m.Arg(7), m.Arg(8), m.Arg(9))
+			uint32(math.Float64bits(interval)), uint32(math.Float64bits(interval)>>32), m.Arg(5), m.Arg(6), m.Arg(7), m.Arg(8))
 		o.release(self)
 		if fire := m.Arg(2); fire != 0 {
 			if ts, ok := o.state[t].(*nsTimer); ok {

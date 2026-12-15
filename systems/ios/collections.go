@@ -1078,6 +1078,7 @@ func registerCollections(m *Machine) {
 		m.Ret(auto(o.newData(b, mutClass(self))))
 	}
 	data.class["dataWithContentsOfFile:options:error:"] = data.class["dataWithContentsOfFile:"]
+	data.class["dataWithContentsOfMappedFile:"] = data.class["dataWithContentsOfFile:"] // the old name
 	data.class["dataWithContentsOfURL:"] = func(m *Machine, self, sel uint32) {
 		b, err := m.readGuestFile(o.urlPath(m.Arg(2)))
 		if err != nil {
@@ -1112,6 +1113,8 @@ func registerCollections(m *Machine) {
 		}
 		m.Ret(initData(self, b))
 	}
+	data.inst["initWithContentsOfMappedFile:"] = data.inst["initWithContentsOfFile:"]
+	data.inst["initWithContentsOfFile:options:error:"] = data.inst["initWithContentsOfFile:"]
 	data.inst["dealloc"] = func(m *Machine, self, sel uint32) {
 		if d, ok := o.state[self].(*nsData); ok && d.buf != 0 {
 			m.free(d.buf)

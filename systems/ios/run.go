@@ -12,6 +12,7 @@ func mathFloat32bits(f float32) uint32 { return math.Float32bits(f) }
 func registerAll(m *Machine) {
 	registerFoundationCore(m)
 	registerCollections(m)
+	registerScanner(m)
 	registerFoundation2(m)
 	registerObjC(m)
 	registerLibc(m)

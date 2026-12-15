@@ -183,6 +183,10 @@ func registerLibc(m *Machine) {
 		putStr(m.Arg(0)+uint32(len(d)), s)
 		m.Ret(m.Arg(0))
 	})
+	// the _FORTIFY_SOURCE forms: the same with the destination's size last
+	// (not checked here)
+	reg("___strncat_chk", m.importFn("_strncat"))
+	reg("___stpcpy_chk", m.importFn("_stpcpy"))
 	reg("_strlcat", func(m *Machine) {
 		d, s, n := m.cstring(m.Arg(0)), m.cstring(m.Arg(1)), m.Arg(2)
 		total := uint32(len(d) + len(s))
@@ -195,6 +199,8 @@ func registerLibc(m *Machine) {
 		}
 		m.Ret(total)
 	})
+	reg("___strlcat_chk", m.importFn("_strlcat"))
+	reg("___strlcpy_chk", m.importFn("_strlcpy"))
 	idx := func(find func(string) int) HostFunc {
 		return func(m *Machine) {
 			if i := find(m.cstring(m.Arg(0))); i >= 0 {

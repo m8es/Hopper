@@ -745,3 +745,13 @@ func (o *objcRuntime) tryForward(self, sel uint32, name string) bool {
 	}
 	return false
 }
+
+// isClassKind reports whether the class cls is base or a subclass of it.
+func (o *objcRuntime) isClassKind(cls, base uint32) bool {
+	for c, n := cls, 0; c != 0 && n < 100; c, n = o.m.r32(c+clsSuper), n+1 {
+		if c == base {
+			return true
+		}
+	}
+	return false
+}
