@@ -49,12 +49,18 @@ type dumpCheck struct {
 	why string
 }
 
-// dumpNote is the reason a MobiGo cartridge file looks badly dumped, or ""
+// dumpNote is the reason a MobiGo or iQuest cartridge file looks badly dumped, or ""
 // when it looks fine or has not been checked yet. Files are checked one at a
 // time in the background (each is read whole), so a card shows the mark a
 // moment after it first appears.
 func (a *App) dumpNote(g *game) string {
-	if g.sys.ID != "mobigo" && g.sys.ID != "mobigo2" || !g.readable {
+	check := emu.FileDumpProblem
+	switch {
+	case !g.readable:
+		return ""
+	case g.sys.ID == "iquest":
+		check = emu.IQuestDumpProblem
+	case g.sys.ID != "mobigo" && g.sys.ID != "mobigo2":
 		return ""
 	}
 	a.dumpMu.Lock()
@@ -66,7 +72,7 @@ func (a *App) dumpNote(g *game) string {
 		a.dumpBusy = true
 		path, mod := g.path, g.mod
 		go func() {
-			why := emu.FileDumpProblem(path)
+			why := check(path)
 			a.dumpMu.Lock()
 			if a.dumps == nil {
 				a.dumps = map[string]dumpCheck{}

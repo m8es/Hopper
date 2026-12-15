@@ -100,3 +100,30 @@ func TestIQuestSession(t *testing.T) {
 		t.Logf("flash not written (%v): the menu may not have changed it", err)
 	}
 }
+
+// A whole iQuest cartridge image with its information block passes; one
+// without the block, or short, is called a damaged dump.
+func TestIQuestDumpProblem(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, n int, block bool) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = 0xFF
+		}
+		if block {
+			copy(b[0x10100:], []byte{0x02, 0x5d, 0xfe, 0xff, 0x02, 0x06, 0x02, 0x27, 0, 0, 0, 0, 0x01, 0x40, 0x7f, 0x34})
+		}
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, b, 0o644)
+		return p
+	}
+	if why := IQuestDumpProblem(write("good.bin", 8<<20, true)); why != "" {
+		t.Errorf("good image: %q", why)
+	}
+	if why := IQuestDumpProblem(write("noblock.bin", 8<<20, false)); why == "" {
+		t.Error("an image without the information block passed")
+	}
+	if why := IQuestDumpProblem(write("short.bin", 8<<20-44, true)); why == "" {
+		t.Error("a short image passed")
+	}
+}

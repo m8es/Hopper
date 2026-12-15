@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"leapemu/systems/iquest"
@@ -166,4 +167,36 @@ func readIQuestStateInfo(f *os.File) (*StateInfo, bool) {
 	json.Unmarshal(st.Meta, info)
 	info.ThumbW, info.ThumbH, info.Thumb = st.ThumbW, st.ThumbH, st.Thumb
 	return info, true
+}
+
+// IQuestDumpProblem says why an iQuest cartridge file looks badly dumped
+// ("" when it looks fine): a short file, or no information block where
+// the console reads it (0x10100: two bytes, FE FF, then pointers into the
+// cartridge at 0x0140xxxx), which the iQuest reports as "This cartridge
+// is unreadable! Please format the cartridge."
+func IQuestDumpProblem(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	if n := fi.Size(); n != 4<<20 && n != 8<<20 {
+		return "the file is " + itoaSize(n) + ", not the 4 or 8 MB of a whole cartridge: the copy is incomplete"
+	}
+	b := make([]byte, 16)
+	if _, err := f.ReadAt(b, 0x10100); err != nil {
+		return ""
+	}
+	if b[2] != 0xFE || b[3] != 0xFF || b[12] != 0x01 || b[13] != 0x40 {
+		return "the cartridge's information block is missing, so the iQuest says the cartridge is unreadable: the copy is incomplete or damaged (dump it again)"
+	}
+	return ""
+}
+
+func itoaSize(n int64) string {
+	return strconv.FormatInt(n, 10) + " bytes"
 }
