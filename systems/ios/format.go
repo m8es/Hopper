@@ -7,9 +7,11 @@ import (
 	"strings"
 )
 
-// varargs reads variadic arguments the way armv7 iOS passes them: words in
-// order from a starting argument index (r0-r3, then the stack); doubles
-// and 64-bit integers take an even-aligned pair.
+// varargs reads variadic arguments the way armv7 passes them: words in
+// order from a starting argument index (r0-r3, then the stack). Doubles
+// and 64-bit integers take two words: on Android (AAPCS) an even-aligned
+// pair, on iOS the next two words, aligned or not (Apple's armv7 ABI; Brave
+// formats "%.2f - %.2f %@" with the first double in r3 and the stack).
 type varargs struct {
 	m   *Machine
 	idx int
@@ -28,10 +30,12 @@ func (v *varargs) word() uint32 {
 }
 
 func (v *varargs) dword() uint64 {
-	if v.va != 0 {
-		v.va = (v.va + 7) &^ 7
-	} else if v.idx%2 != 0 {
-		v.idx++
+	if v.m.Android != nil {
+		if v.va != 0 {
+			v.va = (v.va + 7) &^ 7
+		} else if v.idx%2 != 0 {
+			v.idx++
+		}
 	}
 	lo := uint64(v.word())
 	return lo | uint64(v.word())<<32

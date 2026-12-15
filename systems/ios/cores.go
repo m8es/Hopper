@@ -298,6 +298,7 @@ func (m *Machine) StartHelperCores(n int, jit bool) {
 	if undef != nil {
 		main.OnUndef = m.undefOn(nil, undef)
 	}
+	m.androidNullGuardOn() // the processors' null faults take the Machine too
 	m.big.Lock()
 	h.mainHeld = 1 // the main side holds it until it next lets go
 	for _, p := range h.procs {
@@ -516,4 +517,11 @@ func (m *Machine) HangReport() (out string) {
 			t.id, t.name, t.done, t.started, t.onCore, t.mainOnly, t.wake, t.waitAddr, t.waitUntil, t.run.R[15], t.run.R[14], t.insns>>20)
 	}
 	return b.String()
+}
+
+// GiveUp stops the app from another goroutine (the session's hang
+// watcher): the main processor's loop in Call sees it within a million
+// instructions and halts the app with why.
+func (m *Machine) GiveUp(why string) {
+	m.giveUp.CompareAndSwap(nil, &why)
 }

@@ -47,6 +47,7 @@ const (
 
 	audioChunk  = emu.AudioRate * 4 / 50 // 20 ms
 	audioChunks = 10
+	audioTarget = 6 * audioChunk // the sound kept queued (see the start-up wait)
 )
 
 // Kept in package variables so the memory Windows holds on to stays alive.
@@ -73,20 +74,23 @@ func startAudio() {
 			pWaveOutPrepareHeader.Call(h, uintptr(unsafe.Pointer(&audioHdrs[i])), unsafe.Sizeof(audioHdrs[i]))
 		}
 		playing := false
+		fill := float64(audioTarget) // sound queued, averaged
 		for {
 			time.Sleep(5 * time.Millisecond)
 			if app == nil {
 				continue
 			}
-			queued := 0
+			queued, queuedBytes := 0, 0
 			for i := range audioHdrs {
 				if audioHdrs[i].flags&whdrInQueue != 0 {
 					queued++
+					queuedBytes += int(audioHdrs[i].bufferLength)
 				}
 			}
 			if queued == 0 {
 				playing = false
 			}
+			fill += (float64(queuedBytes+app.AudioBuffered()) - fill) * 0.02
 			// After silence, let 120 ms collect before starting: that is how
 			// much is then kept queued at the sound card, so a console frame
 			// that takes longer than its time (a page being drawn, a book
@@ -102,10 +106,10 @@ func startAudio() {
 				// whole blocks only: scraps of a frame's sound with gaps
 				// between them are heard as crackle when the console runs
 				// a little slow; running dry instead rebuffers cleanly
-				if app.AudioBuffered() < audioChunk {
+				if app.AudioBuffered() < audioChunk+audioChunk/64+8 {
 					break
 				}
-				n := app.PullAudio(audioBufs[i])
+				n := app.PullAudioStretched(audioBufs[i], audioRatio(fill))
 				if n == 0 {
 					break
 				}
@@ -118,4 +122,14 @@ func startAudio() {
 			}
 		}
 	}()
+}
+
+// audioRatio is how much faster than it plays the console's sound is
+// taken, from how much is queued (averaged): up to half a percent either
+// way, so the queue stays near audioTarget however the console's frames
+// and the sound card's clock differ (frames locked to a 59.94 Hz monitor
+// run 0.1% slow). Too little to hear as pitch.
+func audioRatio(fill float64) float64 {
+	off := (fill - audioTarget) / audioTarget
+	return 1 + 0.005*min(max(off, -1), 1)
 }

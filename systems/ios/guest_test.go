@@ -192,7 +192,7 @@ func TestGuestModff(t *testing.T) {
 // The mutex routines take a free mutex and let go of one taken once, and
 // leave everything else to Hopper (here: a return of 0x77).
 func TestGuestMutex(t *testing.T) {
-	run := func(jit bool, code []uint32, word, id uint32) (r0, after uint32) {
+	runAt := func(jit bool, code []uint32, at, word, id uint32) (r0, after uint32) {
 		ram := make([]byte, 1<<20)
 		c := arm.New(ram, 0, nil)
 		c.Reset()
@@ -214,14 +214,17 @@ func TestGuestMutex(t *testing.T) {
 			rounds = 40
 		}
 		for ; rounds > 0; rounds-- {
-			binary.LittleEndian.PutUint32(ram[0x2000:], word)
-			c.R[0], c.R[13], c.R[14] = 0x2000, 0x80000, 0x800
+			binary.LittleEndian.PutUint32(ram[at:], word)
+			c.R[0], c.R[13], c.R[14] = at, 0x80000, 0x800
 			c.Enter(0x1000)
 			for i := 0; i < 50 && c.R[15] != 0x800; i++ {
 				c.Run(2000)
 			}
 		}
-		return c.R[0], binary.LittleEndian.Uint32(ram[0x2000:])
+		return c.R[0], binary.LittleEndian.Uint32(ram[at:])
+	}
+	run := func(jit bool, code []uint32, word, id uint32) (r0, after uint32) {
+		return runAt(jit, code, 0x2000, word, id)
 	}
 	for _, jit := range []bool{false, true} {
 		for _, k := range []struct {
@@ -249,6 +252,13 @@ func TestGuestMutex(t *testing.T) {
 			r0, w := run(jit, code, k.word, k.id)
 			if r0 != k.r0 || w != k.wordThen {
 				t.Errorf("lock %v word %#x by %#x (translated %v): r0 %#x word %#x, want %#x %#x", k.lock, k.word, k.id, jit, r0, w, k.r0, k.wordThen)
+			}
+		}
+		// a null pointer's mutex goes to Hopper (which stops the app), not
+		// spun on in zeroed low memory
+		for _, code := range [][]uint32{guestMutexLock, guestMutexUnlock} {
+			if r0, _ := runAt(jit, code, 4, 0, 0x2300); r0 != 0x77 {
+				t.Errorf("mutex at 4 (translated %v): r0 %#x, want Hopper's", jit, r0)
 			}
 		}
 	}

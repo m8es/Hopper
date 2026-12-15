@@ -33,7 +33,12 @@ func (a *App) dumpActions(sys emu.System) []struct {
 		// cartridge. Hopper's dumper card (built from the owner's own update
 		// card, run by the console from the SD card at power-on) copies
 		// books onto the card and installs nothing.
-		return []act{{"Make the dumper card", a.makeVReaderDumperCard}, {"Bring in books from the SD card", a.importVReaderCopies}}
+		// vrdump (1Cadio's, downloaded by the owner) boots the same way and
+		// is known to work on a real V.Reader: offered as the other way.
+		// The card image (VTech's loaders kept at its start) is started
+		// from by the boot ROM itself; the files alone only by consoles
+		// whose own loader looks at the card (the owner's did not).
+		return []act{{"Make the dumper card image", a.makeVReaderDumperImage}, {"Bring in books from the SD card", a.importVReaderCopies}, {"Put the dumper files on an SD card", a.makeVReaderDumperCard}, {"Put vrdump on the SD card", a.makeVrdumpCard}}
 	}
 	return nil
 }
@@ -116,6 +121,40 @@ func (a *App) makeVReaderHelperCard() {
 			a.OpenFolder(outDir)
 		}
 		return "Made \"V.Reader helper card.img\" in Hopper's Dump folder (now open). Write it onto an SD card with a disk-image writer, then follow the steps in the note (i) next to V.Reader.", nil
+	})
+}
+
+// makeVReaderDumperImage makes "V.Reader dumper card.img" in the Dump
+// folder, for a disk-image writer to put on an SD card.
+func (a *App) makeVReaderDumperImage() {
+	sys, _ := emu.SystemByID("vreader")
+	src, err := emu.VReaderFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
+	if err != nil {
+		a.fail("making the V.Reader dumper card image", "Set up the V.Reader first (Set up page): Hopper makes the dumper from VTech's update card image. "+err.Error())
+		return
+	}
+	outDir := filepath.Join(a.Dir, "Dump")
+	a.run("Making the dumper card image…", func(say func(string)) (string, error) {
+		card, err := os.ReadFile(src)
+		if err != nil {
+			return "", err
+		}
+		img, err := emu.VReaderDumperCardImage(card)
+		if err != nil {
+			return "", err
+		}
+		os.MkdirAll(outDir, 0o755)
+		out := filepath.Join(outDir, "V.Reader dumper card.img")
+		if err := os.WriteFile(out+".tmp", img, 0o644); err != nil {
+			return "", err
+		}
+		if err := os.Rename(out+".tmp", out); err != nil {
+			return "", err
+		}
+		if a.OpenFolder != nil {
+			a.OpenFolder(outDir)
+		}
+		return "Made \"V.Reader dumper card.img\" (256 MB) in Hopper's Dump folder (now open). Take the SD card out of the V.Reader, put it in a card reader on the PC and write the image onto it with balenaEtcher or Rufus (this erases the card; never pick a drive named \"vtech\", and never write it while the card is in the V.Reader), then: V.Reader off and unplugged, card in, switch on; \"HOPPER DUMPER READY\" shows at the top. Put a book in and wait for DONE. Then put the card in the PC and press \"Bring in books from the SD card\". The note (i) has the details.", nil
 	})
 }
 

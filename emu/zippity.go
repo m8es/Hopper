@@ -6,13 +6,13 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"leapemu/systems/lf2000"
 	"leapemu/systems/zippity"
 )
 
@@ -27,8 +27,6 @@ type zippityCore struct {
 	m        *zippity.Machine
 	pix      []byte
 	pw, ph   int
-	picGen   uint64
-	frames   uint64
 	nand     string // where the console's NAND, as the console changed it, is kept
 	saved    time.Time
 	heldMask uint32 // the remote's buttons held
@@ -91,73 +89,48 @@ func StartZippity(fwDir, storeDir, cart string) (*Session, error) {
 		}
 		c.m.InsertCart(b)
 	}
-	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
-		frameCh: make(chan struct{}, 1), nativeW: zippity.ScreenW, nativeH: zippity.ScreenH}
-	s.zp = c
+	name := ""
 	if cart != "" {
-		s.cartName = filepath.Base(cart)
+		name = filepath.Base(cart)
 	}
-	go s.zippityLoop()
+	s := StartFrameCore(c, name)
+	s.zp = c // for ZippityButton and IsZippity
 	return s, nil
 }
 
-func (s *Session) zippityLoop() {
-	defer close(s.done)
-	const frame = time.Second / 60
-	next := time.Now()
-	winStart, winFrames := time.Now(), 0
-	for {
-		select {
-		case <-s.stop:
-			return
-		default:
-		}
-		iterAt := time.Now()
-		s.mu.Lock()
-		paused, turbo := s.paused, s.turbo
-		c := s.zp
-		if !paused && !s.off {
-			if s.guard(c.m.RunFrame) {
-				c.frames++
-				if pcm := c.m.TakeAudio(); len(pcm) > 0 && !turbo {
-					s.audioIn(pcm)
-				}
-				s.fmu.Lock()
-				c.draw()
-				s.fmu.Unlock()
-				s.frameDone()
-				select {
-				case s.frameCh <- struct{}{}:
-				default:
-				}
-			}
-		}
-		idle := paused || s.off || s.crash != ""
-		s.mu.Unlock()
-		s.pace.busy(time.Since(iterAt))
-		if idle {
-			time.Sleep(20 * time.Millisecond)
-			next = time.Now()
-			winStart, winFrames = time.Now(), 0
-			continue
-		}
-		winFrames++
-		next = next.Add(frame * s.slowBy())
-		now := time.Now()
-		if turbo {
-			next = now
-		} else if d := next.Sub(now); d > 0 {
-			s.sleepUntil(next)
-		} else if d < -200*time.Millisecond {
-			next = now
-		}
-		if el := time.Since(winStart); el >= time.Second {
-			s.mu.Lock()
-			s.setSpeed(float64(winFrames) * float64(frame) / float64(el))
-			s.mu.Unlock()
-			winStart, winFrames = time.Now(), 0
-		}
+// The FrameCore methods (console.go).
+
+func (c *zippityCore) RunFrame()         { c.m.RunFrame() }
+func (c *zippityCore) TakeAudio() []byte { return c.m.TakeAudio() }
+
+// Screen draws the picture (into the core's own buffer).
+func (c *zippityCore) Screen([]byte) ([]byte, int, int) {
+	c.draw()
+	return c.pix, c.pw, c.ph
+}
+
+// Button is the play bar's pad and Home on the first remote.
+func (c *zippityCore) Button(b lf2000.Button, down bool) {
+	n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "home"}[b]
+	if bit, ok := zippityButtons[n]; ok && c.held(bit, down) {
+		c.m.SetRemote(c.heldMask)
 	}
+}
+
+// Touch: the Zippity has no touch screen.
+func (c *zippityCore) Touch(int, int, bool) {}
+
+// Keep does nothing while it runs: the NAND is 264 MB, so it is written
+// out only when the Zippity is turned off (Close).
+func (c *zippityCore) Keep() {}
+
+// Close writes the console's NAND out if the console changed it.
+func (c *zippityCore) Close() error {
+	if c.nand != "" && c.m.NANDDirty {
+		c.m.NANDDirty = false
+		return writeStateFile(c.nand, func(f *os.File) error { _, err := f.Write(c.m.NAND); return err })
+	}
+	return nil
 }
 
 func (c *zippityCore) draw() {
@@ -176,41 +149,7 @@ func (c *zippityCore) draw() {
 		}
 		c.pix[4*i], c.pix[4*i+1], c.pix[4*i+2], c.pix[4*i+3] = byte(v>>16), byte(v>>8), byte(v), 0xFF
 	}
-	c.picGen++
 }
-
-func (s *Session) zippityFrame() (pix []byte, w, h int, on bool, gen uint64) {
-	s.fmu.Lock()
-	defer s.fmu.Unlock()
-	c := s.zp
-	w, h = zippity.ScreenW, zippity.ScreenH
-	if c.pix == nil {
-		return nil, w, h, false, 0
-	}
-	w, h = c.pw, c.ph
-	if len(s.frame) != len(c.pix) {
-		s.frame = make([]byte, len(c.pix))
-	}
-	if s.fseq != c.picGen || s.fgen == 0 {
-		copy(s.frame, c.pix)
-		s.fseq = c.picGen
-		s.fgen = c.picGen<<1 | 1
-	}
-	return s.frame, w, h, true, s.fgen
-}
-
-func (s *Session) zippityStop() {
-	close(s.stop)
-	<-s.done
-	s.mu.Lock()
-	if c := s.zp; c.nand != "" && c.m.NANDDirty {
-		c.m.NANDDirty = false
-		writeStateFile(c.nand, func(f *os.File) error { _, err := f.Write(c.m.NAND); return err })
-	}
-	s.mu.Unlock()
-}
-
-func (s *Session) zippityUptime() time.Duration { return time.Duration(s.zp.frames) * time.Second / 60 }
 
 // IsZippity reports whether this session is a Zippity.
 func (s *Session) IsZippity() bool { return s.zp != nil }
@@ -256,41 +195,46 @@ func (c *zippityCore) held(bit uint32, down bool) bool {
 // bits each, then RGBA), then the machine (zippity's SaveState) to the end.
 const zpStateMagic = "HopperZipState\x00\x01"
 
-func (s *Session) zippitySave(path, version string, done func(error)) bool {
-	s.mu.Lock()
-	c := s.zp
+// CaptureState takes the machine's state and a thumbnail now; the file is
+// written later.
+func (c *zippityCore) CaptureState(meta []byte) io.WriterTo {
 	var mach bytes.Buffer
-	if err := c.m.SaveState(&mach); err != nil {
-		s.mu.Unlock()
-		if done != nil {
-			done(err)
-		}
-		return false
-	}
-	info := StateInfo{Version: version, Cart: s.cartName, Saved: time.Now(), Uptime: float64(c.frames) / 60}
-	s.fmu.Lock()
+	err := c.m.SaveState(&mach)
 	tw, th, thumb := halfThumb(c.pix, c.pw, c.ph)
-	s.fmu.Unlock()
-	s.mu.Unlock()
-	meta, _ := json.Marshal(info)
-	go func() {
-		err := writeStateFile(path, func(f *os.File) error {
-			w := bufio.NewWriterSize(f, 1<<20)
-			le := func(v any) { binary.Write(w, binary.LittleEndian, v) }
-			w.WriteString(zpStateMagic)
-			le(uint32(len(meta)))
-			w.Write(meta)
-			le(uint16(tw))
-			le(uint16(th))
-			w.Write(thumb)
-			w.Write(mach.Bytes())
-			return w.Flush()
-		})
-		if done != nil {
-			done(err)
+	return writerFunc(func(f io.Writer) (int64, error) {
+		if err != nil {
+			return 0, err
 		}
-	}()
-	return true
+		w := bufio.NewWriterSize(f, 1<<20)
+		le := func(v any) { binary.Write(w, binary.LittleEndian, v) }
+		w.WriteString(zpStateMagic)
+		le(uint32(len(meta)))
+		w.Write(meta)
+		le(uint16(tw))
+		le(uint16(th))
+		w.Write(thumb)
+		w.Write(mach.Bytes())
+		return int64(w.Buffered()), w.Flush()
+	})
+}
+
+// writerFunc is a function as an io.WriterTo.
+type writerFunc func(w io.Writer) (int64, error)
+
+func (f writerFunc) WriteTo(w io.Writer) (int64, error) { return f(w) }
+
+// ReadState reads a Zippity state's head; restore reads the machine.
+func (c *zippityCore) ReadState(r io.Reader) ([]byte, func() error, error) {
+	br := bufio.NewReaderSize(r, 1<<20)
+	info, ok, err := readZippityStateHead(br)
+	if !ok {
+		return nil, nil, errors.New("this is not a Zippity save state")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	meta, _ := json.Marshal(info)
+	return meta, func() error { return c.m.LoadState(br) }, nil
 }
 
 // readZippityStateHead reads a state's details and thumbnail, leaving r at
@@ -321,37 +265,4 @@ func readZippityStateHead(r io.Reader) (info *StateInfo, ok bool, err error) {
 		return nil, true, bad
 	}
 	return info, true, nil
-}
-
-func (s *Session) zippityLoad(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	r := bufio.NewReaderSize(f, 1<<20)
-	info, ok, err := readZippityStateHead(r)
-	if !ok {
-		return "", errors.New("this is not a Zippity save state")
-	}
-	if err != nil {
-		return "", err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if info.Cart != s.cartName {
-		if info.Cart == "" {
-			return "", errors.New("this state was saved without a cartridge; start the Zippity on its own first")
-		}
-		return "", fmt.Errorf("this state belongs to %s; start that cartridge first", info.Cart)
-	}
-	if err := s.zp.m.LoadState(r); err != nil {
-		return "", err
-	}
-	s.zp.frames = s.zp.m.Frames()
-	s.fmu.Lock()
-	s.zp.draw()
-	s.fmu.Unlock()
-	s.setOff(false)
-	return info.Cart, nil
 }

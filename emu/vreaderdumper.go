@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"leapemu/fatfs"
 	"leapemu/systems/w55va91"
 )
 
@@ -102,7 +103,8 @@ func vrDumperBoot(card []byte, profile string) ([]byte, error) {
 	}
 	start := "\n# Hopper: copy book cartridges to the SD card's HOPPER folder\n" +
 		"/bin/sh " + vrHelperDir + "/paint.sh < /dev/null > /dev/null 2>&1 &\n" +
-		"/bin/sh " + vrHelperDir + "/loop.sh < /dev/null > /dev/null 2>&1 &"
+		"/bin/sh " + vrHelperDir + "/loop.sh < /dev/null > /dev/null 2>&1 &\n" +
+		"/bin/sh " + vrHelperDir + "/hello.sh < /dev/null > /dev/null 2>&1 &"
 	profile = profile[:at] + start + profile[at:]
 	files := map[string][]byte{"etc/profile": []byte(profile)}
 	for n, s := range vrDumperScripts() {
@@ -112,7 +114,14 @@ func vrDumperBoot(card []byte, profile string) ([]byte, error) {
 		files["tmp/hopper/"+n+".raw"] = vrBanner(text)
 	}
 	files["tmp/hopper/now.raw"] = vrBanner(vrBanners["ready"])
-	initrd := vrCpio(files, []string{"tmp", "tmp/hopper"})
+	// gzipped (the kernel unpacks it): the whole file then stays as small
+	// as vrdump's, which works on real V.Readers (the boot ROM may load
+	// only so much)
+	var gz bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&gz, gzip.BestCompression)
+	zw.Write(vrCpio(files, []string{"tmp", "tmp/hopper"}))
+	zw.Close()
+	initrd := gz.Bytes()
 
 	const stubLen = 0x400
 	keyOff := uint32(stubLen)
@@ -244,6 +253,25 @@ func vrDumperScripts() map[string]string {
 	cp = strings.Replace(cp, "busybox cat $1 > $2/$N.PRT && busybox mv $2/$N.PRT $2/$N.BIN\n",
 		"busybox cat $1 > $2/$N.PRT && busybox mv $2/$N.PRT $2/$N.BIN && busybox cp "+d+"/done.raw "+d+"/now.raw || busybox cp "+d+"/failed.raw "+d+"/now.raw\n", 1)
 	files["copy.sh"] = cp
+	// HOPPER\BOOT.TXT on the card says the dumper started, with what the
+	// console sees (written once, as soon as the card's HOPPER folder is
+	// there), so a card that shows no banner can be told apart from one the
+	// console never started from
+	files["hello.sh"] = "busybox sleep 5\n" +
+		"busybox test -f " + d + "/hello && exit 0\n" +
+		"busybox stat -c \"/bin/sh " + d + "/log.sh %n\" /mnt/*/HOPPER > " + d + "/logs.sh\n" +
+		"/bin/sh " + d + "/logs.sh\n" +
+		"exec /bin/sh " + d + "/hello.sh\n"
+	files["log.sh"] = "busybox test \"$1\" = /mnt/nand1-1/HOPPER && exit 0\n" +
+		"busybox test \"$1\" = /mnt/nand1-2/HOPPER && exit 0\n" +
+		"busybox test \"$1\" = /mnt/nand2-1/HOPPER && exit 0\n" +
+		"busybox echo Hopper V.Reader dumper started > $1/BOOT.TXT\n" +
+		"busybox uptime >> $1/BOOT.TXT\n" +
+		"busybox cat /proc/mounts >> $1/BOOT.TXT\n" +
+		"busybox ls -l /dev/fb0 /dev/sda /dev/sdb /dev/sdc >> $1/BOOT.TXT 2>&1\n" +
+		"busybox dmesg >> $1/BOOT.TXT 2>&1\n" +
+		"busybox sync\n" +
+		"busybox echo yes > " + d + "/hello\n"
 	return files
 }
 
@@ -307,4 +335,35 @@ var vrGlyphs = map[rune][5]byte{
 	'Y': {0x07, 0x08, 0x70, 0x08, 0x07}, 'Z': {0x61, 0x51, 0x49, 0x45, 0x43},
 	'-': {0x08, 0x08, 0x08, 0x08, 0x08}, ',': {0x00, 0x50, 0x30, 0x00, 0x00},
 	' ': {},
+}
+
+// VReaderDumperCardImage is a whole SD card image to write onto a card with
+// a disk-image writer: VTech's own update card image (the owner's), whose
+// start (before its FAT partition) holds the loaders that the V.Reader's
+// boot ROM runs from a card at power-on, with its SDBoot\SDBoot.bin (VTech's
+// flash writer) replaced by Hopper's dumper, its sample book removed for
+// room and a HOPPER folder added. A card with only the files on it is
+// started from only by consoles whose own loader looks at the card (those
+// updated by VTech's update card); this one is started by the boot ROM
+// itself, as VTech's update card is. Nothing on the card writes to the
+// console's flash.
+func VReaderDumperCardImage(card []byte) ([]byte, error) {
+	boot, err := VReaderDumperBoot(card)
+	if err != nil {
+		return nil, err
+	}
+	img := append([]byte(nil), card...)
+	if len(img) < 0x4400 || string(img[512+0x4001:512+0x4004]) != "UBW" {
+		return nil, errors.New("the V.Reader update card image has no boot loaders at its start (Set up page: use VTech's own update card image)")
+	}
+	f, err := fatfs.Open(img)
+	if err != nil {
+		return nil, fmt.Errorf("the V.Reader update card image: %v", err)
+	}
+	f.WriteFile("NAND1-1/Books/Title_1.bin", nil) // the sample book: room for copies
+	if err := f.WriteFile("SDBoot/SDBoot.bin", boot); err != nil {
+		return nil, fmt.Errorf("putting the dumper on the card image: %v", err)
+	}
+	f.MkDir("", "HOPPER") // (already there: fine)
+	return img, nil
 }

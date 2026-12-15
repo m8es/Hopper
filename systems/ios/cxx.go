@@ -51,6 +51,12 @@ func registerCxx(m *Machine) {
 	reg("__ZNSaIcED1Ev", nop)
 	reg("__ZNSaIcEC1ERKS_", nop)
 	// constructors and destructor
+	reg("__ZNSs4swapERSs", func(m *Machine) { // a string is one pointer to its rep
+		a, b := m.Arg(0), m.Arg(1)
+		va, vb := m.r32(a), m.r32(b)
+		m.w32(a, vb)
+		m.w32(b, va)
+	})
 	reg("__ZNSsC1Ev", func(m *Machine) { m.w32(m.Arg(0), m.newStdRep("")); m.Ret(m.Arg(0)) })
 	reg("__ZNSsC1EPKcRKSaIcE", func(m *Machine) { m.w32(m.Arg(0), m.newStdRep(m.cstring(m.Arg(1)))); m.Ret(m.Arg(0)) })
 	reg("__ZNSsC1EPKcmRKSaIcE", func(m *Machine) {

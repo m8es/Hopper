@@ -104,6 +104,10 @@ func registerUIKit(m *Machine) {
 	screen.inst["brightness"] = func(m *Machine, self, sel uint32) { m.RetF(0.8) }
 	screen.inst["setBrightness:"] = func(m *Machine, self, sel uint32) {}
 	screen.inst["currentMode"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
+	screen.inst["preferredMode"] = screen.inst["currentMode"] // nil, as currentMode
+	screen.inst["setCurrentMode:"] = func(m *Machine, self, sel uint32) {}
+	screen.inst["setOverscanCompensation:"] = func(m *Machine, self, sel uint32) {}
+	screen.inst["overscanCompensation"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	screen.inst["availableModes"] = func(m *Machine, self, sel uint32) { m.Ret(auto(o.newArray(nil, false))) }
 	screen.inst["displayLinkWithTarget:selector:"] = func(m *Machine, self, sel uint32) {
 		m.Ret(auto(m.newDisplayLink(m.Arg(2), m.Arg(3))))
@@ -126,7 +130,7 @@ func registerUIKit(m *Machine) {
 	dev.inst["model"] = str(model)
 	dev.inst["localizedModel"] = str(model)
 	dev.inst["systemName"] = str("iPhone OS")
-	dev.inst["systemVersion"] = str("6.1")
+	dev.inst["systemVersion"] = str(systemVersion(m.App.MinOS))
 	dev.inst["name"] = str("Hopper")
 	dev.inst["uniqueIdentifier"] = str("0000000000000000000000000000000000000000")
 	dev.inst["userInterfaceIdiom"] = func(m *Machine, self, sel uint32) { m.Ret(b2w(isPad)) }
@@ -167,6 +171,16 @@ type uiState struct {
 
 func (u *uiState) deviceOrientation() uint32 { return u.orientation }
 
+// infoKey reads an Info.plist key as iOS does on an iPad: the "~ipad"
+// form of the key first (Toy Story Read Along 1.0 names its orientations
+// only in UISupportedInterfaceOrientations~ipad).
+func (m *Machine) infoKey(k string) any {
+	if v, ok := m.App.Info[k+"~ipad"]; ok {
+		return v
+	}
+	return m.App.Info[k]
+}
+
 // uiMain is UIApplicationMain: make the application and its delegate,
 // tell the delegate the app launched, then return to the caller, which is
 // the event loop's job from here on (RunFrame).
@@ -177,11 +191,11 @@ func (m *Machine) uiMain(principal, delegateName uint32) {
 	// An empty UIInterfaceOrientation (Unity's Spider-Man) starts the app
 	// as the device is held: in its first supported orientation, with the
 	// first view controller told of the turn once the app is running.
-	s, _ := m.App.Info["UIInterfaceOrientation"].(string)
+	s, _ := m.infoKey("UIInterfaceOrientation").(string)
 	if s != "" {
 		m.ui.orientation = map[string]uint32{"UIInterfaceOrientationPortrait": 1, "UIInterfaceOrientationPortraitUpsideDown": 2,
 			"UIInterfaceOrientationLandscapeLeft": 4, "UIInterfaceOrientationLandscapeRight": 3}[s]
-	} else if l, ok := m.App.Info["UISupportedInterfaceOrientations"].([]any); ok && len(l) > 0 {
+	} else if l, ok := m.infoKey("UISupportedInterfaceOrientations").([]any); ok && len(l) > 0 {
 		if s, ok := l[0].(string); ok {
 			m.ui.orientation = map[string]uint32{"UIInterfaceOrientationPortrait": 1, "UIInterfaceOrientationPortraitUpsideDown": 2,
 				"UIInterfaceOrientationLandscapeLeft": 4, "UIInterfaceOrientationLandscapeRight": 3}[s]
@@ -190,7 +204,7 @@ func (m *Machine) uiMain(principal, delegateName uint32) {
 	if m.ui.orientation == 0 {
 		m.ui.orientation = 1
 	}
-	_, keyed := m.App.Info["UIInterfaceOrientation"]
+	keyed := m.infoKey("UIInterfaceOrientation") != nil
 	m.ui.turnPending = keyed && s == "" && m.ui.orientation != 1
 	cls := o.hosts["UIApplication"].cls
 	if principal != 0 {
@@ -224,7 +238,7 @@ func (m *Machine) uiMain(principal, delegateName uint32) {
 	}
 	mainNib, _ := m.App.Info["NSMainNibFile~ipad"].(string)
 	if mainNib == "" {
-		mainNib, _ = m.App.Info["NSMainNibFile"].(string)
+		mainNib, _ = m.infoKey("NSMainNibFile").(string)
 	}
 	if mainNib != "" {
 		// the main nib's File's Owner is the application; it usually
@@ -279,6 +293,7 @@ func (m *Machine) runFrame(dt int64) {
 	if m.Halt != "" || !m.ui.running {
 		return
 	}
+	t0 := time.Now()
 	m.objc.pushPool()
 	tok := uint32(len(m.objc.pools))
 	m.runTimers()
@@ -298,6 +313,12 @@ func (m *Machine) runFrame(dt int64) {
 	m.advance(dt)
 	m.mixFrame()
 	m.runThreads(300000)
+	// what is left of a 60th of a second goes to the other threads, as for
+	// Android apps (or as long again as the frame took): Unity 5 loads
+	// its scenes on a worker thread ("UnityPreload"), which a fixed slice a
+	// frame starved (Finding Nemo stayed black)
+	frame := min(time.Duration(dt)*time.Second/tickRate, time.Second/60)
+	m.runThreadsFor(t0, max(frame*3/4, time.Since(t0)*2))
 }
 
 // Frames is how many frames have run.
@@ -306,3 +327,19 @@ func (m *Machine) Frames() int { return m.frames }
 func deg(r float32) float32 { return r * 180 / math.Pi }
 
 var _ = fmt.Sprint
+
+// systemVersion is the iOS version Hopper reports: 6.1, or the app's
+// MinimumOSVersion when that is later (an app never runs on an older iOS
+// than it asks for; Finding Nemo, for iOS 7, checks).
+func systemVersion(minOS string) string {
+	parse := func(v string) (int, int) {
+		var a, b int
+		fmt.Sscanf(v, "%d.%d", &a, &b)
+		return a, b
+	}
+	ma, mb := parse(minOS)
+	if ma > 6 || ma == 6 && mb > 1 {
+		return fmt.Sprintf("%d.%d", ma, mb)
+	}
+	return "6.1"
+}

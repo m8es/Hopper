@@ -355,7 +355,10 @@ func (d *drawState) rasterFast(minx, miny, maxx, maxy int, ex, ey, ec [3]float32
 			}
 		}
 	}
-	parallelRows(miny, maxy, (maxx-minx)*(maxy-miny), rows)
+	// queued like every other triangle: drawn at once, a sprite would land
+	// under triangles drawn before it that are still waiting in the queue
+	// (Finding Nemo's menu vanished under its background)
+	d.emit(miny, maxy, (maxx-minx)*(maxy-miny), rows)
 }
 
 // A frame's triangles are not drawn as each draw call comes but queued

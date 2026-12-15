@@ -595,7 +595,7 @@ func (o *objcRuntime) permanent(obj uint32) bool {
 	if o.hostByCl[obj] != nil || o.classes[o.className0(obj)] == obj {
 		return true
 	}
-	if obj < heapBase {
+	if obj < imageLimit {
 		return true // in the app image: constant strings, classes
 	}
 	return false
@@ -742,6 +742,16 @@ func (o *objcRuntime) tryForward(self, sel uint32, name string) bool {
 		m.CPU.R = saved
 		m.CPU.R[0], m.CPU.R[1] = le32(v.ret[0:4]), le32(v.ret[4:8])
 		return true
+	}
+	return false
+}
+
+// isClassKind reports whether the class cls is base or a subclass of it.
+func (o *objcRuntime) isClassKind(cls, base uint32) bool {
+	for c, n := cls, 0; c != 0 && n < 100; c, n = o.m.r32(c+clsSuper), n+1 {
+		if c == base {
+			return true
+		}
 	}
 	return false
 }

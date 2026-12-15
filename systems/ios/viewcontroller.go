@@ -223,6 +223,7 @@ func registerViewControllers(m *Machine) {
 				o.release(c)
 			}
 		}
+		delete(m.appeared, self) // no disappear calls to a freed controller
 		delete(o.state, self)
 		m.free(self)
 	}
@@ -359,6 +360,32 @@ func (m *Machine) syncAppearance() {
 	}
 	for _, w := range m.ui.windows {
 		walk(w, 0)
+	}
+	// iOS 3 apps put a controller's view straight into the window (no
+	// rootViewController); UIKit turned that view to the interface
+	// orientation if the controller agreed (Toy Story Read Along 1.0,
+	// Three20). Done once, as the controller first appears.
+	if o := m.ui.orientation; o == 3 || o == 4 {
+		for _, w := range m.ui.windows {
+			if m.ui.rootVC[w] != 0 {
+				continue
+			}
+			ws, ok := m.objc.state[w].(*viewState)
+			if !ok {
+				continue
+			}
+			for _, sub := range ws.l.sublayers {
+				v := m.objc.layerOf(sub).view
+				vs, ok := m.objc.state[v].(*viewState)
+				if !ok || vs.controller == 0 || m.appeared[vs.controller] || vs.l.affine() != identity {
+					continue
+				}
+				if yes, _ := m.objc.msgSend(vs.controller, "shouldAutorotateToInterfaceOrientation:", o); yes&0xff != 0 {
+					sw, sh := m.screenSize()
+					m.objc.layoutForOrientation(v, sw, sh, o)
+				}
+			}
+		}
 	}
 	for _, vc := range order {
 		if !m.appeared[vc] {

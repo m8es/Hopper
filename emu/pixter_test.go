@@ -71,5 +71,5 @@ func TestPixterSession(t *testing.T) {
 func pxFrames(s *Session) uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.px.frames
+	return s.core.frames
 }

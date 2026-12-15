@@ -60,10 +60,11 @@ func (m *Machine) LeapFrogStart() error {
 			os.MkdirAll(dir, 0o755)
 		}
 	}
-	// Triangles are drawn as they come, not queued behind the app: with
-	// the queue a strip of the picture scaled to the screen came out
-	// black in titles that draw their frame to a texture first (Photo
-	// Fracture, the Get Ready for Kindergarten books), not yet understood
+	// No raster workers drawing behind the app: for these light 2D titles
+	// they cost more than they save (2-8% slower, measured 15 Dec). The
+	// black strip once seen with them (Photo Fracture, the Get Ready for
+	// Kindergarten books) was the 2D fast path drawing out of turn, fixed
+	// since: the pictures are now the same either way.
 	m.rq.async = false
 	if m.isIceWave() {
 		return m.iceWaveStart()

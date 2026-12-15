@@ -2,6 +2,7 @@ package ios
 
 import (
 	_ "embed"
+	"encoding/binary"
 	"math"
 	"path"
 	"strings"
@@ -106,31 +107,161 @@ func (m *Machine) appFonts() map[string]*ttf.Font {
 var serifFamilies = []string{"times", "georgia", "palatino", "baskerville", "didot", "cochin", "bodoni",
 	"hoefler", "garamond", "americantypewriter", "courier", "bookman", "charter", "serif", "minion", "caslon"}
 
-// faceFor picks the face for a font name.
-func (m *Machine) faceFor(name string) face {
-	n := normFontName(name)
-	if f, ok := m.appFonts()[n]; ok {
-		return face{f: f}
-	}
-	b := builtins()
+// builtinIndex picks the stand-in system font for a font name (an index
+// into builtins) and whether it is asked for in italic.
+func builtinIndex(n string) (i int, italic bool) {
+	n = normFontName(n)
 	bold := strings.Contains(n, "bold") || strings.Contains(n, "heavy") || strings.Contains(n, "black") ||
 		strings.Contains(n, "semibold") || strings.Contains(n, "medium")
-	italic := strings.Contains(n, "italic") || strings.Contains(n, "oblique")
-	i := 0
-	for _, s := range serifFamilies {
-		if strings.Contains(n, s) {
-			i = 2
-			break
+	italic = strings.Contains(n, "italic") || strings.Contains(n, "oblique")
+	if sans := strings.ReplaceAll(n, "sansserif", "sans"); true {
+		for _, s := range serifFamilies {
+			if strings.Contains(sans, s) {
+				i = 2
+				break
+			}
 		}
 	}
 	if bold {
 		i++
 	}
-	fc := face{f: b[i]}
+	return i, italic
+}
+
+// faceFor picks the face for a font name.
+func (m *Machine) faceFor(name string) face {
+	if f, ok := m.appFonts()[normFontName(name)]; ok {
+		return face{f: f}
+	}
+	i, italic := builtinIndex(name)
+	fc := face{f: builtins()[i]}
 	if italic {
 		fc.skew = 0.2
 	}
 	return fc
+}
+
+// The stand-in system fonts are also files, for apps that open a system
+// font's file themselves: Unity finds it through the font descriptor's
+// kCTFontURLAttribute, reads it with FreeType and keeps it only if its
+// family is the one asked for. So each name asked for gets its own file:
+// the stand-in with its name table saying that name.
+const sysFontDir = "/System/Library/Fonts/Cache/"
+
+// sysFontPath is the file of the stand-in for a font name.
+func sysFontPath(name string) string {
+	return sysFontDir + strings.NewReplacer("/", "_", "\x00", "").Replace(name) + ".ttf"
+}
+
+var (
+	sysFontMu    sync.Mutex
+	sysFontCache = map[string][]byte{}
+)
+
+// systemFontFile gives a stand-in font file's bytes.
+func systemFontFile(p string) ([]byte, bool) {
+	if !strings.HasPrefix(p, sysFontDir) || !strings.HasSuffix(p, ".ttf") || strings.Contains(p[len(sysFontDir):], "/") {
+		return nil, false
+	}
+	name := strings.TrimSuffix(p[len(sysFontDir):], ".ttf")
+	if name == "" {
+		return nil, false
+	}
+	sysFontMu.Lock()
+	defer sysFontMu.Unlock()
+	if b, ok := sysFontCache[name]; ok {
+		return b, true
+	}
+	i, _ := builtinIndex(name)
+	sub := "Regular"
+	if i%2 == 1 {
+		sub = "Bold"
+	}
+	b := renameTTF([][]byte{ttfSans, ttfSansBold, ttfSerif, ttfSerifBold}[i], name, sub)
+	if b == nil {
+		return nil, false
+	}
+	sysFontCache[name] = b
+	return b, true
+}
+
+// renameTTF gives a copy of a TrueType font whose name table names it
+// family (with the subfamily sub); nil if the font can't be read.
+func renameTTF(b []byte, family, sub string) []byte {
+	be := binary.BigEndian
+	if len(b) < 12 {
+		return nil
+	}
+	n := int(be.Uint16(b[4:]))
+	if len(b) < 12+16*n {
+		return nil
+	}
+	full := family
+	if sub != "Regular" {
+		full += " " + sub
+	}
+	ps := strings.ReplaceAll(family, " ", "") + "-" + sub
+	// the name table: Mac Roman and Windows Unicode records for family,
+	// subfamily, full name and PostScript name
+	ids := []struct {
+		id uint16
+		s  string
+	}{{1, family}, {2, sub}, {4, full}, {6, ps}}
+	var recs, store []byte
+	rec := func(plat, enc, lang, id uint16, data []byte) {
+		recs = be.AppendUint16(recs, plat)
+		recs = be.AppendUint16(recs, enc)
+		recs = be.AppendUint16(recs, lang)
+		recs = be.AppendUint16(recs, id)
+		recs = be.AppendUint16(recs, uint16(len(data)))
+		recs = be.AppendUint16(recs, uint16(len(store)))
+		store = append(store, data...)
+	}
+	for _, x := range ids {
+		var mac []byte
+		for _, r := range x.s {
+			if r < 0x80 {
+				mac = append(mac, byte(r))
+			} else {
+				mac = append(mac, '?')
+			}
+		}
+		rec(1, 0, 0, x.id, mac)
+	}
+	for _, x := range ids {
+		var w []byte
+		for _, u := range utf16.Encode([]rune(x.s)) {
+			w = be.AppendUint16(w, u)
+		}
+		rec(3, 1, 0x409, x.id, w)
+	}
+	name := be.AppendUint16(nil, 0)
+	name = be.AppendUint16(name, uint16(len(recs)/12))
+	name = be.AppendUint16(name, uint16(6+len(recs)))
+	name = append(append(name, recs...), store...)
+
+	out := append([]byte(nil), b[:12+16*n]...)
+	for i := 0; i < n; i++ {
+		r := out[12+16*i:]
+		off, ln := be.Uint32(r[8:]), be.Uint32(r[12:])
+		data := name
+		if string(r[:4]) != "name" {
+			if uint64(off)+uint64(ln) > uint64(len(b)) {
+				return nil
+			}
+			data = b[off : off+ln]
+		}
+		for len(out)%4 != 0 {
+			out = append(out, 0)
+		}
+		be.PutUint32(r[8:], uint32(len(out)))
+		be.PutUint32(r[12:], uint32(len(data)))
+		out = append(out, data...)
+	}
+	for len(out)%4 != 0 {
+		out = append(out, 0)
+	}
+	return out
 }
 
 // fontOf is the face and size of a UIFont (or the system font at 17).
@@ -392,3 +523,12 @@ func measureText(fc face, size float32, s string, width float32, mode, maxLines 
 
 // utf16Runes decodes UTF-16 (surrogate pairs included).
 func utf16Runes(u []uint16) []rune { return utf16.Decode(u) }
+
+// systemFont is a stand-in system font file for an iOS app (Android apps
+// have their own fonts).
+func (m *Machine) systemFont(p string) ([]byte, bool) {
+	if m.Android != nil {
+		return nil, false
+	}
+	return systemFontFile(path.Clean(p))
+}

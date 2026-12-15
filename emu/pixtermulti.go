@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"leapemu/systems/pixter"
 )
@@ -69,12 +68,6 @@ func StartPixterMulti(fwDir, storeDir, cart string) (*Session, error) {
 		code = cd.Code
 	}
 	pc := &pixterCore{mm: pixter.NewMulti(fw.Code, code)}
-	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
-		frameCh: make(chan struct{}, 1), nativeW: pixter.MultiScreenW, nativeH: pixter.MultiScreenH}
-	s.px = pc
-	if cart != "" {
-		s.cartName = filepath.Base(cart)
-	}
 	if storeDir != "" {
 		os.MkdirAll(storeDir, 0o755)
 		pc.flash = filepath.Join(storeDir, "Save chip.bin")
@@ -82,8 +75,7 @@ func StartPixterMulti(fwDir, storeDir, cart string) (*Session, error) {
 			pc.mm.SetFlash(b)
 		}
 	}
-	go s.pixterLoop()
-	return s, nil
+	return startPixterCore(pc, cart), nil
 }
 
 // PixterButton presses or releases a Pixter button: "up", "down", "left",

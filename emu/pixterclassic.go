@@ -1,14 +1,12 @@
 package emu
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"leapemu/systems/pixter"
 )
@@ -133,26 +131,7 @@ func StartPixterClassic(fwDir, storeDir, cart string) (*Session, error) {
 			pc.cl.SetFlash(b)
 		}
 	}
-	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
-		frameCh: make(chan struct{}, 1), nativeW: pixter.ClassicScreen, nativeH: pixter.ClassicTouchH}
-	s.px = pc
-	if cart != "" {
-		s.cartName = filepath.Base(cart)
-	}
-	go s.pixterLoop()
-	return s, nil
-}
-
-func (c *pixterCore) classicSave(path, cart, version string, done func(error)) {
-	st := c.cl.CaptureState()
-	info := StateInfo{Version: version, Cart: cart, Saved: time.Now(), Uptime: float64(c.frames) / 60}
-	st.Meta, _ = json.Marshal(info)
-	go func() {
-		err := writeStateFile(path, func(f *os.File) error { _, err := st.WriteTo(f); return err })
-		if done != nil {
-			done(err)
-		}
-	}()
+	return startPixterCore(pc, cart), nil
 }
 
 // writeStateFile writes a state through a temporary file.

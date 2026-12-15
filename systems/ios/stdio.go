@@ -543,6 +543,16 @@ func registerStdio(m *Machine) {
 		put(m.Arg(0), uint32(len(s))+1, s)
 		m.Ret(uint32(len(s)))
 	})
+	reg("___vsnprintf_chk", func(m *Machine) { // (s, maxlen, flag, slen, fmt, va)
+		s := m.cformat(m.cstring(m.Arg(4)), &varargs{m: m, va: m.Arg(5)}, false)
+		put(m.Arg(0), m.Arg(1), s)
+		m.Ret(uint32(len(s)))
+	})
+	reg("___vsprintf_chk", func(m *Machine) { // (s, flag, slen, fmt, va)
+		s := m.cformat(m.cstring(m.Arg(3)), &varargs{m: m, va: m.Arg(4)}, false)
+		put(m.Arg(0), uint32(len(s))+1, s)
+		m.Ret(uint32(len(s)))
+	})
 	// POSIX file descriptors share the FILE table: fd = id + 2, as fileno gives
 	reg("_open", func(m *Machine) {
 		p, flags := m.cstring(m.Arg(0)), m.Arg(1)

@@ -14,7 +14,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.34.2"
+const Version = "0.35.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -349,7 +349,12 @@ func (a *App) checkFirmware() {
 
 // PullAudio hands the Windows layer the tablet's sound (32 kHz 16-bit stereo).
 // It returns 0 when there is nothing to play or sound is off.
-func (a *App) PullAudio(dst []byte) int {
+func (a *App) PullAudio(dst []byte) int { return a.PullAudioStretched(dst, 1) }
+
+// PullAudioStretched is PullAudio taking ratio times as much of the
+// console's sound as it gives (see emu.Session.PullAudioStretched): the
+// sound loop's way of keeping its queue steady.
+func (a *App) PullAudioStretched(dst []byte, ratio float64) int {
 	s := a.Sess
 	if n, ok := a.pullTone(dst); ok { // the Test page's beep takes the speakers
 		if s != nil {
@@ -363,7 +368,7 @@ func (a *App) PullAudio(dst []byte) int {
 	if s == nil {
 		return 0
 	}
-	n := s.PullAudio(dst)
+	n := s.PullAudioStretched(dst, ratio)
 	if a.Set.Mute || a.Set.Turbo || s.Paused() {
 		return 0 // discard, so stale sound does not play later
 	}

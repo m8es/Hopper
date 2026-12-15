@@ -21,12 +21,10 @@ import (
 	"leapemu/firmware"
 	"leapemu/guest"
 	"leapemu/systems/gpl16250"
-	"leapemu/systems/iquest"
 	"leapemu/systems/lf2000"
 	"leapemu/systems/spg2xx"
 	"leapemu/systems/vflash"
 	"leapemu/systems/w55va91"
-	"leapemu/systems/zippity"
 )
 
 type Options struct {
@@ -109,20 +107,22 @@ type Session struct {
 	store    storeStatus // see StorageProblem
 	crash    string      // see guard
 	mu       sync.Mutex
-	cs       *clickCore   // set when the session is a ClickStart rather than a LeapPad2
-	mg       *mobigoCore  // set when the session is a MobiGo
-	vr       *vreaderCore // set when the session is a V.Reader
-	it       *innotabCore // set when the session is an InnoTab 2
-	io       *iosCore     // set when the session is an iOS app
-	lp       *padCore     // set when the session is an original LeapPad
-	dj       *didjCore    // set when the session is a Didj
-	bn       *beenaCore   // set when the session is an Advanced Pico Beena
-	px       *pixterCore  // set when the session is a Pixter
-	vf       *vflashCore  // set when the session is a V.Flash
-	iq       *iquestCore  // set when the session is an iQuest
-	zp       *zippityCore // set when the session is a Zippity
-	offWhy   string       // why the console stopped by itself, when it says more than "switched itself off"
-	offFine  bool         // and that stop was a normal one (a game that closed itself): not a problem
+	cs       *clickCore    // set when the session is a ClickStart rather than a LeapPad2
+	mg       *mobigoCore   // set when the session is a MobiGo
+	vr       *vreaderCore  // set when the session is a V.Reader
+	it       *innotabCore  // set when the session is an InnoTab 2
+	io       *iosCore      // set when the session is an iOS app
+	lp       *padCore      // set when the session is an original LeapPad
+	dj       *didjCore     // set when the session is a Didj
+	bn       *beenaCore    // set when the session is an Advanced Pico Beena
+	px       *pixterCore   // set when the session is a Pixter
+	vf       *vflashCore   // set when the session is a V.Flash
+	core     *frameCoreRun // set when the session runs a FrameCore (console.go)
+	cdisp    consoleDisp   // how evenly the pictures reach the screen (display.go)
+	iq       *iquestCore   // set when the session is an iQuest
+	zp       *zippityCore  // set when the session is a Zippity
+	offWhy   string        // why the console stopped by itself, when it says more than "switched itself off"
+	offFine  bool          // and that stop was a normal one (a game that closed itself): not a problem
 	m        *lf2000.Machine
 	fw       *firmware.Set
 	opt      Options
@@ -161,6 +161,7 @@ type Session struct {
 	amu       sync.Mutex
 	mic       mic
 	abuf      []byte     // sound waiting to be played: 32 kHz 16-bit stereo
+	aphase    float64    // PullAudioStretched: how far into the next sample it is
 	mips      float64    // emulated processor speed now in force
 	hd        int        // internal 3D resolution multiplier asked for
 	tiltWant  [2]float64 // lean asked for (right, toward), as sines
@@ -627,12 +628,19 @@ func (s *Session) loop() {
 	const slice = 4 * time.Millisecond
 	next := time.Now()
 	winStart, winVirt := time.Now(), time.Duration(0)
+	// In step with the monitor: the tablet's display interrupt comes every
+	// 1/60 s of its time, whatever it is doing, so when the monitor's
+	// refreshes fit (60, 120, 240 Hz) the slices of a frame run back to
+	// back and the loop waits for the refresh its picture is due on;
+	// otherwise each slice keeps time by the clock.
+	locked, lockTick := false, uint64(0)
 	for {
 		select {
 		case <-s.stop:
 			return
 		default:
 		}
+		frameNow := false
 		s.mu.Lock()
 		paused, turbo := s.paused || s.off, s.turbo || s.stage != StageNone && s.stage != StageFailed
 		if !paused {
@@ -658,6 +666,7 @@ func (s *Session) loop() {
 				}
 			}
 			if s.m.Vsyncs != v0 {
+				frameNow = true
 				s.frameDone()
 				s.composeFrame()
 				select {
@@ -673,18 +682,40 @@ func (s *Session) loop() {
 			time.Sleep(20 * time.Millisecond)
 			next = time.Now()
 			winStart, winVirt = time.Now(), 0
+			locked, lockTick = false, 0
 			continue
 		}
 		winVirt += slice
+		if !turbo && s.slowBy() == 1 && (frameNow || locked) {
+			if !frameNow {
+				next = time.Now() // between pictures: on with the next slice
+				goto timed
+			}
+			if n, ok := s.refreshesPerFrame(time.Second / 60); ok {
+				cur := s.vb.tick.Load()
+				if lockTick == 0 {
+					lockTick = cur
+				}
+				lockTick += uint64(n)
+				if cur > lockTick+uint64(2*n) {
+					lockTick = cur + uint64(n)
+				}
+				if s.waitVblanks(lockTick) {
+					locked, next = true, time.Now()
+					goto timed
+				}
+			}
+			locked, lockTick = false, 0
+		}
 		next = next.Add(slice * s.slowBy())
-		now := time.Now()
-		if turbo {
+		if now := time.Now(); turbo {
 			next = now
 		} else if d := next.Sub(now); d > 0 {
 			s.sleepUntil(next)
 		} else if d < -200*time.Millisecond {
 			next = now // too slow to keep up; don't try to catch up
 		}
+	timed:
 		if el := time.Since(winStart); el >= time.Second {
 			s.mu.Lock()
 			s.setSpeed(float64(winVirt) / float64(el))
@@ -707,24 +738,12 @@ func (s *Session) Stop() {
 		s.iosStop()
 		return
 	}
-	if s.bn != nil {
-		s.beenaStop()
-		return
-	}
-	if s.iq != nil {
-		s.iquestStop()
-		return
-	}
-	if s.zp != nil {
-		s.zippityStop()
+	if s.core != nil {
+		s.coreStop()
 		return
 	}
 	if s.vf != nil {
 		s.vflashStop()
-		return
-	}
-	if s.px != nil {
-		s.pixterStop()
 		return
 	}
 	if s.lp != nil {
@@ -780,30 +799,15 @@ func (s *Session) Uptime() time.Duration {
 		defer s.mu.Unlock()
 		return s.iosUptime()
 	}
-	if s.bn != nil {
+	if s.core != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return s.beenaUptime()
-	}
-	if s.iq != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.iquestUptime()
-	}
-	if s.zp != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.zippityUptime()
+		return s.coreUptime()
 	}
 	if s.vf != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.vflashUptime()
-	}
-	if s.px != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.pixterUptime()
 	}
 	if s.lp != nil {
 		s.mu.Lock()
@@ -845,20 +849,11 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	if s.io != nil {
 		return s.iosFrame()
 	}
-	if s.bn != nil {
-		return s.beenaFrame()
-	}
-	if s.iq != nil {
-		return s.iquestFrame()
-	}
-	if s.zp != nil {
-		return s.zippityFrame()
+	if s.core != nil {
+		return s.coreFrame()
 	}
 	if s.vf != nil {
 		return s.vflashFrame()
-	}
-	if s.px != nil {
-		return s.pixterFrame()
 	}
 	if s.lp != nil {
 		return s.padFrame()
@@ -1154,33 +1149,15 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 		s.IXLButton(map[lf2000.Button]string{lf2000.BtnHome: "home", lf2000.BtnVolUp: "volup", lf2000.BtnVolDown: "voldown"}[b], down)
 		return
 	}
-	if s.bn != nil {
-		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "red"}[b]; n != "" {
-			s.BeenaPad(false, n, down)
-		}
-		return
-	}
-	if s.iq != nil {
-		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "menu", lf2000.BtnVolUp: "+", lf2000.BtnVolDown: "-"}[b]; n != "" {
-			s.IQuestKey(n, down)
-		}
-		return
-	}
-	if s.zp != nil {
-		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "home"}[b]; n != "" {
-			s.ZippityButton(n, down)
-		}
+	if s.core != nil {
+		s.mu.Lock()
+		s.core.c.Button(b, down)
+		s.mu.Unlock()
 		return
 	}
 	if s.vf != nil {
 		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "exit"}[b]; n != "" {
 			s.VFlashButton(n, down)
-		}
-		return
-	}
-	if s.px != nil {
-		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right"}[b]; n != "" {
-			s.PixterButton(n, down)
 		}
 		return
 	}
@@ -1245,18 +1222,16 @@ func (s *Session) Touch(x, y int, down bool) {
 		s.iosTouch(x, y, down)
 		return
 	}
-	if s.bn != nil {
-		s.beenaTouch(x, y, down)
+	if s.core != nil {
+		s.mu.Lock()
+		s.core.c.Touch(x, y, down)
+		s.mu.Unlock()
 		return
 	}
-	if s.iq != nil || s.zp != nil {
+	if s.iq != nil {
 		return
 	}
 	if s.vf != nil {
-		return
-	}
-	if s.px != nil {
-		s.pixterTouch(x, y, down)
 		return
 	}
 	if s.lp != nil {
@@ -1344,12 +1319,52 @@ func (s *Session) audioIn(pcm []byte) {
 func (s *Session) AudioBuffered() int { s.amu.Lock(); defer s.amu.Unlock(); return len(s.abuf) }
 
 // PullAudio moves up to len(dst) bytes of waiting sound into dst.
-func (s *Session) PullAudio(dst []byte) int {
+func (s *Session) PullAudio(dst []byte) int { return s.PullAudioStretched(dst, 1) }
+
+// PullAudioStretched is PullAudio taking ratio times as much of the
+// console's sound as it gives (by linear interpolation): a ratio a little
+// over 1 when sound is piling up, a little under when it runs short, so a
+// console whose frames keep step with the monitor (a hair off its own
+// rate) or with a clock a hair off the sound card's never runs dry or
+// drops sound. Within half a percent the change of pitch can't be heard.
+func (s *Session) PullAudioStretched(dst []byte, ratio float64) int {
 	s.amu.Lock()
-	n := copy(dst, s.abuf) &^ 3
-	s.abuf = append(s.abuf[:0], s.abuf[n:]...)
-	s.amu.Unlock()
-	return n
+	defer s.amu.Unlock()
+	if ratio == 1 && s.aphase == 0 {
+		n := copy(dst, s.abuf) &^ 3
+		s.abuf = append(s.abuf[:0], s.abuf[n:]...)
+		return n
+	}
+	in := len(s.abuf) / 4 // stereo frames waiting
+	out := len(dst) / 4
+	// output frame i reads input frames j and j+1 at pos = phase + i*ratio
+	if maxOut := int((float64(in-1) - s.aphase) / ratio); maxOut < out {
+		out = max(maxOut, 0)
+	}
+	if out == 0 {
+		return 0
+	}
+	sample := func(frame, ch int) float64 {
+		o := frame*4 + ch*2
+		return float64(int16(uint16(s.abuf[o]) | uint16(s.abuf[o+1])<<8))
+	}
+	for i := 0; i < out; i++ {
+		pos := s.aphase + float64(i)*ratio
+		j := int(pos)
+		f := pos - float64(j)
+		for ch := 0; ch < 2; ch++ {
+			v := int16(math.Round(sample(j, ch)*(1-f) + sample(j+1, ch)*f))
+			dst[i*4+ch*2], dst[i*4+ch*2+1] = byte(v), byte(uint16(v)>>8)
+		}
+	}
+	end := s.aphase + float64(out)*ratio
+	used := int(end)
+	s.aphase = end - float64(used)
+	if used > in {
+		used, s.aphase = in, 0
+	}
+	s.abuf = append(s.abuf[:0], s.abuf[used*4:]...)
+	return out * 4
 }
 
 // AudioRate is the sample rate of PullAudio's 16-bit stereo data.
@@ -1373,20 +1388,11 @@ func (s *Session) InsertCart(path string) error {
 	if s.io != nil {
 		return errors.New("an iOS app is started from the library, not swapped in while one runs")
 	}
-	if s.bn != nil {
-		return errors.New("a Beena cartridge is started from the library, not swapped in while one runs")
-	}
-	if s.iq != nil {
-		return errors.New("an iQuest cartridge is started from the library, not swapped in while one runs")
-	}
-	if s.zp != nil {
-		return errors.New("a Zippity cartridge is started from the library, not swapped in while one runs")
+	if s.core != nil {
+		return errors.New("this console's cartridges are started from the library, not swapped in while one runs")
 	}
 	if s.vf != nil {
 		return errors.New("a V.Flash disc is started from the library, not swapped in while one runs")
-	}
-	if s.px != nil {
-		return errors.New("a Pixter cartridge is started from the library, not swapped in while one runs")
 	}
 	if s.lp != nil {
 		return errors.New("a LeapPad book is started from the library, not swapped in while one runs")
@@ -1424,7 +1430,7 @@ func (s *Session) EjectCart() {
 		s.vreaderInsert("")
 		return
 	}
-	if s.io != nil || s.lp != nil || s.bn != nil || s.px != nil || s.vf != nil || s.iq != nil || s.zp != nil {
+	if s.io != nil || s.lp != nil || s.bn != nil || s.vf != nil || s.iq != nil || s.core != nil {
 		return
 	}
 	if s.it != nil {
@@ -1520,30 +1526,15 @@ func (s *Session) Stats() Stats {
 		defer s.mu.Unlock()
 		return Stats{s.iosUptime(), 0, 0, s.hostMIPS}
 	}
-	if s.bn != nil {
+	if s.core != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return Stats{s.beenaUptime(), 0, 0, s.hostMIPS}
-	}
-	if s.iq != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return Stats{s.iquestUptime(), 0, 0, s.hostMIPS}
-	}
-	if s.zp != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return Stats{s.zippityUptime(), 0, 0, s.hostMIPS}
+		return Stats{s.coreUptime(), 0, 0, s.hostMIPS}
 	}
 	if s.vf != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return Stats{s.vflashUptime(), 0, 0, s.hostMIPS}
-	}
-	if s.px != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return Stats{s.pixterUptime(), 0, 0, s.hostMIPS}
 	}
 	if s.lp != nil {
 		s.mu.Lock()
@@ -1596,20 +1587,11 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 	if s.io != nil {
 		return false // not yet for iOS apps
 	}
-	if s.bn != nil {
-		return s.beenaSave(path, version, done)
-	}
-	if s.iq != nil {
-		return s.iquestSave(path, version, done)
-	}
-	if s.zp != nil {
-		return s.zippitySave(path, version, done)
+	if s.core != nil {
+		return s.coreSave(path, version, done)
 	}
 	if s.vf != nil {
 		return s.vflashSave(path, version, done)
-	}
-	if s.px != nil {
-		return s.pixterSave(path, version, done)
 	}
 	if s.lp != nil {
 		return s.padSave(path, version, done)
@@ -1863,20 +1845,11 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	if s.io != nil {
 		return "", errors.New("save states are not available for iOS apps yet")
 	}
-	if s.bn != nil {
-		return s.beenaLoad(path)
-	}
-	if s.iq != nil {
-		return s.iquestLoad(path)
-	}
-	if s.zp != nil {
-		return s.zippityLoad(path)
+	if s.core != nil {
+		return s.coreLoad(path)
 	}
 	if s.vf != nil {
 		return s.vflashLoad(path)
-	}
-	if s.px != nil {
-		return s.pixterLoad(path)
 	}
 	if s.lp != nil {
 		return s.padLoad(path)
@@ -2008,17 +1981,13 @@ func (s *Session) NativeSize() (w, h int) {
 	if s.bn != nil {
 		return 704, 480
 	}
-	if s.iq != nil {
-		return iquest.ScreenW, iquest.ScreenH
-	}
-	if s.zp != nil {
-		return zippity.ScreenW, zippity.ScreenH
+	if s.core != nil {
+		s.fmu.Lock()
+		defer s.fmu.Unlock()
+		return s.core.w, s.core.h
 	}
 	if s.vf != nil {
 		return vflash.ScreenW, vflash.ScreenH
-	}
-	if s.px != nil {
-		return s.px.size()
 	}
 	if s.lp != nil {
 		return padW, padH
@@ -2057,13 +2026,14 @@ func (s *Session) Recovered() bool {
 
 // small reports a console that does not run the LeapPad2 core.
 func (s *Session) small() bool {
-	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil || s.px != nil || s.vf != nil || s.iq != nil || s.zp != nil
+	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil || s.vf != nil || s.iq != nil || s.core != nil
 }
 
 // frameDone is called by the console loops, with the session locked, each
 // time a frame is finished.
 func (s *Session) frameDone() {
 	s.vsyncs.Add(1)
+	s.consolePicture()
 	if s.stepLeft > 0 {
 		if s.stepLeft--; s.stepLeft == 0 {
 			s.setPaused(true)

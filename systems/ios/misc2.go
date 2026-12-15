@@ -55,6 +55,11 @@ func registerMisc2(m *Machine) {
 		}
 		m.Ret(0)
 	})
+	if m.Android == nil { // Darwin's (Android's are in android_libc.go)
+		reg("_pthread_setschedparam", func(m *Machine) { m.Ret(0) })
+		reg("_sched_get_priority_min", func(m *Machine) { m.Ret(15) })
+		reg("_sched_get_priority_max", func(m *Machine) { m.Ret(47) })
+	}
 	reg("___floatdisf", func(m *Machine) { m.RetF(float32(i64(m))) })
 	reg("___floatdidf", func(m *Machine) { m.RetD(float64(i64(m))) })
 	reg("___floatundisf", func(m *Machine) { m.RetF(float32(u64(m))) })
@@ -113,6 +118,26 @@ func registerMisc2(m *Machine) {
 	dm.inst["attitude"] = func(m *Machine, self, sel uint32) { m.Ret(newObj(att)) }
 	for _, s := range []string{"roll", "pitch", "yaw"} {
 		att.inst[s] = func(m *Machine, self, sel uint32) { m.RetD(0) }
+	}
+	// CMQuaternion {x, y, z, w} doubles, through r0's buffer: no rotation
+	att.inst["quaternion"] = func(m *Machine, self, sel uint32) {
+		if b := m.stretBuf; b != 0 {
+			for i, v := range []float64{0, 0, 0, 1} {
+				m.w64(b+uint32(8*i), math.Float64bits(v))
+			}
+		}
+	}
+	// CMRotationMatrix: 3x3 doubles, the identity
+	att.inst["rotationMatrix"] = func(m *Machine, self, sel uint32) {
+		if b := m.stretBuf; b != 0 {
+			for i := 0; i < 9; i++ {
+				v := 0.0
+				if i%4 == 0 {
+					v = 1
+				}
+				m.w64(b+uint32(8*i), math.Float64bits(v))
+			}
+		}
 	}
 	for _, h := range []*hostClass{accel, gyro, dm} {
 		h.inst["timestamp"] = func(m *Machine, self, sel uint32) { m.RetD(m.clock()) }

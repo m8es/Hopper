@@ -75,9 +75,7 @@ func registerLibc(m *Machine) {
 	mset := func(m *Machine) {
 		d, c, n := m.Arg(0), byte(m.Arg(1)), m.Arg(2)
 		if b := m.bytes(d, n); b != nil {
-			for i := range b {
-				b[i] = c
-			}
+			fillBytes(b, c)
 		}
 		m.Ret(d)
 	}
@@ -87,8 +85,13 @@ func registerLibc(m *Machine) {
 		d, p, n := m.Arg(0), m.Arg(1), m.Arg(2)
 		pat := append([]byte(nil), m.bytes(p, 16)...)
 		b := m.bytes(d, n)
-		for i := range b {
-			b[i] = pat[i%16]
+		if len(b) <= 16 {
+			copy(b, pat)
+			return
+		}
+		copy(b, pat)
+		for k := 16; k < len(b); k *= 2 {
+			copy(b[k:], b[:k])
 		}
 	})
 	reg("_bzero", func(m *Machine) { clear(m.bytes(m.Arg(0), m.Arg(1))) })
@@ -183,6 +186,10 @@ func registerLibc(m *Machine) {
 		putStr(m.Arg(0)+uint32(len(d)), s)
 		m.Ret(m.Arg(0))
 	})
+	// the _FORTIFY_SOURCE forms: the same with the destination's size last
+	// (not checked here)
+	reg("___strncat_chk", m.importFn("_strncat"))
+	reg("___stpcpy_chk", m.importFn("_stpcpy"))
 	reg("_strlcat", func(m *Machine) {
 		d, s, n := m.cstring(m.Arg(0)), m.cstring(m.Arg(1)), m.Arg(2)
 		total := uint32(len(d) + len(s))
@@ -195,6 +202,8 @@ func registerLibc(m *Machine) {
 		}
 		m.Ret(total)
 	})
+	reg("___strlcat_chk", m.importFn("_strlcat"))
+	reg("___strlcpy_chk", m.importFn("_strlcpy"))
 	idx := func(find func(string) int) HostFunc {
 		return func(m *Machine) {
 			if i := find(m.cstring(m.Arg(0))); i >= 0 {
@@ -827,12 +836,32 @@ func registerLibc(m *Machine) {
 		}
 		m.Ret(0)
 	})
-	keys := map[uint32]uint32{}
+	// thread-specific data: a value per thread and key (it was one per key
+	// for every thread, so IL2CPP took Unity's preload thread for the main
+	// one, never registered it with its collector, and Boehm's GC aborted
+	// with "Collecting from unknown thread": Finding Nemo)
+	type tlsKey struct{ thread, key uint32 }
+	keys := map[tlsKey]uint32{}
 	var nextKey uint32 = 100
-	reg("_pthread_key_delete", func(m *Machine) { m.Ret(0) })
+	reg("_pthread_key_delete", func(m *Machine) {
+		for k := range keys {
+			if k.key == m.Arg(0) {
+				delete(keys, k)
+			}
+		}
+		m.Ret(0)
+	})
 	reg("_pthread_key_create", func(m *Machine) { m.w32(m.Arg(0), nextKey); nextKey++; m.Ret(0) })
-	reg("_pthread_getspecific", func(m *Machine) { m.Ret(keys[m.Arg(0)]) })
-	reg("_pthread_setspecific", func(m *Machine) { keys[m.Arg(0)] = m.Arg(1); m.Ret(0) })
+	reg("_pthread_getspecific", func(m *Machine) { m.Ret(keys[tlsKey{m.curThreadID(), m.Arg(0)}]) })
+	reg("_pthread_setspecific", func(m *Machine) {
+		k := tlsKey{m.curThreadID(), m.Arg(0)}
+		if v := m.Arg(1); v != 0 {
+			keys[k] = v
+		} else {
+			delete(keys, k)
+		}
+		m.Ret(0)
+	})
 	reg("_pthread_cond_wait", func(m *Machine) { m.stop("the app waited on a condition (threads aren't supported yet)") })
 	reg("_pthread_create", func(m *Machine) {
 		m.Log("ios: pthread_create: running the thread's function now")
@@ -1124,4 +1153,24 @@ func strftime(f string, t time.Time) string {
 		}
 	}
 	return sb.String()
+}
+
+// fillBytes sets every byte of b to c. Apps clear megabytes a frame this
+// way (Hot Wheels' Array.Clear calls: some 85 MB a frame), and a plain
+// loop does about 3.5 GB/s where clear and doubling copies do 35-50.
+func fillBytes(b []byte, c byte) {
+	if len(b) < 64 {
+		for i := range b {
+			b[i] = c
+		}
+		return
+	}
+	if c == 0 {
+		clear(b)
+		return
+	}
+	b[0] = c
+	for k := 1; k < len(b); k *= 2 {
+		copy(b[k:], b[:k])
+	}
 }

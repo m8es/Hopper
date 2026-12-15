@@ -132,9 +132,6 @@ func registerRuntime2(m *Machine) {
 	reg("_dispatch_group_wait", func(m *Machine) { m.Ret(0) })
 	reg("_dispatch_group_enter", func(m *Machine) {})
 	reg("_dispatch_group_leave", func(m *Machine) {})
-	reg("_dispatch_semaphore_create", func(m *Machine) { m.Ret(m.malloc(16)) })
-	reg("_dispatch_semaphore_wait", func(m *Machine) { m.Ret(0) })
-	reg("_dispatch_semaphore_signal", func(m *Machine) { m.Ret(0) })
 	reg("_dispatch_queue_get_label", func(m *Machine) { m.Ret(m.objc.constCString("com.apple.main-thread")) })
 	reg("_dispatch_get_specific", func(m *Machine) { m.Ret(0) })
 	reg("_dispatch_source_create", func(m *Machine) { m.Ret(m.malloc(32)) })
@@ -382,11 +379,12 @@ func registerRuntime2(m *Machine) {
 	// ---- NSTimer, the init form ----
 	tm := o.hosts["NSTimer"]
 	tm.inst["initWithFireDate:interval:target:selector:userInfo:repeats:"] = func(m *Machine, self, sel uint32) {
-		// (date, interval[double], target, sel, userInfo, repeats): the
-		// double sits in words 3-4 (aligned), the rest follow
-		interval := m.ArgD(4)
+		// (date, interval[double], target, sel, userInfo, repeats): Apple's
+		// armv7 ABI doesn't align the double, so it is in r3 and the first
+		// stack word, and the rest follow it (Brave's page timers)
+		interval := m.ArgD(3)
 		t, _ := o.msgSend(o.hosts["NSTimer"].cls, "timerWithTimeInterval:target:selector:userInfo:repeats:",
-			uint32(math.Float64bits(interval)), uint32(math.Float64bits(interval)>>32), m.Arg(6), m.Arg(7), m.Arg(8), m.Arg(9))
+			uint32(math.Float64bits(interval)), uint32(math.Float64bits(interval)>>32), m.Arg(5), m.Arg(6), m.Arg(7), m.Arg(8))
 		o.release(self)
 		if fire := m.Arg(2); fire != 0 {
 			if ts, ok := o.state[t].(*nsTimer); ok {
@@ -481,6 +479,53 @@ func registerRuntime2(m *Machine) {
 		m.Ret(uint32(int32(m.Arg(0)) % int32(m.Arg(1))))
 	})
 	a64 := func(m *Machine, i int) uint64 { return uint64(m.Arg(i)) | uint64(m.Arg(i+1))<<32 }
+	// the divide-and-remainder helpers: quotient returned, remainder through
+	// the pointer (32-bit: r2; 64-bit: the stack after the two pairs);
+	// division by zero gives 0 and 0, as the others here do
+	reg("___udivmodsi4", func(m *Machine) {
+		a, b, q, r := m.Arg(0), m.Arg(1), uint32(0), uint32(0)
+		if b != 0 {
+			q, r = a/b, a%b
+		}
+		if p := m.Arg(2); p != 0 {
+			m.w32(p, r)
+		}
+		m.Ret(q)
+	})
+	reg("___divmodsi4", func(m *Machine) {
+		a, b, q, r := int32(m.Arg(0)), int32(m.Arg(1)), int32(0), int32(0)
+		if b != 0 && !(a == math.MinInt32 && b == -1) {
+			q, r = a/b, a%b
+		} else if b == -1 {
+			q = a // MinInt32 / -1 overflows to itself
+		}
+		if p := m.Arg(2); p != 0 {
+			m.w32(p, uint32(r))
+		}
+		m.Ret(uint32(q))
+	})
+	reg("___udivmoddi4", func(m *Machine) {
+		a, b, q, r := a64(m, 0), a64(m, 2), uint64(0), uint64(0)
+		if b != 0 {
+			q, r = a/b, a%b
+		}
+		if p := m.Arg(4); p != 0 {
+			m.w64(p, r)
+		}
+		m.Ret64(q)
+	})
+	reg("___divmoddi4", func(m *Machine) {
+		a, b, q, r := int64(a64(m, 0)), int64(a64(m, 2)), int64(0), int64(0)
+		if b != 0 && !(a == math.MinInt64 && b == -1) {
+			q, r = a/b, a%b
+		} else if b == -1 {
+			q = a
+		}
+		if p := m.Arg(4); p != 0 {
+			m.w64(p, uint64(r))
+		}
+		m.Ret64(uint64(q))
+	})
 	reg("___moddi3", func(m *Machine) {
 		a, b := int64(a64(m, 0)), int64(a64(m, 2))
 		if b == 0 {
@@ -569,18 +614,54 @@ func registerRuntime2(m *Machine) {
 	reg("_alGetListenerfv", func(m *Machine) {})
 	reg("_alGetListener3f", func(m *Machine) {})
 
-	// UIAlertView: shown as nothing; the cancel button is "pressed" so apps
-	// waiting on an answer carry on
+	// UIAlertView: shown as nothing; the cancel button (or the first button)
+	// is "pressed" so apps waiting on an answer carry on. Unity plugins
+	// (Prime31 Etcetera) pause the player while an alert is up and resume
+	// it from the delegate, so the answer must come however the delegate was
+	// set. The alert's text goes to the log.
 	alert := o.defineHost("UIAlertView", "UIView", 4)
-	type alertState struct{ delegate uint32 }
+	type alertState struct {
+		delegate, title, message uint32
+		buttons                  []uint32
+	}
+	stateOf := func(self uint32) *alertState {
+		st, _ := o.state[self+3].(*alertState)
+		if st == nil {
+			st = &alertState{}
+			o.state[self+3] = st
+		}
+		return st
+	}
 	alert.inst["initWithTitle:message:delegate:cancelButtonTitle:otherButtonTitles:"] = func(m *Machine, self, sel uint32) {
+		title, msg, del := m.Arg(2), m.Arg(3), m.Arg(4)
 		o.initView(self)
-		o.state[self+3] = &alertState{delegate: m.Arg(4)}
+		st := &alertState{delegate: del, title: o.retain(title), message: o.retain(msg)}
+		if c := m.Arg(5); c != 0 {
+			st.buttons = append(st.buttons, o.retain(c))
+		}
+		if b := m.Arg(6); b != 0 { // the first of a nil-terminated list
+			st.buttons = append(st.buttons, o.retain(b))
+			for a := (&varargs{m: m, idx: 7}); ; {
+				x := a.word()
+				if x == 0 || len(st.buttons) > 16 {
+					break
+				}
+				st.buttons = append(st.buttons, o.retain(x))
+			}
+		}
+		o.state[self+3] = st
 		m.Ret(self)
 	}
+	alert.inst["setDelegate:"] = func(m *Machine, self, sel uint32) { stateOf(self).delegate = m.Arg(2) }
+	alert.inst["delegate"] = func(m *Machine, self, sel uint32) { m.Ret(stateOf(self).delegate) }
+	alert.inst["setTitle:"] = func(m *Machine, self, sel uint32) { stateOf(self).title = o.retain(m.Arg(2)) }
+	alert.inst["setMessage:"] = func(m *Machine, self, sel uint32) { stateOf(self).message = o.retain(m.Arg(2)) }
+	alert.inst["title"] = func(m *Machine, self, sel uint32) { m.Ret(stateOf(self).title) }
+	alert.inst["message"] = func(m *Machine, self, sel uint32) { m.Ret(stateOf(self).message) }
 	alert.inst["show"] = func(m *Machine, self, sel uint32) {
-		st, _ := o.state[self+3].(*alertState)
-		if st == nil || st.delegate == 0 {
+		st := stateOf(self)
+		m.Log("ios: alert %q: %q (answered with its first button)", o.str(st.title), o.str(st.message))
+		if st.delegate == 0 {
 			return
 		}
 		if o.respondsTo(o.isa(st.delegate), "alertView:clickedButtonAtIndex:") {
@@ -589,11 +670,23 @@ func registerRuntime2(m *Machine) {
 			m.later = append(m.later, delayed{at: m.clock() + 0.1, target: st.delegate, sel: "alertView:clickedButtonAtIndex:", arg: self, arg2: 0, nargs: 2})
 		}
 	}
-	for _, s := range []string{"setDelegate:", "setTitle:", "setMessage:", "dismissWithClickedButtonIndex:animated:", "setAlertViewStyle:", "setCancelButtonIndex:"} {
+	for _, s := range []string{"dismissWithClickedButtonIndex:animated:", "setAlertViewStyle:", "setCancelButtonIndex:"} {
 		alert.inst[s] = func(m *Machine, self, sel uint32) {}
 	}
-	alert.inst["addButtonWithTitle:"] = func(m *Machine, self, sel uint32) { m.Ret(1) }
-	alert.inst["numberOfButtons"] = func(m *Machine, self, sel uint32) { m.Ret(1) }
+	alert.inst["addButtonWithTitle:"] = func(m *Machine, self, sel uint32) {
+		st := stateOf(self)
+		st.buttons = append(st.buttons, o.retain(m.Arg(2)))
+		m.Ret(uint32(len(st.buttons) - 1))
+	}
+	alert.inst["numberOfButtons"] = func(m *Machine, self, sel uint32) { m.Ret(uint32(max(1, len(stateOf(self).buttons)))) }
+	alert.inst["buttonTitleAtIndex:"] = func(m *Machine, self, sel uint32) {
+		st := stateOf(self)
+		if i := int32(m.Arg(2)); i >= 0 && int(i) < len(st.buttons) {
+			m.Ret(st.buttons[i])
+			return
+		}
+		m.Ret(0)
+	}
 	alert.inst["cancelButtonIndex"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	alert.inst["isVisible"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	alert.inst["textFieldAtIndex:"] = func(m *Machine, self, sel uint32) { m.Ret(0) }

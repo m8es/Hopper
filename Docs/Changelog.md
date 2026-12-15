@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.35.0 (15 December 2026)
+- **Smoother pictures on every console.** The LeapPad2, the other consoles, and iOS and tablet
+  apps now start each picture on one of the monitor's refreshes, as the Smart Cycle has since
+  0.34.0. On 60, 120 and 240 Hz monitors every picture stays up for the same time, so scrolling
+  no longer judders. On 144 and 165 Hz monitors the consoles keep their own time; iOS and tablet
+  apps lock there too. Sound is kept steady by stretching it up to half a percent, which can't
+  be heard. hopper-gpu.log now says, for any console, how evenly the pictures reach the screen.
+- Smart Cycle:
+  - A game whose script hits a null reference now goes on as it would on a tablet. It used to
+    carry on with nonsense, and could freeze for good on a loading screen (Blaze, from its .apk
+    without its .obb file).
+  - A game that needs its .obb file and doesn't have it says so ("Needs its .obb file") instead
+    of starting. The .xapk download has both.
+  - A game whose code goes round in a loop for two minutes without drawing is stopped with a
+    message, instead of a picture frozen for good. hopper-hang.log, next to Hopper, says where.
+  - Hot Wheels' first scene runs faster: clearing large blocks of memory, which it does a great
+    deal of, is about ten times quicker (also for iOS and tablet apps).
+- iOS:
+  - **Finding Nemo Storybook Deluxe** now runs (it was too large to load, then stayed black).
+    Its menu, its parents' number gate and its read-along story show, with their text.
+  - **Brave Storybook Deluxe** now starts (it froze at start-up, then crashed).
+  - **Planes Storybook Deluxe** now starts (it stopped at once).
+  - **Toy Story Read Along 1.0** now shows its pages, the right way round (it showed a white
+    screen).
+  - Number formatting with decimals, and timers made with a start date, now work in every app.
+  - Apps that use several threads now behave as on an iPad (Unity 5 loads its scenes on one).
+  - Pop-up messages are answered however the app set them up (some left the app paused for
+    good), and their text is written to Hopper's log.
+  - Unity apps that look for a system font file (Arial and the like) find one, so their text
+    appears.
+  - When Hopper draws a picture itself (apps for OpenGL ES 1, or without the graphics card),
+    sprites no longer go missing under a background drawn before them (Monsters Inc's Skip
+    button), and drawing is a little quicker.
+  - Big apps built for iOS 7 no longer fail with "the app is too large".
+  - iOS apps have 256 MB of memory, as an iPad of the time did (176 MB before).
+- iQuest: a damaged cartridge dump is flagged in the library.
+- V.Reader dumper card: the instructions now say to write the card in a card reader on the PC,
+  never while it is in the V.Reader, and never to pick the "vtech" drive, which is the
+  V.Reader's own memory.
+- For developers: a new console is now one small interface (`emu.FrameCore`); see
+  Docs/Adding a console.md. The iQuest, the three Pixters, the Zippity and the Beena already run
+  on it; their save states from earlier versions still load.
+
 ## 0.34.2 (13 December 2026)
 - Reset progress works again for a Smart Cycle game (or another Android or iOS app) that has
   run since Hopper started: it stopped with "Access is denied" because Hopper kept a file in the

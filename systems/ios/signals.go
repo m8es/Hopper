@@ -45,9 +45,13 @@ func registerSignals(m *Machine) {
 		}
 		if act != 0 {
 			acts[sig] = sigAction{m.r32(act), m.r32(act + 8)}
+			if sig == linuxSIGSEGV {
+				m.androidNullGuardOn()
+			}
 		}
 		m.Ret(0)
 	})
+	reg("___hopper_segvreturn", func(m *Machine) { m.segvReturn() })
 	reg("_bsd_signal", func(m *Machine) {
 		sig := m.Arg(0)
 		prev := acts[sig].handler

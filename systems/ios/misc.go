@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
+	stdhash "hash"
 	"math"
 	"strings"
 	"unicode/utf16"
@@ -22,6 +23,13 @@ func registerMisc(m *Machine) {
 	reg := m.Register
 	// ---- CFString ----
 	reg("_CFStringCreateWithCString", func(m *Machine) { m.Ret(o.newString(m.cstring(m.Arg(1)))) })
+	reg("_CFStringCreateWithCharacters", func(m *Machine) { // (alloc, UniChar *, count)
+		u := make([]uint16, m.Arg(2))
+		for i := range u {
+			u[i] = m.r16(m.Arg(1) + uint32(2*i))
+		}
+		m.Ret(o.newStringU(u, false))
+	})
 	reg("_CFStringCreateWithBytes", func(m *Machine) { m.Ret(o.newString(string(m.bytes(m.Arg(1), m.Arg(2))))) })
 	reg("_CFStringCreateCopy", func(m *Machine) { m.Ret(o.newStringU(o.strU(m.Arg(1)), false)) })
 	reg("_CFStringCreateMutable", func(m *Machine) { m.Ret(o.newStringU(nil, true)) })
@@ -195,6 +203,22 @@ func registerMisc(m *Machine) {
 		return p
 	}
 	dataSymbols["_kCFAllocatorDefault"] = func(m *Machine) uint32 { return m.malloc(4) }
+	// NXGetLocalArchInfo: this is an armv7 (Unity asks)
+	var archInfo uint32
+	reg("_NXGetLocalArchInfo", func(m *Machine) {
+		if archInfo == 0 {
+			archInfo = m.malloc(20)
+			name, desc := m.malloc(8), m.malloc(16)
+			copy(m.bytes(name, 6), "armv7\x00")
+			copy(m.bytes(desc, 7), "arm v7\x00")
+			m.w32(archInfo, name)
+			m.w32(archInfo+4, 12) // CPU_TYPE_ARM
+			m.w32(archInfo+8, 9)  // CPU_SUBTYPE_ARM_V7
+			m.w32(archInfo+12, 1) // NX_LittleEndian
+			m.w32(archInfo+16, desc)
+		}
+		m.Ret(archInfo)
+	})
 	// ---- CommonCrypto ----
 	hash := func(f func([]byte) []byte) HostFunc {
 		return func(m *Machine) {
@@ -208,6 +232,39 @@ func registerMisc(m *Machine) {
 	reg("_CC_MD5", hash(func(b []byte) []byte { s := md5.Sum(b); return s[:] }))
 	reg("_CC_SHA1", hash(func(b []byte) []byte { s := sha1.Sum(b); return s[:] }))
 	reg("_CC_SHA256", hash(func(b []byte) []byte { s := sha256.Sum256(b); return s[:] }))
+	// the streaming forms: the hash is kept here, keyed by the app's
+	// context struct (CC_SHA1_CTX and the rest)
+	running := map[uint32]stdhash.Hash{}
+	stream := func(name string, mk func() stdhash.Hash) {
+		reg("_CC_"+name+"_Init", func(m *Machine) {
+			running[m.Arg(0)] = mk()
+			m.Ret(1)
+		})
+		reg("_CC_"+name+"_Update", func(m *Machine) {
+			h := running[m.Arg(0)]
+			if h == nil {
+				h = mk()
+				running[m.Arg(0)] = h
+			}
+			h.Write(m.bytes(m.Arg(1), m.Arg(2)))
+			m.Ret(1)
+		})
+		reg("_CC_"+name+"_Final", func(m *Machine) { // (md, ctx)
+			h := running[m.Arg(1)]
+			if h == nil {
+				h = mk()
+			}
+			delete(running, m.Arg(1))
+			sum := h.Sum(nil)
+			if m.Arg(0) != 0 {
+				copy(m.bytes(m.Arg(0), uint32(len(sum))), sum)
+			}
+			m.Ret(1)
+		})
+	}
+	stream("MD5", md5.New)
+	stream("SHA1", sha1.New)
+	stream("SHA256", sha256.New)
 	// ---- audio session ----
 	for _, n := range []string{"_AudioSessionInitialize", "_AudioSessionSetActive", "_AudioSessionSetProperty",
 		"_AudioSessionAddPropertyListener", "_AudioSessionRemovePropertyListenerWithUserData"} {
@@ -411,6 +468,22 @@ func registerMisc(m *Machine) {
 	str.inst["initWithBytesNoCopy:length:encoding:freeWhenDone:"] = str.inst["initWithBytes:length:encoding:"]
 	obj := o.hosts["NSObject"]
 	obj.inst["setValue:forKey:"] = func(m *Machine, self, sel uint32) { m.setValueForKey(self, o.str(m.Arg(3)), m.Arg(2)) }
+	// setValuesForKeysWithDictionary: setValue:forKey: for each entry
+	// (NSNull as nil), so a dictionary's own setValue:forKey: is used
+	obj.inst["setValuesForKeysWithDictionary:"] = func(m *Machine, self, sel uint32) {
+		d := o.dict(m.Arg(2))
+		if d == nil {
+			return
+		}
+		null, _ := o.msgSend(o.hosts["NSNull"].cls, "null")
+		for _, k := range append([]uint32(nil), d.keys...) {
+			v := d.vals[o.keyOf(k)]
+			if v == null {
+				v = 0
+			}
+			o.msgSend(self, "setValue:forKey:", v, k)
+		}
+	}
 	vc := o.hosts["UIViewController"]
 	vc.inst["wantsFullScreenLayout"] = func(m *Machine, self, sel uint32) { m.Ret(1) }
 	// ---- Security (keychain): empty ----

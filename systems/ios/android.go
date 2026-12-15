@@ -522,7 +522,7 @@ func (m *Machine) initCPU() {
 	c.FPEXC = 1 << 30
 	c.SetSVCHook(m.svc)
 	c.OnUndef = func(c *arm.CPU, pc, insn uint32) bool {
-		if pc >= stubLimit-8 && pc < stubLimit {
+		if lim := m.stubLimit(); pc >= lim-8 && pc < lim {
 			// the return trap reached in Thumb state (a function that
 			// returned with "mov pc, lr"): the call has returned all the same
 			if m.Trace {
@@ -535,8 +535,8 @@ func (m *Machine) initCPU() {
 		return true
 	}
 	m.CPU = c
-	m.w32(stubLimit-8, 0xef000000|svcReturn) // the return trap: svc #svcReturn
-	m.w32(stubLimit-4, 0xe12fff1e)           // bx lr
+	m.w32(m.stubLimit()-8, 0xef000000|svcReturn) // the return trap: svc #svcReturn
+	m.w32(m.stubLimit()-4, 0xe12fff1e)           // bx lr
 	m.CPU.R[13] = stackTop - 64
 }
 

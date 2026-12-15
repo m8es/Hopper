@@ -1,6 +1,9 @@
 package ios
 
-import "math"
+import (
+	"math"
+	"strings"
+)
 
 // Attributed strings, CATextLayer and the Core Text calls apps make while
 // setting text up. The text and its attributes are kept; drawing text
@@ -278,6 +281,49 @@ func registerText(m *Machine) {
 	reg := m.Register
 	reg("_CTFontCreateWithName", func(m *Machine) {
 		f, _ := o.msgSend(o.hosts["UIFont"].cls, "fontWithName:size:", m.Arg(0), m.Arg(1))
+		m.Ret(o.retain(f))
+	})
+	// font descriptors: a name and size; asked for its file (kCTFontURLAttribute)
+	// it gives the stand-in system font's
+	type fontDesc struct {
+		name uint32
+		size float32
+	}
+	descType := o.defineHost("__CTFontDescriptor", "NSObject", 4)
+	reg("_CTFontDescriptorCreateWithNameAndSize", func(m *Machine) {
+		name, size := m.Arg(0), math.Float32frombits(m.Arg(1))
+		d := o.alloc(descType.cls)
+		o.state[d] = &fontDesc{name: o.retain(name), size: size}
+		m.Ret(d)
+	})
+	reg("_CTFontDescriptorCopyAttribute", func(m *Machine) {
+		d, _ := o.state[m.Arg(0)].(*fontDesc)
+		if d == nil {
+			m.Ret(0)
+			return
+		}
+		switch a := o.str(m.Arg(1)); {
+		case strings.Contains(a, "URL"):
+			m.Ret(o.newURL(sysFontPath(o.str(d.name)), true))
+		case strings.Contains(a, "Size"):
+			m.Ret(o.newNumber(nsNumber{kind: 'f', f: float64(d.size)}))
+		case strings.Contains(a, "Name"):
+			m.Ret(o.retain(d.name))
+		default:
+			m.Ret(0)
+		}
+	})
+	reg("_CTFontCreateWithFontDescriptor", func(m *Machine) {
+		d, _ := o.state[m.Arg(0)].(*fontDesc)
+		if d == nil {
+			m.Ret(0)
+			return
+		}
+		size := m.Arg(1)
+		if math.Float32frombits(size) == 0 {
+			size = math.Float32bits(d.size)
+		}
+		f, _ := o.msgSend(o.hosts["UIFont"].cls, "fontWithName:size:", d.name, size)
 		m.Ret(o.retain(f))
 	})
 	reg("_CTFontCreateCopyWithAttributes", func(m *Machine) {

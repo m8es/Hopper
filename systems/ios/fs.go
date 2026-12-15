@@ -58,6 +58,9 @@ func (m *Machine) readGuestFile(p string) ([]byte, error) {
 	if b, ok := m.androidFile(p); ok {
 		return b, nil
 	}
+	if b, ok := m.systemFont(p); ok {
+		return b, nil
+	}
 	if rel, ok := m.bundleRel(p); ok {
 		// the bundle doesn't change: keep what was read (callers don't
 		// modify it), up to a budget
@@ -94,6 +97,9 @@ func (m *Machine) writeGuestFile(p string, b []byte) error {
 // stat reports whether a guest path exists and is a folder.
 func (m *Machine) stat(p string) (exists, dir bool, size int64, mod time.Time) {
 	if b, ok := m.androidFile(p); ok {
+		return true, false, int64(len(b)), time.Time{}
+	}
+	if b, ok := m.systemFont(p); ok {
 		return true, false, int64(len(b)), time.Time{}
 	}
 	if m.Android != nil && m.androidDirExists(p) {

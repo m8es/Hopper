@@ -55,6 +55,9 @@ func registerWidgets(m *Machine) {
 		{"GKAchievementViewController", "UINavigationController"}, {"ABPeoplePickerNavigationController", "UINavigationController"},
 		{"UISearchDisplayController", "NSObject"}, {"UIAccelerometer", "NSObject"}, {"UIPasteboard", "NSObject"},
 		{"UIFont", "NSObject"}, {"UIAccessibilityElement", "NSObject"},
+		// iOS 3.2's iPad classes: apps of 2010 test for one to know they are
+		// on an iPad (Toy Story Read Along 1.0 picks its iPad/ folder so)
+		{"UIDocumentInteractionController", "NSObject"}, {"UISplitViewController", "UIViewController"},
 	}
 	for _, v := range views {
 		o.defineHost(v[0], v[1], 4)
