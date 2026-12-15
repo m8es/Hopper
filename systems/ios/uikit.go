@@ -167,6 +167,16 @@ type uiState struct {
 
 func (u *uiState) deviceOrientation() uint32 { return u.orientation }
 
+// infoKey reads an Info.plist key as iOS does on an iPad: the "~ipad"
+// form of the key first (Toy Story Read Along 1.0 names its orientations
+// only in UISupportedInterfaceOrientations~ipad).
+func (m *Machine) infoKey(k string) any {
+	if v, ok := m.App.Info[k+"~ipad"]; ok {
+		return v
+	}
+	return m.App.Info[k]
+}
+
 // uiMain is UIApplicationMain: make the application and its delegate,
 // tell the delegate the app launched, then return to the caller, which is
 // the event loop's job from here on (RunFrame).
@@ -177,11 +187,11 @@ func (m *Machine) uiMain(principal, delegateName uint32) {
 	// An empty UIInterfaceOrientation (Unity's Spider-Man) starts the app
 	// as the device is held: in its first supported orientation, with the
 	// first view controller told of the turn once the app is running.
-	s, _ := m.App.Info["UIInterfaceOrientation"].(string)
+	s, _ := m.infoKey("UIInterfaceOrientation").(string)
 	if s != "" {
 		m.ui.orientation = map[string]uint32{"UIInterfaceOrientationPortrait": 1, "UIInterfaceOrientationPortraitUpsideDown": 2,
 			"UIInterfaceOrientationLandscapeLeft": 4, "UIInterfaceOrientationLandscapeRight": 3}[s]
-	} else if l, ok := m.App.Info["UISupportedInterfaceOrientations"].([]any); ok && len(l) > 0 {
+	} else if l, ok := m.infoKey("UISupportedInterfaceOrientations").([]any); ok && len(l) > 0 {
 		if s, ok := l[0].(string); ok {
 			m.ui.orientation = map[string]uint32{"UIInterfaceOrientationPortrait": 1, "UIInterfaceOrientationPortraitUpsideDown": 2,
 				"UIInterfaceOrientationLandscapeLeft": 4, "UIInterfaceOrientationLandscapeRight": 3}[s]
@@ -190,7 +200,7 @@ func (m *Machine) uiMain(principal, delegateName uint32) {
 	if m.ui.orientation == 0 {
 		m.ui.orientation = 1
 	}
-	_, keyed := m.App.Info["UIInterfaceOrientation"]
+	keyed := m.infoKey("UIInterfaceOrientation") != nil
 	m.ui.turnPending = keyed && s == "" && m.ui.orientation != 1
 	cls := o.hosts["UIApplication"].cls
 	if principal != 0 {
@@ -224,7 +234,7 @@ func (m *Machine) uiMain(principal, delegateName uint32) {
 	}
 	mainNib, _ := m.App.Info["NSMainNibFile~ipad"].(string)
 	if mainNib == "" {
-		mainNib, _ = m.App.Info["NSMainNibFile"].(string)
+		mainNib, _ = m.infoKey("NSMainNibFile").(string)
 	}
 	if mainNib != "" {
 		// the main nib's File's Owner is the application; it usually
