@@ -109,20 +109,21 @@ type Session struct {
 	store    storeStatus // see StorageProblem
 	crash    string      // see guard
 	mu       sync.Mutex
-	cs       *clickCore   // set when the session is a ClickStart rather than a LeapPad2
-	mg       *mobigoCore  // set when the session is a MobiGo
-	vr       *vreaderCore // set when the session is a V.Reader
-	it       *innotabCore // set when the session is an InnoTab 2
-	io       *iosCore     // set when the session is an iOS app
-	lp       *padCore     // set when the session is an original LeapPad
-	dj       *didjCore    // set when the session is a Didj
-	bn       *beenaCore   // set when the session is an Advanced Pico Beena
-	px       *pixterCore  // set when the session is a Pixter
-	vf       *vflashCore  // set when the session is a V.Flash
-	iq       *iquestCore  // set when the session is an iQuest
-	zp       *zippityCore // set when the session is a Zippity
-	offWhy   string       // why the console stopped by itself, when it says more than "switched itself off"
-	offFine  bool         // and that stop was a normal one (a game that closed itself): not a problem
+	cs       *clickCore    // set when the session is a ClickStart rather than a LeapPad2
+	mg       *mobigoCore   // set when the session is a MobiGo
+	vr       *vreaderCore  // set when the session is a V.Reader
+	it       *innotabCore  // set when the session is an InnoTab 2
+	io       *iosCore      // set when the session is an iOS app
+	lp       *padCore      // set when the session is an original LeapPad
+	dj       *didjCore     // set when the session is a Didj
+	bn       *beenaCore    // set when the session is an Advanced Pico Beena
+	px       *pixterCore   // set when the session is a Pixter
+	vf       *vflashCore   // set when the session is a V.Flash
+	core     *frameCoreRun // set when the session runs a FrameCore (console.go)
+	iq       *iquestCore   // set when the session is an iQuest
+	zp       *zippityCore  // set when the session is a Zippity
+	offWhy   string        // why the console stopped by itself, when it says more than "switched itself off"
+	offFine  bool          // and that stop was a normal one (a game that closed itself): not a problem
 	m        *lf2000.Machine
 	fw       *firmware.Set
 	opt      Options
@@ -712,6 +713,10 @@ func (s *Session) Stop() {
 		s.beenaStop()
 		return
 	}
+	if s.core != nil {
+		s.coreStop()
+		return
+	}
 	if s.iq != nil {
 		s.iquestStop()
 		return
@@ -786,6 +791,11 @@ func (s *Session) Uptime() time.Duration {
 		defer s.mu.Unlock()
 		return s.beenaUptime()
 	}
+	if s.core != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.coreUptime()
+	}
 	if s.iq != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -848,6 +858,9 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	}
 	if s.bn != nil {
 		return s.beenaFrame()
+	}
+	if s.core != nil {
+		return s.coreFrame()
 	}
 	if s.iq != nil {
 		return s.iquestFrame()
@@ -1161,6 +1174,12 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 		}
 		return
 	}
+	if s.core != nil {
+		s.mu.Lock()
+		s.core.c.Button(b, down)
+		s.mu.Unlock()
+		return
+	}
 	if s.iq != nil {
 		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "menu", lf2000.BtnVolUp: "+", lf2000.BtnVolDown: "-"}[b]; n != "" {
 			s.IQuestKey(n, down)
@@ -1248,6 +1267,12 @@ func (s *Session) Touch(x, y int, down bool) {
 	}
 	if s.bn != nil {
 		s.beenaTouch(x, y, down)
+		return
+	}
+	if s.core != nil {
+		s.mu.Lock()
+		s.core.c.Touch(x, y, down)
+		s.mu.Unlock()
 		return
 	}
 	if s.iq != nil || s.zp != nil {
@@ -1417,6 +1442,9 @@ func (s *Session) InsertCart(path string) error {
 	if s.bn != nil {
 		return errors.New("a Beena cartridge is started from the library, not swapped in while one runs")
 	}
+	if s.core != nil {
+		return errors.New("this console's cartridges are started from the library, not swapped in while one runs")
+	}
 	if s.iq != nil {
 		return errors.New("an iQuest cartridge is started from the library, not swapped in while one runs")
 	}
@@ -1465,7 +1493,7 @@ func (s *Session) EjectCart() {
 		s.vreaderInsert("")
 		return
 	}
-	if s.io != nil || s.lp != nil || s.bn != nil || s.px != nil || s.vf != nil || s.iq != nil || s.zp != nil {
+	if s.io != nil || s.lp != nil || s.bn != nil || s.px != nil || s.vf != nil || s.iq != nil || s.zp != nil || s.core != nil {
 		return
 	}
 	if s.it != nil {
@@ -1566,6 +1594,11 @@ func (s *Session) Stats() Stats {
 		defer s.mu.Unlock()
 		return Stats{s.beenaUptime(), 0, 0, s.hostMIPS}
 	}
+	if s.core != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return Stats{s.coreUptime(), 0, 0, s.hostMIPS}
+	}
 	if s.iq != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1639,6 +1672,9 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 	}
 	if s.bn != nil {
 		return s.beenaSave(path, version, done)
+	}
+	if s.core != nil {
+		return false // not yet for FrameCore consoles
 	}
 	if s.iq != nil {
 		return s.iquestSave(path, version, done)
@@ -1907,6 +1943,9 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	if s.bn != nil {
 		return s.beenaLoad(path)
 	}
+	if s.core != nil {
+		return "", errCoreNoStates
+	}
 	if s.iq != nil {
 		return s.iquestLoad(path)
 	}
@@ -2049,6 +2088,11 @@ func (s *Session) NativeSize() (w, h int) {
 	if s.bn != nil {
 		return 704, 480
 	}
+	if s.core != nil {
+		s.fmu.Lock()
+		defer s.fmu.Unlock()
+		return s.core.w, s.core.h
+	}
 	if s.iq != nil {
 		return iquest.ScreenW, iquest.ScreenH
 	}
@@ -2098,7 +2142,7 @@ func (s *Session) Recovered() bool {
 
 // small reports a console that does not run the LeapPad2 core.
 func (s *Session) small() bool {
-	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil || s.px != nil || s.vf != nil || s.iq != nil || s.zp != nil
+	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil || s.px != nil || s.vf != nil || s.iq != nil || s.zp != nil || s.core != nil
 }
 
 // frameDone is called by the console loops, with the session locked, each
