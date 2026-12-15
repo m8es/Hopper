@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"leapemu/core/arm"
@@ -118,6 +119,10 @@ type Machine struct {
 	lfVideo     lfVideo        // the picture LeapFrog's video texture shows (lfvideo.go)
 	slPlayers   []*slObject    // OpenSL ES audio players (opensl.go)
 	missing     map[string]int // imports called that have no implementation
+
+	// set from another goroutine (GiveUp): the app stops with this at the
+	// next turn of Call's loop
+	giveUp atomic.Pointer[string]
 
 	objc *objcRuntime
 
@@ -519,6 +524,9 @@ func (m *Machine) Call(fn uint32, args ...uint32) (uint32, uint32) {
 		c.Halted = false
 		m.runCPU(c, 1<<20)
 		m.checkTranslator()
+		if why := m.giveUp.Load(); why != nil && m.Halt == "" {
+			m.stop(*why)
+		}
 		if !c.Halted && len(m.threads) > 0 && m.curThread == nil && !m.retDone[me] {
 			// the main thread is busy (perhaps waiting on a worker in a
 			// loop): let the workers have a turn

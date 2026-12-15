@@ -1685,20 +1685,21 @@ var guestMemset = []uint32{
 // thread holds already is counted once more (to 0xfff); another's, and a
 // change another processor beat, go to Hopper.
 var guestMutexLock = []uint32{ // (source: guestMutexLockSrc)
-	0xee1d3f70, 0xe5133004, 0xe1a03423, 0xe1a03803, 0xe1901f9f, 0xe1b02821, 0x1a000007, 0xe1812003,
-	0xe3822001, 0xe180cf92, 0xe35c0000, 0x1afffff7, 0xf57ff05b, 0xe3a00000, 0xe12fff1e, 0xe0212003,
-	0xe1b02822, 0x1a000009, 0xe1a02a01, 0xe3720601, 0x0a000006, 0xe2812001, 0xe180cf92, 0xe35c0000,
-	0x1affffea, 0xf57ff05b, 0xe3a00000, 0xe12fff1e, 0xf57ff01f, guestHost, 0xe12fff1e,
+	0xe3500a01, 0x3a00001b, 0xee1d3f70, 0xe5133004, 0xe1a03423, 0xe1a03803, 0xe1901f9f, 0xe1b02821,
+	0x1a000007, 0xe1812003, 0xe3822001, 0xe180cf92, 0xe35c0000, 0x1afffff7, 0xf57ff05b, 0xe3a00000,
+	0xe12fff1e, 0xe0212003, 0xe1b02822, 0x1a000009, 0xe1a02a01, 0xe3720601, 0x0a000006, 0xe2812001,
+	0xe180cf92, 0xe35c0000, 0x1affffea, 0xf57ff05b, 0xe3a00000, 0xe12fff1e, 0xf57ff01f, guestHost,
+	0xe12fff1e,
 }
 
 // pthread_mutex_unlock(mu): one this thread took once, with nobody
 // waiting, is let go of here, and one it took several times is counted
 // down; the rest go to Hopper.
 var guestMutexUnlock = []uint32{ // (source: guestMutexUnlockSrc)
-	0xee1d3f70, 0xe5133004, 0xe1a03423, 0xe1a03803, 0xf57ff05b, 0xe1901f9f, 0xe0212003, 0xe3c22a0e,
-	0xe3520001, 0x1a000005, 0xe2012a0e, 0xe180cf92, 0xe35c0000, 0x1afffff6, 0xe3a00000, 0xe12fff1e,
-	0xe1b0c822, 0x1a000008, 0xe1a0ca01, 0xe35c0602, 0x3a000005, 0xe2412001, 0xe180cf92, 0xe35c0000,
-	0x1affffeb, 0xe3a00000, 0xe12fff1e, 0xf57ff01f, guestHost, 0xe12fff1e,
+	0xe3500a01, 0x3a00001a, 0xee1d3f70, 0xe5133004, 0xe1a03423, 0xe1a03803, 0xf57ff05b, 0xe1901f9f,
+	0xe0212003, 0xe3c22a0e, 0xe3520001, 0x1a000005, 0xe2012a0e, 0xe180cf92, 0xe35c0000, 0x1afffff6,
+	0xe3a00000, 0xe12fff1e, 0xe1b0c822, 0x1a000008, 0xe1a0ca01, 0xe35c0602, 0x3a000005, 0xe2412001,
+	0xe180cf92, 0xe35c0000, 0x1affffeb, 0xe3a00000, 0xe12fff1e, 0xf57ff01f, guestHost, 0xe12fff1e,
 }
 
 // memset(s, c, n), C's (it returns s; the largest are done here)
@@ -1855,12 +1856,17 @@ func stdioFlags(m *Machine) {
 }
 
 // The mutex routines' source (assembled with llvm-mc -triple=armv7a):
-// a free mutex, or one the thread holds already (a count below 0xfff), is
-// taken there; one the thread holds is let go of (once with nobody
-// waiting, or one count of several); the rest go to Hopper.
+// a mutex below 0x1000 (a null pointer's field: the app would have
+// faulted) goes to Hopper, which stops the app with that address instead
+// of spinning on zeroed low memory; a free mutex, or one the thread holds
+// already (a count below 0xfff), is taken there; one the thread holds is
+// let go of (once with nobody waiting, or one count of several); the rest
+// go to Hopper.
 const guestMutexLockSrc = `	.syntax unified
 	.arm
 lock:
+	cmp	r0, #0x1000
+	blo	3f
 	mrc	p15, 0, r3, c13, c0, 3
 	ldr	r3, [r3, #-4]
 	lsr	r3, r3, #8
@@ -1897,6 +1903,8 @@ lock:
 const guestMutexUnlockSrc = `	.syntax unified
 	.arm
 unlock:
+	cmp	r0, #0x1000
+	blo	3f
 	mrc	p15, 0, r3, c13, c0, 3
 	ldr	r3, [r3, #-4]
 	lsr	r3, r3, #8

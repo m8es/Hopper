@@ -559,27 +559,41 @@ func IOSSaveDir(storageDir, appPath string) string {
 // hangWatch writes hopper-hang.log (beside the program) with where every
 // goroutine stands if the app's loop has not come round for 20 seconds:
 // a frozen game can then be told apart from a slow one, and its cause
-// found. Once a run.
+// found (once a run); after two minutes it stops the game with a reason.
 func hangWatch(stop chan struct{}, beat *atomic.Int64, m *ios.Machine) {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
+	logged := false
 	for {
 		select {
 		case <-stop:
 			return
 		case <-t.C:
 		}
-		if time.Since(time.Unix(0, beat.Load())) < 20*time.Second {
+		stuck := time.Since(time.Unix(0, beat.Load()))
+		if stuck < 20*time.Second {
 			continue
 		}
-		exe, err := os.Executable()
-		if err != nil {
+		if !logged {
+			logged = true
+			if exe, err := os.Executable(); err == nil {
+				buf := make([]byte, 8<<20)
+				n := runtime.Stack(buf, true)
+				head := time.Now().Format("2006-01-02 15:04:05") + " the app's loop has not come round for 20 s\r\n\r\n" + m.HangReport() + "\r\nevery goroutine:\r\n\r\n"
+				os.WriteFile(filepath.Join(filepath.Dir(exe), "hopper-hang.log"), append([]byte(head), buf[:n]...), 0o644)
+			}
+		}
+		// Even a slow PC loads a level in well under this: the game's code
+		// is going round in a loop it will not leave (a null pointer a
+		// phone would have stopped the app on, say). Stop it with a reason
+		// rather than leave the picture frozen.
+		if stuck >= hangGiveUp {
+			m.GiveUp("the game's code went round in a loop for two minutes without finishing a picture; hopper-hang.log next to Hopper says where")
 			return
 		}
-		buf := make([]byte, 8<<20)
-		n := runtime.Stack(buf, true)
-		head := time.Now().Format("2006-01-02 15:04:05") + " the app's loop has not come round for 20 s\r\n\r\n" + m.HangReport() + "\r\nevery goroutine:\r\n\r\n"
-		os.WriteFile(filepath.Join(filepath.Dir(exe), "hopper-hang.log"), append([]byte(head), buf[:n]...), 0o644)
-		return
 	}
 }
+
+// hangGiveUp is how long the app's loop may go without coming round
+// before the hang watcher stops the game.
+var hangGiveUp = 2 * time.Minute

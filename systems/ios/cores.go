@@ -517,3 +517,10 @@ func (m *Machine) HangReport() (out string) {
 	}
 	return b.String()
 }
+
+// GiveUp stops the app from another goroutine (the session's hang
+// watcher): the main processor's loop in Call sees it within a million
+// instructions and halts the app with why.
+func (m *Machine) GiveUp(why string) {
+	m.giveUp.CompareAndSwap(nil, &why)
+}
