@@ -17,15 +17,24 @@ import (
 
 // Guest memory layout. The CPU runs with its MMU off, so guest addresses are
 // RAM offsets.
+//
+// iOS: the app's image, then the import stubs, below imageLimit; the main
+// thread's stack below stackTop; the heap (other threads' stacks too) from
+// heapBase, above the stack: 256 MB of it in 512 MB, as an iPad of the
+// time had in all (the heap below the stack had 176 MB, which Finding
+// Nemo's start outgrew). Android keeps its libraries and heap above the
+// stack too (androidLibBase).
 const (
-	ramSize    = 256 << 20
-	stubBase   = 0x01000000 // one 8-byte stub per imported function
-	stubLimit  = 0x01400000
-	heapBase   = 0x02000000
-	heapLimit  = 0x0d000000
-	stackTop   = 0x0f000000 // the main thread's stack grows down from here
-	stackSize  = 8 << 20
-	threadArea = 0x0d000000 // other threads' stacks (1 MB each)
+	// one 8-byte stub per imported function, here unless the app
+	// reaches past (Machine.stubAt)
+	stubBaseDefault  = 0x01000000
+	stubLimitDefault = 0x01400000
+	imageLimit       = 0x02000000 // the app's image and its stubs end below
+	stackTop         = 0x0f000000 // the main thread's stack grows down from here
+	stackSize        = 8 << 20
+	heapBase         = 0x10000000
+	heapLimit        = 0x20000000
+	ramSize          = heapLimit
 
 	svcCall   = 0       // stub: call import n (n in r12)
 	svcReturn = 0xfffff // return trap for calls from Go into guest code
@@ -124,6 +133,8 @@ type Machine struct {
 	// set from another goroutine (GiveUp): the app stops with this at the
 	// next turn of Call's loop
 	giveUp atomic.Pointer[string]
+
+	stubAt uint32 // where the import stubs start, if not at stubBaseDefault
 
 	objc *objcRuntime
 
@@ -239,11 +250,25 @@ func NewMachine(app *App) (*Machine, error) {
 	m := &Machine{App: app, Exe: exe, RAM: make([]byte, ramSize), importIdx: map[string]int{},
 		missing: map[string]int{}, Log: func(string, ...any) {}, start: time.Now()}
 	m.heap.init(heapBase, heapLimit)
+	// an app whose image reaches past the stubs' usual place (Finding
+	// Nemo's 17 MB of code) has them just above it, below the heap
+	var end uint64
+	for _, s := range exe.Segments {
+		if s.VMSize != 0 && s.Name != "__PAGEZERO" {
+			end = max(end, uint64(s.VMAddr)+uint64(s.VMSize))
+		}
+	}
+	if end > stubBaseDefault {
+		at := (end + 0xfffff) &^ 0xfffff
+		if at+stubLimitDefault-stubBaseDefault <= imageLimit {
+			m.stubAt = uint32(at)
+		}
+	}
 	for _, s := range exe.Segments {
 		if s.VMSize == 0 || s.Name == "__PAGEZERO" {
 			continue
 		}
-		if uint64(s.VMAddr)+uint64(s.VMSize) > stubBase {
+		if uint64(s.VMAddr)+uint64(s.VMSize) > uint64(m.stubBase()) {
 			return nil, fmt.Errorf("the app is too large (%s ends at %#x)", s.Name, s.VMAddr+s.VMSize)
 		}
 		n := min(s.FileSize, s.VMSize)
@@ -327,7 +352,7 @@ func (m *Machine) Register(name string, fn HostFunc) {
 		m.imports[i].fn = fn
 		return
 	}
-	stub := stubBase + uint32(len(m.imports))*8
+	stub := m.stubBase() + uint32(len(m.imports))*8
 	m.importIdx[name] = len(m.imports)
 	m.imports = append(m.imports, importSlot{name: name, fn: fn, stub: stub})
 	idx := uint32(len(m.imports) - 1)
@@ -382,7 +407,7 @@ func (m *Machine) bindImports() error {
 		}
 		m.w32(b.Addr, v+uint32(b.Addend))
 	}
-	if uint32(len(m.imports))*8 >= stubLimit-stubBase-8 {
+	if uint32(len(m.imports))*8 >= m.stubLimit()-m.stubBase()-8 {
 		return errors.New("too many imports")
 	}
 	return nil
@@ -511,7 +536,7 @@ func (m *Machine) Call(fn uint32, args ...uint32) (uint32, uint32) {
 		}
 	}
 	c.R[13] = sp
-	c.R[14] = stubLimit - 8 // the return trap (ARM code)
+	c.R[14] = m.stubLimit() - 8 // the return trap (ARM code)
 	c.Enter(fn)
 	c.Halted = false
 	m.depth++
@@ -686,3 +711,14 @@ func (m *Machine) logOnce(s string) {
 }
 
 func fmtSprintf(f string, a ...any) string { return fmt.Sprintf(f, a...) }
+
+// stubBase and stubLimit bound the import stubs; the return trap is the
+// last 8 bytes.
+func (m *Machine) stubBase() uint32 {
+	if m.stubAt != 0 {
+		return m.stubAt
+	}
+	return stubBaseDefault
+}
+
+func (m *Machine) stubLimit() uint32 { return m.stubBase() + stubLimitDefault - stubBaseDefault }

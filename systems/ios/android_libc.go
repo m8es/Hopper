@@ -1553,7 +1553,7 @@ func (m *Machine) guestRoutine(name string, words ...uint32) uint32 {
 	}
 	// (near the stubs, within a jump's reach: at the far end of their room)
 	if m.guestCode == 0 {
-		m.guestCode = stubLimit - 0x1000
+		m.guestCode = m.stubLimit() - 0x1000
 	}
 	at := m.guestCode
 	m.guestCode += uint32(4 * len(words))

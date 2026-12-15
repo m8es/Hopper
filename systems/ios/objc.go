@@ -595,7 +595,7 @@ func (o *objcRuntime) permanent(obj uint32) bool {
 	if o.hostByCl[obj] != nil || o.classes[o.className0(obj)] == obj {
 		return true
 	}
-	if obj < heapBase {
+	if obj < imageLimit {
 		return true // in the app image: constant strings, classes
 	}
 	return false
