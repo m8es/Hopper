@@ -37,6 +37,9 @@ type FrameCore interface {
 	Keep()
 }
 
+// A FrameCore that is also an io.Closer is closed when its session stops
+// (after the last Keep): for files it holds open.
+
 // StateCore is a FrameCore with save states; the session writes and reads
 // the files, describes them (version, cartridge, time, uptime: StateInfo
 // as JSON in meta) and refuses one saved with another cartridge.
@@ -142,6 +145,9 @@ func (s *Session) coreStop() {
 	<-s.done
 	s.mu.Lock()
 	s.guard(s.core.c.Keep)
+	if cl, ok := s.core.c.(io.Closer); ok {
+		cl.Close()
+	}
 	s.mu.Unlock()
 }
 
@@ -223,5 +229,8 @@ func (s *Session) coreLoad(path string) (string, error) {
 	r.picGen++
 	s.fmu.Unlock()
 	s.setOff(false)
+	s.amu.Lock()
+	s.abuf = s.abuf[:0] // no sound from before the state
+	s.amu.Unlock()
 	return info.Cart, nil
 }

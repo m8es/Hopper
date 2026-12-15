@@ -755,10 +755,6 @@ func (s *Session) Stop() {
 		s.vflashStop()
 		return
 	}
-	if s.px != nil {
-		s.pixterStop()
-		return
-	}
 	if s.lp != nil {
 		s.padStop()
 		return
@@ -832,11 +828,6 @@ func (s *Session) Uptime() time.Duration {
 		defer s.mu.Unlock()
 		return s.vflashUptime()
 	}
-	if s.px != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.pixterUptime()
-	}
 	if s.lp != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -888,9 +879,6 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	}
 	if s.vf != nil {
 		return s.vflashFrame()
-	}
-	if s.px != nil {
-		return s.pixterFrame()
 	}
 	if s.lp != nil {
 		return s.padFrame()
@@ -1210,12 +1198,6 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 		}
 		return
 	}
-	if s.px != nil {
-		if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right"}[b]; n != "" {
-			s.PixterButton(n, down)
-		}
-		return
-	}
 	if s.io != nil || s.lp != nil {
 		return
 	}
@@ -1291,10 +1273,6 @@ func (s *Session) Touch(x, y int, down bool) {
 		return
 	}
 	if s.vf != nil {
-		return
-	}
-	if s.px != nil {
-		s.pixterTouch(x, y, down)
 		return
 	}
 	if s.lp != nil {
@@ -1463,9 +1441,6 @@ func (s *Session) InsertCart(path string) error {
 	if s.vf != nil {
 		return errors.New("a V.Flash disc is started from the library, not swapped in while one runs")
 	}
-	if s.px != nil {
-		return errors.New("a Pixter cartridge is started from the library, not swapped in while one runs")
-	}
 	if s.lp != nil {
 		return errors.New("a LeapPad book is started from the library, not swapped in while one runs")
 	}
@@ -1502,7 +1477,7 @@ func (s *Session) EjectCart() {
 		s.vreaderInsert("")
 		return
 	}
-	if s.io != nil || s.lp != nil || s.bn != nil || s.px != nil || s.vf != nil || s.iq != nil || s.zp != nil || s.core != nil {
+	if s.io != nil || s.lp != nil || s.bn != nil || s.vf != nil || s.iq != nil || s.zp != nil || s.core != nil {
 		return
 	}
 	if s.it != nil {
@@ -1618,11 +1593,6 @@ func (s *Session) Stats() Stats {
 		defer s.mu.Unlock()
 		return Stats{s.vflashUptime(), 0, 0, s.hostMIPS}
 	}
-	if s.px != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return Stats{s.pixterUptime(), 0, 0, s.hostMIPS}
-	}
 	if s.lp != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1685,9 +1655,6 @@ func (s *Session) SaveState(path, version string, done func(error)) bool {
 	}
 	if s.vf != nil {
 		return s.vflashSave(path, version, done)
-	}
-	if s.px != nil {
-		return s.pixterSave(path, version, done)
 	}
 	if s.lp != nil {
 		return s.padSave(path, version, done)
@@ -1953,9 +1920,6 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	if s.vf != nil {
 		return s.vflashLoad(path)
 	}
-	if s.px != nil {
-		return s.pixterLoad(path)
-	}
 	if s.lp != nil {
 		return s.padLoad(path)
 	}
@@ -2097,9 +2061,6 @@ func (s *Session) NativeSize() (w, h int) {
 	if s.vf != nil {
 		return vflash.ScreenW, vflash.ScreenH
 	}
-	if s.px != nil {
-		return s.px.size()
-	}
 	if s.lp != nil {
 		return padW, padH
 	}
@@ -2137,7 +2098,7 @@ func (s *Session) Recovered() bool {
 
 // small reports a console that does not run the LeapPad2 core.
 func (s *Session) small() bool {
-	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil || s.px != nil || s.vf != nil || s.iq != nil || s.zp != nil || s.core != nil
+	return s.cs != nil || s.mg != nil || s.vr != nil || s.dj != nil || s.it != nil || s.lp != nil || s.bn != nil || s.vf != nil || s.iq != nil || s.zp != nil || s.core != nil
 }
 
 // frameDone is called by the console loops, with the session locked, each

@@ -35,7 +35,8 @@ Then add a `Start<Name>(fwDir, storeDir, cart string) (*Session, error)` that lo
 - sound with drift correction;
 - pause, single step, turbo and slow motion;
 - crash recovery (a panic stops the console with a message, not Hopper);
-- the speed readout, uptime, and `Keep` every 2 s and at stop.
+- the speed readout, uptime, and `Keep` every 2 s and at stop;
+- `Close`, if the core is also an `io.Closer` (for files it holds open), after the last `Keep`.
 
 Methods are called with the session's lock held, one at a time, so the core needs no locking of its own.
 
@@ -52,7 +53,7 @@ Add a `System` with its ID, name, `Folder` (used under Cartridges, Firmware and 
 - **ui/library.go:** the cartridge check (`<Name>CartOK`) where carts are listed.
 - **ui/input.go:** the key map, if the play bar's buttons aren't enough.
 
-The iQuest (emu/iquest.go) is the worked example: about 150 lines for the whole adapter, including its keyboard, flash and save states.
+The iQuest (emu/iquest.go) is the worked example: about 150 lines for the whole adapter, including its keyboard, flash and save states. The three Pixters (emu/pixter.go) are a second one: one core for three models, with a cartridge file kept open (`Close`) and the save-state files of before they moved to FrameCore.
 
 ## 5. Save states (optional)
 
