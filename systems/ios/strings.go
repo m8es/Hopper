@@ -5,6 +5,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 )
 
@@ -387,13 +388,11 @@ func registerStrings(m *Machine, str *hostClass) {
 	}
 	str.inst["lowercaseString"] = func(m *Machine, self, sel uint32) { retStr(m, strings.ToLower(o.str(self))) }
 	str.inst["uppercaseString"] = func(m *Machine, self, sel uint32) { retStr(m, strings.ToUpper(o.str(self))) }
-	str.inst["capitalizedString"] = func(m *Machine, self, sel uint32) {
-		w := strings.Fields(strings.ToLower(o.str(self)))
-		for i, x := range w {
-			w[i] = strings.ToUpper(x[:1]) + x[1:]
-		}
-		retStr(m, strings.Join(w, " "))
-	}
+	str.inst["capitalizedString"] = func(m *Machine, self, sel uint32) { retStr(m, capitalized(o.str(self))) }
+	// (the locale changes nothing for these apps)
+	str.inst["capitalizedStringWithLocale:"] = str.inst["capitalizedString"]
+	str.inst["lowercaseStringWithLocale:"] = str.inst["lowercaseString"]
+	str.inst["uppercaseStringWithLocale:"] = str.inst["uppercaseString"]
 	num := func(s string) float64 {
 		s = strings.TrimSpace(s)
 		e := 0
@@ -478,4 +477,24 @@ func (m *Machine) retRange(loc, n uint32) {
 		return
 	}
 	m.CPU.R[0], m.CPU.R[1] = loc, n
+}
+
+// capitalized is -[NSString capitalizedString]: each word's first letter
+// in capitals and the rest in small letters, the spaces and line breaks
+// between them kept as they are.
+func capitalized(s string) string {
+	var b strings.Builder
+	start := true
+	for _, r := range s {
+		switch {
+		case unicode.IsSpace(r):
+			start = true
+		case start:
+			r, start = unicode.ToTitle(r), false
+		default:
+			r = unicode.ToLower(r)
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
