@@ -63,17 +63,27 @@ func (m *Machine) readGuestFile(p string) ([]byte, error) {
 	}
 	if rel, ok := m.bundleRel(p); ok {
 		// the bundle doesn't change: keep what was read (callers don't
-		// modify it), up to a budget
+		// modify it), up to a budget, dropping what was used longest ago
+		// (Unity apps open their big asset files more than once: Planes
+		// Storybook reads its 350 MB resources.assets twice)
 		if b, ok := m.bundleCache[rel]; ok {
+			m.bundleUse(rel)
 			return b, nil
 		}
 		b, err := m.App.ReadFile(rel)
-		if err == nil {
-			if m.bundleCache == nil || m.bundleCacheSize+len(b) > 384<<20 {
-				m.bundleCache, m.bundleCacheSize = map[string][]byte{}, 0
+		if err == nil && len(b) <= bundleCacheMax {
+			if m.bundleCache == nil {
+				m.bundleCache = map[string][]byte{}
+			}
+			for m.bundleCacheSize+len(b) > bundleCacheMax && len(m.bundleOrder) > 0 {
+				old := m.bundleOrder[0]
+				m.bundleOrder = m.bundleOrder[1:]
+				m.bundleCacheSize -= len(m.bundleCache[old])
+				delete(m.bundleCache, old)
 			}
 			m.bundleCache[rel] = b
 			m.bundleCacheSize += len(b)
+			m.bundleOrder = append(m.bundleOrder, rel)
 		}
 		return b, err
 	}
@@ -188,4 +198,18 @@ func (m *Machine) removePath(p string) error {
 		return errors.New("read-only")
 	}
 	return os.RemoveAll(hp)
+}
+
+// bundleCacheMax is how much of the bundle's files readGuestFile keeps.
+const bundleCacheMax = 512 << 20
+
+// bundleUse moves rel to the most recently used end of bundleOrder.
+func (m *Machine) bundleUse(rel string) {
+	for i, n := range m.bundleOrder {
+		if n == rel {
+			copy(m.bundleOrder[i:], m.bundleOrder[i+1:])
+			m.bundleOrder[len(m.bundleOrder)-1] = rel
+			return
+		}
+	}
 }
