@@ -72,7 +72,7 @@ func TestJITThumbRandom(t *testing.T) {
 	}
 	fails, ran := 0, 0
 	defer func() { t.Logf("%d instructions translated ran", ran) }()
-	for prog := 0; prog < 400 && fails < 5; prog++ {
+	for prog := 0; prog < 800 && fails < 5; prog++ {
 		ram := make([]byte, 2<<20)
 		a := uint32(0x1000)
 		for n := 0; n < 40; {
@@ -86,6 +86,20 @@ func TestJITThumbRandom(t *testing.T) {
 					cond := rnd() % 14
 					mask := rnd()&15 | 1
 					hw1 = 0xbf00 | cond<<4 | mask
+				}
+			case 5:
+				if rnd()&1 == 0 {
+					// a data-processing modified immediate, often one ARM can't
+					// encode (replicated patterns, odd rotations)
+					op := [9]uint32{0, 1, 2, 3, 8, 10, 11, 13, 2}[rnd()%9]
+					rn := rnd() & 15
+					if op == 2 || op == 3 {
+						rn = 15 // MOV, MVN
+					}
+					hw1 = 0xf000 | (rnd()&1)<<10 | op<<5 | (rnd()&1)<<4 | rn
+					hw2 = (rnd()&7)<<12 | (rnd()&7)<<8 | rnd()&0xff
+				} else {
+					hw1 = 0x4340 | rnd()&0x3f // MULS
 				}
 			case 4:
 				hw1 = [4]uint32{0xb400, 0xbc00, 0xe92d, 0xe8bd}[rnd()&3] | rnd()&0xff // PUSH, POP

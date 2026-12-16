@@ -1704,21 +1704,27 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 		j.flagImm(offXV, 0)
 		return true, false
 	}
-	if insn&(1<<24) != 0 || insn&(1<<20) != 0 {
-		return false, false // SWP and the other exclusives; flags
+	s := insn&(1<<20) != 0
+	if insn&(1<<24) != 0 || s && insn>>21&7 > 1 {
+		return false, false // SWP and the other exclusives; flags of the long multiplies
 	}
 	rd, ra, rs, rm := insn>>16&15, insn>>12&15, insn>>8&15, insn&15
 	if rd == 15 || ra == 15 || rs == 15 || rm == 15 {
 		return false, false
 	}
 	switch insn >> 21 & 7 {
-	case 0, 1: // MUL, MLA
+	case 0, 1: // MUL, MLA (MULS, MLAS: N and Z from the result, C and V kept)
 		j.load(0, rm, pc)
 		j.load(1, rs, pc)
 		j.b(0x0F, 0xAF, 0xC1) // imul eax, ecx
 		if insn&(1<<21) != 0 {
 			j.b(0x03, 0x83) // add eax, [ra]
 			j.m(rOff(ra))
+		}
+		if s {
+			j.b(0x85, 0xC0) // test eax, eax
+			j.setcc(0x98, offN)
+			j.setcc(0x94, offZ)
 		}
 		j.store(0, rd)
 		return true, false
@@ -3238,6 +3244,48 @@ func (j *jit) neonMisc(insn uint32) bool {
 	if q && (d|m)&1 != 0 {
 		return false
 	}
+	if a == 3 && size == 2 && b>>3 == 3 && b>>1&1 == 1 {
+		// VCVT between float and unsigned integer (the signed ones are
+		// with the other float conversions, below); NEON rounds to nearest
+		// one way and truncates the other, saturating, NaN to 0
+		j.qLoad(0, q, m)
+		splat := func(x byte, v uint32) { // every lane of XMM x = v
+			j.b(0xB8)
+			j.d32(v)
+			j.b(0x66, 0x0F, 0x6E, 0xC0|x<<3)      // movd x, eax
+			j.b(0x66, 0x0F, 0x70, 0xC0|x<<3|x, 0) // pshufd x, x, 0
+		}
+		switch b >> 1 & 3 {
+		case 1: // unsigned to float: the high and low halves, one rounding
+			j.b(0x0F, 0x28, 0xC8)           // movaps xmm1, xmm0
+			j.b(0x66, 0x0F, 0x72, 0xD1, 16) // psrld xmm1, 16
+			j.b(0x66, 0x0F, 0x72, 0xF0, 16) // pslld xmm0, 16
+			j.b(0x66, 0x0F, 0x72, 0xD0, 16) // psrld xmm0, 16
+			j.b(0x0F, 0x5B, 0xC9)           // cvtdq2ps xmm1, xmm1
+			j.b(0x0F, 0x5B, 0xC0)           // cvtdq2ps xmm0, xmm0
+			splat(2, 0x47800000)            // 65536.0
+			j.b(0x0F, 0x59, 0xCA)           // mulps xmm1, xmm2 (exact)
+			j.b(0x0F, 0x58, 0xC1)           // addps xmm0, xmm1
+		case 3: // float to unsigned
+			j.b(0x66, 0x0F, 0xEF, 0xD2)     // pxor xmm2, xmm2
+			j.b(0x0F, 0x5F, 0xC2)           // maxps xmm0, xmm2: negatives and NaN to 0
+			j.b(0x0F, 0x28, 0xC8)           // movaps xmm1, xmm0
+			splat(2, 0x4f000000)            // 2^31
+			j.b(0x0F, 0x28, 0xDA)           // movaps xmm3, xmm2
+			j.b(0x0F, 0xC2, 0xD9, 2)        // cmpleps xmm3, xmm1: 2^31 and above
+			j.b(0x0F, 0x28, 0xE3)           // movaps xmm4, xmm3
+			j.b(0x0F, 0x54, 0xE2)           // andps xmm4, xmm2
+			j.b(0x0F, 0x5C, 0xC4)           // subps xmm0, xmm4: those less 2^31
+			j.b(0xF3, 0x0F, 0x5B, 0xC0)     // cvttps2dq xmm0, xmm0
+			j.b(0x66, 0x0F, 0x72, 0xF3, 31) // pslld xmm3, 31
+			j.b(0x66, 0x0F, 0xFE, 0xC3)     // paddd xmm0, xmm3: and 2^31 back
+			splat(2, 0x4f800000)            // 2^32
+			j.b(0x0F, 0xC2, 0xD1, 2)        // cmpleps xmm2, xmm1: too big
+			j.b(0x66, 0x0F, 0xEB, 0xC2)     // por xmm0, xmm2: 0xffffffff there
+		}
+		j.qStore(0, q, d)
+		return true
+	}
 	regs := uint32(1)
 	if q {
 		regs = 2
@@ -3662,6 +3710,49 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 			j.flushDenormals()
 			j.qStore(0, false, d)
 			return true
+		case opc == 0 && !bb && u && size < 2: // VHADD .U8 .U16: (n+m)>>1, rounded down
+			j.qLoad(0, q, n)
+			j.qLoad(1, q, m)
+			j.b(0x0F, 0x28, 0xD0)                           // movaps xmm2, xmm0
+			j.b(0x66, 0x0F, 0xEF, 0xD1)                     // pxor xmm2, xmm1: where the sum is odd...
+			j.b(0x66, 0x0F, []byte{0xE0, 0xE3}[size], 0xC1) // pavgb/pavgw xmm0, xmm1: rounded up
+			j.b(0x66, 0x0F, 0x76, 0xDB)                     // pcmpeqd xmm3, xmm3
+			if size == 0 {
+				j.b(0x66, 0x0F, 0x71, 0xD3, 15) // psrlw xmm3, 15: 1 in each word
+				j.b(0x66, 0x0F, 0x67, 0xDB)     // packuswb xmm3, xmm3: 1 in each byte
+			} else {
+				j.b(0x66, 0x0F, 0x71, 0xD3, 15) // psrlw xmm3, 15
+			}
+			j.b(0x66, 0x0F, 0xDB, 0xD3)                     // pand xmm2, xmm3: ...one less
+			j.b(0x66, 0x0F, []byte{0xF8, 0xF9}[size], 0xC2) // psubb/psubw xmm0, xmm2
+			j.qStore(0, q, d)
+			return true
+		case opc == 7 && !bb && u && size < 2: // VABD .U8 .U16: |n-m|
+			j.qLoad(0, q, n)
+			j.qLoad(1, q, m)
+			j.b(0x0F, 0x28, 0xD0)                           // movaps xmm2, xmm0
+			j.b(0x66, 0x0F, []byte{0xD8, 0xD9}[size], 0xC1) // psubus xmm0, xmm1: n-m, or 0
+			j.b(0x66, 0x0F, []byte{0xD8, 0xD9}[size], 0xCA) // psubus xmm1, xmm2: m-n, or 0
+			j.b(0x66, 0x0F, 0xEB, 0xC1)                     // por xmm0, xmm1
+			j.qStore(0, q, d)
+			return true
+		case opc == 3 && u && size < 2: // VCGT, VCGE .U8 .U16: all ones where so
+			j.qLoad(0, q, n)
+			j.qLoad(1, q, m)
+			j.b(0x66, 0x0F, 0xEF, 0xD2) // pxor xmm2, xmm2
+			if bb {                     // n >= m: m-n saturates to 0
+				j.b(0x66, 0x0F, []byte{0xD8, 0xD9}[size], 0xC8) // psubus xmm1, xmm0
+				j.b(0x66, 0x0F, 0x74+byte(size), 0xCA)          // pcmpeq xmm1, xmm2
+				j.qStore(1, q, d)
+				return true
+			}
+			// n > m: n-m does not
+			j.b(0x66, 0x0F, []byte{0xD8, 0xD9}[size], 0xC1) // psubus xmm0, xmm1
+			j.b(0x66, 0x0F, 0x74+byte(size), 0xC2)          // pcmpeq xmm0, xmm2: where n <= m
+			j.b(0x66, 0x0F, 0x76, 0xC9)                     // pcmpeqd xmm1, xmm1
+			j.b(0x66, 0x0F, 0xEF, 0xC1)                     // pxor xmm0, xmm1
+			j.qStore(0, q, d)
+			return true
 		case opc == 8 && bb && !u && size != 3: // VTST: all ones where n and m share a bit
 			j.qLoad(0, q, n)
 			j.qLoad(1, q, m)
@@ -3880,8 +3971,37 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 			esize = 32
 		case imm6 >= 16:
 			esize = 16
+		case imm6 >= 8:
+			esize = 8 // bytes: shifted as halfwords, then masked
 		default:
-			return false // bytes: SSE has no such shift
+			return false
+		}
+		if esize == 8 {
+			if q && (d|m)&1 != 0 || op != 5 && !u {
+				return false // (no arithmetic shift of bytes)
+			}
+			var sh, mask uint32
+			var reg byte
+			if op == 5 {
+				sh, reg = imm6-8, 6 // psllw
+				mask = 0xff << sh & 0xff
+			} else {
+				sh, reg = 16-imm6, 2 // psrlw
+				mask = 0xff >> sh
+			}
+			j.qLoad(0, q, m)
+			j.b(0x66, 0x0F, 0x71, 0xC0|reg<<3, byte(sh))
+			j.b(0xB8)
+			j.d32(mask * 0x01010101)
+			j.b(0x66, 0x0F, 0x6E, 0xD8)    // movd xmm3, eax
+			j.b(0x66, 0x0F, 0x70, 0xDB, 0) // pshufd xmm3, xmm3, 0
+			j.b(0x66, 0x0F, 0xDB, 0xC3)    // pand xmm0, xmm3
+			if op == 1 {                   // and add to what is there
+				j.qLoad(1, q, d)
+				j.b(0x66, 0x0F, 0xFC, 0xC1) // paddb
+			}
+			j.qStore(0, q, d)
+			return true
 		}
 		if q && (d|m)&1 != 0 {
 			return false
@@ -3924,6 +4044,20 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 		j.b(0x66, 0x0F, 0xEF, 0xD2)                           // pxor xmm2, xmm2
 		j.b(0x66, 0x0F, 0x60+byte(size), 0xCA)                // punpckl..: wider lanes
 		j.b(0x66, 0x0F, []byte{0xFD, 0xFE, 0xD4}[size], 0xC1) // padd
+		j.qStore(0, true, d)
+		return true
+	case insn&0xff800f50 == 0xf3800700 && size < 2: // VABDL .U8 .U16: |n-m| in lanes twice as wide
+		if d&1 != 0 {
+			return false
+		}
+		j.qLoad(0, false, n)
+		j.qLoad(1, false, m)
+		j.b(0x0F, 0x28, 0xD0)                           // movaps xmm2, xmm0
+		j.b(0x66, 0x0F, []byte{0xD8, 0xD9}[size], 0xC1) // psubus xmm0, xmm1
+		j.b(0x66, 0x0F, []byte{0xD8, 0xD9}[size], 0xCA) // psubus xmm1, xmm2
+		j.b(0x66, 0x0F, 0xEB, 0xC1)                     // por xmm0, xmm1
+		j.b(0x66, 0x0F, 0xEF, 0xD2)                     // pxor xmm2, xmm2
+		j.b(0x66, 0x0F, 0x60+byte(size), 0xC2)          // punpckl..: wider lanes
 		j.qStore(0, true, d)
 		return true
 	case insn&0xfe870fd0 == 0xf2800a10: // VMOVL
