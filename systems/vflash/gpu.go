@@ -5,6 +5,7 @@ package vflash
 // Each list starts with a header word, then commands:
 //
 //	0x09 addr     call a sub-list, 0x04 return; 0x1400FD01 end of list
+//	0x08 a b      a block of commands from a (b: its end)
 //	0xD3 + 3      fill a rectangle: y<<16|x, h<<16|w, colour
 //	0xC8 + 5      sprite: ?, y<<16|x (signed, from the screen's centre),
 //	              h<<16|w, v<<16|u in the texture, tint
@@ -150,6 +151,10 @@ func (g *gpu) run(a uint32, depth int) {
 		case op == 0x09:
 			g.run(g.rd(a)-4, depth+1)
 			a += 4
+		case op == 0x08:
+			// a block: where its commands start, then where it ends (seen
+			// only with the commands straight after: Shrek, Bratz)
+			a = g.rd(a)
 		case op == 0xd3:
 			p, s, c := g.rd(a), g.rd(a+4), g.rd(a+8)
 			a += 12
