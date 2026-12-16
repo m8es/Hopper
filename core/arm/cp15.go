@@ -155,6 +155,7 @@ func (c *CPU) cp15Write(crn, op1, crm, op2, v uint32) bool {
 			c.CPACR = v & 0x00f00000
 		}
 	case 2:
+		old := [3]uint32{c.TTBR0, c.TTBR1, c.TTBCR}
 		switch op2 {
 		case 0:
 			c.TTBR0 = v
@@ -163,7 +164,9 @@ func (c *CPU) cp15Write(crn, op1, crm, op2, v uint32) bool {
 		case 2:
 			c.TTBCR = v
 		}
-		c.FlushTLB()
+		if old != [3]uint32{c.TTBR0, c.TTBR1, c.TTBCR} {
+			c.FlushTLB()
+		}
 	case 3:
 		// (Linux writes the same value again often: set_fs on every
 		// system call; the cached translations stay right then)
@@ -201,8 +204,10 @@ func (c *CPU) cp15Write(crn, op1, crm, op2, v uint32) bool {
 		case 0:
 			c.FCSE = v
 		case 1:
-			c.CONTEXTIDR = v
-			c.FlushTLB()
+			if v != c.CONTEXTIDR {
+				c.CONTEXTIDR = v
+				c.FlushTLB()
+			}
 		case 2:
 			c.TPIDRURW = v
 		case 3:
