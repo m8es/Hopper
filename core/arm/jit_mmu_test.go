@@ -1,0 +1,146 @@
+//go:build amd64 && (linux || windows)
+
+package arm
+
+import (
+	"encoding/binary"
+	"testing"
+)
+
+// mmuMachine is a CPU with its RAM at 0x80000000 and the MMU on: virtual
+// 0x00000000-0x001FFFFF are the first two MB of RAM, and 0x40000000 shows
+// the first MB again. It runs in user mode from 0x1000.
+func mmuMachine(t *testing.T, jit, check bool, insns []uint32, fn []uint32) *CPU {
+	ram := make([]byte, 4<<20)
+	c := New(ram, 0x80000000, nil)
+	c.Reset()
+	const tt = 0x300000 // the page table's RAM offset
+	sect := func(va, pa uint32) {
+		binary.LittleEndian.PutUint32(ram[tt+(va>>20)*4:], pa&0xfff00000|3<<10|2)
+	}
+	sect(0x00000000, 0x80000000)
+	sect(0x00100000, 0x80100000)
+	sect(0x40000000, 0x80000000)
+	for i, w := range insns {
+		binary.LittleEndian.PutUint32(ram[0x1000+4*i:], w)
+	}
+	for i, w := range fn {
+		binary.LittleEndian.PutUint32(ram[0x2000+4*i:], w)
+	}
+	for i := 0; i < 64; i++ {
+		binary.LittleEndian.PutUint32(ram[0x104000+4*i:], uint32(i*i*3+11))
+	}
+	c.TTBR0 = 0x80000000 + tt
+	c.DACR = 1
+	c.SCTLR |= 1
+	c.mmuOn = true
+	c.FlushTLB()
+	c.SetCPSR(ModeUSR, 0x1f)
+	if jit {
+		if !c.EnableJITMMU() {
+			t.Skip("no translator here")
+		}
+		if check {
+			c.JITVerify(func(s string) { t.Error(s) })
+		}
+	}
+	c.R[13] = 0x00180000
+	c.Enter(0x1000)
+	c.OnUndef = func(c *CPU, pc, insn uint32) bool { t.Fatalf("undefined %08x at %#x", insn, pc); return true }
+	return c
+}
+
+// TestJITMMU: loads, stores, LDM/STM, LDRD/STRD, calls to another page and
+// code reached through a second mapping, translated with the MMU on, give
+// what the interpreter gives.
+func TestJITMMU(t *testing.T) {
+	prog := []uint32{
+		0xe3a00000, // 1000 mov r0, #0
+		0xe3a01a41, // 1004 mov r1, #0x104000
+		0xe3a06a51, // 1008 mov r6, #0x144000 (stores)
+		0xe3a02040, // 100c mov r2, #64
+		0xe92d4030, // 1010 push {r4, r5, lr}
+		0xe4913004, // 1014 ldr r3, [r1], #4
+		0xe0800003, // 1018 add r0, r0, r3
+		0xe4860004, // 101c str r0, [r6], #4
+		0xeb000375, // 1020 bl 1dfc -> a stub that goes to 0x2000
+		0xe2522001, // 1024 subs r2, r2, #1
+		0x1afffff9, // 1028 bne 1014
+		0xe8bd4030, // 102c pop {r4, r5, lr}
+		0xe1c640d0, // 1030 ldrd r4, r5, [r6]  (zeros: past the stores)
+		0xe14600f8, // 1034 strd r0, r1, [r6, #-8]
+		0xe3a0a101, // 1038 mov r10, #0x40000000
+		0xe28aaa03, // 103c add r10, r10, #0x3000
+		0xe12fff3a, // 1040 blx r10: the code at 0x3000 through the second mapping
+		0xeafffffe, // 1044 b .
+	}
+	fn := []uint32{
+		0xe0855000, // 2000 add r5, r5, r0
+		0xe1a04225, // 2004 mov r4, r5, lsr #4
+		0xe12fff1e, // 2008 bx lr
+	}
+	setup := func(c *CPU) {
+		// 0x1dfc: b 0x2000 (a jump across the page); 0x3000: a function
+		binary.LittleEndian.PutUint32(c.Ram[0x1dfc:], 0xea00007f)
+		binary.LittleEndian.PutUint32(c.Ram[0x3000:], 0xe2800007) // add r0, r0, #7
+		binary.LittleEndian.PutUint32(c.Ram[0x3004:], 0xe12fff1e) // bx lr
+	}
+	ref := mmuMachine(t, false, false, prog, fn)
+	setup(ref)
+	ref.Run(20000)
+	for _, check := range []bool{true, false} {
+		c := mmuMachine(t, true, check, prog, fn)
+		setup(c)
+		c.Run(20000)
+		if c.jit.stats.blocks == 0 {
+			t.Fatal("nothing was translated")
+		}
+		if c.R != ref.R {
+			t.Errorf("check %v: registers %x, want %x", check, c.R, ref.R)
+		}
+		if string(c.Ram[0x144000:0x144200]) != string(ref.Ram[0x144000:0x144200]) {
+			t.Errorf("check %v: the stores differ", check)
+		}
+		t.Log(c.JITStats())
+	}
+}
+
+// TestJITMMUCodeWritten: a store over translated code (in another page, as
+// a loader would write it) makes the new code run.
+func TestJITMMUCodeWritten(t *testing.T) {
+	prog := []uint32{
+		0xe3a02020, // 1000 mov r2, #32
+		0xe3a07000, // 1004 mov r7, #0
+		0xe3a05000, // 1008 mov r5, #0
+		0xeb0003fb, // 100c bl 2000
+		0xe0877000, // 1010 add r7, r7, r0
+		0xe3520010, // 1014 cmp r2, #16
+		0x03a03a02, // 1018 moveq r3, #0x2000
+		0x059f4014, // 101c ldreq r4, [pc, #20] (the new instruction)
+		0x05834000, // 1020 streq r4, [r3]
+		0xe2522001, // 1024 subs r2, r2, #1
+		0x1afffff7, // 1028 bne 1008... (back to the call)
+		0xeafffffe, // 102c b .
+		0xe1a00000, // 1030 nop
+		0xe1a00000, // 1034 nop
+		0xe3a00002, // 1038 mov r0, #2: the instruction written
+	}
+	prog[10] = 0x1afffff6 // bne 1008
+	fn := []uint32{
+		0xe3a00001, // 2000 mov r0, #1
+		0xe12fff1e, // 2004 bx lr
+	}
+	ref := mmuMachine(t, false, false, prog, fn)
+	ref.Run(5000)
+	c := mmuMachine(t, true, false, prog, fn)
+	c.Run(5000)
+	if ref.R[7] != 17*1+15*2 {
+		t.Fatalf("the interpreter's sum is %d", ref.R[7])
+	}
+	if c.jit.stats.blocks == 0 {
+		t.Fatal("nothing was translated")
+	}
+	if c.R[7] != ref.R[7] {
+		t.Errorf("translated: sum %d, want %d (%s)", c.R[7], ref.R[7], c.JITStats())
+	}
+}

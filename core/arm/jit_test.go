@@ -122,6 +122,8 @@ func TestJITForms(t *testing.T) {
 		0xe12001e3, // smulwt
 		0xe1202183, // smlawb r0, r3, r1, r2
 		0xe1402183, // smlalbb r2, r0, r3, r1
+		0xe0a02193, // umlal r2, r0, r3, r1
+		0xe0e02193, // smlal r2, r0, r3, r1
 		0xe1b84f9f, // ldrexd r4, r5, [r8]
 		0xe1a80f94, // strexd r0, r4, r5, [r8]
 		0xe320f000, // nop

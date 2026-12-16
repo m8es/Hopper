@@ -1892,6 +1892,24 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 		j.store(0, ra)
 		j.store(2, rd)
 		return true, false
+	case 5, 7: // UMLAL, SMLAL: rd:ra (high:low) plus the product
+		if rd == ra {
+			return false, false
+		}
+		j.load(0, rm, pc)
+		j.load(1, rs, pc)
+		if insn>>21&7 == 5 {
+			j.b(0xF7, 0xE1) // mul ecx
+		} else {
+			j.b(0xF7, 0xE9) // imul ecx
+		}
+		j.b(0x03, 0x83) // add eax, [ra]
+		j.m(rOff(ra))
+		j.b(0x13, 0x93) // adc edx, [rd]
+		j.m(rOff(rd))
+		j.store(0, ra)
+		j.store(2, rd)
+		return true, false
 	}
 	return false, false
 }
