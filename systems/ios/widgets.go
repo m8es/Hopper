@@ -63,6 +63,8 @@ func registerWidgets(m *Machine) {
 		o.defineHost(v[0], v[1], 4)
 	}
 	registerBarItems(m)
+	registerPopover(m)
+	registerTableView(m)
 	// no camera or photo library: apps hide their photo buttons (Brave)
 	o.hosts["UIImagePickerController"].class["isSourceTypeAvailable:"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
 	o.hosts["UIImagePickerController"].class["availableMediaTypesForSourceType:"] = func(m *Machine, self, sel uint32) { m.Ret(0) }
