@@ -62,6 +62,7 @@ const (
 	tNop        // a hint
 	tSVC        // SVC (arm: the number)
 	tADR        // rd = target
+	tTB         // TBB (arm 0) / TBH (arm 1): rd the table, reg the index
 )
 
 // thumbDecode rewrites the instruction at pc, given its halfwords; ok
@@ -256,6 +257,13 @@ func thumbDecode(pc, hw1, hw2 uint32, inIT bool) (t thumbIns, ok bool) {
 	t.size = 4
 	w := hw1<<16 | hw2
 	switch {
+	case hw1&0xfff0 == 0xe8d0 && hw2&0xffe0 == 0xf000: // TBB, TBH
+		rm := hw2 & 15
+		if rm >= 13 {
+			return t, false
+		}
+		t.kind, t.rd, t.reg, t.arm, t.pc = tTB, hw1&15, rm, hw2>>4&1, pc+4-8
+		return t, true
 	case hw1&0xfe40 == 0xe800 && hw1&0x0180 != 0 && hw1&0x0180 != 0x180: // LDM, STM (IA, DB)
 		w2, l, rn, list := hw1>>5&1, hw1>>4&1, hw1&15, hw2
 		if list&(1<<13) != 0 || rn == 15 || (l == 0 && list&(1<<15) != 0) {
@@ -684,7 +692,7 @@ func (j *jit) genThumb(ram []byte, pc uint32, shared bool) *jitResult {
 			}
 		}
 		end := false
-		if ok && inIT && (t.kind == tB || t.kind == tBL || t.kind == tBLX || t.kind == tBX) && it&7 != 0 {
+		if ok && inIT && (t.kind == tB || t.kind == tBL || t.kind == tBLX || t.kind == tBX || t.kind == tTB) && it&7 != 0 {
 			ok = false // a branch in an IT block must be its last instruction
 		}
 		if ok {
@@ -850,6 +858,28 @@ func (j *jit) thumbInsn(t thumbIns, a, cond uint32, k int) (ok, end bool) {
 			j.m(rOff(14))
 			j.d32((a + 2) | 1)
 		}
+		j.exitInterwork(k+1, false)
+		return true, cond == 0xe
+	case tTB:
+		// to the instruction after it plus twice the byte (TBB) or
+		// halfword (TBH) at Rn + Rm (Rm twice for TBH)
+		if cond != 0xe {
+			j.condSkip(cond, k+1)
+		}
+		j.load(0, t.rd, t.pc)
+		j.load(1, t.reg, t.pc)
+		if t.arm == 1 {
+			j.b(0x01, 0xC9) // add ecx, ecx
+		}
+		j.b(0x01, 0xC8) // add eax, ecx
+		j.boundsCheck(k)
+		if t.arm == 1 {
+			j.b(0x0F, 0xB7, 0x14, 0x06) // movzx edx, word [rsi+rax]
+		} else {
+			j.b(0x0F, 0xB6, 0x14, 0x06) // movzx edx, byte [rsi+rax]
+		}
+		j.b(0x8D, 0x14, 0x55) // lea edx, [rdx*2 + (a+4)|1]: still Thumb
+		j.d32((a + 4) | 1)
 		j.exitInterwork(k+1, false)
 		return true, cond == 0xe
 	case tCBZ:

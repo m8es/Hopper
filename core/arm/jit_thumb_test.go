@@ -238,3 +238,51 @@ func TestJITThumbNeonInIT(t *testing.T) {
 		}
 	}
 }
+
+// TBB and TBH, translated, go where the interpreter goes.
+func TestJITThumbTableBranch(t *testing.T) {
+	prog := []uint16{
+		0x3001,         // 1000 adds r0, #1
+		0xf000, 0x0103, // 1002 and r1, r0, #3
+		0xe8df, 0xf001, // 1006 tbb [pc, r1]
+		0x0302, 0x0504, // 100a the table: 2, 3, 4, 5
+		0x3201,         // 100e adds r2, #1
+		0x3302,         // 1010 adds r3, #2
+		0x3403,         // 1012 adds r4, #3
+		0x3504,         // 1014 adds r5, #4
+		0xe8df, 0xf011, // 1016 tbh [pc, r1, lsl #1]
+		4, 5, 6, 7, // 101a the table
+		0x3601, // 1022 adds r6, #1
+		0x3701, // 1024 adds r7, #1
+		0x3201, // 1026 adds r2, #1
+		0xe7ea, // 1028 b 1000
+	}
+	ram := make([]byte, 2<<20)
+	for i, h := range prog {
+		binary.LittleEndian.PutUint16(ram[0x1000+2*i:], h)
+	}
+	// each block is checked against the interpreter (JITVerify)
+	c := New(ram, 0, nullBus{})
+	c.SetCPSR(0x1f|0x20, 0x1f|0x20)
+	c.T = true
+	c.R[15] = 0x1000
+	if !c.EnableJIT() {
+		t.Skip("no translator here")
+	}
+	c.JITThumb(true)
+	c.JITVerify(func(s string) { t.Error(s) })
+	for i := 0; i < 2000 && c.R[0] < 1000; i++ {
+		c.Run(20)
+	}
+	if c.R[3] == 0 || c.R[6] == 0 || c.R[7] == 0 {
+		t.Errorf("not every way was taken: %x", c.R)
+	}
+	for k := range c.jit.Bailed {
+		if k>>16 == 0xe8df {
+			t.Errorf("%08x was not translated", k)
+		}
+	}
+	if c.jit.stats.ran == 0 {
+		t.Error("nothing translated ran")
+	}
+}
