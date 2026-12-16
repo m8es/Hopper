@@ -39,9 +39,7 @@ type mobigoCore struct {
 	lost        int      // evidence the program runs through blank memory
 	inCart      int      // evidence the cartridge's own program is running (not the console's menus)
 	// 48 kHz to 32 kHz
-	rsPos  float64
-	rsPrev [2]int16
-	pcm    []byte
+	rs *sincResampler
 }
 
 // MobiGo firmware sizes.
@@ -222,25 +220,13 @@ func (c *mobigoCore) saveNAND(wait bool) {
 	}
 }
 
-// resample turns the machine's 48 kHz stereo into AudioRate (32 kHz) bytes.
+// resample turns the machine's 48 kHz stereo into AudioRate (32 kHz) bytes,
+// low-passed first so that nothing above 16 kHz folds back as noise.
 func (c *mobigoCore) resample(in []int16) []byte {
-	out := c.pcm[:0]
-	step := float64(gpl16250.AudioRate) / float64(AudioRate)
-	for i := 0; i+1 < len(in); i += 2 {
-		cur := [2]int16{in[i], in[i+1]}
-		for c.rsPos < 1 {
-			f := c.rsPos
-			for ch := 0; ch < 2; ch++ {
-				v := int16(float64(c.rsPrev[ch])*(1-f) + float64(cur[ch])*f)
-				out = append(out, byte(v), byte(v>>8))
-			}
-			c.rsPos += step
-		}
-		c.rsPos--
-		c.rsPrev = cur
+	if c.rs == nil {
+		c.rs = newSincResampler(gpl16250.AudioRate, AudioRate)
 	}
-	c.pcm = out
-	return out
+	return c.rs.process(in)
 }
 
 func (s *Session) mobigoLoop() {

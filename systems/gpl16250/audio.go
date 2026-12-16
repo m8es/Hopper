@@ -92,8 +92,22 @@ type Audio struct {
 	// Out collects interleaved stereo samples at AudioRate.
 	Out []int16
 
-	mix mixCache // not saved: the mixer's working values, set up for each run
+	mix  mixCache   // not saved: the mixer's working values, set up for each run
+	fade *fadeState // not saved: channels cut off, fading out (see stopChannel)
 }
+
+// fadeState fades out what a channel was playing when it stopped, over
+// fadeLen samples (1.3 ms), instead of cutting it off: a cut at a sample
+// far from silence is a click. Games stop channels mid-sound all the time
+// (Hello Kitty and Jake leave one at -4800 and cut it).
+type fadeState struct {
+	lastL, lastR [32]int32 // each playing channel's last contribution
+	left, right  [32]int32 // what is fading
+	n            [32]int32 // samples of fade left
+	any          uint32    // channels fading
+}
+
+const fadeLen = 64
 
 func newAudio() *Audio {
 	a := &Audio{FramePhaseClock: 1}
@@ -160,20 +174,48 @@ func (a *Audio) hardwareActive(b *Bus) bool {
 	return gate && ((dacA && (spu || len(b.AudioFIFOA) != 0)) || (dacB && len(b.AudioFIFOB) != 0))
 }
 
+// fadeOut starts fading what channel i was playing (it is stopping, or
+// starting again from the top).
+func (a *Audio) fadeOut(i uint32) {
+	if a.fade == nil {
+		a.fade = &fadeState{}
+	}
+	fd := a.fade
+	if a.Ch[i].Playing && (fd.lastL[i] != 0 || fd.lastR[i] != 0) {
+		// (a fade already running on this channel is replaced: rare)
+		fd.left[i], fd.right[i], fd.n[i] = fd.lastL[i], fd.lastR[i], fadeLen
+		fd.any |= 1 << i
+	}
+	fd.lastL[i], fd.lastR[i] = 0, 0
+}
+
 func (a *Audio) startChannel(b *Bus, i uint32) {
+	a.fadeOut(i)
 	s := &a.Ch[i]
 	*s = newChannel()
 	s.Playing = true
 	s.StartSequence = b.SPUStartSeq[i]
 	s.WaveAddr = waveAddress(b, i)
 	s.EnvelopeAddr = uint32(*chReg(b, i, 8)) | uint32(*chReg(b, i, 7)&0x3f)<<16
-	s.Previous = *chReg(b, i, 9)
-	s.Current = *chReg(b, i, 0x0b)
+	if *chReg(b, i, 1)>>12&3 == 0 {
+		// software mode: the program feeds the sample register itself
+		s.Previous = *chReg(b, i, 9)
+		s.Current = *chReg(b, i, 0x0b)
+	} else {
+		// playing from memory: the latches start at the middle (silence)
+		// and take samples as the channel fetches them. Taking whatever
+		// the program left in the registers made a full-scale pop when
+		// games turn channels on before giving them a pitch (SpongeBob,
+		// Scooby-Doo, Cars 2, Chuggington, Dinosaur Train turn on 16 such
+		// channels with the registers cleared to 0, i.e. -32768).
+		*chReg(b, i, 9), *chReg(b, i, 0x0b) = 0x8000, 0x8000
+	}
 	a.ActiveChannels |= 1 << i
 	*spuCtrl(b, i>>4, 0x0f) |= chMask(i)
 }
 
 func (a *Audio) stopChannel(b *Bus, i uint32, natural bool) {
+	a.fadeOut(i)
 	a.Ch[i].Playing = false
 	a.ActiveChannels &^= 1 << i
 	m := chMask(i)
@@ -430,7 +472,6 @@ type mixCache struct {
 	rateDen     uint64
 	interpolate bool
 	volShift    int
-	saturate    bool
 	mainVolume  int32
 	rateStep    [32]uint64
 	leftGain    [32]int32
@@ -443,7 +484,6 @@ func (a *Audio) prepareMix(b *Bus) *mixCache {
 	ctl := spuCtrlR(b, 0, 0x0d)
 	c.interpolate = ctl&0x0200 == 0
 	c.volShift = [4]int{4, 2, 0, -1}[(ctl>>6)&3]
-	c.saturate = ctl&0x8000 != 0
 	c.mainVolume = int32(spuCtrlR(b, 0, 1) & 0x7f)
 	rem := c.active
 	for rem != 0 {
@@ -503,9 +543,26 @@ func (a *Audio) mixSPU(b *Bus, c *mixCache) (int32, int32) {
 			smp = (prev*int32(256-f) + smp*int32(f)) >> 8
 		}
 		smp = (smp * int32(*chReg(b, i, 5)&0x7f)) >> 7
-		left += (smp * c.leftGain[i]) >> 14
-		right += (smp * c.rightGain[i]) >> 14
+		cl, cr := (smp*c.leftGain[i])>>14, (smp*c.rightGain[i])>>14
+		left += cl
+		right += cr
+		if fd := a.fade; fd != nil {
+			fd.lastL[i], fd.lastR[i] = cl, cr
+		}
 		a.serviceEnvelope(b, i)
+	}
+	if fd := a.fade; fd != nil && fd.any != 0 {
+		rem := fd.any
+		for rem != 0 {
+			i := uint32(bits.TrailingZeros32(rem))
+			rem &= rem - 1
+			fd.n[i]--
+			left += fd.left[i] * fd.n[i] / fadeLen
+			right += fd.right[i] * fd.n[i] / fadeLen
+			if fd.n[i] == 0 {
+				fd.any &^= 1 << i
+			}
+		}
 	}
 	if wl := spuCtrlR(b, 0, 0x10); wl != 0 {
 		left += int32(int16(wl ^ 0x8000))
@@ -522,11 +579,12 @@ func (a *Audio) mixSPU(b *Bus, c *mixCache) (int32, int32) {
 	}
 	left = (left * c.mainVolume) >> 7
 	right = (right * c.mainVolume) >> 7
-	if c.saturate {
-		left, right = clamp32(left), clamp32(right)
-	}
-	left = int32(int16(uint16(left)))
-	right = int32(int16(uint16(right)))
+	// Sums past full scale are held there, whether or not the game asked
+	// for saturation (control bit 15). Without it the sum would wrap to
+	// the other end, a loud crack: the MobiGo 1 firmware sets a main
+	// volume (0x57) at which Chuggington and Disney Princess reach it,
+	// with bit 15 off.
+	left, right = clamp32(left), clamp32(right)
 	// the output latches: no interrupt or memory window depends on them
 	b.MMIO[0x7b92-mmioBase] = uint16(left)
 	b.MMIO[0x7b93-mmioBase] = uint16(right)
