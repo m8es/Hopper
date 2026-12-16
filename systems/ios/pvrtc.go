@@ -3,6 +3,11 @@ package ios
 // PVRTC (PowerVR texture compression, version 1) decoding, 4 and 2 bits
 // per pixel, into RGBA rows.
 
+import (
+	"runtime"
+	"sync"
+)
+
 func pvrTwiddle(ySize, xSize, y, x int) int {
 	minDim, maxVal := xSize, y
 	if ySize < xSize {
@@ -156,47 +161,71 @@ func decodePVRTC(data []byte, w, h int, two bool) []byte {
 	}
 	// the interpolated colours are recomputed for every pixel; a block's
 	// colour sits at its centre
-	for y := 0; y < h; y++ {
-		py := y - bh/2
-		by0 := floorDiv(py, bh)
-		fy := py - by0*bh
-		by0 = (by0%nby + nby) % nby
-		by1 := (by0 + 1) % nby
-		for x := 0; x < w; x++ {
-			px := x - bw/2
-			bx0 := floorDiv(px, bw)
-			fx := px - bx0*bw
-			bx0 = (bx0%nbx + nbx) % nbx
-			bx1 := (bx0 + 1) % nbx
-			p, q := &blocks[by0*nbx+bx0], &blocks[by0*nbx+bx1]
-			r, s := &blocks[by1*nbx+bx0], &blocks[by1*nbx+bx1]
-			wp, wq := (bw-fx)*(bh-fy), fx*(bh-fy)
-			wr, ws := (bw-fx)*fy, fx*fy
-			var ca, cb [4]int
-			for k := 0; k < 4; k++ {
-				ca[k] = p.a[k]*wp + q.a[k]*wq + r.a[k]*wr + s.a[k]*ws
-				cb[k] = p.b[k]*wp + q.b[k]*wq + r.b[k]*wr + s.b[k]*ws
+	// x*255/(31*tot) and x*255/(15*tot) as multiplications (pvrDiv)
+	tot := bw * bh * 8
+	mc, ma := pvrMagic(31*tot), pvrMagic(15*tot)
+	rows := func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			py := y - bh/2
+			by0 := floorDiv(py, bh)
+			fy := py - by0*bh
+			by0 = (by0%nby + nby) % nby
+			by1 := (by0 + 1) % nby
+			for x := 0; x < w; x++ {
+				px := x - bw/2
+				bx0 := floorDiv(px, bw)
+				fx := px - bx0*bw
+				bx0 = (bx0%nbx + nbx) % nbx
+				bx1 := (bx0 + 1) % nbx
+				p, q := &blocks[by0*nbx+bx0], &blocks[by0*nbx+bx1]
+				r, s := &blocks[by1*nbx+bx0], &blocks[by1*nbx+bx1]
+				wp, wq := (bw-fx)*(bh-fy), fx*(bh-fy)
+				wr, ws := (bw-fx)*fy, fx*fy
+				var ca, cb [4]int
+				for k := 0; k < 4; k++ {
+					ca[k] = p.a[k]*wp + q.a[k]*wq + r.a[k]*wr + s.a[k]*ws
+					cb[k] = p.b[k]*wp + q.b[k]*wq + r.b[k]*wr + s.b[k]*ws
+				}
+				mv := int(modv[y*pw+x])
+				punch := mv == 10
+				if punch {
+					mv = 4
+				}
+				o := (y*w + x) * 4
+				for k := 0; k < 3; k++ {
+					v := pvrDiv(ca[k]*(8-mv)+cb[k]*mv, mc)
+					out[o+k] = byte(min(v, 255))
+				}
+				a := pvrDiv(ca[3]*(8-mv)+cb[3]*mv, ma)
+				if punch {
+					a = 0
+				}
+				out[o+3] = byte(min(a, 255))
 			}
-			mv := int(modv[y*pw+x])
-			punch := mv == 10
-			if punch {
-				mv = 4
-			}
-			tot := bw * bh * 8
-			o := (y*w + x) * 4
-			for k := 0; k < 3; k++ {
-				v := (ca[k]*(8-mv) + cb[k]*mv) * 255 / (31 * tot)
-				out[o+k] = byte(min(v, 255))
-			}
-			a := (ca[3]*(8-mv) + cb[3]*mv) * 255 / (15 * tot)
-			if punch {
-				a = 0
-			}
-			out[o+3] = byte(min(a, 255))
 		}
+	}
+	// big textures (level loads) in bands, side by side
+	if n := min(runtime.NumCPU(), 8, h/32); w*h >= 1<<16 && n > 1 {
+		var wg sync.WaitGroup
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func(y0, y1 int) {
+				defer wg.Done()
+				rows(y0, y1)
+			}(h*i/n, h*(i+1)/n)
+		}
+		wg.Wait()
+	} else {
+		rows(0, h)
 	}
 	return out
 }
+
+// pvrMagic and pvrDiv work x*255/den out with a multiplication: exact for
+// every x a block's colours can make (checked in TestPVRDiv).
+func pvrMagic(den int) uint64 { return (1<<40 + uint64(den) - 1) / uint64(den) }
+
+func pvrDiv(x int, magic uint64) int { return int(uint64(x) * 255 * magic >> 40) }
 
 func floorDiv(a, b int) int {
 	q := a / b

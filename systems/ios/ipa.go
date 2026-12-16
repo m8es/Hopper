@@ -113,6 +113,14 @@ func (a *App) ReadFile(name string) ([]byte, error) {
 		return nil, err
 	}
 	defer r.Close()
+	if n := f.UncompressedSize64; n > 0 && n < 1<<30 {
+		// the whole file in one go (ReadAll grows its buffer step by step)
+		b := make([]byte, n)
+		if _, err := io.ReadFull(r, b); err != nil {
+			return nil, err
+		}
+		return b, nil
+	}
 	return io.ReadAll(r)
 }
 
