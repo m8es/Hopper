@@ -2509,6 +2509,7 @@ var jitMismatchHook func(ram []byte, r [16]uint32, cpsr uint32)
 // interpreter and tell report of differences (slow: for tests).
 func (c *CPU) JITVerify(report func(string)) {
 	if c.jit != nil {
+		c.jit.forgetAll() // (blocks already linked would run on past their end)
 		c.jit.verify = report
 		c.jit.Bailed = map[uint32]int{}
 	}
