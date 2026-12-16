@@ -56,3 +56,24 @@ func TestSincResampler(t *testing.T) {
 		t.Errorf("20 kHz came through at %d", p)
 	}
 }
+
+// Up from a lower rate (the V.Reader's and the InnoTab's) keeps a tone too.
+func TestSincResamplerUp(t *testing.T) {
+	r := newSincResampler(22050, 32000)
+	in := make([]int16, 2*22050)
+	for i := 0; i < 22050; i++ {
+		v := int16(10000 * math.Sin(2*math.Pi*1000*float64(i)/22050))
+		in[2*i], in[2*i+1] = v, v
+	}
+	b := r.process(in)
+	if n := len(b) / 4; n < 31900 || n > 32000 {
+		t.Fatalf("%d samples", n)
+	}
+	var s []int16
+	for i := 0; i+1 < len(b); i += 2 {
+		s = append(s, int16(binary.LittleEndian.Uint16(b[i:])))
+	}
+	if p := peakOf(s, 2000); p < 9800 || p > 10200 {
+		t.Errorf("peak %d", p)
+	}
+}
