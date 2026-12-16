@@ -378,3 +378,75 @@ func (m *MachO) bind(b []byte, weak, lazy bool) error {
 	}
 	return nil
 }
+
+// machoSlice finds, in the start of an executable, where the 32-bit ARM
+// code Hopper runs begins (the same slice ParseMachO picks): 0 for a thin
+// file; ok false when the fat header names none.
+func machoSlice(b []byte) (uint64, bool) {
+	if len(b) < 8 || binary.BigEndian.Uint32(b) != fatMagic {
+		return 0, true
+	}
+	n := binary.BigEndian.Uint32(b[4:])
+	best, bestRank := uint64(0), -1
+	for i := uint32(0); i < n && 8+20*i+20 <= uint32(len(b)); i++ {
+		e := b[8+20*i:]
+		cpu, sub := binary.BigEndian.Uint32(e), binary.BigEndian.Uint32(e[4:])
+		if cpu != cpuTypeARM {
+			continue
+		}
+		rank := map[uint32]int{cpuSubtypeV7: 3, cpuSubtypeV7S: 2, cpuSubtypeV6: 1}[sub]
+		if rank > bestRank {
+			best, bestRank = uint64(binary.BigEndian.Uint32(e[8:])), rank
+		}
+	}
+	return best, bestRank >= 0
+}
+
+// machoHeaderNeed says how much of the file's start holds the chosen
+// slice's header and load commands, or done when that can't be known
+// (not a Mach-O, no ARM slice).
+func machoHeaderNeed(b []byte) (uint64, bool) {
+	off, ok := machoSlice(b)
+	if !ok {
+		return 0, true
+	}
+	if uint64(len(b)) < off+28 {
+		return off + 4096, false
+	}
+	h := b[off:]
+	if binary.LittleEndian.Uint32(h) != machoMagic32 {
+		return 0, true
+	}
+	return off + 28 + uint64(binary.LittleEndian.Uint32(h[20:])), false // sizeofcmds
+}
+
+// machoEncrypted reports whether the chosen slice's code is still
+// encrypted (LC_ENCRYPTION_INFO with a non-zero cryptid), from the
+// header and load commands at the start of the file.
+func machoEncrypted(b []byte) bool {
+	off, ok := machoSlice(b)
+	if !ok || uint64(len(b)) < off+28 {
+		return false
+	}
+	h := b[off:]
+	le := binary.LittleEndian
+	if le.Uint32(h) != machoMagic32 {
+		return false
+	}
+	ncmds := le.Uint32(h[16:])
+	p := uint32(28)
+	for i := uint32(0); i < ncmds; i++ {
+		if uint64(p)+8 > uint64(len(h)) {
+			return false
+		}
+		cmd, size := le.Uint32(h[p:]), le.Uint32(h[p+4:])
+		if size < 8 || uint64(p)+uint64(size) > uint64(len(h)) {
+			return false
+		}
+		if cmd == lcEncryption && size >= 20 && le.Uint32(h[p+16:]) != 0 {
+			return true
+		}
+		p += size
+	}
+	return false
+}
