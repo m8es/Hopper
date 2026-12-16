@@ -2782,20 +2782,42 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 				j.b(0x2D)
 				j.d32(words * 4)
 			}
-			j.b(0x89, 0xC2) // mov edx, eax
-			j.b(0x81, 0xC2) // add edx, 4*words - 4
-			j.d32(4*words - 4)
-			j.jcc(0x82, -1-k)
-			j.b(0x39, 0xFA) // cmp edx, edi
-			j.jcc(0x87, -1-k)
-			j.guardCheck(k)
-			if w {
-				if p {
-					j.store(0, rn)
-				} else {
-					j.b(0x8D, 0x90) // lea edx, [rax+4*words]
-					j.d32(words * 4)
+			if j.mmu {
+				// aligned, all in one page
+				j.b(0xA8, 0x03)   // test al, 3
+				j.jcc(0x85, -1-k) // jnz
+				j.b(0x89, 0xC2)   // mov edx, eax
+				j.b(0x81, 0xE2)   // and edx, 0xfff
+				j.d32(0xfff)
+				j.b(0x81, 0xFA) // cmp edx, 0x1000-4*words
+				j.d32(0x1000 - 4*words)
+				j.jcc(0x87, -1-k) // ja
+				j.mmuProbe(k, !l, 0)
+				if w { // from the address (R8D), not the RAM offset
+					if p {
+						j.b(0x44, 0x89, 0xC2) // mov edx, r8d
+					} else {
+						j.b(0x41, 0x8D, 0x90) // lea edx, [r8+4*words]
+						j.d32(words * 4)
+					}
 					j.store(2, rn)
+				}
+			} else {
+				j.b(0x89, 0xC2) // mov edx, eax
+				j.b(0x81, 0xC2) // add edx, 4*words - 4
+				j.d32(4*words - 4)
+				j.jcc(0x82, -1-k)
+				j.b(0x39, 0xFA) // cmp edx, edi
+				j.jcc(0x87, -1-k)
+				j.guardCheck(k)
+				if w {
+					if p {
+						j.store(0, rn)
+					} else {
+						j.b(0x8D, 0x90) // lea edx, [rax+4*words]
+						j.d32(words * 4)
+						j.store(2, rn)
+					}
 				}
 			}
 			for i := uint32(0); i < regs; i++ {

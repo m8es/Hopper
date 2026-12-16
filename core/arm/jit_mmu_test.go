@@ -176,3 +176,36 @@ func TestJITMMUExclusive(t *testing.T) {
 		}
 	}
 }
+
+// TestJITMMUVFPMultiple: VLDM/VSTM with write-back and VPUSH/VPOP.
+func TestJITMMUVFPMultiple(t *testing.T) {
+	prog := []uint32{
+		0xe3a06951, // 1000 mov r6, #0x144000
+		0xe3a01941, // 1004 mov r1, #0x104000
+		0xe3a02014, // 1008 mov r2, #20
+		0xecb10b08, // 100c vldmia r1!, {d0-d3}
+		0xed2d0b08, // 1010 vpush {d0-d3}
+		0xecbd4b08, // 1014 vpop {d4-d7}
+		0xeca64b08, // 1018 vstmia r6!, {d4-d7}
+		0xe2522001, // 101c subs r2, r2, #1
+		0x1afffff9, // 1020 bne 100c
+		0xeafffffe, // 1024 b .
+	}
+	for _, check := range []bool{true, false} {
+		ref := mmuMachine(t, false, false, prog, nil)
+		ref.CPACR, ref.FPEXC = 0xf00000, 1<<30
+		ref.Run(2000)
+		c := mmuMachine(t, true, check, prog, nil)
+		c.CPACR, c.FPEXC = 0xf00000, 1<<30
+		c.Run(2000)
+		if string(ref.Ram[0x144000:0x144000+640]) != string(ref.Ram[0x104000:0x104000+640]) || ref.R[15] != 0x1024 {
+			t.Fatalf("the program did not run as meant: r %x", ref.R)
+		}
+		if string(c.Ram[0x144000:0x144000+640]) != string(ref.Ram[0x144000:0x144000+640]) || c.R != ref.R {
+			t.Errorf("check %v: r %x, want %x", check, c.R, ref.R)
+		}
+		if check && len(c.jit.Bailed) != 0 {
+			t.Errorf("not translated: %v", c.jit.Bailed)
+		}
+	}
+}
