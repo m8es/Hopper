@@ -20,6 +20,14 @@ func (m *Machine) ScreenSize() (w, h int) {
 	return
 }
 
+// ramWritten tells the CPU that a device wrote n bytes of RAM at phys (its
+// translated code from there, if any, is stale).
+func (m *Machine) ramWritten(phys uint32, n int) {
+	if n > 0 {
+		m.CPU.RAMWritten(phys-RAMBase, uint32(n))
+	}
+}
+
 func (m *Machine) ramAt(phys uint32, n int) []byte {
 	o := phys - RAMBase
 	if o >= uint32(len(m.RAM)) || int(o)+n > len(m.RAM) {

@@ -253,6 +253,7 @@ func (m *Machine) dmaRun(ch *dmaCh) {
 		ch.waiting = false
 		if buf := m.ramAt(ch.dst, n); buf != nil {
 			copy(buf, m.spi0rx[:n])
+			m.ramWritten(ch.dst, n)
 		}
 		m.spi0rx = m.spi0rx[n:]
 		done()
@@ -273,6 +274,7 @@ func (m *Machine) dmaRun(ch *dmaCh) {
 					buf[i] = 0
 				}
 			}
+			m.ramWritten(ch.dst, n)
 		}
 		ch.mode |= 1<<16 | 1<<19
 		ch.doneAt = m.NowNS + uint64(n)*1e9/(AudioRate*4)
@@ -282,6 +284,7 @@ func (m *Machine) dmaRun(ch *dmaCh) {
 			for i := range buf {
 				buf[i] = 0
 			}
+			m.ramWritten(ch.dst, n)
 		}
 		done()
 	default:

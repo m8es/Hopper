@@ -414,6 +414,20 @@ func (c *CPU) codeStore(o, n, v uint32) {
 	}
 }
 
+// RAMWritten tells the CPU that a device wrote n bytes of its RAM at offset
+// off (a DMA transfer): translated code that came from there is forgotten.
+func (c *CPU) RAMWritten(off, n uint32) {
+	if c.jitCode == nil || n == 0 {
+		return
+	}
+	for p := off >> 12; p <= (off+n-1)>>12 && int(p) < len(c.jitCode); p++ {
+		if c.jitCode[p] != 0 {
+			lo, hi := max(off, p<<12), min(off+n, (p+1)<<12)
+			c.jitCodeWrite(lo, hi-lo)
+		}
+	}
+}
+
 // user-mode forced access (LDRT/STRT)
 func (c *CPU) asUser(f func() bool) bool {
 	p := c.priv
