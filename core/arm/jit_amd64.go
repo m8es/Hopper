@@ -1743,6 +1743,17 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 			return false, false
 		}
 		j.load(0, rn, pc)
+		if j.mmu {
+			j.mmuSpan(k, false, 4)
+			j.b(0x8B, 0x14, 0x06) // mov edx, [rsi+rax]
+			j.store(2, rt)
+			j.b(0x48, 0x89, 0x93) // mov [exclVal], rdx
+			j.m(uint32(offEV))
+			j.b(0x44, 0x89, 0x83) // mov [exclAddr], r8d: the virtual address
+			j.m(uint32(offXA))
+			j.flagImm(offXV, 1)
+			return true, false
+		}
 		j.boundsCheck(k)
 		j.b(0x8B, 0x14, 0x06)
 		j.store(2, rt)
@@ -1759,6 +1770,34 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 			return false, false
 		}
 		j.load(0, rn, pc)
+		if j.mmu {
+			if j.shared {
+				return false, false
+			}
+			// (one processor: a plain store, as the interpreter does)
+			j.mmuSpan(k, true, 4)
+			j.b(0x80, 0xBB) // cmp byte [exclValid], 0
+			j.m(uint32(offXV))
+			j.b(0)
+			f1 := j.js(0x74)      // je fail
+			j.b(0x44, 0x3B, 0x83) // cmp r8d, [exclAddr]
+			j.m(uint32(offXA))
+			f2 := j.js(0x75)      // jne fail
+			j.load(1, rt, pc)     // ecx: the value
+			j.b(0x89, 0x0C, 0x06) // mov [rsi+rax], ecx
+			j.b(0xC7, 0x83)       // mov dword [rd], 0
+			j.m(rOff(rd))
+			j.d32(0)
+			done := j.js(0xEB)
+			j.land(f1)
+			j.land(f2)
+			j.b(0xC7, 0x83) // fail: mov dword [rd], 1
+			j.m(rOff(rd))
+			j.d32(1)
+			j.land(done)
+			j.flagImm(offXV, 0)
+			return true, false
+		}
 		j.boundsCheck(k)
 		j.b(0x80, 0xBB) // cmp byte [exclValid], 0
 		j.m(uint32(offXV))

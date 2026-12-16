@@ -56,8 +56,8 @@ func mmuMachine(t *testing.T, jit, check bool, insns []uint32, fn []uint32) *CPU
 func TestJITMMU(t *testing.T) {
 	prog := []uint32{
 		0xe3a00000, // 1000 mov r0, #0
-		0xe3a01a41, // 1004 mov r1, #0x104000
-		0xe3a06a51, // 1008 mov r6, #0x144000 (stores)
+		0xe3a01941, // 1004 mov r1, #0x104000
+		0xe3a06951, // 1008 mov r6, #0x144000 (stores)
 		0xe3a02040, // 100c mov r2, #64
 		0xe92d4030, // 1010 push {r4, r5, lr}
 		0xe4913004, // 1014 ldr r3, [r1], #4
@@ -88,6 +88,9 @@ func TestJITMMU(t *testing.T) {
 	ref := mmuMachine(t, false, false, prog, fn)
 	setup(ref)
 	ref.Run(20000)
+	if binary.LittleEndian.Uint32(ref.Ram[0x144000:]) == 0 || ref.R[15] != 0x1044 {
+		t.Fatalf("the program did not run as meant: r %x", ref.R)
+	}
 	for _, check := range []bool{true, false} {
 		c := mmuMachine(t, true, check, prog, fn)
 		setup(c)
@@ -142,5 +145,34 @@ func TestJITMMUCodeWritten(t *testing.T) {
 	}
 	if c.R[7] != ref.R[7] {
 		t.Errorf("translated: sum %d, want %d (%s)", c.R[7], ref.R[7], c.JITStats())
+	}
+}
+
+// TestJITMMUExclusive: an atomic add loop (LDREX/STREX) with the MMU on.
+func TestJITMMUExclusive(t *testing.T) {
+	prog := []uint32{
+		0xe3a06951, // 1000 mov r6, #0x144000
+		0xe3a02064, // 1004 mov r2, #100
+		0xe1963f9f, // 1008 ldrex r3, [r6]
+		0xe2833003, // 100c add r3, r3, #3
+		0xe1864f93, // 1010 strex r4, r3, [r6]
+		0xe3540000, // 1014 cmp r4, #0
+		0x1afffffa, // 1018 bne 1008
+		0xe2522001, // 101c subs r2, r2, #1
+		0x1afffff8, // 1020 bne 1008
+		0xeafffffe, // 1024 b .
+	}
+	for _, check := range []bool{true, false} {
+		ref := mmuMachine(t, false, false, prog, nil)
+		ref.Run(5000)
+		c := mmuMachine(t, true, check, prog, nil)
+		c.Run(5000)
+		got := binary.LittleEndian.Uint32(c.Ram[0x144000:])
+		if want := binary.LittleEndian.Uint32(ref.Ram[0x144000:]); got != want || want != 300 {
+			t.Errorf("check %v: %d, want %d (300)", check, got, want)
+		}
+		if c.jit.Bailed != nil && (c.jit.Bailed[0x01900f90] != 0 || c.jit.Bailed[0x01800f90] != 0) {
+			t.Errorf("not translated: %v", c.jit.Bailed)
+		}
 	}
 }
