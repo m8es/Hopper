@@ -1719,7 +1719,11 @@ func (j *jit) mulOrMisc(insn, pc uint32, k int) (ok, end bool) {
 			j.b(0x2B, 0x83)
 			j.m(rOff(rm))
 		}
-		j.boundsCheck(k)
+		if j.mmu {
+			j.mmuSpan(k, insn&0x20 != 0, 8)
+		} else {
+			j.boundsCheck(k)
+		}
 		if insn&0x20 == 0 {
 			j.b(0x8B, 0x14, 0x06)    // mov edx, [rsi+rax]
 			j.b(0x8B, 0x4C, 0x06, 4) // mov ecx, [rsi+rax+4]
@@ -2677,7 +2681,15 @@ func (j *jit) vfp(insn, pc uint32, k int) (ok, end bool) {
 					j.d32(imm8 * 4)
 				}
 			}
-			j.boundsCheck(k)
+			if j.mmu {
+				n := uint32(4)
+				if dbl {
+					n = 8
+				}
+				j.mmuSpan(k, !l, n)
+			} else {
+				j.boundsCheck(k)
+			}
 			rex := []byte{}
 			if dbl {
 				rex = []byte{0x48}

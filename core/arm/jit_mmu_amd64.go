@@ -25,8 +25,8 @@ import "unsafe"
 //     its write-TLB entries marked as not plain RAM (off with bit 0 set),
 //     so every store to it, translated or interpreted, goes the slow way,
 //     where the blocks it touches are forgotten (jitCodeWrite).
-//   - What is not done this way yet (LDRD/STRD, exclusives, SWP, VFP and
-//     NEON loads and stores) ends the block, for the interpreter.
+//   - What is not done this way yet (exclusives, SWP, VLDM/VSTM and NEON
+//     loads and stores) ends the block, for the interpreter.
 
 // jitCallMMU is jitCall that also checks a block's page and privilege
 // before going on into it (jit_amd64.s).
@@ -198,6 +198,22 @@ func (j *jit) mmuForget() {
 	}
 	clear(j.paVA)
 	clear(j.meta)
+}
+
+// mmuSpan: mmuProbe for n bytes (4 or 8) at EAX, which must be word-aligned
+// and, for 8, within one page (else the block leaves). Uses EDX too.
+func (j *jit) mmuSpan(k int, write bool, n uint32) {
+	j.b(0xA8, 0x03)   // test al, 3
+	j.jcc(0x85, -1-k) // jnz
+	if n > 4 {
+		j.b(0x89, 0xC2) // mov edx, eax
+		j.b(0x81, 0xE2) // and edx, 0xfff
+		j.d32(0xfff)
+		j.b(0x81, 0xFA) // cmp edx, 0x1000-n
+		j.d32(0x1000 - n)
+		j.jcc(0x87, -1-k) // ja
+	}
+	j.mmuProbe(k, write, 0)
 }
 
 // mmuProbe writes the TLB lookup of a load (or store, write) of size bytes
