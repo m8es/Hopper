@@ -11,7 +11,8 @@ package vflash
 //	0x87          texture position y<<12|x; 0x8F the CLUT's; 0x86 format
 //	0x96          flush: the frame is finished (see vblank)
 //	0x20nnnnnn    register writes (n 16-bit values follow)
-//	0x0A / 0x44   vertex buffer and indexed triangles (3D: not drawn yet)
+//	0x0A / 0x40 / 0x44   vertex buffer, strips and triangle lists (3D: see
+//	              gpu3d.go)
 //
 // Texture memory is 2048 bytes a line (1024 16-bit pixels), in tiles of 64
 // bytes by 8 lines, held in RAM from 0x0FFD0000 on.
@@ -30,6 +31,9 @@ type gpu struct {
 	// whether a frame without them was finished since
 	spriteAge int
 	plain     bool
+	// 3D (gpu3d.go): its registers and depth buffer (not kept in save
+	// states: games set the registers again each frame)
+	g3 *gpu3D
 }
 
 // vblank is called once a video frame. Frames are normally shown when a
@@ -129,9 +133,20 @@ func (g *gpu) run(a uint32, depth int) {
 		case w == 0x1400fd01, op == 0x04:
 			return
 		case op == 0x0a:
+			g.d3().vb = g.rd(a)
 			a += 4
-		case op == 0x44:
-			a += 4 * (((w & 0xffff) + 1) / 2)
+		case op == 0x44 || op == 0x40:
+			// 0x40 a strip, 0x44 a list; bit 22: n halfword indices into
+			// the vertex buffer, else n vertices inline (5 words each)
+			k := w & 0xffff
+			strip := op == 0x40
+			if w&0x400000 != 0 {
+				g.indexed(a, k, strip)
+			} else {
+				g.inline(a, k, strip)
+				k *= 10
+			}
+			a += 4 * ((k + 1) / 2)
 		case op == 0x09:
 			g.run(g.rd(a)-4, depth+1)
 			a += 4
@@ -139,6 +154,9 @@ func (g *gpu) run(a uint32, depth int) {
 			p, s, c := g.rd(a), g.rd(a+4), g.rd(a+8)
 			a += 12
 			g.fill(int(p&0xffff), int(p>>16), int(s&0xffff), int(s>>16), uint16(c))
+			if p == 0 && int(s&0xffff) >= ScreenW && int(s>>16) >= ScreenH {
+				g.d3().clearDepth() // a whole-screen clear starts a frame
+			}
 		case op == 0xc8:
 			cnt := w & 0xff
 			if cnt >= 5 {
@@ -152,6 +170,9 @@ func (g *gpu) run(a uint32, depth int) {
 		case op == 0x8f:
 			g.clutX, g.clutY = w&0xfff, w>>12&0xfff
 		case op == 0x96:
+			if g.g3 != nil {
+				g.g3.clearDepth()
+			}
 			if g.drawn > 0 {
 				g.shot = g.fb
 				g.frames++
@@ -160,11 +181,9 @@ func (g *gpu) run(a uint32, depth int) {
 			} else {
 				g.plain = true
 			}
-		case op == 0x20 || op == 0x40:
+		case op == 0x20:
 			k := w & 0xffff
-			if op == 0x40 {
-				k *= 10 // vertices of 5 words
-			}
+			g.reg3D(w>>16&0xff, a, k)
 			a += 4 * ((k + 1) / 2)
 		case op >= 0x80 && op <= 0x95, op == 0x1c, op == 0x1d, op == 0x1e:
 		default:
