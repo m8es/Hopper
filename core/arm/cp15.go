@@ -165,8 +165,12 @@ func (c *CPU) cp15Write(crn, op1, crm, op2, v uint32) bool {
 		}
 		c.FlushTLB()
 	case 3:
-		c.DACR = v
-		c.FlushTLB()
+		// (Linux writes the same value again often: set_fs on every
+		// system call; the cached translations stay right then)
+		if v != c.DACR {
+			c.DACR = v
+			c.FlushTLB()
+		}
 	case 5:
 		if op2 == 0 {
 			c.DFSR = v
