@@ -526,6 +526,31 @@ func registerNativeActivity(m *Machine) {
 	reg("_ANativeActivity_showSoftInput", func(m *Machine) {})
 	reg("_ANativeActivity_hideSoftInput", func(m *Machine) {})
 
+	// sensors: a manager with none (the bike is the game's input; Unity
+	// asks for the accelerometer and gyroscope and does without)
+	var sensorMgr uint32
+	reg("_ASensorManager_getInstance", func(m *Machine) {
+		if sensorMgr == 0 {
+			sensorMgr = m.malloc(16)
+		}
+		m.Ret(sensorMgr)
+	})
+	reg("_ASensorManager_getInstanceForPackage", m.importFn("_ASensorManager_getInstance"))
+	reg("_ASensorManager_getDefaultSensor", func(m *Machine) { m.Ret(0) })
+	reg("_ASensorManager_getSensorList", func(m *Machine) {
+		if p := m.Arg(1); p != 0 {
+			m.w32(p, 0)
+		}
+		m.Ret(0)
+	})
+	reg("_ASensorManager_createEventQueue", func(m *Machine) { m.Ret(m.malloc(16)) })
+	reg("_ASensorManager_destroyEventQueue", func(m *Machine) { m.Ret(0) })
+	reg("_ASensorEventQueue_enableSensor", func(m *Machine) { m.Ret(0xffffffff) })
+	reg("_ASensorEventQueue_disableSensor", func(m *Machine) { m.Ret(0) })
+	reg("_ASensorEventQueue_setEventRate", func(m *Machine) { m.Ret(0) })
+	reg("_ASensorEventQueue_hasEvents", func(m *Machine) { m.Ret(0) })
+	reg("_ASensorEventQueue_getEvents", func(m *Machine) { m.Ret(0) })
+
 	// configuration: a landscape tablet, English (US)
 	reg("_AConfiguration_new", func(m *Machine) { m.Ret(m.malloc(64)) })
 	reg("_AConfiguration_delete", func(m *Machine) {})
