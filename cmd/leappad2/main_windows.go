@@ -738,9 +738,16 @@ func main() {
 		compositor := pDwmFlush.Find() == nil
 		for {
 			if compositor && hwndPlay != 0 && app.Sess != nil {
+				t0 := time.Now()
 				if r, _, _ := pDwmFlush.Call(); r != 0 {
 					compositor = false
 					continue
+				}
+				if time.Since(t0) < time.Millisecond {
+					// nothing to wait for: the compositor isn't composing
+					// (a borderless full-screen window can bypass it), so
+					// DwmFlush returns at once; don't spin a core on it
+					time.Sleep(time.Millisecond)
 				}
 				if count, hz := dwmRefresh(); app.NewFrameCounted(count, hz) {
 					pInvalidateRect.Call(hwndPlay, 0, 0)

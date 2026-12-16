@@ -31,6 +31,10 @@ type dispStats struct {
 // PresentInfo, when set, says how the window puts pictures on the screen.
 var PresentInfo func() string
 
+// SoundInfo, when set, says how the sound output fared since it was last
+// asked (for the "display:" lines).
+var SoundInfo func() string
+
 // newPicture notes a new picture going up at refresh tick (fmu held).
 func (d *dispStats) newPicture(tick uint64, locked bool) {
 	if d.lastTick != 0 && tick > d.lastTick {
@@ -97,6 +101,9 @@ func (s *Session) Painted(took time.Duration) {
 		}
 		if PresentInfo != nil {
 			b.WriteString("; " + PresentInfo())
+		}
+		if SoundInfo != nil {
+			b.WriteString("; " + SoundInfo())
 		}
 		line = b.String()
 		*d = dispStats{lastTick: d.lastTick, since: time.Now(), gc: counts}
@@ -175,6 +182,9 @@ func (s *Session) consolePainted(took time.Duration) {
 		fmt.Fprintf(&b, "; drawing %.1f ms avg, %.1f max, %d over a refresh; speed %.3f", float64(d.paintSum)/float64(d.paintN)/1e6, float64(d.paintMax)/1e6, d.paintLate, s.Speed())
 		if PresentInfo != nil {
 			b.WriteString("; " + PresentInfo())
+		}
+		if SoundInfo != nil {
+			b.WriteString("; " + SoundInfo())
 		}
 		line = b.String()
 		*d = dispStats{lastTick: d.lastTick, since: time.Now()}
