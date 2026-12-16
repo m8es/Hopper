@@ -81,3 +81,65 @@ func TestUpdateFlow(t *testing.T) {
 		t.Fatalf("a mismatching download was accepted: %s", s.status)
 	}
 }
+
+// Earlier versions are listed newest first (only full releases with both
+// files, older than this one), and the picked one is downloaded and checked.
+func TestOlderVersions(t *testing.T) {
+	program := []byte("an older hopper")
+	sum := sha256.Sum256(program)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/test/hopper/releases":
+			rel := func(tag string, pre, files bool) string {
+				as := ""
+				if files {
+					as = fmt.Sprintf(`{"name":"Hopper.exe","browser_download_url":"%s/exe","size":%d},{"name":"Hopper.exe.sha256","browser_download_url":"%s/sum"}`, srv.URL, len(program), srv.URL)
+				}
+				return fmt.Sprintf(`{"tag_name":"%s","prerelease":%v,"assets":[%s]}`, tag, pre, as)
+			}
+			fmt.Fprintf(w, "[%s,%s,%s,%s,%s,%s]",
+				rel("v99.0.0", false, true),   // newer: not listed
+				rel("v0.0.9", false, true),    //
+				rel("v0.0.10", false, true),   // (newest first: 0.0.10 before 0.0.9)
+				rel("v0.0.8", true, true),     // a pre-release
+				rel("v0.0.7", false, false),   // without its files
+				rel("v"+Version, false, true)) // this one
+		case "/exe":
+			w.Write(program)
+		case "/sum":
+			fmt.Fprint(w, hex.EncodeToString(sum[:])+"  Hopper.exe\n")
+		}
+	}))
+	defer srv.Close()
+	oldAPI, oldRepo := updateAPI, UpdateRepo
+	updateAPI, UpdateRepo = srv.URL, "test/hopper"
+	defer func() { updateAPI, UpdateRepo = oldAPI, oldRepo }()
+
+	a := &App{ProgramDir: t.TempDir()}
+	wait := func() {
+		for i := 0; i < 500 && a.upd.snap().busy; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	a.ListOlder()
+	wait()
+	s := a.upd.snap()
+	var got []string
+	for _, o := range s.older {
+		got = append(got, o.version)
+	}
+	if fmt.Sprint(got) != "[0.0.10 0.0.9]" || !s.olderOpen {
+		t.Fatalf("listed %v (%s)", got, s.status)
+	}
+	a.upd.olderPick = 1
+	a.DownloadOlder()
+	wait()
+	s = a.upd.snap()
+	if s.ready == "" || s.readyVer != "0.0.9" {
+		t.Fatalf("not ready: %s", s.status)
+	}
+	if b, _ := os.ReadFile(s.ready); string(b) != string(program) {
+		t.Fatal("downloaded file differs")
+	}
+}

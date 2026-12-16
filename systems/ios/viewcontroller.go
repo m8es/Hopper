@@ -61,6 +61,11 @@ func registerViewControllers(m *Machine) {
 		m.Ret(s.view)
 	}
 	vc.inst["isViewLoaded"] = func(m *Machine, self, sel uint32) { m.Ret(b2w(st(self).view != 0)) }
+	// asked in viewWillAppear: and friends (Frozen); Hopper's view changes
+	// are immediate, never in the middle of a containment move
+	for _, s := range []string{"isMovingToParentViewController", "isMovingFromParentViewController", "isBeingPresented", "isBeingDismissed"} {
+		vc.inst[s] = func(m *Machine, self, sel uint32) { m.Ret(0) }
+	}
 	vc.inst["setView:"] = func(m *Machine, self, sel uint32) {
 		s := st(self)
 		v := m.Arg(2)

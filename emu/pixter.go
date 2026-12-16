@@ -21,7 +21,8 @@ type pixterCore struct {
 	mm      *pixter.Multi
 	pix     []byte // RGBA of the last picture
 	picGen  uint64
-	resamp  float64
+	rs      *sincResampler // mono at OutRate to stereo AudioRate
+	st      []int16
 	flash   string            // where the save chip is kept
 	flash2  string            // the Pixter Plus's flash
 	files   *pixter.FileTunes // the cartridge's melodies, read from its file
@@ -213,19 +214,15 @@ func (c *pixterCore) TakeAudio() []byte {
 	if len(in) == 0 {
 		return nil
 	}
-	step := float64(pixter.OutRate) / float64(lf2000.AudioRate)
-	out := make([]byte, 0, int(float64(len(in))/step+2)*4)
-	for ; c.resamp < float64(len(in)); c.resamp += step {
-		i := int(c.resamp)
-		v := int32(in[i])
-		if i+1 < len(in) { // linear between neighbours
-			f := c.resamp - float64(i)
-			v = int32(float64(in[i])*(1-f) + float64(in[i+1])*f)
-		}
-		out = append(out, byte(v), byte(v>>8), byte(v), byte(v>>8))
+	if c.rs == nil { // low-passed, so the steps between samples don't ring as hiss
+		c.rs = newSincResampler(pixter.OutRate, lf2000.AudioRate)
 	}
-	c.resamp -= float64(len(in))
-	return out
+	st := c.st[:0]
+	for _, v := range in {
+		st = append(st, v, v)
+	}
+	c.st = st
+	return c.rs.process(st)
 }
 
 // The picture is the screen with the strip of printed buttons under it

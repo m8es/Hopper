@@ -6,8 +6,8 @@ import (
 	"encoding/binary"
 	"math"
 	"strings"
-	"time"
 	"testing"
+	"time"
 )
 
 // jitProgram runs ARM code with the translator checking itself against
@@ -122,6 +122,8 @@ func TestJITForms(t *testing.T) {
 		0xe12001e3, // smulwt
 		0xe1202183, // smlawb r0, r3, r1, r2
 		0xe1402183, // smlalbb r2, r0, r3, r1
+		0xe0a02193, // umlal r2, r0, r3, r1
+		0xe0e02193, // smlal r2, r0, r3, r1
 		0xe1b84f9f, // ldrexd r4, r5, [r8]
 		0xe1a80f94, // strexd r0, r4, r5, [r8]
 		0xe320f000, // nop
@@ -129,6 +131,11 @@ func TestJITForms(t *testing.T) {
 		0xe1110612, // tst r1, r2, lsl r6
 		0xe1b00612, // movs r0, r2, lsl r6
 		0xe0110612, // ands r0, r1, r2, lsl r6
+		0xe1b00632, // movs r0, r2, lsr r6
+		0xe1b00652, // movs r0, r2, asr r6
+		0xe1b00672, // movs r0, r2, ror r6
+		0xe0110672, // ands r0, r1, r2, ror r6
+		0xe1b02632, // movs r2, r2, lsr r6
 		0xee211b90, // vmov.32 d17[1], r1
 		0xee310b90, // vmov.32 r0, d17[1]
 		0xee011b10, // vmov.32 d1[0], r1
@@ -351,6 +358,11 @@ func TestJITForms(t *testing.T) {
 		0xf3b90642, // vclt
 		0xf3b90501, // vceq.f32 d0, d1, #0
 		0xf3bb0642, // vcvt.f32.s32 q0, q1
+		0xf3bb06c2, // vcvt.f32.u32 q0, q1
+		0xf3bb06a0, // vcvt.f32.u32 d0, d16
+		0xf3bb07c2, // vcvt.u32.f32 q0, q1
+		0xf3fb07a1, // vcvt.u32.f32 d16, d17
+		0xf3fb0721, // vcvt.s32.f32 d16, d17
 		0xf3bb0742, // vcvt.s32.f32 q0, q1
 		0xf3bb0701, // vcvt.s32.f32 d0, d1
 		0xf3ba0081, // vtrn.32 d0, d1
@@ -936,5 +948,96 @@ func TestJITBackground(t *testing.T) {
 	c.JITInvalidate(0x8000, 0x8004)
 	if !j.stale(r) {
 		t.Error("a result for code written since is not taken as stale")
+	}
+}
+
+// VCVT between floats and unsigned integers, translated with SSE (which
+// has no unsigned conversions), checked against the interpreter on values
+// around 2^31 and 2^32, negatives, NaN and infinities.
+func TestJITUnsignedVcvt(t *testing.T) {
+	vals := []uint32{
+		0x4f000000, 0x4f000001, 0x4f7fffff, 0x4f800000, 0x4effffff, 0x3f800000, 0xbf800000, 0x7fc00000,
+		0x7f800000, 0xff800000, 0x00000001, 0x80000000, 0xffffffff, 0x7fffffff, 0x80000001, 0x4f400000,
+	}
+	for _, f := range []uint32{0xf3bb06c2, 0xf3bb07c2, 0xf3fb07a1, 0xf3bb06a0} {
+		seed := uint32(1)
+		c := jitProgram(t, true, 3000, func(c *CPU) {
+			c.CPACR, c.FPEXC = 0xf00000, 1<<30
+			for i := range c.D {
+				seed = seed*1664525 + 1013904223
+				c.D[i] = uint64(vals[seed>>8&15])<<32 | uint64(vals[seed>>16&15])
+			}
+		},
+			f,
+			0xf2222d48, // vsub.f32 q1, q1, q4 (new values for the next round)
+			0xf3a00190, // vsra.u64 d0, d0, #32
+			0xeafffffb, // b back
+		)
+		if len(c.jit.Bailed) != 0 {
+			t.Errorf("%08x: not all translated (%v)", f, c.jit.Bailed)
+		}
+	}
+}
+
+// The unsigned NEON integer forms of PNG decoders' filters (libpng's
+// Paeth and average rows): VHADD, VABD, VABDL, VCGT, VCGE of bytes and
+// halfwords, translated with SSE, checked against the interpreter.
+func TestJITNeonPNGForms(t *testing.T) {
+	for _, f := range []uint32{
+		0xf34300a4, // vhadd.u8 d16, d19, d20
+		0xf3142046, // vhadd.u16 q1, q2, q3
+		0xf3042046, // vhadd.u8 q1, q2, q3
+		0xf3021703, // vabd.u8 d1, d2, d3
+		0xf3120740, // vabd.u16 q0, q1, q0
+		0xf38607ae, // vabdl.u8 q0, d22, d30
+		0xf3942705, // vabdl.u16 q1, d4, d5
+		0xf3042346, // vcgt.u8 q1, q2, q3
+		0xf3121303, // vcgt.u16 d1, d2, d3
+		0xf35aa3d0, // vcge.u16 q13, q13, q0
+		0xf340e33e, // vcge.u8 d30, d0, d30
+		0xf30a835c, // vcge.u8 q4, q5, q6
+		0xf28f2512, // vshl.i8 d2, d2, #7
+		0xf28b2554, // vshl.i8 q1, q2, #3
+		0xf38f1012, // vshr.u8 d1, d2, #1
+		0xf3892054, // vshr.u8 q1, q2, #7
+		0xf38c1112, // vsra.u8 d1, d2, #4
+		0xf3b93782, // vneg.f32 d3, d2
+		0xf3fb2622, // vcvt.f32.s32 d18, d18
+		0xf3820003, // vaddl.u8 q0, d2, d3
+		0xf2842005, // vaddl.s8 q1, d4, d5
+		0xf2964007, // vaddl.s16 q2, d6, d7
+		0xf2a86009, // vaddl.s32 q3, d8, d9
+		0xf3a86009, // vaddl.u32 q3, d8, d9
+		0xf2820104, // vaddw.s8 q0, q1, d4
+		0xf3920104, // vaddw.u16 q0, q1, d4
+		0xf3820203, // vsubl.u8 q0, d2, d3
+		0xf2d202a3, // vsubl.s16 q8, d18, d19
+		0xf2a20304, // vsubw.s32 q0, q1, d4
+		0xf3844300, // vsubw.u8 q2, q2, d0
+		0xf2a10200, // vsubl.s32 q0, d1, d0
+	} {
+		seed := uint32(0x2545f491)
+		c := jitProgram(t, true, 3000, func(c *CPU) {
+			c.CPACR, c.FPEXC = 0xf00000, 1<<30
+			for i := range c.D {
+				seed = seed*1664525 + 1013904223
+				x := uint64(seed)
+				seed = seed*1664525 + 1013904223
+				x = x<<32 | uint64(seed)
+				if i&3 == 0 {
+					x |= 0x00ff00ff00ff00ff // edge values
+				}
+				c.D[i] = x
+			}
+		},
+			f,
+			0xf2222d48, // vsub.f32 q1, q1, q4: something new each round
+			0xf3a00190, // vsra.u64 d0, d0, #32
+			0xf2c10590, // vshl.i64 d16, d0, #1
+			0xeafffffa, // b back
+		)
+		if n := c.jit.Bailed[f&0x0ff000f0]; n != 0 || len(c.jit.Bailed) != 0 {
+			t.Errorf("%08x was not translated (%v)", f, c.jit.Bailed)
+		}
 	}
 }

@@ -281,15 +281,15 @@ func registerCxx(m *Machine) {
 	})
 	reg("__ZNSs6resizeEmc", func(m *Machine) {
 		s, n := m.stdString(m.Arg(0)), int(m.Arg(1))
-		for len(s) < n {
-			s += string([]byte{byte(m.Arg(2))})
+		if len(s) < n {
+			s += strings.Repeat(string([]byte{byte(m.Arg(2))}), n-len(s))
 		}
 		m.setStdString(m.Arg(0), s[:n])
 	})
 	reg("__ZNSs6resizeEm", func(m *Machine) {
 		s, n := m.stdString(m.Arg(0)), int(m.Arg(1))
-		for len(s) < n {
-			s += "\x00"
+		if len(s) < n {
+			s += string(make([]byte, n-len(s)))
 		}
 		m.setStdString(m.Arg(0), s[:n])
 	})

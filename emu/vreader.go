@@ -44,30 +44,20 @@ type vreaderCore struct {
 	// when the menu first shows (see ixlOpenTitle)
 	ixlPick ixlPicker
 	// the sound, resampled to AudioRate
-	rsPos  float64
-	rsPrev [2]int16
-	pcm    []byte
+	rs     *sincResampler
+	rsRate int
 }
 
-// resample turns the machine's stereo samples at rate into AudioRate bytes.
+// resample turns the machine's stereo samples at rate into AudioRate bytes
+// (low-passed below the lower rate's limit; see sincResampler).
 func (c *vreaderCore) resample(in []int16, rate int) []byte {
-	out := c.pcm[:0]
-	step := float64(rate) / float64(AudioRate)
-	for i := 0; i+1 < len(in); i += 2 {
-		cur := [2]int16{in[i], in[i+1]}
-		for c.rsPos < 1 {
-			f := c.rsPos
-			for ch := 0; ch < 2; ch++ {
-				v := int16(float64(c.rsPrev[ch])*(1-f) + float64(cur[ch])*f)
-				out = append(out, byte(v), byte(v>>8))
-			}
-			c.rsPos += step
-		}
-		c.rsPos--
-		c.rsPrev = cur
+	if rate <= 0 {
+		return nil
 	}
-	c.pcm = out
-	return out
+	if c.rs == nil || c.rsRate != rate {
+		c.rs, c.rsRate = newSincResampler(rate, AudioRate), rate
+	}
+	return c.rs.process(in)
 }
 
 // vrFastStart is how much of start-up runs unpaced: the menu's first picture

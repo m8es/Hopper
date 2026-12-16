@@ -414,6 +414,9 @@ func (s *Session) contentPending() bool {
 func (s *Session) boot(flash *lf2000.NAND, mode int, alive map[uint32]uint32) error {
 	setup := mode == modeSetup
 	m := lf2000.New()
+	if mmuTranslator() && m.CPU.EnableJITMMU() && testJITVerify != nil {
+		m.CPU.JITVerify(testJITVerify)
+	}
 	m.Flash = flash
 	m.NOR = s.nor
 	m.Console = conWriter{s}
@@ -1028,17 +1031,25 @@ func (s *Session) VblankCount(count uint64, hz float64, t time.Time) {
 		return
 	}
 	v.period.Store(int64(float64(time.Second) / hz))
-	v.last.Store(t.UnixNano())
 	v.est = t.UnixNano()
 	// the refreshes counted so far go on from where they are, by the
 	// compositor's count (a first count, or one that went back, only sets
 	// where counting starts)
-	if c := v.dwmCount; c != 0 && count > c && count-c <= 64 {
+	c := v.dwmCount
+	if c != 0 && count > c && count-c <= 64 {
 		v.tick.Add(count - c)
 	} else if c == 0 || count != c {
 		v.tick.Add(1)
 	}
 	v.dwmCount = count
+	if c != 0 && count == c {
+		// The same refresh again: the compositor isn't composing (a
+		// borderless full-screen window can bypass it), so its count
+		// stands still. Not a refresh: last stays at the latest real one,
+		// and the frames go by the clock from there (waitVblanks).
+		return
+	}
+	v.last.Store(t.UnixNano())
 	select {
 	case v.signal() <- struct{}{}:
 	default:
@@ -1083,17 +1094,36 @@ func (s *Session) vsyncStep() (int, time.Duration) {
 
 // waitVblanks waits for the monitor's refresh number tick; false if the
 // refreshes stopped coming (then the caller keeps time itself).
+//
+// The refresh is also taken as come when the clock says it is due (half a
+// refresh after its time, counted from the latest refresh told): the
+// count can come late or in bursts (the compositor composing only now and
+// then, as with a borderless full-screen window), and frames run off such
+// a count come in bursts too, the sound between them running dry.
 func (s *Session) waitVblanks(tick uint64) bool {
-	for s.vb.tick.Load() < tick {
+	v := &s.vb
+	for {
+		cur := v.tick.Load()
+		if cur >= tick {
+			return true
+		}
+		wait := 100 * time.Millisecond
+		if p, last := v.period.Load(), v.last.Load(); p > 0 && last != 0 {
+			due := time.Unix(0, last+int64(tick-cur)*p+p/2)
+			if wait = time.Until(due); wait <= 0 {
+				return true
+			}
+		}
 		select {
-		case <-s.vb.signal():
+		case <-v.signal():
 		case <-s.stop:
 			return true
-		case <-time.After(100 * time.Millisecond):
-			return false
+		case <-time.After(wait):
+			if v.period.Load() <= 0 {
+				return false
+			}
 		}
 	}
-	return true
 }
 
 func (s *Session) FrameTick(timeout time.Duration) bool {

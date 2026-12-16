@@ -387,6 +387,54 @@ func registerLibc(m *Machine) {
 	}
 	reg("_lround", func(m *Machine) { m.Ret(uint32(int32(math.Round(m.ArgD(0))))) })
 	reg("_lroundf", func(m *Machine) { m.Ret(uint32(int32(math.Round(float64(m.ArgF(0)))))) })
+	// <fenv.h>: on ARM the environment is FPSCR, whose exception flags
+	// (bits 0-4, 7) and rounding mode (bits 22-23) are the FE_ values
+	// themselves; fenv_t is FPSCR and four reserved words.
+	const feExcept, feRound = 0x9f, 0x00c00000
+	reg("_fegetenv", func(m *Machine) {
+		if p := m.Arg(0); p != 0 {
+			m.w32(p, m.CPU.FPSCR)
+			for i := uint32(4); i < 20; i += 4 {
+				m.w32(p+i, 0)
+			}
+		}
+		m.Ret(0)
+	})
+	reg("_fesetenv", func(m *Machine) {
+		if p := m.Arg(0); p != 0 {
+			m.CPU.FPSCR = m.r32(p)
+		}
+		m.Ret(0)
+	})
+	reg("_feholdexcept", func(m *Machine) { // save the environment, clear the flags
+		if p := m.Arg(0); p != 0 {
+			m.w32(p, m.CPU.FPSCR)
+		}
+		m.CPU.FPSCR &^= feExcept
+		m.Ret(0)
+	})
+	reg("_feupdateenv", func(m *Machine) { // restore, keeping the flags raised since
+		raised := m.CPU.FPSCR & feExcept
+		if p := m.Arg(0); p != 0 {
+			m.CPU.FPSCR = m.r32(p)
+		}
+		m.CPU.FPSCR |= raised
+		m.Ret(0)
+	})
+	reg("_fegetround", func(m *Machine) { m.Ret(m.CPU.FPSCR & feRound) })
+	reg("_fesetround", func(m *Machine) {
+		r := m.Arg(0)
+		if r&^feRound != 0 {
+			m.Ret(1)
+			return
+		}
+		m.CPU.FPSCR = m.CPU.FPSCR&^feRound | r
+		m.Ret(0)
+	})
+	reg("_fetestexcept", func(m *Machine) { m.Ret(m.CPU.FPSCR & m.Arg(0) & feExcept) })
+	reg("_feclearexcept", func(m *Machine) { m.CPU.FPSCR &^= m.Arg(0) & feExcept; m.Ret(0) })
+	reg("_feraiseexcept", func(m *Machine) { m.CPU.FPSCR |= m.Arg(0) & feExcept; m.Ret(0) })
+	dataSymbols["__FE_DFL_ENV"] = func(m *Machine) uint32 { return m.malloc(20) }
 	reg("_lrint", func(m *Machine) { m.Ret(uint32(int32(math.RoundToEven(m.ArgD(0))))) })
 	reg("_lrintf", func(m *Machine) { m.Ret(uint32(int32(math.RoundToEven(float64(m.ArgF(0)))))) })
 	reg("_modf", func(m *Machine) {

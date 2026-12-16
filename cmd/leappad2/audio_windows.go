@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -50,6 +52,31 @@ const (
 	audioTarget = 6 * audioChunk // the sound kept queued (see the start-up wait)
 )
 
+// soundStats is what the sound output did since hopper-gpu.log last asked
+// (emu.SoundInfo): how often the card's queue ran dry while playing, and
+// the least sound queued.
+var soundStats struct {
+	sync.Mutex
+	dry      int
+	minQueue int // bytes queued at the card and waiting, least seen; -1: none
+	playing  bool
+}
+
+func init() {
+	soundStats.minQueue = -1
+	emu.SoundInfo = func() string {
+		st := &soundStats
+		st.Lock()
+		defer st.Unlock()
+		s := "sound: not playing"
+		if st.minQueue >= 0 {
+			s = fmt.Sprintf("sound: ran dry %d times, least queued %d ms", st.dry, st.minQueue*1000/(emu.AudioRate*4))
+		}
+		st.dry, st.minQueue = 0, -1
+		return s
+	}
+}
+
 // Kept in package variables so the memory Windows holds on to stays alive.
 var (
 	audioHdrs [audioChunks]waveHdr
@@ -87,6 +114,16 @@ func startAudio() {
 					queuedBytes += int(audioHdrs[i].bufferLength)
 				}
 			}
+			soundStats.Lock()
+			if playing {
+				if queued == 0 {
+					soundStats.dry++
+				}
+				if q := queuedBytes + app.AudioBuffered(); soundStats.minQueue < 0 || q < soundStats.minQueue {
+					soundStats.minQueue = q
+				}
+			}
+			soundStats.Unlock()
 			if queued == 0 {
 				playing = false
 			}

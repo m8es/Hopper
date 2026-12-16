@@ -171,6 +171,7 @@ func registerMisc(m *Machine) {
 		m.Ret(p)
 	})
 	reg("_CFDictionaryGetValue", func(m *Machine) { m.Ret(o.dictGet(m.Arg(0), m.Arg(1))) })
+	reg("_CFDictionaryContainsKey", func(m *Machine) { m.Ret(b2w(o.dictGet(m.Arg(0), m.Arg(1)) != 0)) })
 	reg("_CFDictionarySetValue", func(m *Machine) { o.dictSet(o.dict(m.Arg(0)), m.Arg(1), m.Arg(2)) })
 	reg("_CFDictionaryAddValue", m.importFn("_CFDictionarySetValue"))
 	reg("_CFDictionaryRemoveValue", func(m *Machine) { o.dictRemove(o.dict(m.Arg(0)), m.Arg(1)) })

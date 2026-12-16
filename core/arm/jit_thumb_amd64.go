@@ -40,6 +40,7 @@ func armImm(v uint32) (uint32, bool) {
 type thumbIns struct {
 	size   uint32 // 2 or 4 bytes
 	arm    uint32 // the ARM instruction (when kind is tArm)
+	arm2   uint32 // and a second one after it, when one isn't enough (0: none)
 	pc     uint32 // the address to translate it as (its PC reads are this + 8)
 	kind   int
 	target uint32 // branches: where to
@@ -61,6 +62,7 @@ const (
 	tNop        // a hint
 	tSVC        // SVC (arm: the number)
 	tADR        // rd = target
+	tTB         // TBB (arm 0) / TBH (arm 1): rd the table, reg the index
 )
 
 // thumbDecode rewrites the instruction at pc, given its halfwords; ok
@@ -255,6 +257,13 @@ func thumbDecode(pc, hw1, hw2 uint32, inIT bool) (t thumbIns, ok bool) {
 	t.size = 4
 	w := hw1<<16 | hw2
 	switch {
+	case hw1&0xfff0 == 0xe8d0 && hw2&0xffe0 == 0xf000: // TBB, TBH
+		rm := hw2 & 15
+		if rm >= 13 {
+			return t, false
+		}
+		t.kind, t.rd, t.reg, t.arm, t.pc = tTB, hw1&15, rm, hw2>>4&1, pc+4-8
+		return t, true
 	case hw1&0xfe40 == 0xe800 && hw1&0x0180 != 0 && hw1&0x0180 != 0x180: // LDM, STM (IA, DB)
 		w2, l, rn, list := hw1>>5&1, hw1>>4&1, hw1&15, hw2
 		if list&(1<<13) != 0 || rn == 15 || (l == 0 && list&(1<<15) != 0) {
@@ -317,7 +326,13 @@ func thumbDecode(pc, hw1, hw2 uint32, inIT bool) (t thumbIns, ok bool) {
 		v, _ := thumbExpandImm(imm12, false)
 		enc, ok := armImm(v)
 		if !ok {
-			return t, false
+			// ARM can't rotate this value into an instruction of its own
+			// (0xffffffff, 0x1020…): the same result from the inverse
+			// operation with the complemented or negated value, or MOVW
+			if t2, ok := thumbImmAlt(t, pc, op, s, rn, rd, v); ok {
+				return t2, true
+			}
+			return thumbImmPair(t, op, s, rn, rd, v)
 		}
 		var arm uint32
 		switch op {
@@ -367,13 +382,22 @@ func thumbDecode(pc, hw1, hw2 uint32, inIT bool) (t thumbIns, ok bool) {
 				t.kind, t.rd, t.target = tADR, rd, a
 				return t, true
 			}
-			enc, ok := armImm(imm12)
-			if !ok {
-				return t, false
-			}
 			arm := uint32(4)
 			if op == 10 {
 				arm = 2
+			}
+			enc, ok := armImm(imm12)
+			if !ok {
+				// two ARM additions (or subtractions) of its parts
+				lo, hi, ok := splitImm(imm12)
+				if !ok {
+					return t, false
+				}
+				e1, _ := armImm(hi)
+				e2, _ := armImm(lo)
+				t.arm = al | 1<<25 | arm<<21 | rn<<16 | rd<<12 | e1
+				t.arm2 = al | 1<<25 | arm<<21 | rd<<16 | rd<<12 | e2
+				return t, true
 			}
 			t.arm = al | 1<<25 | arm<<21 | rn<<16 | rd<<12 | enc
 		case 4, 12: // MOVW, MOVT
@@ -441,7 +465,7 @@ func thumbDecode(pc, hw1, hw2 uint32, inIT bool) (t thumbIns, ok bool) {
 		}
 	case hw1&0xff10 == 0xf900: // Advanced SIMD loads and stores
 		t.arm = 0xf4000000 | (hw1&0xff)<<16 | hw2
-		return t, !inIT
+		return t, true
 	case hw1&0xfe00 == 0xf800 && hw1&0x0170 != 0x0170: // loads and stores, single
 		size, signed, l, rn, rt := hw1>>5&3, hw1>>8&1, hw1>>4&1, hw1&15, hw2>>12
 		if size == 3 || (signed == 1 && (l == 0 || size == 2)) {
@@ -522,10 +546,9 @@ func thumbDecode(pc, hw1, hw2 uint32, inIT bool) (t thumbIns, ok bool) {
 			if word {
 				t.arm = 0xe7800000 | b<<22 | l<<20 | rn<<16 | rt<<12 | imm2<<7 | rm
 			} else {
-				if imm2 != 0 {
-					return t, false
-				}
-				t.arm = half(1, 1, 0, 0)&^(1<<22) | rm
+				// ARM shifts no halfword index: Thumb's shift goes in
+				// bits 8-9, which ARM's form leaves 0 (see loadStore)
+				t.arm = half(1, 1, 0, 0)&^(1<<22) | imm2<<8 | rm
 			}
 		default:
 			return t, false
@@ -566,6 +589,8 @@ func thumbDecode(pc, hw1, hw2 uint32, inIT bool) (t thumbIns, ok bool) {
 			t.arm = 0xe0200090 | rd<<16 | ra<<12 | rm<<8 | rn
 		case op1 == 0 && op2 == 1:
 			t.arm = 0xe0600090 | rd<<16 | ra<<12 | rm<<8 | rn
+		case op1 == 5 && op2 < 2: // SMMUL, SMMLA (and their rounded forms)
+			t.arm = 0xe7500010 | rd<<16 | ra<<12 | rm<<8 | op2<<5 | rn
 		default:
 			return t, false
 		}
@@ -589,7 +614,7 @@ func thumbDecode(pc, hw1, hw2 uint32, inIT bool) (t thumbIns, ok bool) {
 		}
 	case hw1&0xef00 == 0xef00: // Advanced SIMD data processing
 		t.arm = 0xf2000000 | (hw1>>12&1)<<24 | (hw1&0xff)<<16 | hw2
-		return t, !inIT
+		return t, true // (in an IT block thumbInsn skips it by hand)
 	case (hw1&0xfe00 == 0xec00 || hw1&0xfe00 == 0xee00) && hw2>>9&7 == 5: // VFP (coprocessors 10, 11)
 		t.arm = al | (w & 0x0fffffff)
 		if hw1&0xff30 == 0xed10 && hw1&15 == 15 { // VLDR, PC-relative
@@ -640,16 +665,16 @@ func (j *jit) genThumb(ram []byte, pc uint32, shared bool) *jitResult {
 	var itMark *mark
 	a := pc
 	for n < jitMaxLen && (j.tMax == 0 || n < j.tMax) {
-		if a+4 > j.lim || a+4 > uint32(len(ram)) {
+		if a+4 > j.lim || a+j.rdelta+4 > uint32(len(ram)) || j.mmu && a>>12 != pc>>12 {
 			break
 		}
-		hw1 := uint32(binary.LittleEndian.Uint16(ram[a:]))
+		hw1 := uint32(binary.LittleEndian.Uint16(ram[a+j.rdelta:]))
 		var hw2 uint32
 		if hw1 >= 0xe800 {
 			if (a+2)&0xfff == 0 {
 				break // across two pages
 			}
-			hw2 = uint32(binary.LittleEndian.Uint16(ram[a+2:]))
+			hw2 = uint32(binary.LittleEndian.Uint16(ram[a+j.rdelta+2:]))
 		}
 		starts[n], addrs[n], its[n] = len(j.buf), a, it
 		cond := uint32(0xe)
@@ -667,14 +692,18 @@ func (j *jit) genThumb(ram []byte, pc uint32, shared bool) *jitResult {
 			}
 		}
 		end := false
-		if ok && inIT && (t.kind == tB || t.kind == tBL || t.kind == tBLX || t.kind == tBX) && it&7 != 0 {
+		if ok && inIT && (t.kind == tB || t.kind == tBL || t.kind == tBLX || t.kind == tBX || t.kind == tTB) && it&7 != 0 {
 			ok = false // a branch in an IT block must be its last instruction
 		}
 		if ok {
 			if t.kind == tIT {
 				itMark = &mark{n, len(j.buf), nfix, ncbuf, ncfix, ncabs, nic, nicc, nccabs, len(bails)}
 			}
+			j.unsup = false
 			ok, end = j.thumbInsn(t, a, cond, n)
+			if j.unsup {
+				ok, end = false, false
+			}
 		}
 		if !ok {
 			j.lastSt = jitLastStore{}
@@ -773,16 +802,27 @@ func (j *jit) thumbInsn(t thumbIns, a, cond uint32, k int) (ok, end bool) {
 	case tNop, tIT:
 		return true, false
 	case tArm:
-		insn := t.arm
-		if insn>>28 == 0xf {
-			if cond != 0xe {
-				return false, false
+		for i, insn := range [2]uint32{t.arm, t.arm2} {
+			if i == 1 && insn == 0 {
+				break
 			}
-		} else {
-			insn = insn&0x0fffffff | cond<<28
+			if insn>>28 == 0xf {
+				if cond != 0xe {
+					// (Advanced SIMD in an IT block: skipped by hand)
+					if insn>>25 != 0x79 && insn>>24 != 0xf4 || t.arm2 != 0 {
+						return false, false
+					}
+					j.condSkip(cond, k+1)
+				}
+			} else {
+				insn = insn&0x0fffffff | cond<<28
+			}
+			j.xcond = cond != 0xe
+			if ok, end = j.insn(insn, t.pc, k); !ok || end {
+				return ok, end
+			}
 		}
-		j.xcond = cond != 0xe
-		return j.insn(insn, t.pc, k)
+		return ok, end
 	case tADR:
 		if cond != 0xe {
 			j.condSkip(cond, k+1)
@@ -824,6 +864,28 @@ func (j *jit) thumbInsn(t thumbIns, a, cond uint32, k int) (ok, end bool) {
 		}
 		j.exitInterwork(k+1, false)
 		return true, cond == 0xe
+	case tTB:
+		// to the instruction after it plus twice the byte (TBB) or
+		// halfword (TBH) at Rn + Rm (Rm twice for TBH)
+		if cond != 0xe {
+			j.condSkip(cond, k+1)
+		}
+		j.load(0, t.rd, t.pc)
+		j.load(1, t.reg, t.pc)
+		if t.arm == 1 {
+			j.b(0x01, 0xC9) // add ecx, ecx
+		}
+		j.b(0x01, 0xC8) // add eax, ecx
+		j.boundsCheck(k)
+		if t.arm == 1 {
+			j.b(0x0F, 0xB7, 0x14, 0x06) // movzx edx, word [rsi+rax]
+		} else {
+			j.b(0x0F, 0xB6, 0x14, 0x06) // movzx edx, byte [rsi+rax]
+		}
+		j.b(0x8D, 0x14, 0x55) // lea edx, [rdx*2 + (a+4)|1]: still Thumb
+		j.d32((a + 4) | 1)
+		j.exitInterwork(k+1, false)
+		return true, cond == 0xe
 	case tCBZ:
 		j.b(0x83, 0xBB) // cmp dword [rn], 0
 		j.m(rOff(t.reg))
@@ -836,7 +898,7 @@ func (j *jit) thumbInsn(t thumbIns, a, cond uint32, k int) (ok, end bool) {
 		j.exit(t.target, k+1)
 		return true, false
 	case tSVC:
-		if cond != 0xe || j.verify != nil {
+		if cond != 0xe || j.verify != nil || j.mmu {
 			return false, false
 		}
 		j.setPC(a + 2)
@@ -861,20 +923,25 @@ func (j *jit) exitInterworkThumb(count int) {
 	j.m(rOff(15))
 	j.spend(count)
 	out, _ := j.toCold(0x0F, 0x8E) // jle: the budget is spent
-	j.b(0x81, 0xFA)                // cmp edx, the place it went (none yet)
-	j.d32(0xffffffff)
-	miss, _ := j.toCold(0x0F, 0x85)
-	unl, site := j.toCold(0xE9)
-	j.icOffs = append(j.icOffs, site)
-	j.cold(func() {
-		j.b(0x49, 0xBA)
-		j.cabs = append(j.cabs, [2]int{len(j.buf), site})
-		j.buf = append(j.buf, 0, 0, 0, 0, 0, 0, 0, 0)
+	if j.mmu {                     // looked up each time (see exitInterwork)
+		j.b(0x45, 0x31, 0xD2) // xor r10d, r10d
 		j.leave()
-		j.remember()
-		j.b(0x45, 0x31, 0xD2)
-		j.leave()
-	}, miss, unl)
+	} else {
+		j.b(0x81, 0xFA) // cmp edx, the place it went (none yet)
+		j.d32(0xffffffff)
+		miss, _ := j.toCold(0x0F, 0x85)
+		unl, site := j.toCold(0xE9)
+		j.icOffs = append(j.icOffs, site)
+		j.cold(func() {
+			j.b(0x49, 0xBA)
+			j.cabs = append(j.cabs, [2]int{len(j.buf), site})
+			j.buf = append(j.buf, 0, 0, 0, 0, 0, 0, 0, 0)
+			j.leave()
+			j.remember()
+			j.b(0x45, 0x31, 0xD2)
+			j.leave()
+		}, miss, unl)
+	}
 	j.cold(func() {
 		j.b(0x45, 0x31, 0xD2)
 		j.leave()
@@ -904,3 +971,148 @@ func (c *CPU) JITThumb(on bool) {
 
 // JITThumbOn says whether JITThumb is on.
 func (c *CPU) JITThumbOn() bool { return c.jit != nil && c.jit.thumbOn }
+
+// thumbImmAlt rewrites a Thumb-2 modified-immediate instruction whose value
+// ARM cannot encode as an equivalent ARM instruction, where there is one:
+//   - MOV #v as MVN #~v, or MOVW #v; MVN #v as MOV #~v
+//   - AND #v as BIC #~v and BIC as AND (no flags: their carry differs)
+//   - ADD #v as SUB #-v and SUB as ADD, CMP #v as CMN #-v and CMN as CMP
+//     (the same result and flags for any v but 0 and 0x80000000)
+//   - ADC #v as SBC #~v and SBC as ADC (identical, flags included)
+func thumbImmAlt(t thumbIns, pc, op, s, rn, rd, v uint32) (thumbIns, bool) {
+	al := uint32(0xe) << 28
+	if rd == 15 && !(s == 1 && (op == 8 || op == 13 || op == 0 || op == 4)) {
+		return t, false
+	}
+	dp := func(arm, rn, rd, w uint32) (thumbIns, bool) {
+		enc, ok := armImm(w)
+		if !ok || rn == 15 || rd == 15 {
+			return t, false
+		}
+		t.arm = al | 1<<25 | arm<<21 | s<<20 | rn<<16 | rd<<12 | enc
+		return t, true
+	}
+	switch op {
+	case 2: // ORR; MOV when rn is the PC
+		if rn != 15 || s != 0 {
+			return t, false
+		}
+		if v < 0x10000 {
+			t.arm = 0xe3000000 | v>>12<<16 | rd<<12 | v&0xfff // MOVW
+			return t, true
+		}
+		return dp(15, 0, rd, ^v) // MVN
+	case 3: // ORN; MVN when rn is the PC
+		if rn != 15 || s != 0 {
+			return t, false
+		}
+		return dp(13, 0, rd, ^v)
+	case 0: // AND (TST when rd is the PC: its carry differs)
+		if s != 0 {
+			return t, false
+		}
+		return dp(14, rn, rd, ^v)
+	case 1: // BIC
+		if s != 0 {
+			return t, false
+		}
+		return dp(0, rn, rd, ^v)
+	case 8, 13: // ADD, SUB; CMN, CMP when rd is the PC
+		if v == 0 || v == 0x80000000 {
+			return t, false
+		}
+		if rd == 15 { // CMN #v = CMP #-v, CMP #v = CMN #-v
+			arm := uint32(10)
+			if op == 13 {
+				arm = 11
+			}
+			enc, ok := armImm(-v)
+			if !ok || rn == 15 {
+				return t, false
+			}
+			t.arm = al | 1<<25 | arm<<21 | 1<<20 | rn<<16 | enc
+			return t, true
+		}
+		arm := uint32(2) // ADD #v = SUB #-v
+		if op == 13 {
+			arm = 4
+		}
+		return dp(arm, rn, rd, -v)
+	case 10: // ADC #v = SBC #~v
+		return dp(6, rn, rd, ^v)
+	case 11: // SBC #v = ADC #~v
+		return dp(5, rn, rd, ^v)
+	}
+	return t, false
+}
+
+// thumbImmPair rewrites, as two ARM instructions, a Thumb-2
+// modified-immediate instruction without flags that neither ARM encoding
+// nor thumbImmAlt can take: MOV and MVN as MOVW and MOVT; ORR, EOR, ADD
+// and SUB as the same operation on two parts of the value; AND and BIC
+// as two BICs.
+func thumbImmPair(t thumbIns, op, s, rn, rd, v uint32) (thumbIns, bool) {
+	al := uint32(0xe) << 28
+	if s != 0 || rd == 15 || rd == 13 && op != 8 && op != 13 {
+		return t, false
+	}
+	movw := func(x uint32) (thumbIns, bool) {
+		t.arm = 0xe3000000 | x&0xffff>>12<<16 | rd<<12 | x&0xfff
+		t.arm2 = 0xe3400000 | x>>28<<16 | rd<<12 | x>>16&0xfff
+		return t, true
+	}
+	two := func(arm, w uint32) (thumbIns, bool) {
+		lo, hi, ok := splitImm(w)
+		if !ok || rn == 15 {
+			return t, false
+		}
+		e1, _ := armImm(hi)
+		e2, _ := armImm(lo)
+		t.arm = al | 1<<25 | arm<<21 | rn<<16 | rd<<12 | e1
+		t.arm2 = al | 1<<25 | arm<<21 | rd<<16 | rd<<12 | e2
+		return t, true
+	}
+	switch op {
+	case 2: // ORR; MOV
+		if rn == 15 {
+			return movw(v)
+		}
+		return two(12, v)
+	case 3: // MVN (ORN with another register: none in ARM)
+		if rn == 15 {
+			return movw(^v)
+		}
+	case 4: // EOR
+		return two(1, v)
+	case 0: // AND = BIC of the other bits
+		return two(14, ^v)
+	case 1: // BIC
+		return two(14, v)
+	case 8: // ADD
+		return two(4, v)
+	case 13: // SUB
+		return two(2, v)
+	}
+	return t, false
+}
+
+// splitImm parts v into two values of no common bits, each one ARM can
+// encode, the higher first; ok false when there are none.
+func splitImm(v uint32) (lo, hi uint32, ok bool) {
+	for rot := uint32(0); rot < 32; rot += 2 {
+		w := uint32(0xff) << rot // an 8-bit window
+		if rot > 24 {
+			w = uint32(0xff)>>(32-rot) | uint32(0xff)<<rot
+		}
+		h, l := v&w, v&^w
+		if h == 0 || l == 0 {
+			continue
+		}
+		if _, ok1 := armImm(h); ok1 {
+			if _, ok2 := armImm(l); ok2 {
+				return l, h, true
+			}
+		}
+	}
+	return 0, 0, false
+}

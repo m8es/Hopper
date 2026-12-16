@@ -164,6 +164,31 @@ func (c *CPU) neon3Same(insn uint32) bool {
 		}
 		return true
 	}
+	// VSHL by register (libpng and image code shift bytes this way),
+	// worked lane by lane without the closures below
+	if opc == 4 && !bb && w < 64 && !noNeonFast {
+		mask := uint64(1)<<w - 1
+		for r := uint32(0); r < regs; r++ {
+			var o uint64
+			for i := uint32(0); i < 64; i += w {
+				x := vm[r] >> i & mask
+				sh := int64(int8(vn[r] >> i))
+				var v uint64
+				switch {
+				case sh >= int64(w) || -sh >= int64(w) && u:
+				case sh >= 0:
+					v = x << sh & mask
+				case u:
+					v = x >> -sh
+				default:
+					v = uint64(sext(x, w)>>min(-sh, int64(w)-1)) & mask
+				}
+				o |= v << i
+			}
+			c.D[(d+r)&31] = o
+		}
+		return true
+	}
 	get := func(src *[2]uint64, r, i uint32) uint64 {
 		if w == 64 {
 			return src[r]

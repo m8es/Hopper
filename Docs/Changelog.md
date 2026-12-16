@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.36.0 (16 December 2026)
+- **Go back to an earlier version.** Set up → Updates has a new "Earlier versions" button. It
+  lists the earlier releases (six at a time, newest first). Pick one and press "Go back to
+  version …": Hopper downloads it, checks it, and restarts with it. Your games, saves and
+  settings are kept. A save state made with a newer version may not open in an older one. To
+  stay on the older version, turn automatic checks off, or Hopper offers the newest again the
+  next day.
+- **Hopper starts at once.** The game library is now searched in the background: the window
+  appears straight away and says "Looking for your games…" until the list is ready. What it
+  found is kept in Storage\library-cache.json, so later starts only look again at files that
+  changed. Windows no longer says "Not responding" while Hopper starts.
+- **Smooth sound in full screen.** In full screen, Windows can stop counting the monitor's
+  refreshes steadily; consoles timed to them then ran in bursts and their sound stuttered and
+  crackled. Frames now go by the clock whenever the count is late. hopper-gpu.log also says how
+  often the sound ran dry.
+- MobiGo sound:
+  - No more loud pop when a scene starts (SpongeBob, Scooby-Doo, Cars 2, Chuggington, Dinosaur
+    Train and others turn on sound channels before giving them anything to play).
+  - A sound cut off mid-note fades out over about a millisecond instead of clicking (Hello
+    Kitty, Jake).
+  - Loud passages on the MobiGo 1 no longer crack (Chuggington, Disney Princess): the mix is
+    held at full volume instead of wrapping round.
+  - The sound is converted for the PC with a proper low-pass filter, so high frequencies no
+    longer fold back as harsh noise. The V.Reader, iXL, InnoTab and the Pixters use it too.
+- iOS:
+  - Princess and the Frog, Toy Story Read Along 1.4 and Cars 2 no longer stop when an app asks
+    a view for its frame or size by name.
+  - Disney Classics, Brave and Frozen: things they ask for that were missing (reading files
+    through NSFileHandle, sound recording, the camera picker, view-controller transitions,
+    pop-overs, table views, switches, video players) now answer as on an iPad.
+  - Finding Nemo's floating-point environment calls work.
+  - Level and page loads are quicker: Planes Fire & Rescue's longest load pause went from 1.8 s
+    to 0.5 s, Wreck-It's from 1.0 s to 0.4 s, Planes Storybook's first page and Nemo's start
+    about a second sooner. App files are kept in memory as they are used, and a Unity app's
+    data is read ahead on other cores.
+- Smart Cycle: games that ask for the tablet's motion sensors get an answer instead of
+  stopping.
+- **LeapPad2 translator (try-out).** The LeapPad2's code can run through the same translator
+  as the iOS and Smart Cycle apps instead of one instruction at a time, about 1.7 times as fast
+  on the same PC. It is off by default; start Hopper with the environment variable
+  HOPPER_MMUJIT=1 to try it.
+
 ## 0.35.0 (15 December 2026)
 - **Smoother pictures on every console.** The LeapPad2, the other consoles, and iOS and tablet
   apps now start each picture on one of the monitor's refreshes, as the Smart Cycle has since

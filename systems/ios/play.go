@@ -1,6 +1,8 @@
 package ios
 
 import (
+	"fmt"
+	"io"
 	"math"
 	"strings"
 )
@@ -77,15 +79,37 @@ func (m *Machine) UprightSize() (int, int) {
 // Encrypted reports whether the app's program is still encrypted by the
 // App Store (and so cannot run).
 func (a *App) Encrypted() (bool, error) {
-	b, err := a.ReadFile(a.Executable)
+	// Only the load commands of the slice Hopper would run are read (the
+	// whole executable is tens of MB; the Games page asks this of every app).
+	f := a.byName[a.dir+strings.TrimPrefix(a.Executable, "/")]
+	if f == nil {
+		return false, fmt.Errorf("%s: not in the app", a.Executable)
+	}
+	r, err := f.Open()
 	if err != nil {
 		return false, err
 	}
-	_, err = ParseMachO(b)
-	if err != nil && strings.Contains(err.Error(), "encrypted") {
-		return true, nil
+	defer r.Close()
+	var b []byte
+	need := uint64(4096)
+	for {
+		if uint64(len(b)) < need {
+			more := make([]byte, need-uint64(len(b)))
+			n, err := io.ReadFull(r, more)
+			b = append(b, more[:n]...)
+			if err != nil && uint64(len(b)) < need {
+				return machoEncrypted(b), nil // the file is shorter: judge what there is
+			}
+		}
+		next, done := machoHeaderNeed(b)
+		if done || next <= uint64(len(b)) {
+			return machoEncrypted(b), nil
+		}
+		if next > 1<<30 {
+			return false, nil
+		}
+		need = next
 	}
-	return false, nil
 }
 
 // NormalPNG turns Apple's iPhone-optimised ("CgBI") PNG into an ordinary

@@ -172,6 +172,7 @@ type Machine struct {
 	inThreadRun      bool
 	nextThreadID     uint32
 	bundleCache      map[string][]byte // bundle files already read
+	bundleOrder      []string          // their names, least recently used first
 	bundleCacheSize  int               // libstdc++'s shared empty string _Rep
 	laterBlocks      []uint32          // animation completion blocks to call next frame
 }

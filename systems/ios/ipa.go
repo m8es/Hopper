@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"errors"
 	"fmt"
-	"io"
 	"path"
 	"strings"
 )
@@ -25,6 +24,7 @@ type App struct {
 	zr     *zip.ReadCloser
 	dir    string // "Payload/Name.app/"
 	byName map[string]*zip.File
+	pre    prefetch // Data/ files unpacked ahead (prefetch.go)
 }
 
 // OpenIPA reads an .ipa's Info.plist and file list. Close it when done.
@@ -94,7 +94,7 @@ func OpenIPA(p string) (*App, error) {
 }
 
 // Close releases the package file.
-func (a *App) Close() error { return a.zr.Close() }
+func (a *App) Close() error { a.prefetchStop(); return a.zr.Close() }
 
 // BundleDir is the bundle's folder inside the package ("Payload/X.app/").
 func (a *App) BundleDir() string { return a.dir }
@@ -104,16 +104,18 @@ func (a *App) IPad() bool { return a.iPad && !a.iPhone }
 
 // ReadFile reads a file from the app bundle, by its path inside the bundle.
 func (a *App) ReadFile(name string) ([]byte, error) {
-	f := a.byName[a.dir+strings.TrimPrefix(name, "/")]
+	name = strings.TrimPrefix(name, "/")
+	f := a.byName[a.dir+name]
 	if f == nil {
 		return nil, fmt.Errorf("%s: not in the app", name)
 	}
-	r, err := f.Open()
-	if err != nil {
-		return nil, err
+	if strings.HasPrefix(name, "Data/") { // a Unity app loading (see prefetch.go)
+		a.prefetchStart()
+		if b, ok := a.prefetched(f.Name); ok {
+			return b, nil
+		}
 	}
-	defer r.Close()
-	return io.ReadAll(r)
+	return readZipFile(f)
 }
 
 // HasFile reports whether the bundle has a file (or folder) by that path.

@@ -203,6 +203,11 @@ func (c *CPU) fill(tlb *[2][tlbSize]tlbEnt, va uint32, acc int) *tlbEnt {
 	if o < uint32(len(c.Ram)) {
 		e.ram = true
 		e.off = o
+		if acc == accWrite && c.jitCode != nil && c.jitCode[o>>12] != 0 {
+			// translated code came from this page: stores go the slow
+			// way, which forgets what they write over (jitCodeWrite)
+			e.ram, e.off = false, o|1
+		}
 	} else {
 		e.ram = false
 		e.off = ppage
@@ -320,6 +325,8 @@ func (c *CPU) Write8(va, v uint32) bool {
 			c.note(e.off+(va^c.bx())&0xfff, 1)
 		}
 		c.Ram[e.off+(va^c.bx())&0xfff] = byte(v)
+	} else if e.off&1 != 0 {
+		c.codeStore(e.off&^1+(va^c.bx())&0xfff, 1, v)
 	} else {
 		c.Bus.Write(e.off|va&0xfff, 1, v&0xff)
 	}
@@ -348,6 +355,8 @@ func (c *CPU) Write16(va, v uint32) bool {
 			c.note(e.off+(va^c.hx())&0xfff, 2)
 		}
 		binary.LittleEndian.PutUint16(c.Ram[e.off+(va^c.hx())&0xfff:], uint16(v))
+	} else if e.off&1 != 0 {
+		c.codeStore(e.off&^1+(va^c.hx())&0xfff, 2, v)
 	} else {
 		c.Bus.Write(e.off|va&0xfff, 2, v&0xffff)
 	}
@@ -380,10 +389,43 @@ func (c *CPU) Write32(va, v uint32) bool {
 			c.note(e.off+va&0xfff, 4)
 		}
 		binary.LittleEndian.PutUint32(c.Ram[e.off+va&0xfff:], v)
+	} else if e.off&1 != 0 {
+		c.codeStore(e.off&^1+va&0xfff, 4, v)
 	} else {
 		c.Bus.Write(e.off|va&0xfff, 4, v)
 	}
 	return true
+}
+
+// codeStore stores n bytes of v at RAM offset o, in a page that translated
+// code came from: the blocks it writes over are forgotten first.
+func (c *CPU) codeStore(o, n, v uint32) {
+	c.jitCodeWrite(o, n)
+	if c.journalOn {
+		c.note(o, int(n))
+	}
+	switch n {
+	case 1:
+		c.Ram[o] = byte(v)
+	case 2:
+		binary.LittleEndian.PutUint16(c.Ram[o:], uint16(v))
+	default:
+		binary.LittleEndian.PutUint32(c.Ram[o:], v)
+	}
+}
+
+// RAMWritten tells the CPU that a device wrote n bytes of its RAM at offset
+// off (a DMA transfer): translated code that came from there is forgotten.
+func (c *CPU) RAMWritten(off, n uint32) {
+	if c.jitCode == nil || n == 0 {
+		return
+	}
+	for p := off >> 12; p <= (off+n-1)>>12 && int(p) < len(c.jitCode); p++ {
+		if c.jitCode[p] != 0 {
+			lo, hi := max(off, p<<12), min(off+n, (p+1)<<12)
+			c.jitCodeWrite(lo, hi-lo)
+		}
+	}
 }
 
 // user-mode forced access (LDRT/STRT)
