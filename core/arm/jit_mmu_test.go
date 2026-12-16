@@ -209,3 +209,41 @@ func TestJITMMUVFPMultiple(t *testing.T) {
 		}
 	}
 }
+
+// TestJITMMUUserAccess: STRT from a privileged mode checks the page as user
+// mode would: allowed where users may write, a data abort where they may
+// not (section 1 made privileged-only).
+func TestJITMMUUserAccess(t *testing.T) {
+	prog := []uint32{
+		0xe3a06951, // 1000 mov r6, #0x144000 (privileged only)
+		0xe3a02014, // 1004 mov r2, #20
+		0xe3a01805, // 1008 mov r1, #0x50000 (users may write)
+		0xe4a12004, // 100c strt r2, [r1], #4
+		0xe2522001, // 1010 subs r2, r2, #1
+		0x1afffffc, // 1014 bne 100c
+		0xe4a62000, // 1018 strt r2, [r6]: a data abort
+		0xeafffffe, // 101c b .
+	}
+	run := func(jit, check bool) *CPU {
+		c := mmuMachine(t, jit, check, prog, nil)
+		binary.LittleEndian.PutUint32(c.Ram[0x300000+4:], 0x80100000|1<<10|2)
+		binary.LittleEndian.PutUint32(c.Ram[0x10:], 0xeafffffe) // the data abort vector: b .
+		c.FlushTLB()
+		c.SetCPSR(ModeSVC, 0x1f)
+		c.Run(3000)
+		return c
+	}
+	ref := run(false, false)
+	if ref.R[15] != 0x10 || ref.Mode != ModeABT || binary.LittleEndian.Uint32(ref.Ram[0x50000:]) != 20 {
+		t.Fatalf("the program did not run as meant: r %x mode %x", ref.R, ref.Mode)
+	}
+	for _, check := range []bool{true, false} {
+		c := run(true, check)
+		if c.R != ref.R || c.Mode != ref.Mode || string(c.Ram[0x50000:0x50050]) != string(ref.Ram[0x50000:0x50050]) {
+			t.Errorf("check %v: r %x mode %x, want %x %x", check, c.R, c.Mode, ref.R, ref.Mode)
+		}
+		if check && (c.jit.stats.blocks == 0 || c.jit.Bailed[0x04a00000] != 0) {
+			t.Errorf("STRT not translated: %v", c.jit.Bailed)
+		}
+	}
+}

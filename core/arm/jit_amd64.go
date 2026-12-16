@@ -1492,7 +1492,8 @@ func (j *jit) loadStore(insn, pc uint32, k int, kind int) (ok, end bool) {
 	rn, rd := insn>>16&15, insn>>12&15
 	p, u, w, l := insn&(1<<24) != 0, insn&(1<<23) != 0, insn&(1<<21) != 0, insn&(1<<20) != 0
 	byteOp := kind == 0 && insn&(1<<22) != 0
-	if !p && w || rn == 15 && (w || !p) || rd == 15 && (!l || byteOp || kind != 0) {
+	user := !p && w // LDRT, STRT and the byte forms: as user mode would
+	if user && (!j.mmu || kind != 0) || rn == 15 && (w || !p) || rd == 15 && (!l || byteOp || kind != 0) {
 		return false, false
 	}
 	if (w || !p) && rn == rd {
@@ -1553,7 +1554,12 @@ func (j *jit) loadStore(insn, pc uint32, k int, kind int) (ok, end bool) {
 		case kind != 0:
 			size = 2
 		}
+		priv := j.mpriv
+		if user {
+			j.mpriv = 0
+		}
 		j.mmuProbe(k, !l, size)
+		j.mpriv = priv
 	} else {
 		j.boundsCheck(k)
 	}
