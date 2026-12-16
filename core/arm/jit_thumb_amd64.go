@@ -665,16 +665,16 @@ func (j *jit) genThumb(ram []byte, pc uint32, shared bool) *jitResult {
 	var itMark *mark
 	a := pc
 	for n < jitMaxLen && (j.tMax == 0 || n < j.tMax) {
-		if a+4 > j.lim || a+4 > uint32(len(ram)) {
+		if a+4 > j.lim || a+j.rdelta+4 > uint32(len(ram)) || j.mmu && a>>12 != pc>>12 {
 			break
 		}
-		hw1 := uint32(binary.LittleEndian.Uint16(ram[a:]))
+		hw1 := uint32(binary.LittleEndian.Uint16(ram[a+j.rdelta:]))
 		var hw2 uint32
 		if hw1 >= 0xe800 {
 			if (a+2)&0xfff == 0 {
 				break // across two pages
 			}
-			hw2 = uint32(binary.LittleEndian.Uint16(ram[a+2:]))
+			hw2 = uint32(binary.LittleEndian.Uint16(ram[a+j.rdelta+2:]))
 		}
 		starts[n], addrs[n], its[n] = len(j.buf), a, it
 		cond := uint32(0xe)
@@ -699,7 +699,11 @@ func (j *jit) genThumb(ram []byte, pc uint32, shared bool) *jitResult {
 			if t.kind == tIT {
 				itMark = &mark{n, len(j.buf), nfix, ncbuf, ncfix, ncabs, nic, nicc, nccabs, len(bails)}
 			}
+			j.unsup = false
 			ok, end = j.thumbInsn(t, a, cond, n)
+			if j.unsup {
+				ok, end = false, false
+			}
 		}
 		if !ok {
 			j.lastSt = jitLastStore{}
@@ -894,7 +898,7 @@ func (j *jit) thumbInsn(t thumbIns, a, cond uint32, k int) (ok, end bool) {
 		j.exit(t.target, k+1)
 		return true, false
 	case tSVC:
-		if cond != 0xe || j.verify != nil {
+		if cond != 0xe || j.verify != nil || j.mmu {
 			return false, false
 		}
 		j.setPC(a + 2)
@@ -919,20 +923,25 @@ func (j *jit) exitInterworkThumb(count int) {
 	j.m(rOff(15))
 	j.spend(count)
 	out, _ := j.toCold(0x0F, 0x8E) // jle: the budget is spent
-	j.b(0x81, 0xFA)                // cmp edx, the place it went (none yet)
-	j.d32(0xffffffff)
-	miss, _ := j.toCold(0x0F, 0x85)
-	unl, site := j.toCold(0xE9)
-	j.icOffs = append(j.icOffs, site)
-	j.cold(func() {
-		j.b(0x49, 0xBA)
-		j.cabs = append(j.cabs, [2]int{len(j.buf), site})
-		j.buf = append(j.buf, 0, 0, 0, 0, 0, 0, 0, 0)
+	if j.mmu {                     // looked up each time (see exitInterwork)
+		j.b(0x45, 0x31, 0xD2) // xor r10d, r10d
 		j.leave()
-		j.remember()
-		j.b(0x45, 0x31, 0xD2)
-		j.leave()
-	}, miss, unl)
+	} else {
+		j.b(0x81, 0xFA) // cmp edx, the place it went (none yet)
+		j.d32(0xffffffff)
+		miss, _ := j.toCold(0x0F, 0x85)
+		unl, site := j.toCold(0xE9)
+		j.icOffs = append(j.icOffs, site)
+		j.cold(func() {
+			j.b(0x49, 0xBA)
+			j.cabs = append(j.cabs, [2]int{len(j.buf), site})
+			j.buf = append(j.buf, 0, 0, 0, 0, 0, 0, 0, 0)
+			j.leave()
+			j.remember()
+			j.b(0x45, 0x31, 0xD2)
+			j.leave()
+		}, miss, unl)
+	}
 	j.cold(func() {
 		j.b(0x45, 0x31, 0xD2)
 		j.leave()

@@ -189,6 +189,7 @@ func (m *Machine) RestoreState(st *State) error {
 		}
 	}
 	m.CPU.FlushTLB()
+	m.CPU.JITForget() // (translated code came from the memory as it was)
 	m.GL.AfterRestore()
 	// Nothing is being pressed or touched at the moment a state is loaded.
 	for b := Button(0); b < btnCount; b++ {

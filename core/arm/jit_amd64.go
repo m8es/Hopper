@@ -117,6 +117,19 @@ type jit struct {
 	tMax    int                 // (tests) the most instructions in a Thumb block
 	thumbOn bool                // Thumb code is translated too (JITThumb)
 	tAddrs  map[uint32][]uint32 // a Thumb block's instruction addresses, by key (the checker)
+	// The consoles with an MMU (EnableJITMMU, jit_mmu_amd64.go): blocks
+	// are found by their virtual address, and hold the RAM page they were
+	// translated from and the privilege they run at (meta, by place in
+	// tab); jumps are linked only within a page; loads and stores look
+	// their address up in the interpreter's TLB.
+	mmu    bool
+	cpu    *CPU
+	meta   []jitMeta
+	paVA   map[uint32]map[uint32]bool // RAM page -> the virtual pages translated from it
+	rdelta uint32                     // the block in hand: its RAM offset less its address
+	bpage  uint32                     // the block in hand's virtual page
+	mpriv  int                        // the privilege the block in hand runs at
+	unsup  bool                       // the instruction in hand touches memory in a way not done with the MMU
 }
 
 // jitCFix is a jump in buf (its rel32 at at) to cbuf's offset to.
@@ -159,9 +172,20 @@ func (c *CPU) EnableJIT() bool {
 	if c.SCTLR&1 != 0 || c.RamBase != 0 || len(c.Ram) < 1<<20 || uint64(len(c.Ram)) > 1<<32 || !jitOK {
 		return false
 	}
+	j := newJIT(uint32(len(c.Ram)-8), c.nullGuard)
+	if j == nil {
+		return false
+	}
+	c.jit = j
+	return true
+}
+
+// newJIT makes a translator with its arena (nil when there is no memory
+// for it): lim is the highest RAM offset a word may be read at.
+func newJIT(lim, guard uint32) *jit {
 	mem := jitAlloc(jitArena)
 	if mem == nil {
-		return false
+		return nil
 	}
 	// constants the code uses, at the arena's start: the exponent bits and
 	// the sign bit of four floats
@@ -177,8 +201,7 @@ func (c *CPU) EnableJIT() bool {
 		binary.LittleEndian.PutUint64(mem[128+8*(i&1):], 0x3ff0000000000000) // 1, as a double
 	}
 	jitWatchFaults(mem)
-	c.jit = &jit{mem: mem, used: jitConsts, coldAt: len(mem), lim: uint32(len(c.Ram) - 8), tab: make([]jitEnt, 1<<jitTabBits), pages: map[uint32]bool{}, guard: c.nullGuard, thumbOn: JITThumbDefault}
-	return true
+	return &jit{mem: mem, used: jitConsts, coldAt: len(mem), lim: lim, tab: make([]jitEnt, 1<<jitTabBits), pages: map[uint32]bool{}, guard: guard, thumbOn: JITThumbDefault}
 }
 
 // JITInvalidateLater asks for JITInvalidate(lo, hi) from another
@@ -368,8 +391,20 @@ func (j *jit) run(c *CPU, budget int) int {
 			}
 			pc |= 1
 		}
+		var pa uint32 // (MMU) the RAM page the code is fetched from
+		if j.mmu {
+			var ok bool
+			if pa, ok = c.mmuExec(pc &^ 1); !ok {
+				j.stats.cold++
+				break
+			}
+		}
 		e := j.find(pc)
 		if e == nil {
+			j.stats.cold++
+			break
+		}
+		if j.mmu && e.code != 0 && !j.mmuCheck(c, e, pa) {
 			j.stats.cold++
 			break
 		}
@@ -391,12 +426,18 @@ func (j *jit) run(c *CPU, budget int) int {
 			}
 			was := j.stats.flushes
 			t0 := time.Now()
+			if j.mmu {
+				j.mmuBegin(c, pc&^1, pa)
+			}
 			code, n := j.compile(c, pc)
 			j.took += time.Since(t0)
 			if j.stats.flushes != was {
 				site = 0 // the arena began again: the jump is gone
 			}
 			e.tag, e.code, e.n = pc+1, code, uint16(n)
+			if j.mmu {
+				j.mmuInstalled(c, e, pc&^1, pa, code > jitNone)
+			}
 		}
 		if e.code == jitNone {
 			// This one instruction is the interpreter's; what follows it
@@ -430,7 +471,12 @@ func (j *jit) run(c *CPU, budget int) int {
 				}
 			}
 			var k uint32
-			k, site = jitCall(e.code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim, uint32(max(budget-total, 1)), &c.R[15], &c.T, unsafe.Pointer(&j.tab[0]))
+			if j.mmu {
+				k, site = jitCallMMU(e.code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim, uint32(max(budget-total, 1)), &c.R[15], &c.T,
+					unsafe.Pointer(&j.tab[0]), unsafe.Pointer(&j.meta[0]), unsafe.Pointer(&c.tlbX[c.priv][0]), uint32(c.priv))
+			} else {
+				k, site = jitCall(e.code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim, uint32(max(budget-total, 1)), &c.R[15], &c.T, unsafe.Pointer(&j.tab[0]))
+			}
 			n = int(k)
 		}
 		total += n
@@ -448,7 +494,7 @@ func (j *jit) run(c *CPU, budget int) int {
 			j.fault = fmt.Sprintf("exception %#x touching %#x, %d bytes into the arena", code, addr, rip-uintptr(unsafe.Pointer(&j.mem[0])))
 			if at != nil {
 				j.fault += fmt.Sprintf(", %d bytes into the block at %#x:", rip-at.code, at.tag-1)
-				for k := uint32(0); k < uint32(at.n) && at.tag-1+4*k < j.lim; k++ {
+				for k := uint32(0); k < uint32(at.n) && at.tag-1+4*k < j.lim && at.tag-1+4*k+4 <= uint32(len(c.Ram)); k++ {
 					j.fault += fmt.Sprintf(" %08x", binary.LittleEndian.Uint32(c.Ram[at.tag-1+4*k:]))
 				}
 			}
@@ -472,7 +518,7 @@ func (j *jit) run(c *CPU, budget int) int {
 			h(c, c.jitSVC)
 			c.branch = false
 			// an import's stub is SVC, BX LR: the return too
-			if c.R[15] == at && at+4 <= j.lim && binary.LittleEndian.Uint32(c.Ram[at:]) == 0xe12fff1e {
+			if c.R[15] == at && at+4 <= j.lim && !j.mmu && binary.LittleEndian.Uint32(c.Ram[at:]) == 0xe12fff1e {
 				if lr := c.R[14]; lr&1 == 0 {
 					c.R[15] = lr
 					total++
@@ -643,6 +689,10 @@ func (j *jit) lookUp(next uint32) {
 // by a jump straight to it once it is linked.
 func (j *jit) exit(next uint32, count int) {
 	j.spend(count)
+	if j.mmu && next>>12 != j.bpage {
+		j.lookUp(next) // (another page: it may be mapped otherwise by then)
+		return
+	}
 	done, _ := j.toCold(0x0F, 0x8E) // jle: the budget is spent
 	unl, site := j.toCold(0xE9)
 	j.cold(func() { j.linkMe(next, site) }, unl)
@@ -663,6 +713,10 @@ const jitDepth = 40
 // predict; a jump through a table, as returns were, they mostly can't.
 // What comes back is checked: the function may return somewhere else.
 func (j *jit) call(target, back uint32, count int) {
+	if j.mmu && (target>>12 != j.bpage || back>>12 != j.bpage) {
+		j.exit(target, count)
+		return
+	}
 	j.spend(count)
 	done, _ := j.toCold(0x0F, 0x8E)
 	j.b(0x49, 0x8D, 0x87) // lea rax, [r15 - the depth]
@@ -695,7 +749,7 @@ func (j *jit) call(target, back uint32, count int) {
 // interpreter an instruction at a time.
 func (j *jit) leaf(target uint32, k int) bool {
 	const most = 8
-	if j.verify != nil || j.ram == nil || target&3 != 0 || target+4*(most+1) > j.lim || target+4*(most+1) > uint32(len(j.ram)) || (target+4*most)>>12 != target>>12 {
+	if j.verify != nil || j.mmu || j.ram == nil || target&3 != 0 || target+4*(most+1) > j.lim || target+4*(most+1) > uint32(len(j.ram)) || (target+4*most)>>12 != target>>12 {
 		return false
 	}
 	stub := target
@@ -883,6 +937,24 @@ func (j *jit) exitInterwork(count int, ret bool) {
 		no := j.js(0x74)
 		j.b(0xC3) // ret
 		j.land(no)
+	}
+	if j.mmu { // looked up each time (another page may be mapped otherwise)
+		j.b(0x45, 0x31, 0xD2) // xor r10d, r10d
+		j.leave()
+		j.cold(func() {
+			j.b(0x45, 0x31, 0xD2)
+			j.leave()
+		}, out)
+		j.cold(func() {
+			j.flagImm(offT, 1)
+			j.b(0x83, 0xE2, 0xFE) // and edx, ^1
+			j.b(0x89, 0x93)
+			j.m(rOff(15))
+			j.spend(count)
+			j.b(0x45, 0x31, 0xD2)
+			j.leave()
+		}, thumb)
+		return
 	}
 	// Where it went the first time is remembered here (jit.run writes
 	// the address into the compare and the block into the jump): a jump
@@ -1214,6 +1286,10 @@ func (j *jit) shifted(insn, pc uint32, carry bool) bool {
 // boundsCheck leaves the block (before this instruction) when the address
 // in EAX is outside RAM.
 func (j *jit) boundsCheck(k int) {
+	if j.mmu {
+		j.unsup = true
+		return
+	}
 	j.b(0x39, 0xF8) // cmp eax, edi
 	j.jcc(0x87, -1-k)
 	j.guardCheck(k)
@@ -1222,6 +1298,10 @@ func (j *jit) boundsCheck(k int) {
 // guardCheck leaves the block (before this instruction) when the address
 // in EAX is below the null guard, for the interpreter to fault there.
 func (j *jit) guardCheck(k int) {
+	if j.mmu {
+		j.unsup = true
+		return
+	}
 	if j.guard != 0 {
 		j.b(0x3D) // cmp eax, guard
 		j.d32(j.guard)
@@ -1250,7 +1330,7 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 		}
 		return j.neon(insn, pc, k), false
 	}
-	if insn>>24 == 0xef && j.verify == nil {
+	if insn>>24 == 0xef && j.verify == nil && !j.mmu {
 		// SVC: back to jitCall, which hands it to the SVC hook (when
 		// there is one) without the interpreter's exception path
 		j.setPC(pc + 4)
@@ -1465,7 +1545,18 @@ func (j *jit) loadStore(insn, pc uint32, k int, kind int) (ok, end bool) {
 	if p {
 		addsub()
 	}
-	j.boundsCheck(k)
+	if j.mmu {
+		size := uint32(4)
+		switch {
+		case byteOp || kind == 2:
+			size = 1
+		case kind != 0:
+			size = 2
+		}
+		j.mmuProbe(k, !l, size)
+	} else {
+		j.boundsCheck(k)
+	}
 	if l {
 		switch {
 		case byteOp:
@@ -1489,6 +1580,9 @@ func (j *jit) loadStore(insn, pc uint32, k int, kind int) (ok, end bool) {
 		default:
 			j.b(0x89, 0x14, 0x06)
 		}
+	}
+	if j.mmu && (w || !p) {
+		j.b(0x44, 0x89, 0xC0) // mov eax, r8d: the address again
 	}
 	if !p {
 		addsub()
@@ -1526,14 +1620,27 @@ func (j *jit) multiple(insn, pc uint32, k int) (ok, end bool) {
 		j.b(0x05)
 		j.d32(start)
 	}
-	// all n words inside RAM
-	j.b(0x89, 0xC2) // mov edx, eax
-	j.b(0x81, 0xC2) // add edx, 4(n-1)
-	j.d32(4 * (n - 1))
-	j.jcc(0x82, -1-k) // jc
-	j.b(0x39, 0xFA)   // cmp edx, edi
-	j.jcc(0x87, -1-k)
-	j.guardCheck(k)
+	if j.mmu {
+		// aligned, all n words in one page
+		j.b(0xA8, 0x03)   // test al, 3
+		j.jcc(0x85, -1-k) // jnz
+		j.b(0x89, 0xC2)   // mov edx, eax
+		j.b(0x81, 0xE2)   // and edx, 0xfff
+		j.d32(0xfff)
+		j.b(0x81, 0xFA) // cmp edx, 0x1000-4n
+		j.d32(0x1000 - 4*n)
+		j.jcc(0x87, -1-k) // ja
+		j.mmuProbe(k, !l, 0)
+	} else {
+		// all n words inside RAM
+		j.b(0x89, 0xC2) // mov edx, eax
+		j.b(0x81, 0xC2) // add edx, 4(n-1)
+		j.d32(4 * (n - 1))
+		j.jcc(0x82, -1-k) // jc
+		j.b(0x39, 0xFA)   // cmp edx, edi
+		j.jcc(0x87, -1-k)
+		j.guardCheck(k)
+	}
 	if w {
 		j.load(1, rn, pc)
 		j.b(0x81, 0xC1) // add ecx, wb
@@ -1868,7 +1975,7 @@ func (j *jit) misc(insn, pc uint32, k int) (ok, end bool) {
 		j.b(0xC7, 0x83)
 		j.m(rOff(14))
 		j.d32(pc + 4)
-		if j.verify != nil {
+		if j.verify != nil || j.mmu {
 			j.exitInterwork(k+1, false)
 		} else {
 			j.callInterwork(pc+4, k+1)
@@ -2047,6 +2154,9 @@ func (j *jit) media(insn, pc uint32, k int) (ok, end bool) {
 // compile translates the block at pc and returns its code, or jitNone.
 // forgetAll forgets every translation (the arena starts again).
 func (j *jit) forgetAll() {
+	if j.mmu {
+		j.mmuForget()
+	}
 	j.writes++
 	j.allGen = j.writes
 	j.used, j.coldAt = jitConsts, len(j.mem)
@@ -2116,7 +2226,7 @@ func (j *jit) gen(ram []byte, pc uint32, shared bool) *jitResult {
 	n := 0
 	ended := false
 	for a := pc; n < jitMaxLen; a += 4 {
-		insn := binary.LittleEndian.Uint32(ram[a:])
+		insn := binary.LittleEndian.Uint32(ram[a+j.rdelta:])
 		starts[n] = len(j.buf)
 		if n == 0 && j.counts != nil && len(j.countOf) < len(j.counts) {
 			// measuring: count this block's runs
@@ -2134,7 +2244,11 @@ func (j *jit) gen(ram []byte, pc uint32, shared bool) *jitResult {
 				break
 			}
 		}
+		j.unsup = false
 		ok, end := j.insn(insn, a, n)
+		if j.unsup {
+			ok, end = false, false
+		}
 		if !ok {
 			// take back what was written of it; the block stops here
 			j.lastSt = jitLastStore{}
@@ -2271,6 +2385,7 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		return state{c.R, c.N, c.Z, c.C, c.V, c.T, c.Q, c.D, c.FPSCR, c.exclValid, c.exclAddr, c.IT}
 	}
 	before := get()
+	mode0 := c.CPSR() & 0x1f
 	var snap []byte
 	var snapCPSR uint32
 	if jitMismatchHook != nil {
@@ -2301,6 +2416,11 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 	}
 	c.jit = saved
 	c.journalOn = false
+	if c.CPSR()&0x1f != mode0 {
+		// the interpreter took an exception (an MMU fault): the block
+		// would have left before it; what the interpreter did stands
+		return ni
+	}
 	want := get()
 	type wr struct {
 		addr uint32
@@ -2342,7 +2462,9 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 	if got != want {
 		code := ""
 		for k := 0; k < blockLen; k++ {
-			code += fmt.Sprintf(" %08x", binary.LittleEndian.Uint32(c.Ram[(pc&^1)+4*uint32(k):]))
+			if o, ok := j.codeAt(c, (pc&^1)+4*uint32(k)); ok {
+				code += fmt.Sprintf(" %08x", binary.LittleEndian.Uint32(c.Ram[o:]))
+			}
 		}
 		j.verify("code at " + fmt.Sprintf("%#x:", pc) + code)
 		j.verify(fmt.Sprintf("block %#x (%d instructions): got r %x nzcv %v%v%v%v t %v it %x fpscr %x, want r %x nzcv %v%v%v%v t %v it %x fpscr %x; before r %x",
@@ -2357,7 +2479,9 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		if string(c.Ram[w.addr:w.addr+uint32(len(w.new))]) != string(w.new) {
 			code := ""
 			for k := 0; k < blockLen; k++ {
-				code += fmt.Sprintf(" %08x", binary.LittleEndian.Uint32(c.Ram[(pc&^1)+4*uint32(k):]))
+				if o, ok := j.codeAt(c, (pc&^1)+4*uint32(k)); ok {
+					code += fmt.Sprintf(" %08x", binary.LittleEndian.Uint32(c.Ram[o:]))
+				}
 			}
 			j.verify(fmt.Sprintf("block %#x: memory at %#x is % x, want % x; code%s", pc, w.addr, c.Ram[w.addr:w.addr+uint32(len(w.new))], w.new, code))
 			copy(c.Ram[w.addr:], w.new)
@@ -2366,6 +2490,15 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 	c.R, c.N, c.Z, c.C, c.V, c.T, c.Q = want.r, want.n, want.z, want.c, want.v, want.t, want.q
 	c.D, c.FPSCR, c.exclValid, c.exclAddr, c.IT = want.d, want.fpscr, want.xv, want.xa, want.it
 	return ni
+}
+
+// codeAt is the RAM offset of the code at address a (the checker's notes).
+func (j *jit) codeAt(c *CPU, a uint32) (uint32, bool) {
+	if !j.mmu {
+		return a, a+4 <= uint32(len(c.Ram))
+	}
+	o, ok := c.RamOffset(a)
+	return o, ok && o+4 <= uint32(len(c.Ram))
 }
 
 // jitMismatchHook (tests) is told the state before a block that the

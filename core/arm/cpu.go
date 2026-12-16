@@ -142,6 +142,9 @@ type cpuExtra struct {
 	// fault handed to onNull (SetNullGuard)
 	nullGuard uint32
 	onNull    func(c *CPU, pc, addr uint32, write bool) bool
+	// jitCode: with the translator on an MMU console, 1 for each RAM page
+	// that blocks were translated from (see jit_mmu_amd64.go)
+	jitCode []byte
 }
 
 func New(ram []byte, ramBase uint32, bus Bus) *CPU {

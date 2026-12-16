@@ -55,3 +55,11 @@ func (c *CPU) JITThumbOn() bool { return false }
 
 // JITThumbDefault has no effect here.
 var JITThumbDefault = true
+
+// EnableJITMMU is not available here.
+func (c *CPU) EnableJITMMU() bool { return false }
+
+// JITForget does nothing here.
+func (c *CPU) JITForget() {}
+
+func (c *CPU) jitCodeWrite(off, n uint32) {}

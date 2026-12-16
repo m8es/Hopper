@@ -414,6 +414,9 @@ func (s *Session) contentPending() bool {
 func (s *Session) boot(flash *lf2000.NAND, mode int, alive map[uint32]uint32) error {
 	setup := mode == modeSetup
 	m := lf2000.New()
+	if mmuTranslator() && m.CPU.EnableJITMMU() && testJITVerify != nil {
+		m.CPU.JITVerify(testJITVerify)
+	}
 	m.Flash = flash
 	m.NOR = s.nor
 	m.Console = conWriter{s}
