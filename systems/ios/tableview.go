@@ -485,3 +485,44 @@ func registerTableView(m *Machine) {
 		ai.inst[s] = func(m *Machine, self, sel uint32) {}
 	}
 }
+
+// registerLabelExtras adds UILabel's attributed text (shown as its plain
+// text) and highlighted colour (Frozen's follow-along label sets both).
+func registerLabelExtras(m *Machine) {
+	o := m.objc
+	auto := o.autorelease
+	lbl := o.hosts["UILabel"]
+	attr := map[uint32]uint32{}
+	hiColor := map[uint32]uint32{}
+	lbl.inst["setAttributedText:"] = func(m *Machine, self, sel uint32) {
+		a := m.Arg(2)
+		o.retain(a)
+		o.release(attr[self])
+		attr[self] = a
+		s := uint32(0)
+		if a != 0 {
+			s, _ = o.msgSend(a, "string")
+		}
+		o.msgSend(self, "setText:", s)
+	}
+	lbl.inst["attributedText"] = func(m *Machine, self, sel uint32) {
+		if a := attr[self]; a != 0 {
+			m.Ret(a)
+			return
+		}
+		t, _ := o.msgSend(self, "text")
+		if t == 0 {
+			m.Ret(0)
+			return
+		}
+		p := o.alloc(o.hosts["NSAttributedString"].cls)
+		p, _ = o.msgSend(p, "initWithString:", t)
+		m.Ret(auto(p))
+	}
+	lbl.inst["highlightedTextColor"] = func(m *Machine, self, sel uint32) { m.Ret(hiColor[self]) }
+	lbl.inst["setHighlightedTextColor:"] = func(m *Machine, self, sel uint32) {
+		o.retain(m.Arg(2))
+		o.release(hiColor[self])
+		hiColor[self] = m.Arg(2)
+	}
+}

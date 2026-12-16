@@ -797,6 +797,15 @@ func registerCollections(m *Machine) {
 		}
 		m.Ret(auto(p))
 	}
+	dict.class["dictionaryWithContentsOfURL:"] = func(m *Machine, self, sel uint32) {
+		path := o.urlPath(m.Arg(2))
+		v := m.plistObject(path, mutClass(self))
+		if v != 0 && !o.isKindName(v, "NSDictionary") {
+			o.release(v)
+			v = 0
+		}
+		m.Ret(auto(v))
+	}
 	dict.class["dictionaryWithContentsOfFile:"] = func(m *Machine, self, sel uint32) {
 		v := m.plistObject(o.str(m.Arg(2)), mutClass(self))
 		if v != 0 && !o.isKindName(v, "NSDictionary") {
@@ -1261,6 +1270,7 @@ func registerCollections(m *Machine) {
 	val.class["valueWithCGRect:"] = structVal(4)
 	val.class["valueWithUIEdgeInsets:"] = structVal(4)
 	val.class["valueWithCGAffineTransform:"] = structVal(6)
+	val.class["valueWithCATransform3D:"] = structVal(16)
 	val.class["valueWithRange:"] = structVal(2)
 	words := func(self uint32, n int) []float32 {
 		out := make([]float32, n)
@@ -1276,6 +1286,7 @@ func registerCollections(m *Machine) {
 	val.inst["CGRectValue"] = func(m *Machine, self, sel uint32) { f := words(self, 4); m.retRect(Rect{f[0], f[1], f[2], f[3]}) }
 	val.inst["UIEdgeInsetsValue"] = func(m *Machine, self, sel uint32) { m.retFloats(words(self, 4)...) }
 	val.inst["CGAffineTransformValue"] = func(m *Machine, self, sel uint32) { m.retFloats(words(self, 6)...) }
+	val.inst["CATransform3DValue"] = func(m *Machine, self, sel uint32) { m.retFloats(words(self, 16)...) }
 	val.inst["rangeValue"] = func(m *Machine, self, sel uint32) {
 		if v, ok := o.state[self].(*nsValue); ok && len(v.b) >= 8 {
 			m.Ret(le32(v.b))
