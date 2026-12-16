@@ -21,7 +21,8 @@ type glVert struct {
 type drawUnit struct {
 	t    *glTex
 	env  texEnv
-	near bool // nearest sampling
+	near bool        // nearest sampling
+	fast combineFast // GL_COMBINE worked a shorter way, when it can be
 }
 
 type drawState struct {
@@ -89,7 +90,8 @@ func (g *glCtx) drawSetup() *drawState {
 			continue
 		}
 		mag := t.magF
-		d.units = append(d.units, drawUnit{t: t, env: simpleEnv(g.env[u]), near: mag == 0x2600})
+		env := simpleEnv(g.env[u])
+		d.units = append(d.units, drawUnit{t: t, env: env, near: mag == 0x2600, fast: combinePlan(&env)})
 	}
 	vp := g.viewport
 	d.vp = [4]float32{float32(vp[0]), float32(vp[1]), float32(vp[2]), float32(vp[3])}
@@ -885,6 +887,9 @@ func (u *drawUnit) apply(prev, prim [4]float32, s, t float32) [4]float32 {
 	case 0x0104: // ADD
 		return [4]float32{prev[0] + tc[0], prev[1] + tc[1], prev[2] + tc[2], prev[3] * tc[3]}
 	case 0x8570: // COMBINE
+		if u.fast.on {
+			return u.combineFast(&prev, &prim, &tc)
+		}
 		return u.combine(prev, prim, tc)
 	}
 	// MODULATE
@@ -892,62 +897,16 @@ func (u *drawUnit) apply(prev, prim [4]float32, s, t float32) [4]float32 {
 }
 
 func (u *drawUnit) combine(prev, prim, tc [4]float32) [4]float32 {
+	// (worked without closures: this runs for every pixel of a GL_COMBINE
+	// texture, and Planes Fire & Rescue's card screens are made of them)
 	e := &u.env
-	src := func(which uint32) [4]float32 {
-		switch which {
-		case 0x8576:
-			return e.color
-		case 0x8577:
-			return prim
-		case 0x8578:
-			return prev
-		}
-		return tc
-	}
-	op := func(v [4]float32, o uint32, alpha bool) [3]float32 {
-		switch o {
-		case 0x0301:
-			return [3]float32{1 - v[0], 1 - v[1], 1 - v[2]}
-		case 0x0302:
-			return [3]float32{v[3], v[3], v[3]}
-		case 0x0303:
-			return [3]float32{1 - v[3], 1 - v[3], 1 - v[3]}
-		}
-		if alpha {
-			return [3]float32{v[3], v[3], v[3]}
-		}
-		return [3]float32{v[0], v[1], v[2]}
-	}
-	fn := func(f uint32, a, b, c [3]float32, n int) [3]float32 {
-		var r [3]float32
-		for k := 0; k < n; k++ {
-			switch f {
-			case 0x1E01:
-				r[k] = a[k]
-			case 0x0104:
-				r[k] = a[k] + b[k]
-			case 0x8574: // ADD_SIGNED
-				r[k] = a[k] + b[k] - 0.5
-			case 0x8575: // INTERPOLATE
-				r[k] = a[k]*c[k] + b[k]*(1-c[k])
-			case 0x84E7: // SUBTRACT
-				r[k] = a[k] - b[k]
-			case 0x86AE, 0x86AF: // DOT3
-				d := 4 * ((a[0]-0.5)*(b[0]-0.5) + (a[1]-0.5)*(b[1]-0.5) + (a[2]-0.5)*(b[2]-0.5))
-				r[k] = d
-			default: // MODULATE
-				r[k] = a[k] * b[k]
-			}
-		}
-		return r
-	}
 	var rgbArgs, aArgs [3][3]float32
 	for i := 0; i < 3; i++ {
-		rgbArgs[i] = op(src(e.srcRGB[i]), e.opRGB[i], false)
-		aArgs[i] = op(src(e.srcA[i]), e.opA[i], true)
+		rgbArgs[i] = combineOp(combineSrc(e, e.srcRGB[i], &prev, &prim, &tc), e.opRGB[i], false)
+		aArgs[i] = combineOp(combineSrc(e, e.srcA[i], &prev, &prim, &tc), e.opA[i], true)
 	}
-	rgb := fn(e.combRGB, rgbArgs[0], rgbArgs[1], rgbArgs[2], 3)
-	al := fn(e.combA, aArgs[0], aArgs[1], aArgs[2], 1)
+	rgb := combineFn(e.combRGB, &rgbArgs, 3)
+	al := combineFn(e.combA, &aArgs, 1)
 	sr, sa := e.scaleRGB, e.scaleA
 	if sr == 0 {
 		sr = 1
@@ -956,6 +915,156 @@ func (u *drawUnit) combine(prev, prim, tc [4]float32) [4]float32 {
 		sa = 1
 	}
 	return [4]float32{rgb[0] * sr, rgb[1] * sr, rgb[2] * sr, al[0] * sa}
+}
+
+// combineFast is GL_COMBINE's common case, worked out once per draw
+// (combinePlan): each of RGB and alpha the first argument or the first two
+// multiplied (REPLACE, MODULATE), taken as they are (no ONE_MINUS), no
+// scaling. Planes Fire & Rescue's card screens mask with these: a
+// texture's colour times the vertex colour, the previous stage's colour
+// with the texture's alpha.
+type combineFast struct {
+	on           bool
+	rgbMod, aMod bool     // MODULATE (else REPLACE)
+	rgbSrc, aSrc [2]uint8 // 0 the constant, 1 primary, 2 previous, 3 texture
+	rgbAlpha     [2]bool  // the RGB argument is the source's alpha
+}
+
+func combinePlan(e *texEnv) combineFast {
+	if e.mode != 0x8570 || e.scaleRGB != 0 && e.scaleRGB != 1 || e.scaleA != 0 && e.scaleA != 1 {
+		return combineFast{}
+	}
+	idx := func(which uint32) uint8 {
+		switch which {
+		case 0x8576:
+			return 0
+		case 0x8577:
+			return 1
+		case 0x8578:
+			return 2
+		}
+		return 3
+	}
+	f := combineFast{on: true}
+	switch e.combRGB {
+	case 0x2100: // MODULATE
+		f.rgbMod = true
+	case 0x1E01:
+	default:
+		return combineFast{}
+	}
+	switch e.combA {
+	case 0x2100:
+		f.aMod = true
+	case 0x1E01:
+	default:
+		return combineFast{}
+	}
+	for k := 0; k < 2; k++ {
+		switch e.opRGB[k] {
+		case 0x0300:
+		case 0x0302:
+			f.rgbAlpha[k] = true
+		default:
+			return combineFast{}
+		}
+		if e.opA[k] != 0x0302 && e.opA[k] != 0x0300 {
+			return combineFast{}
+		}
+		f.rgbSrc[k], f.aSrc[k] = idx(e.srcRGB[k]), idx(e.srcA[k])
+	}
+	return f
+}
+
+func (u *drawUnit) combineFast(prev, prim, tc *[4]float32) [4]float32 {
+	f := &u.fast
+	src := [4]*[4]float32{&u.env.color, prim, prev, tc}
+	var out [4]float32
+	a := src[f.rgbSrc[0]]
+	if f.rgbAlpha[0] {
+		out[0], out[1], out[2] = a[3], a[3], a[3]
+	} else {
+		out[0], out[1], out[2] = a[0], a[1], a[2]
+	}
+	if f.rgbMod {
+		b := src[f.rgbSrc[1]]
+		if f.rgbAlpha[1] {
+			out[0], out[1], out[2] = out[0]*b[3], out[1]*b[3], out[2]*b[3]
+		} else {
+			out[0], out[1], out[2] = out[0]*b[0], out[1]*b[1], out[2]*b[2]
+		}
+	}
+	out[3] = src[f.aSrc[0]][3]
+	if f.aMod {
+		out[3] *= src[f.aSrc[1]][3]
+	}
+	return out
+}
+
+// combineSrc is a GL_COMBINE source: the constant colour, the primary
+// colour, the previous stage's or the texture's.
+func combineSrc(e *texEnv, which uint32, prev, prim, tc *[4]float32) *[4]float32 {
+	switch which {
+	case 0x8576:
+		return &e.color
+	case 0x8577:
+		return prim
+	case 0x8578:
+		return prev
+	}
+	return tc
+}
+
+// combineOp is a GL_COMBINE operand: the colour, its alpha, or one minus.
+func combineOp(v *[4]float32, o uint32, alpha bool) [3]float32 {
+	switch o {
+	case 0x0301:
+		return [3]float32{1 - v[0], 1 - v[1], 1 - v[2]}
+	case 0x0302:
+		return [3]float32{v[3], v[3], v[3]}
+	case 0x0303:
+		return [3]float32{1 - v[3], 1 - v[3], 1 - v[3]}
+	}
+	if alpha {
+		return [3]float32{v[3], v[3], v[3]}
+	}
+	return [3]float32{v[0], v[1], v[2]}
+}
+
+// combineFn is the GL_COMBINE function on the first n components.
+func combineFn(f uint32, args *[3][3]float32, n int) [3]float32 {
+	a, b, c := &args[0], &args[1], &args[2]
+	var r [3]float32
+	switch f {
+	case 0x1E01: // REPLACE
+		r = *a
+	case 0x0104: // ADD
+		for k := 0; k < n; k++ {
+			r[k] = a[k] + b[k]
+		}
+	case 0x8574: // ADD_SIGNED
+		for k := 0; k < n; k++ {
+			r[k] = a[k] + b[k] - 0.5
+		}
+	case 0x8575: // INTERPOLATE
+		for k := 0; k < n; k++ {
+			r[k] = a[k]*c[k] + b[k]*(1-c[k])
+		}
+	case 0x84E7: // SUBTRACT
+		for k := 0; k < n; k++ {
+			r[k] = a[k] - b[k]
+		}
+	case 0x86AE, 0x86AF: // DOT3
+		d := 4 * ((a[0]-0.5)*(b[0]-0.5) + (a[1]-0.5)*(b[1]-0.5) + (a[2]-0.5)*(b[2]-0.5))
+		for k := 0; k < n; k++ {
+			r[k] = d
+		}
+	default: // MODULATE
+		for k := 0; k < n; k++ {
+			r[k] = a[k] * b[k]
+		}
+	}
+	return r
 }
 
 // glDrawTex draws the bound texture(s) as a window-aligned rectangle
