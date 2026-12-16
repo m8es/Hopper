@@ -158,6 +158,9 @@ type App struct {
 	ctrlHeld       bool              // a Ctrl key is down (Ctrl+R restarts the game)
 	keyHeldAs      map[uint32]string // console key each held PC key was pressed as (Shift+8 is *)
 	gamesAt        time.Time
+	gamesReady     bool                // a scan of the cartridge folders has been shown
+	scan           gameScanner         // the background scan (library.go)
+	libc           *libCache           // what is known of the cartridge files (libcache.go)
 	unknownFiles   map[string][]string // per console: files in its folder that are not its games
 	sel            string              // selected card
 	selAt          time.Time
@@ -1380,6 +1383,8 @@ func (a *App) Stamp() uint64 {
 	h := uint64(a.page)<<56 ^ uint64(a.mx)<<28 ^ uint64(a.my)<<8 ^ uint64(a.viewRot())<<4 ^ uint64(a.Set.Filter)
 	mix := func(v uint64) { h = (h ^ v) * 1099511628211 }
 	mix(uint64(a.tallNeed))
+	a.takeScan() // a background scan of the cartridge folders finished: show it
+	mix(a.scan.gen)
 	if a.Sess != nil {
 		sp, cpu := a.speeds()
 		mix(uint64(sp)<<8 | uint64(cpu))

@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"leapemu/emu"
@@ -105,10 +106,94 @@ func (a *App) scanGames(force bool) {
 	if !force && time.Since(a.gamesAt) < 2*time.Second {
 		return
 	}
+	list, unk := a.scanList(a.oldGames(), a.Set.BeenaJapanese)
+	a.applyScan(list, unk)
+}
+
+// The Games page looks for games away from the window's thread: opening
+// every app package and cartridge to read its name and icon takes seconds
+// with a big collection (iOS and Android packages above all), and done
+// on the window's thread it left the window "Not responding" at start-up
+// and froze it for a moment every couple of seconds after.
+type scanResult struct {
+	list []*game
+	unk  map[string][]string
+}
+
+type gameScanner struct {
+	mu   sync.Mutex
+	busy bool        // a scan is running (window thread only)
+	out  *scanResult // a finished scan, not yet shown
+	gen  uint64      // scans shown, for the window's redraw stamp
+}
+
+// oldGames keys the games listed now, so a scan keeps the ones whose files
+// have not changed (and their decoded pictures).
+func (a *App) oldGames() map[string]*game {
 	old := map[string]*game{}
 	for _, g := range a.games {
 		old[g.sys.ID+"|"+g.path] = g // two consoles can share a folder
 	}
+	return old
+}
+
+// applyScan shows a scan's result. Window thread.
+func (a *App) applyScan(list []*game, unk map[string][]string) {
+	markExtraVersions(list)
+	a.games, a.unknownFiles, a.gamesAt = list, unk, time.Now()
+	a.gamesReady = true
+	a.scan.gen++
+}
+
+// scanBackground starts a scan on its own goroutine, unless one is running
+// or the list is fresh. Window thread.
+func (a *App) scanBackground() {
+	a.takeScan()
+	if a.scan.busy || a.gamesReady && time.Since(a.gamesAt) < 3*time.Second {
+		return
+	}
+	a.scan.busy = true
+	old, jp := a.oldGames(), a.Set.BeenaJapanese
+	go func() {
+		r := &scanResult{}
+		defer func() {
+			if recover() != nil {
+				r = &scanResult{} // shown as no change; the next scan tries again
+				r.list = nil
+			}
+			a.scan.mu.Lock()
+			a.scan.out = r
+			a.scan.mu.Unlock()
+		}()
+		r.list, r.unk = a.scanList(old, jp)
+	}()
+}
+
+// takeScan shows a finished background scan. Window thread (from Tick).
+func (a *App) takeScan() {
+	a.scan.mu.Lock()
+	r := a.scan.out
+	a.scan.out = nil
+	a.scan.mu.Unlock()
+	if r == nil {
+		return
+	}
+	a.scan.busy = false
+	if r.list == nil && r.unk == nil {
+		a.gamesAt = time.Now() // it failed: keep the list, try again later
+		a.gamesReady = true
+		return
+	}
+	a.applyScan(r.list, r.unk)
+}
+
+// scanList reads every console's cartridge folder. It may run on any
+// goroutine: it reads the App's folders only, and games it keeps from old
+// are not changed (a Beena game whose title changes is copied).
+func (a *App) scanList(old map[string]*game, beenaJP bool) ([]*game, map[string][]string) {
+	cache := a.libCache()
+	fresh := newLibCache()
+	defer func() { a.keepLibCache(cache, fresh) }()
 	var list []*game
 	for _, sys := range emu.Systems {
 		dir := a.cartDirOf(sys)
@@ -167,194 +252,227 @@ func (a *App) scanGames(force bool) {
 				}
 			}
 			if g := old[sys.ID+"|"+p]; g != nil && g.mod.Equal(stamp) && g.boxArt == (pic != "") {
+				if ent, ok := cache.get(sys.ID+"|"+p, fi); ok {
+					fresh.put(sys.ID+"|"+p, ent) // kept in the cache too
+				}
 				if sys.ID == "beena" {
-					g.title = a.beenaTitle(p, base)
+					if t := beenaTitleIn(p, base, beenaJP); t != g.title {
+						ng := *g
+						ng.title = t
+						g = &ng
+					}
 				}
 				list = append(list, g)
 				continue
 			}
 			g := &game{sys: sys, file: ce.name, path: p, title: base, mod: stamp, size: fi.Size()}
 			var icon []byte
-			if sys.ID == "didj" {
-				if strings.HasPrefix(e.Name(), ".") || ext == ".png" || ext == ".jpg" || ext == ".txt" || ext == ".json" {
+			key := sys.ID + "|" + p
+			if ent, ok := cache.get(key, fi); ok {
+				fresh.put(key, ent)
+				if ent.Skip {
 					continue
 				}
-				g.readable = emu.DidjCartOK(p)
-				if !g.readable {
-					continue
+				g.title, g.version, g.readable, g.status, g.lightning, icon = ent.Title, ent.Version, ent.Readable, ent.Status, ent.Lightning, ent.Icon
+				if sys.ID == "beena" {
+					g.title = beenaTitleIn(p, base, beenaJP) // English or Japanese, as set now
 				}
-				g.title = emu.DidjCartTitle(p)
-			} else if sys.ID == "smartcycle" {
-				if ext != ".apk" && ext != ".xapk" {
-					continue
-				}
-				info, err := emu.SmartCycleGameInfo(p)
-				if err != nil {
-					continue
-				}
-				g.title, g.version, g.readable, g.status, icon = info.Title, info.Version, info.Playable, info.Status, info.Icon
-			} else if sys.ID == "leapfrogapps" || sys.ID == "innotabapps" {
-				if ext != ".apk" {
-					continue
-				}
-				info, err := emu.LeapFrogAppFileInfo(p)
-				if err != nil || info.Kind == "other" {
-					continue // not an app, or one of the tablet's own tools
-				}
-				g.title, g.version, g.readable, g.status, icon = info.Title, info.Version, info.Playable, info.Status, info.Icon
-			} else if sys.ID == "ios" {
-				if ext != ".ipa" {
-					continue
-				}
-				info, err := emu.IOSAppInfo(p)
-				if err != nil {
-					continue
-				}
-				g.title, g.version, g.readable, g.status, icon = info.Title, info.Version, info.Playable, info.Status, info.Icon
-			} else if sys.ID == "leappad1" {
-				if ext != ".bin" {
-					continue
-				}
-				g.readable = emu.LeapPadCartOK(p)
-			} else if sys.ID == "ltleappad" {
-				if ext != ".bin" {
-					continue
-				}
-				g.readable = emu.LittleTouchCartOK(p)
-			} else if sys.ID == "beena" {
-				if ext != ".bin" {
-					continue
-				}
-				g.readable = emu.BeenaCartOK(p)
-				g.title = a.beenaTitle(p, base)
-			} else if sys.ID == "vflash" {
-				switch ext {
-				case ".bin":
-					g.readable = emu.VFlashDiscOK(p)
-					if !g.readable {
-						continue // the boot ROM or another file kept here
+			} else {
+				// what the file is: opened once, then kept in the library
+				// cache until it changes
+				probe := func() bool {
+					if sys.ID == "didj" {
+						if strings.HasPrefix(e.Name(), ".") || ext == ".png" || ext == ".jpg" || ext == ".txt" || ext == ".json" {
+							return false
+						}
+						g.readable = emu.DidjCartOK(p)
+						if !g.readable {
+							return false
+						}
+						g.title = emu.DidjCartTitle(p)
+					} else if sys.ID == "smartcycle" {
+						if ext != ".apk" && ext != ".xapk" {
+							return false
+						}
+						info, err := emu.SmartCycleGameInfo(p)
+						if err != nil {
+							return false
+						}
+						g.title, g.version, g.readable, g.status, icon = info.Title, info.Version, info.Playable, info.Status, info.Icon
+					} else if sys.ID == "leapfrogapps" || sys.ID == "innotabapps" {
+						if ext != ".apk" {
+							return false
+						}
+						info, err := emu.LeapFrogAppFileInfo(p)
+						if err != nil || info.Kind == "other" {
+							return false // not an app, or one of the tablet's own tools
+						}
+						g.title, g.version, g.readable, g.status, icon = info.Title, info.Version, info.Playable, info.Status, info.Icon
+					} else if sys.ID == "ios" {
+						if ext != ".ipa" {
+							return false
+						}
+						info, err := emu.IOSAppInfo(p)
+						if err != nil {
+							return false
+						}
+						g.title, g.version, g.readable, g.status, icon = info.Title, info.Version, info.Playable, info.Status, info.Icon
+					} else if sys.ID == "leappad1" {
+						if ext != ".bin" {
+							return false
+						}
+						g.readable = emu.LeapPadCartOK(p)
+					} else if sys.ID == "ltleappad" {
+						if ext != ".bin" {
+							return false
+						}
+						g.readable = emu.LittleTouchCartOK(p)
+					} else if sys.ID == "beena" {
+						if ext != ".bin" {
+							return false
+						}
+						g.readable = emu.BeenaCartOK(p)
+						g.title = beenaTitleIn(p, base, beenaJP)
+					} else if sys.ID == "vflash" {
+						switch ext {
+						case ".bin":
+							g.readable = emu.VFlashDiscOK(p)
+							if !g.readable {
+								return false // the boot ROM or another file kept here
+							}
+						case ".7z": // a packed disc: unpacked when started, unless it already is
+							if fileExists(strings.TrimSuffix(p, filepath.Ext(p)) + ".bin") {
+								return false
+							}
+							if g.readable = sevenz.Complete(p); !g.readable {
+								g.status = "incomplete download"
+							}
+						default:
+							return false
+						}
+						g.title = strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
+					} else if sys.ID == "pixtermulti" {
+						if ext != ".pci" {
+							return false
+						}
+						g.readable = emu.PixterMultiCartOK(p)
+						if !g.readable {
+							return false
+						}
+						g.title = emu.PixterMultiCartTitle(e.Name())
+					} else if sys.ID == "pixterclassic" {
+						if ext != ".pci" {
+							return false
+						}
+						g.readable = emu.PixterClassicCartOK(p)
+						if !g.readable {
+							return false
+						}
+						g.title = emu.PixterClassicCartTitle(e.Name())
+					} else if sys.ID == "pixter" {
+						if ext != ".pci" {
+							return false
+						}
+						g.readable = emu.PixterCartOK(p)
+						if !g.readable {
+							return false // the console's own ROM, kept here by mistake
+						}
+						g.title = emu.PixterCartTitle(e.Name())
+					} else if sys.ID == "explorer" {
+						if ext != ".bin" && ext != ".img" {
+							return false
+						}
+						g.readable = emu.ExplorerCartOK(p)
+						g.title = emu.VReaderCartTitle(e.Name())
+						if g.readable {
+							// the cartridge's own name and icon, as for those kept with the LeapPad2's
+							if t, ok := emu.ExplorerGameIn(p, true); ok && t != "" {
+								g.title = t
+							}
+							if info, err := emu.ReadCartInfo(p); err == nil && info.Icon != nil {
+								icon = info.Icon
+							}
+							g.lightning = emu.ExplorerNeedsLightning(p)
+						}
+					} else if sys.ID == "innotab2" {
+						if ext != ".bin" {
+							return false
+						}
+						g.readable = emu.InnoTabCartOK(p)
+						g.title = emu.VReaderCartTitle(e.Name())
+					} else if sys.ID == "ixl" {
+						if ext != ".iso" && ext != ".bin" && ext != ".zip" {
+							return false
+						}
+						g.readable = emu.IXLDiscOK(p)
+						if t := emu.IXLDiscTitle(p); t != "" {
+							g.title = t
+						}
+					} else if sys.ID == "vreader" {
+						if ext != ".bin" && ext != ".img" { // .img: a plain disk image of the cartridge
+							return false
+						}
+						g.readable = emu.VReaderCartOK(p)
+						g.title = emu.VReaderCartTitle(e.Name())
+					} else if sys.ID == "mobigo" || sys.ID == "mobigo2" {
+						if ext != ".bin" {
+							return false
+						}
+						g.readable = emu.MobiGoCartOK(p)
+					} else if sys.ID == "vsmile" || sys.ID == "vsmilemotion" || sys.ID == "vsmilebaby" {
+						if !emu.VSmileCartOK(p) {
+							return false
+						}
+						g.readable = true
+					} else if sys.ID == "telestory" {
+						if !emu.TelestoryBookOK(p) {
+							return false
+						}
+						g.readable = true
+					} else if sys.ID == "plugnplay" {
+						if !emu.PlugNPlayGameOK(p) {
+							return false
+						}
+						g.readable = true
+					} else if sys.ID == "smartv" {
+						if !emu.SmarTVCartOK(p) {
+							return false
+						}
+						g.readable = true
+					} else if sys.ID == "iquest" {
+						if !emu.IQuestCartOK(p) {
+							return false
+						}
+						g.readable = true
+					} else if sys.ID == "zippity" {
+						if !emu.ZippityCartOK(p) {
+							return false
+						}
+						g.readable = true
+					} else if sys.ID == "clickstart" {
+						if ext != ".zip" && ext != ".bin" {
+							return false
+						}
+						if t, err := emu.ClickCartTitle(p); err == nil {
+							g.readable = true
+							if t != "" {
+								g.title = t
+							}
+						}
+					} else if info, err := emu.ReadCartInfo(p); err == nil {
+						g.title, g.version, icon, g.readable = info.Title, info.Version, info.Icon, true
 					}
-				case ".7z": // a packed disc: unpacked when started, unless it already is
-					if fileExists(strings.TrimSuffix(p, filepath.Ext(p)) + ".bin") {
-						continue
-					}
-					if g.readable = sevenz.Complete(p); !g.readable {
-						g.status = "incomplete download"
-					}
-				default:
+					return true
+				}
+				ok := probe()
+				ent := libCacheEnt{Skip: !ok}
+				if ok {
+					ent.Title, ent.Version, ent.Readable, ent.Status, ent.Lightning, ent.Icon = g.title, g.version, g.readable, g.status, g.lightning, icon
+				}
+				fresh.put(key, ent.stamped(fi))
+				if !ok {
 					continue
 				}
-				g.title = strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
-			} else if sys.ID == "pixtermulti" {
-				if ext != ".pci" {
-					continue
-				}
-				g.readable = emu.PixterMultiCartOK(p)
-				if !g.readable {
-					continue
-				}
-				g.title = emu.PixterMultiCartTitle(e.Name())
-			} else if sys.ID == "pixterclassic" {
-				if ext != ".pci" {
-					continue
-				}
-				g.readable = emu.PixterClassicCartOK(p)
-				if !g.readable {
-					continue
-				}
-				g.title = emu.PixterClassicCartTitle(e.Name())
-			} else if sys.ID == "pixter" {
-				if ext != ".pci" {
-					continue
-				}
-				g.readable = emu.PixterCartOK(p)
-				if !g.readable {
-					continue // the console's own ROM, kept here by mistake
-				}
-				g.title = emu.PixterCartTitle(e.Name())
-			} else if sys.ID == "explorer" {
-				if ext != ".bin" && ext != ".img" {
-					continue
-				}
-				g.readable = emu.ExplorerCartOK(p)
-				g.title = emu.VReaderCartTitle(e.Name())
-				if g.readable {
-					// the cartridge's own name and icon, as for those kept with the LeapPad2's
-					if t, ok := emu.ExplorerGameIn(p, true); ok && t != "" {
-						g.title = t
-					}
-					if info, err := emu.ReadCartInfo(p); err == nil && info.Icon != nil {
-						icon = info.Icon
-					}
-					g.lightning = emu.ExplorerNeedsLightning(p)
-				}
-			} else if sys.ID == "innotab2" {
-				if ext != ".bin" {
-					continue
-				}
-				g.readable = emu.InnoTabCartOK(p)
-				g.title = emu.VReaderCartTitle(e.Name())
-			} else if sys.ID == "ixl" {
-				if ext != ".iso" && ext != ".bin" && ext != ".zip" {
-					continue
-				}
-				g.readable = emu.IXLDiscOK(p)
-				if t := emu.IXLDiscTitle(p); t != "" {
-					g.title = t
-				}
-			} else if sys.ID == "vreader" {
-				if ext != ".bin" && ext != ".img" { // .img: a plain disk image of the cartridge
-					continue
-				}
-				g.readable = emu.VReaderCartOK(p)
-				g.title = emu.VReaderCartTitle(e.Name())
-			} else if sys.ID == "mobigo" || sys.ID == "mobigo2" {
-				if ext != ".bin" {
-					continue
-				}
-				g.readable = emu.MobiGoCartOK(p)
-			} else if sys.ID == "vsmile" || sys.ID == "vsmilemotion" || sys.ID == "vsmilebaby" {
-				if !emu.VSmileCartOK(p) {
-					continue
-				}
-				g.readable = true
-			} else if sys.ID == "telestory" {
-				if !emu.TelestoryBookOK(p) {
-					continue
-				}
-				g.readable = true
-			} else if sys.ID == "plugnplay" {
-				if !emu.PlugNPlayGameOK(p) {
-					continue
-				}
-				g.readable = true
-			} else if sys.ID == "smartv" {
-				if !emu.SmarTVCartOK(p) {
-					continue
-				}
-				g.readable = true
-			} else if sys.ID == "iquest" {
-				if !emu.IQuestCartOK(p) {
-					continue
-				}
-				g.readable = true
-			} else if sys.ID == "zippity" {
-				if !emu.ZippityCartOK(p) {
-					continue
-				}
-				g.readable = true
-			} else if sys.ID == "clickstart" {
-				if ext != ".zip" && ext != ".bin" {
-					continue
-				}
-				if t, err := emu.ClickCartTitle(p); err == nil {
-					g.readable = true
-					if t != "" {
-						g.title = t
-					}
-				}
-			} else if info, err := emu.ReadCartInfo(p); err == nil {
-				g.title, g.version, icon, g.readable = info.Title, info.Version, info.Icon, true
 			}
 			if pic != "" {
 				if b, err := os.ReadFile(pic); err == nil {
@@ -373,9 +491,7 @@ func (a *App) scanGames(force bool) {
 		}
 	}
 	sort.SliceStable(list, func(i, j int) bool { return strings.ToLower(list[i].title) < strings.ToLower(list[j].title) })
-	markExtraVersions(list)
-	a.games, a.gamesAt = list, time.Now()
-	a.unknownFiles = unknownFiles(a, list)
+	return list, unknownFiles(a, list)
 }
 
 // unknownFiles lists, per console, the files in its cartridge folder that
@@ -481,7 +597,7 @@ func (a *App) countGames(sysID string) int {
 }
 
 func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
-	a.scanGames(false)
+	a.scanBackground()
 	gap := a.px(16)
 	headH := a.px(118)
 	cols := (w + gap) / (a.px(206) + gap)
@@ -552,13 +668,16 @@ func (a *App) drawLibrary(c *Canvas, x, y, w, h int) {
 			all = ""
 		}
 	}
+	if !a.gamesReady {
+		all = "Looking for your games…"
+	}
 	secs = append(secs, section{all, cards})
 	top := y + headH
 	labelH := a.px(34)
 	total := 0
 	// a first start: no games yet, so say where to begin
 	welcomeH := 0
-	if len(a.games) == 0 && a.sysTab == "" && a.libQuery == "" {
+	if len(a.games) == 0 && a.gamesReady && a.sysTab == "" && a.libQuery == "" {
 		welcomeH = a.px(200)
 		total += welcomeH
 	}
@@ -1315,8 +1434,12 @@ func wrapTitle(f *Font, s string, w, n int) []string {
 // original romanised Japanese title when that is chosen; base (the file
 // name) when it is not a known cartridge.
 func (a *App) beenaTitle(path, base string) string {
+	return beenaTitleIn(path, base, a.Set.BeenaJapanese)
+}
+
+func beenaTitleIn(path, base string, japanese bool) string {
 	t := emu.BeenaCartTitle(path)
-	if a.Set.BeenaJapanese {
+	if japanese {
 		t = emu.BeenaJapaneseTitle(path)
 	}
 	if t == "" {
