@@ -457,7 +457,7 @@ func thumbDecode(pc, hw1, hw2 uint32, inIT bool) (t thumbIns, ok bool) {
 		}
 	case hw1&0xff10 == 0xf900: // Advanced SIMD loads and stores
 		t.arm = 0xf4000000 | (hw1&0xff)<<16 | hw2
-		return t, !inIT
+		return t, true
 	case hw1&0xfe00 == 0xf800 && hw1&0x0170 != 0x0170: // loads and stores, single
 		size, signed, l, rn, rt := hw1>>5&3, hw1>>8&1, hw1>>4&1, hw1&15, hw2>>12
 		if size == 3 || (signed == 1 && (l == 0 || size == 2)) {
@@ -538,10 +538,9 @@ func thumbDecode(pc, hw1, hw2 uint32, inIT bool) (t thumbIns, ok bool) {
 			if word {
 				t.arm = 0xe7800000 | b<<22 | l<<20 | rn<<16 | rt<<12 | imm2<<7 | rm
 			} else {
-				if imm2 != 0 {
-					return t, false
-				}
-				t.arm = half(1, 1, 0, 0)&^(1<<22) | rm
+				// ARM shifts no halfword index: Thumb's shift goes in
+				// bits 8-9, which ARM's form leaves 0 (see loadStore)
+				t.arm = half(1, 1, 0, 0)&^(1<<22) | imm2<<8 | rm
 			}
 		default:
 			return t, false
@@ -582,6 +581,8 @@ func thumbDecode(pc, hw1, hw2 uint32, inIT bool) (t thumbIns, ok bool) {
 			t.arm = 0xe0200090 | rd<<16 | ra<<12 | rm<<8 | rn
 		case op1 == 0 && op2 == 1:
 			t.arm = 0xe0600090 | rd<<16 | ra<<12 | rm<<8 | rn
+		case op1 == 5 && op2 < 2: // SMMUL, SMMLA (and their rounded forms)
+			t.arm = 0xe7500010 | rd<<16 | ra<<12 | rm<<8 | op2<<5 | rn
 		default:
 			return t, false
 		}
@@ -605,7 +606,7 @@ func thumbDecode(pc, hw1, hw2 uint32, inIT bool) (t thumbIns, ok bool) {
 		}
 	case hw1&0xef00 == 0xef00: // Advanced SIMD data processing
 		t.arm = 0xf2000000 | (hw1>>12&1)<<24 | (hw1&0xff)<<16 | hw2
-		return t, !inIT
+		return t, true // (in an IT block thumbInsn skips it by hand)
 	case (hw1&0xfe00 == 0xec00 || hw1&0xfe00 == 0xee00) && hw2>>9&7 == 5: // VFP (coprocessors 10, 11)
 		t.arm = al | (w & 0x0fffffff)
 		if hw1&0xff30 == 0xed10 && hw1&15 == 15 { // VLDR, PC-relative
@@ -795,7 +796,11 @@ func (j *jit) thumbInsn(t thumbIns, a, cond uint32, k int) (ok, end bool) {
 			}
 			if insn>>28 == 0xf {
 				if cond != 0xe {
-					return false, false
+					// (Advanced SIMD in an IT block: skipped by hand)
+					if insn>>25 != 0x79 && insn>>24 != 0xf4 || t.arm2 != 0 {
+						return false, false
+					}
+					j.condSkip(cond, k+1)
 				}
 			} else {
 				insn = insn&0x0fffffff | cond<<28

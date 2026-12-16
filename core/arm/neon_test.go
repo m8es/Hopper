@@ -153,7 +153,7 @@ func TestNeonWholeRegisterLoadStore(t *testing.T) {
 	}
 }
 
-// The directly worked float forms give what the general forms give.
+// The directly worked float forms and VSHL give what the general forms give.
 func TestNeonFastFloatForms(t *testing.T) {
 	insns := []uint32{
 		0xf2020d44, // vadd.f32 q0, q1, q2
@@ -167,6 +167,12 @@ func TestNeonFastFloatForms(t *testing.T) {
 		0xf3a201e4, // vmla.f32 q0, q1, d4[1]
 		0xf3a205c4, // vmls.f32 q0, q1, d4[0]
 		0xf2a31945, // vmul.f32 d1, d3, d5[0]
+		0xf2002482, // vshl.s8 d2, d2, d16
+		0xf3062444, // vshl.u8 q1, q2, q3
+		0xf2140442, // vshl.s16 q0, q1, q2
+		0xf3131402, // vshl.u16 d1, d2, d3
+		0xf2240442, // vshl.s32 q0, q1, q2
+		0xf3231402, // vshl.u32 d1, d2, d3
 	}
 	seed := uint64(0x9e3779b97f4a7c15)
 	rnd := func() uint64 {
@@ -181,6 +187,11 @@ func TestNeonFastFloatForms(t *testing.T) {
 			regs[i] = rnd()
 			if round%3 == 0 { // ordinary numbers too
 				regs[i] = uint64(math.Float32bits(float32(int32(rnd()))/65536)) | uint64(math.Float32bits(float32(int32(rnd()))/3))<<32
+			}
+			if round%3 == 1 { // shift counts near the lane widths
+				for b := 0; b < 64; b += 8 {
+					regs[i] = regs[i]&^(255<<b) | uint64(uint8(int8(rnd()%67)-33))<<b
+				}
 			}
 		}
 		for _, insn := range insns {

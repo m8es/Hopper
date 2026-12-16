@@ -6,8 +6,8 @@ import (
 	"encoding/binary"
 	"math"
 	"strings"
-	"time"
 	"testing"
+	"time"
 )
 
 // jitProgram runs ARM code with the translator checking itself against
@@ -129,6 +129,11 @@ func TestJITForms(t *testing.T) {
 		0xe1110612, // tst r1, r2, lsl r6
 		0xe1b00612, // movs r0, r2, lsl r6
 		0xe0110612, // ands r0, r1, r2, lsl r6
+		0xe1b00632, // movs r0, r2, lsr r6
+		0xe1b00652, // movs r0, r2, asr r6
+		0xe1b00672, // movs r0, r2, ror r6
+		0xe0110672, // ands r0, r1, r2, ror r6
+		0xe1b02632, // movs r2, r2, lsr r6
 		0xee211b90, // vmov.32 d17[1], r1
 		0xee310b90, // vmov.32 r0, d17[1]
 		0xee011b10, // vmov.32 d1[0], r1
@@ -994,6 +999,20 @@ func TestJITNeonPNGForms(t *testing.T) {
 		0xf38f1012, // vshr.u8 d1, d2, #1
 		0xf3892054, // vshr.u8 q1, q2, #7
 		0xf38c1112, // vsra.u8 d1, d2, #4
+		0xf3b93782, // vneg.f32 d3, d2
+		0xf3fb2622, // vcvt.f32.s32 d18, d18
+		0xf3820003, // vaddl.u8 q0, d2, d3
+		0xf2842005, // vaddl.s8 q1, d4, d5
+		0xf2964007, // vaddl.s16 q2, d6, d7
+		0xf2a86009, // vaddl.s32 q3, d8, d9
+		0xf3a86009, // vaddl.u32 q3, d8, d9
+		0xf2820104, // vaddw.s8 q0, q1, d4
+		0xf3920104, // vaddw.u16 q0, q1, d4
+		0xf3820203, // vsubl.u8 q0, d2, d3
+		0xf2d202a3, // vsubl.s16 q8, d18, d19
+		0xf2a20304, // vsubw.s32 q0, q1, d4
+		0xf3844300, // vsubw.u8 q2, q2, d0
+		0xf2a10200, // vsubl.s32 q0, d1, d0
 	} {
 		seed := uint32(0x2545f491)
 		c := jitProgram(t, true, 3000, func(c *CPU) {

@@ -101,6 +101,19 @@ func TestJITThumbRandom(t *testing.T) {
 				} else {
 					hw1 = 0x4340 | rnd()&0x3f // MULS
 				}
+			case 6:
+				r := func() uint32 { return rnd() % 13 }
+				if rnd()&1 == 0 { // LDRH/LDRSH/LDRB/STRH/LDRSB with a shifted index
+					hw1 = [5]uint32{0xf830, 0xf930, 0xf810, 0xf820, 0xf910}[rnd()%5] | r()
+					hw2 = r()<<12 | (rnd()&3)<<4 | r()
+				} else { // SMMUL, SMMLA, SMMULR
+					ra := r()
+					if rnd()&1 == 0 {
+						ra = 15
+					}
+					hw1 = 0xfb50 | r()
+					hw2 = ra<<12 | r()<<8 | (rnd()&1)<<4 | r()
+				}
 			case 4:
 				hw1 = [4]uint32{0xb400, 0xbc00, 0xe92d, 0xe8bd}[rnd()&3] | rnd()&0xff // PUSH, POP
 				if hw1>>8 == 0xe9 || hw1>>8 == 0xe8 {
@@ -180,3 +193,48 @@ func TestJITThumbRandom(t *testing.T) {
 }
 
 var bisectHook func(t *testing.T, ram []byte, r [16]uint32, cpsr uint32)
+
+// Advanced SIMD inside an IT block runs only when its condition holds.
+func TestJITThumbNeonInIT(t *testing.T) {
+	prog := []uint16{
+		0x07c1,         // lsls r1, r0, #31
+		0xbf0c,         // ite eq
+		0xffb9, 0x3782, // vneg.f32 d3, d2 (even r0)
+		0xef03, 0x3d02, // vadd.f32 d3, d3, d2 (odd r0)
+		0xef03, 0x4d02, // vadd.f32 d4, d3, d2
+		0xbf18,         // it ne
+		0xf902, 0x478f, // vst1.32 {d4}, [r2] (odd r0)
+		0x3001, // adds r0, #1
+		0xe7f2, // b back to the start
+	}
+	ram := make([]byte, 2<<20)
+	for i, h := range prog {
+		binary.LittleEndian.PutUint16(ram[0x1000+2*i:], h)
+	}
+	c := New(ram, 0, nullBus{})
+	c.SetCPSR(0x1f|0x20, 0x1f|0x20)
+	c.T = true
+	c.R[15] = 0x1000
+	c.CPACR, c.FPEXC = 0xf00000, 1<<30
+	c.D[2] = 0x3f8000003fc00000 // 1, 1.5
+	c.R[2] = 0x8000
+	if !c.EnableJIT() {
+		t.Skip("no translator here")
+	}
+	c.JITThumb(true)
+	c.JITVerify(func(s string) { t.Error(s) })
+	for i := 0; i < 200; i++ {
+		c.Run(50)
+	}
+	if c.R[0] < 100 {
+		t.Fatalf("only %d rounds", c.R[0])
+	}
+	if got := binary.LittleEndian.Uint64(c.Ram[0x8000:]); got == 0 {
+		t.Errorf("nothing stored")
+	}
+	for k := range c.jit.Bailed {
+		if k>>16 == 0xffb9 || k>>16 == 0xef03 || k>>16 == 0xf902 {
+			t.Errorf("%08x was not translated", k)
+		}
+	}
+}

@@ -1007,7 +1007,7 @@ func (j *jit) operand2(insn, pc uint32, carry bool) bool {
 		// shifted by a register: by its low byte, and 32 or more shifts
 		// everything out (done as a 64-bit shift by at most 63)
 		rm, rs, typ := insn&15, insn>>8&15, insn>>5&3
-		if carry && typ != 0 || insn&0x80 != 0 || rm == 15 || rs == 15 {
+		if insn&0x80 != 0 || rm == 15 || rs == 15 {
 			return false
 		}
 		j.load(1, rs, pc)
@@ -1026,12 +1026,38 @@ func (j *jit) operand2(insn, pc uint32, carry bool) bool {
 				j.setcc(0x92, offC)
 				j.land(over)
 			}
-		case 1:
-			j.b(0x48, 0xD3, 0xEA) // shr rdx, cl
-		case 2:
-			j.b(0x48, 0x63, 0xD2) // movsxd rdx, edx
-			j.b(0x48, 0xD3, 0xFA) // sar rdx, cl
+		case 1, 2:
+			if typ == 2 {
+				j.b(0x48, 0x63, 0xD2) // movsxd rdx, edx
+			}
+			op := byte(0xEA) // shr
+			if typ == 2 {
+				op = 0xFA // sar
+			}
+			if !carry {
+				j.b(0x48, 0xD3, op) // rdx, cl
+				break
+			}
+			// all but the last place, that bit to C, then the last
+			j.b(0x85, 0xC9) // test ecx, ecx
+			over := j.js(0x74)
+			j.b(0xFF, 0xC9)                   // dec ecx
+			j.b(0x48, 0xD3, op)               // rdx, cl
+			j.b(0x48, 0x0F, 0xBA, 0xE2, 0x00) // bt rdx, 0
+			j.setcc(0x92, offC)
+			j.b(0x48, 0xD1, op) // rdx, 1
+			j.land(over)
 		case 3:
+			if carry { // C: the top bit as it ends, when it turned at all
+				j.b(0x85, 0xC9) // test ecx, ecx
+				over := j.js(0x74)
+				j.load(1, rs, pc)
+				j.b(0xD3, 0xCA)             // ror edx, cl
+				j.b(0x0F, 0xBA, 0xE2, 0x1F) // bt edx, 31
+				j.setcc(0x92, offC)
+				j.land(over)
+				break
+			}
 			j.load(1, rs, pc)
 			j.b(0xD3, 0xCA) // ror edx, cl
 		}
@@ -1409,6 +1435,14 @@ func (j *jit) loadStore(insn, pc uint32, k int, kind int) (ok, end bool) {
 			return false, false
 		}
 		j.load(1, insn&15, pc)
+		if insn>>8&15 != 0 && !j.thumb {
+			return false, false // (ARM: should be 0)
+		}
+		if sh := insn >> 8 & 3; sh != 0 {
+			// Thumb-2's LDRH/STRH [Rn, Rm, LSL #sh], which the Thumb
+			// translator puts in bits 8-9 (0 in ARM's own form)
+			j.b(0xC1, 0xE1, byte(sh)) // shl ecx
+		}
 		inECX = true
 	}
 	j.load(0, rn, pc)
@@ -4035,15 +4069,42 @@ func (j *jit) neon(insn, pc uint32, k int) bool {
 	switch {
 	case insn&0xffb00810 == 0xf3b00000:
 		return j.neonMisc(insn)
-	case insn&0xff800f50 == 0xf3800100 && size != 3: // VADDW, unsigned
-		if (d|n)&1 != 0 {
+	case insn&0xfe800c50 == 0xf2800000 && size != 3: // VADDL, VADDW, VSUBL, VSUBW
+		opc := insn >> 8 & 3
+		if d&1 != 0 || opc&1 != 0 && n&1 != 0 {
 			return false
 		}
-		j.qLoad(0, true, n)
+		// widen puts xmm r's low lanes in lanes twice as wide (xmm2 spare)
+		widen := func(r byte) {
+			switch {
+			case u:
+				j.b(0x66, 0x0F, 0xEF, 0xD2)                 // pxor xmm2, xmm2
+				j.b(0x66, 0x0F, 0x60+byte(size), 0xC2|r<<3) // punpckl.. r, xmm2
+			case size == 0:
+				j.b(0x66, 0x0F, 0x60, 0xC0|r<<3|r) // punpcklbw r, r
+				j.b(0x66, 0x0F, 0x71, 0xE0|r, 8)   // psraw r, 8
+			case size == 1:
+				j.b(0x66, 0x0F, 0x61, 0xC0|r<<3|r) // punpcklwd r, r
+				j.b(0x66, 0x0F, 0x72, 0xE0|r, 16)  // psrad r, 16
+			default:
+				j.b(0x0F, 0x28, 0xD0|r)          // movaps xmm2, r
+				j.b(0x66, 0x0F, 0x72, 0xE2, 31)  // psrad xmm2, 31
+				j.b(0x66, 0x0F, 0x62, 0xC2|r<<3) // punpckldq r, xmm2
+			}
+		}
+		if opc&1 != 0 { // W: n is already wide
+			j.qLoad(0, true, n)
+		} else {
+			j.qLoad(0, false, n)
+			widen(0)
+		}
 		j.qLoad(1, false, m)
-		j.b(0x66, 0x0F, 0xEF, 0xD2)                           // pxor xmm2, xmm2
-		j.b(0x66, 0x0F, 0x60+byte(size), 0xCA)                // punpckl..: wider lanes
-		j.b(0x66, 0x0F, []byte{0xFD, 0xFE, 0xD4}[size], 0xC1) // padd
+		widen(1)
+		if opc < 2 {
+			j.b(0x66, 0x0F, []byte{0xFD, 0xFE, 0xD4}[size], 0xC1) // padd
+		} else {
+			j.b(0x66, 0x0F, []byte{0xF9, 0xFA, 0xFB}[size], 0xC1) // psub
+		}
 		j.qStore(0, true, d)
 		return true
 	case insn&0xff800f50 == 0xf3800700 && size < 2: // VABDL .U8 .U16: |n-m| in lanes twice as wide
