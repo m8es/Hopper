@@ -1366,6 +1366,61 @@ func registerCollections(m *Machine) {
 	}
 	mset.inst["removeObject:"] = marr.inst["removeObject:"]
 	mset.inst["removeAllObjects"] = marr.inst["removeAllObjects"]
+	mset.inst["unionSet:"] = mset.inst["addObjectsFromArray:"] // (a set's items are an array's)
+	mset.inst["setSet:"] = func(m *Machine, self, sel uint32) {
+		o.msgSend(self, "removeAllObjects")
+		o.msgSend(self, "addObjectsFromArray:", m.Arg(2))
+	}
+	contains := func(set, it uint32) bool { c, _ := o.msgSend(set, "containsObject:", it); return c&0xff != 0 }
+	set.inst["intersectsSet:"] = func(m *Machine, self, sel uint32) {
+		for _, it := range o.array(self).items {
+			if contains(m.Arg(2), it) {
+				m.Ret(1)
+				return
+			}
+		}
+		m.Ret(0)
+	}
+	set.inst["isSubsetOfSet:"] = func(m *Machine, self, sel uint32) {
+		for _, it := range o.array(self).items {
+			if !contains(m.Arg(2), it) {
+				m.Ret(0)
+				return
+			}
+		}
+		m.Ret(1)
+	}
+	set.inst["isEqualToSet:"] = func(m *Machine, self, sel uint32) {
+		a, b := o.array(self).items, o.array(m.Arg(2)).items
+		if len(a) != len(b) {
+			m.Ret(0)
+			return
+		}
+		for _, it := range a {
+			if !contains(m.Arg(2), it) {
+				m.Ret(0)
+				return
+			}
+		}
+		m.Ret(1)
+	}
+	adding := func(m *Machine, self uint32, more []uint32) {
+		items := append([]uint32(nil), o.array(self).items...)
+		seen := map[string]bool{}
+		for _, it := range items {
+			seen[o.keyOf(it)] = true
+		}
+		for _, it := range more {
+			if k := o.keyOf(it); !seen[k] {
+				seen[k] = true
+				items = append(items, it)
+			}
+		}
+		m.Ret(auto(o.newSet(items, false)))
+	}
+	set.inst["setByAddingObject:"] = func(m *Machine, self, sel uint32) { adding(m, self, []uint32{m.Arg(2)}) }
+	set.inst["setByAddingObjectsFromSet:"] = func(m *Machine, self, sel uint32) { adding(m, self, o.array(m.Arg(2)).items) }
+	set.inst["setByAddingObjectsFromArray:"] = set.inst["setByAddingObjectsFromSet:"]
 
 	// ---- NSCharacterSet ----
 	mkSet := func(f func(rune) bool) uint32 {
