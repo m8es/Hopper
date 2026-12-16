@@ -485,6 +485,43 @@ func (o *objcRuntime) msgSend(self uint32, name string, args ...uint32) (uint32,
 	return r0, r1
 }
 
+// msgSendStret sends a message whose result is a struct of n bytes (CGRect,
+// CGPoint…) from Go: a guest method gets the result buffer in r0, as
+// objc_msgSend_stret passes it, and a host method through m.stretBuf.
+func (o *objcRuntime) msgSendStret(self uint32, name string, n uint32) []byte {
+	out := make([]byte, n)
+	if self == 0 || n == 0 {
+		return out
+	}
+	sel := o.sel(name)
+	im, ok := o.lookup(o.isa(self), name, sel)
+	if !ok {
+		o.forward(self, o.isa(self), name)
+		return out
+	}
+	m := o.m
+	buf := m.malloc(n)
+	if buf == 0 {
+		return out
+	}
+	clear(m.bytes(buf, n))
+	if im.guest != 0 {
+		m.Call(im.guest, buf, self, sel)
+	} else {
+		c := m.CPU
+		saved := c.R
+		c.R[0], c.R[1] = self, sel
+		prev := m.stretBuf
+		m.stretBuf = buf
+		im.host(m, self, sel)
+		m.stretBuf = prev
+		c.R = saved
+	}
+	copy(out, m.bytes(buf, n))
+	m.free(buf)
+	return out
+}
+
 // respondsTo reports whether instances (or the class, for a metaclass) of
 // cls handle a selector.
 func (o *objcRuntime) respondsTo(cls uint32, name string) bool {

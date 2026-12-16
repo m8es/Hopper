@@ -123,6 +123,22 @@ func registerFoundationCore(m *Machine) {
 				}
 			}
 		}
+		// a struct result (a view's frame, a layer's position…) comes back
+		// in an NSValue, as KVC does
+		var stret uint32
+		if ok && im.types != 0 {
+			if t := strings.TrimLeft(m.cstring(im.types), "rnNoORV"); strings.HasPrefix(t, "{") {
+				stret = objcTypeSize(t)
+			}
+		} else if ok && im.host != nil {
+			stret = hostStructKeys[key] // Hopper's own methods have no type encodings
+		}
+		if stret > 4 {
+			p := o.alloc(o.hosts["NSValue"].cls)
+			o.state[p] = &nsValue{b: o.msgSendStret(self, key, stret)}
+			m.Ret(o.autorelease(p))
+			return
+		}
 		r, r1 := o.msgSend(self, key)
 		if ok && im.types != 0 {
 			t := m.cstring(im.types)
@@ -229,3 +245,13 @@ func init() {
 }
 
 func cleanSymbol(s string) string { return strings.TrimPrefix(s, "_") }
+
+// hostStructKeys are the struct-valued properties of Hopper's own classes
+// (views, layers, scroll views, images) and their sizes, for KVC: their
+// getters return through a struct buffer and have no type encoding.
+var hostStructKeys = map[string]uint32{
+	"frame": 16, "bounds": 16, "center": 8, "position": 8, "anchorPoint": 8,
+	"size": 8, "contentSize": 8, "contentOffset": 8, "contentInset": 16,
+	"contentsRect": 16, "contentsCenter": 16, "contentStretch": 16,
+	"applicationFrame": 16, "scrollIndicatorInsets": 16,
+}
