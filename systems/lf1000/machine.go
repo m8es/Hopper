@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"time"
 
 	"leapemu/core/arm"
 	"leapemu/core/gles"
@@ -93,6 +94,7 @@ type Machine struct {
 	Vsyncs    uint64
 
 	PowerOffRequested bool
+	rtcOff            int64 // the Didj's clock less the host's, in seconds (set by writes)
 	GL                *gles.GL
 	GLTrace           io.Writer
 	glShown           uint64
@@ -360,6 +362,10 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 			}
 		case nfECCStatus:
 			v = 3 // encode and decode finished, no errors
+		case offRTC + 4: // RTCCNTREAD
+			if m.MachID != ExplorerMachID {
+				v = uint32(hostSeconds() + m.rtcOff)
+			}
 		case offCLKPWR + 0x7c: // PWRMODE: PLL change done at once
 			v &^= 1 << 15
 		}
@@ -441,6 +447,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 			}
 			return
 		}
+		if off == offRTC && size == 4 && m.MachID != ExplorerMachID { // RTCCNTWRITE
+			m.rtcOff = int64(v) - hostSeconds()
+		}
 		if off&^3 == nfControl {
 			// bit 15 (event pending) is cleared by writing 1
 			v &^= 1 << 15
@@ -465,14 +474,21 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 	}
 }
 
-// vsync starts a display frame: new layer settings take effect (the MLC
-// clears the "dirty" bits the driver set to ask for that) and the DPC raises
-// its frame interrupt (DPCCTRL0 bit 10 pending, bit 11 enable).
+// hostSeconds is the host's clock (Unix seconds), which the Didj's real-time
+// clock follows. Without a running clock the Didj's start-up script sets
+// the date to 1 January 2008, 01:01, and a user who signs in after about
+// 01:02 (some 90 s after switching on) can't start a game: pressing A on
+// the game does nothing.
+var hostSeconds = func() int64 { return time.Now().Unix() }
+
 // Trace, when set, logs every access to the registers it accepts.
 var TraceRegs func(off uint32) bool
 
 func (m *Machine) Trace(off uint32) bool { return TraceRegs != nil && TraceRegs(off) }
 
+// vsync starts a display frame: new layer settings take effect (the MLC
+// clears the "dirty" bits the driver set to ask for that) and the DPC raises
+// its frame interrupt (DPCCTRL0 bit 10 pending, bit 11 enable).
 func (m *Machine) vsync() {
 	m.regs[offMLC] &^= 1 << 3
 	m.regs[offMLC+0x24] &^= 1 << 4
