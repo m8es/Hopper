@@ -9,7 +9,8 @@ package vflash
 //	0xD3 + 3      fill a rectangle: y<<16|x, h<<16|w, colour
 //	0xC8 + 5      sprite: ?, y<<16|x (signed, from the screen's centre),
 //	              h<<16|w, v<<16|u in the texture, tint
-//	0x87          texture position y<<12|x; 0x8F the CLUT's; 0x86 format
+//	0x87          texture position y<<12|x; 0x8F (or 0x92) the CLUT's;
+//	              0x86 format
 //	0x96          flush: the frame is finished (see vblank)
 //	0x20nnnnnn    register writes (n 16-bit values follow)
 //	0x0A / 0x40 / 0x44   vertex buffer, strips and triangle lists (3D: see
@@ -172,7 +173,7 @@ func (g *gpu) run(a uint32, depth int) {
 			g.texX, g.texY = w&0xfff, w>>12&0xfff
 		case op == 0x86:
 			g.texFmt = w & 0xffffff
-		case op == 0x8f:
+		case op == 0x8f, op == 0x92: // 0x92: Wacky Race's form
 			g.clutX, g.clutY = w&0xfff, w>>12&0xfff
 		case op == 0x96:
 			if g.g3 != nil {
