@@ -2146,7 +2146,12 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 		emu.SmoothFrames = strconv.Itoa(i)
 		a.save()
 	})
-	y += a.choice(c, x, y, w, "Monitor refresh rate", "Smart Cycle games keep step with it.", refreshNames, a.Set.RefreshRate, func(i int) {
+	rates := refreshNames
+	if hz := emu.MonitorHz(); hz > 0 {
+		// Auto says what it found
+		rates = append([]string{fmt.Sprintf("Auto (%d Hz)", int(hz+0.5))}, refreshNames[1:]...)
+	}
+	y += a.choice(c, x, y, w, "Monitor refresh rate", "Smart Cycle games keep step with it.", rates, a.Set.RefreshRate, func(i int) {
 		a.Set.RefreshRate = i
 		a.applyRefresh()
 		a.save()
@@ -2305,7 +2310,8 @@ func (a *App) connectCamera(s *emu.Session) {
 }
 
 // refreshNames and refreshHz are the monitor refresh rates offered: Auto
-// (measured), a rate, or Off (games keep Hopper's own 60 Hz clock).
+// (the play window's monitor's rate as the system reports it, else as
+// measured), a rate, or Off (games keep Hopper's own 60 Hz clock).
 var (
 	refreshNames = []string{"Auto", "60 Hz", "75 Hz", "120 Hz", "144 Hz", "165 Hz", "240 Hz", "360 Hz", "Off"}
 	refreshHz    = []float64{0, 60, 75, 120, 144, 165, 240, 360, -1}

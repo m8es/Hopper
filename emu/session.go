@@ -1095,6 +1095,18 @@ var VsyncLock = true
 // refreshes a frame lasts (a compositor can run at another monitor's rate).
 var RefreshHz float64
 
+// monitorHz is the refresh rate of the monitor the play window is on, as
+// the system reports it (math.Float64bits; 0: not known). With Auto, it
+// chooses how many refreshes a frame lasts as a rate set in Settings
+// would, so a window on a 144 Hz monitor beside a 60 Hz one is right.
+var monitorHz atomic.Uint64
+
+// SetMonitorHz notes the play window's monitor's refresh rate (0: unknown).
+func SetMonitorHz(hz float64) { monitorHz.Store(math.Float64bits(max(hz, 0))) }
+
+// MonitorHz is the play window's monitor's refresh rate, or 0.
+func MonitorHz() float64 { return math.Float64frombits(monitorHz.Load()) }
+
 // vsyncStep is how many refreshes a frame lasts and how long that is, or
 // 0 when the monitor's refreshes aren't known (no compositor, the window
 // hidden, a stall).
@@ -1109,6 +1121,8 @@ func (s *Session) vsyncStep() (int, time.Duration) {
 	choose := p
 	if RefreshHz > 0 {
 		choose = time.Duration(float64(time.Second) / RefreshHz)
+	} else if hz := MonitorHz(); hz > 0 {
+		choose = time.Duration(float64(time.Second) / hz)
 	}
 	n := 1
 	for time.Second/(choose*time.Duration(n)) > 75 {

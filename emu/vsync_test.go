@@ -63,3 +63,32 @@ func TestVsyncStep(t *testing.T) {
 		t.Errorf("no refreshes: %d", n)
 	}
 }
+
+// With Auto, the play window's monitor's rate as the system reports it
+// chooses how many refreshes a frame lasts, as a rate set in Settings
+// does; a set rate still comes first.
+func TestVsyncStepMonitorHz(t *testing.T) {
+	defer SetMonitorHz(0)
+	defer func(was float64) { RefreshHz = was }(RefreshHz)
+	s := &Session{}
+	p := time.Second / 144
+	base := time.Now().Add(-100 * p)
+	for i := 0; i < 100; i++ {
+		s.Vblank(base.Add(time.Duration(i) * p))
+	}
+	RefreshHz = 0
+	if n, _ := s.vsyncStep(); n != 2 {
+		t.Errorf("measured 144 Hz: %d refreshes a frame, want 2", n)
+	}
+	SetMonitorHz(60) // the window's monitor says 60
+	if n, _ := s.vsyncStep(); n != 1 {
+		t.Errorf("monitor 60 Hz: %d refreshes a frame, want 1", n)
+	}
+	if MonitorHz() != 60 {
+		t.Errorf("MonitorHz %v", MonitorHz())
+	}
+	RefreshHz = 240 // set in Settings: it wins
+	if n, _ := s.vsyncStep(); n != 4 {
+		t.Errorf("set 240 Hz: %d refreshes a frame, want 4", n)
+	}
+}
