@@ -248,8 +248,9 @@ func TestJITMMUUserAccess(t *testing.T) {
 	}
 }
 
-// TestJITMMUKernelForms: in a privileged mode, CPSID, CPSIE and SCTLR
-// writes that change only the alignment check are translated, and give what the
+// TestJITMMUKernelForms: in a privileged mode, CPSID, CPSIE, MRS and MSR
+// of SVC's SPSR, and SCTLR writes that change only the alignment check are
+// translated, and give what the
 // interpreter gives; in user mode they do nothing.
 func TestJITMMUKernelForms(t *testing.T) {
 	prog := []uint32{
@@ -260,9 +261,12 @@ func TestJITMMUKernelForms(t *testing.T) {
 		0xe2800001, // 1010 add r0, r0, #1
 		0xee014f10, // 1014 mcr p15, 0, r4, c1, c0, 0 (and off)
 		0xf1080080, // 1018 cpsie i
-		0xe3500064, // 101c cmp r0, #100
-		0xbafffff8, // 1020 blt 1008
-		0xeafffffe, // 1024 b .
+		0xe14f6000, // 101c mrs r6, spsr
+		0xe2866001, // 1020 add r6, r6, #1
+		0xe16ff006, // 1024 msr spsr_fsxc, r6
+		0xe3500064, // 1028 cmp r0, #100
+		0xbafffff5, // 102c blt 1008
+		0xeafffffe, // 1030 b .
 	}
 	for _, mode := range []uint32{ModeSVC, ModeUSR} {
 		run := func(jit, check bool) *CPU {
@@ -270,8 +274,8 @@ func TestJITMMUKernelForms(t *testing.T) {
 			c.SetCPSR(mode, 0x1f)
 			c.I = mode == ModeUSR // (user mode: CPSIE must leave it set)
 			if mode == ModeUSR {
-				// no MRC/MCR in user mode: only CPSID, CPSIE and the count
-				for _, a := range []uint32{0x1000, 0x1004, 0x100c, 0x1014} {
+				// no MRC/MCR or SPSR in user mode: only CPSID, CPSIE and the count
+				for _, a := range []uint32{0x1000, 0x1004, 0x100c, 0x1014, 0x101c, 0x1024} {
 					binary.LittleEndian.PutUint32(c.Ram[a:], 0xe1a00000) // nop
 				}
 			}
@@ -279,16 +283,19 @@ func TestJITMMUKernelForms(t *testing.T) {
 			return c
 		}
 		ref := run(false, false)
+		if mode == ModeSVC && ref.SPSR() != 100 {
+			t.Fatalf("SPSR %x at the end", ref.SPSR())
+		}
 		if ref.I != (mode == ModeUSR) {
 			t.Fatalf("mode %x: I %v at the end", mode, ref.I)
 		}
-		if ref.R[0] != 100 || ref.R[15] != 0x1024 {
+		if ref.R[0] != 100 || ref.R[15] != 0x1030 {
 			t.Fatalf("mode %x: the program did not run as meant: r %x", mode, ref.R)
 		}
 		for _, check := range []bool{true, false} {
 			c := run(true, check)
-			if c.R != ref.R || c.I != ref.I || c.SCTLR != ref.SCTLR {
-				t.Errorf("mode %x check %v: r %x I %v sctlr %x, want r %x I %v sctlr %x", mode, check, c.R, c.I, c.SCTLR, ref.R, ref.I, ref.SCTLR)
+			if c.R != ref.R || c.I != ref.I || c.SCTLR != ref.SCTLR || c.SPSR() != ref.SPSR() {
+				t.Errorf("mode %x check %v: r %x I %v sctlr %x spsr %x, want r %x I %v sctlr %x spsr %x", mode, check, c.R, c.I, c.SCTLR, c.SPSR(), ref.R, ref.I, ref.SCTLR, ref.SPSR())
 			}
 			if mode == ModeSVC && c.jit.stats.none > 3 {
 				t.Errorf("mode %x check %v: %d instructions left to the interpreter (%s)", mode, check, c.jit.stats.none, c.JITStats())

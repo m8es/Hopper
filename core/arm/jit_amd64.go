@@ -167,6 +167,8 @@ var (
 	offF  = int32(unsafe.Offsetof(CPU{}.F))
 	offSC = int32(unsafe.Offsetof(CPU{}.SCTLR))
 	offIL = int32(unsafe.Offsetof(CPU{}.IRQLine)) // FIQLine follows it
+	offMo = int32(unsafe.Offsetof(CPU{}.Mode))
+	offPS = int32(unsafe.Offsetof(CPU{}.spsr)) + 4*3 // SVC's SPSR (see modeIdx)
 	offEV = int32(unsafe.Offsetof(CPU{}.cpuExtra) + unsafe.Offsetof(cpuExtra{}.exclVal))
 	jitOK = unsafe.Offsetof(CPU{}.V) == unsafe.Offsetof(CPU{}.C)+1
 )
@@ -1387,6 +1389,24 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 		}
 		return j.neon(insn, pc, k), false
 	}
+	if j.mmu && j.mpriv != 0 && cond == 0xe && (insn&0x0fff0fff == 0x014f0000 && insn>>12&15 != 15 || insn&0x0ffffff0 == 0x016ff000 && insn&15 != 15) {
+		// MRS Rd, SPSR and MSR SPSR_fsxc, Rn in SVC mode: the kernel's
+		// system-call entry and return. In any other mode, the interpreter.
+		j.b(0x83, 0xBB) // cmp dword [Mode], SVC
+		j.m(uint32(offMo))
+		j.b(ModeSVC)
+		j.jcc(0x85, -1-k) // jne: leave before it
+		if insn&0x00200000 == 0 { // MRS
+			j.b(0x8B, 0x83) // mov eax, [SPSR]
+			j.m(uint32(offPS))
+			j.store(0, insn>>12&15)
+		} else {
+			j.load(0, insn&15, pc)
+			j.b(0x89, 0x83) // mov [SPSR], eax
+			j.m(uint32(offPS))
+		}
+		return true, false
+	}
 	if insn>>24 == 0xef && j.verify == nil && !j.mmu {
 		// SVC: back to jitCall, which hands it to the SVC hook (when
 		// there is one) without the interpreter's exception path
@@ -2525,9 +2545,12 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		xv         bool
 		xa         uint32
 		it         uint32
+		spsr       [7]uint32 // (the kernel forms: MRS/MSR SPSR, CPS, SCTLR)
+		a, i, f    bool
+		sctlr      uint32
 	}
 	get := func() state {
-		return state{c.R, c.N, c.Z, c.C, c.V, c.T, c.Q, c.D, c.FPSCR, c.exclValid, c.exclAddr, c.IT}
+		return state{c.R, c.N, c.Z, c.C, c.V, c.T, c.Q, c.D, c.FPSCR, c.exclValid, c.exclAddr, c.IT, c.spsr, c.A, c.I, c.F, c.SCTLR}
 	}
 	before := get()
 	mode0 := c.CPSR() & 0x1f
@@ -2581,6 +2604,7 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 	}
 	c.R, c.N, c.Z, c.C, c.V, c.T, c.Q = before.r, before.n, before.z, before.c, before.v, before.t, before.q
 	c.D, c.FPSCR, c.exclValid, c.exclAddr, c.IT = before.d, before.fpscr, before.xv, before.xa, before.it
+	c.spsr, c.A, c.I, c.F, c.SCTLR = before.spsr, before.a, before.i, before.f, before.sctlr
 	njk, _ := jitCall(code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim, 1<<20, &c.R[15], &c.T, nil)
 	nj := int(njk)
 	got := get()
@@ -2614,6 +2638,9 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		j.verify("code at " + fmt.Sprintf("%#x:", pc) + code)
 		j.verify(fmt.Sprintf("block %#x (%d instructions): got r %x nzcv %v%v%v%v t %v it %x fpscr %x, want r %x nzcv %v%v%v%v t %v it %x fpscr %x; before r %x",
 			pc, ni, got.r, got.n, got.z, got.c, got.v, got.t, got.it, got.fpscr, want.r, want.n, want.z, want.c, want.v, want.t, want.it, want.fpscr, before.r))
+		if got.spsr != want.spsr || got.a != want.a || got.i != want.i || got.f != want.f || got.sctlr != want.sctlr {
+			j.verify(fmt.Sprintf("  spsr %x aif %v%v%v sctlr %x, want spsr %x aif %v%v%v sctlr %x", got.spsr, got.a, got.i, got.f, got.sctlr, want.spsr, want.a, want.i, want.f, want.sctlr))
+		}
 		for i := range got.d {
 			if got.d[i] != want.d[i] {
 				j.verify(fmt.Sprintf("  d%d: got %016x, want %016x, before %016x", i, got.d[i], want.d[i], before.d[i]))
@@ -2634,6 +2661,7 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 	}
 	c.R, c.N, c.Z, c.C, c.V, c.T, c.Q = want.r, want.n, want.z, want.c, want.v, want.t, want.q
 	c.D, c.FPSCR, c.exclValid, c.exclAddr, c.IT = want.d, want.fpscr, want.xv, want.xa, want.it
+	c.spsr, c.A, c.I, c.F, c.SCTLR = want.spsr, want.a, want.i, want.f, want.sctlr
 	return ni
 }
 
