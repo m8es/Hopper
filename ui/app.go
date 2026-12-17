@@ -109,6 +109,9 @@ type Settings struct {
 	RefreshPicked bool `json:"refreshPicked"`
 	// NoGPUPresent draws the play window with GDI instead of the graphics card
 	NoGPUPresent bool `json:"gpuPresentOff"`
+	// NoFastMode runs the LeapPad2, Didj and Leapster Explorer one
+	// instruction at a time instead of through the translator
+	NoFastMode bool `json:"fastModeOff"`
 	// Updates
 	NoUpdateCheck   bool              `json:"noUpdateCheck"`
 	LastUpdateCheck time.Time         `json:"lastUpdateCheck"`
@@ -308,6 +311,7 @@ func NewApp(dir string, scale float64) *App {
 	}
 	a.Set.SmartSmooth = max(0, min(a.Set.SmartSmooth, 2))
 	emu.SmoothFrames = strconv.Itoa(a.Set.SmartSmooth)
+	emu.MMUTranslator = !a.Set.NoFastMode
 	if !a.Set.RefreshPicked && a.Set.RefreshRate == 0 {
 		a.Set.RefreshRate = refreshOff // the default
 	}
@@ -2161,6 +2165,11 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	y += a.choice(c, x, y, w, "Monitor refresh rate", "Smart Cycle games keep step with it.", rates, a.Set.RefreshRate, func(i int) {
 		a.Set.RefreshRate, a.Set.RefreshPicked = i, true
 		a.applyRefresh()
+		a.save()
+	})
+	y += a.toggle(c, x, y, w, "Fast mode", "LeapPad2, Didj and Leapster Explorer games run about twice as fast. Turn off if one misbehaves. From the next game.", !a.Set.NoFastMode, func() {
+		a.Set.NoFastMode = !a.Set.NoFastMode
+		emu.MMUTranslator = !a.Set.NoFastMode
 		a.save()
 	})
 	y += a.toggle(c, x, y, w, "Show games with the graphics card", "Puts each picture on the screen in step with the monitor. Turn off if the play window stays black.", !a.Set.NoGPUPresent, func() {

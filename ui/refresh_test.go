@@ -33,3 +33,18 @@ func TestRefreshDefaultOff(t *testing.T) {
 		}
 	}
 }
+
+// Fast mode is on unless the player turned it off.
+func TestFastModeSetting(t *testing.T) {
+	defer func(was bool) { emu.MMUTranslator = was }(emu.MMUTranslator)
+	NewApp(t.TempDir(), 1)
+	if !emu.MMUTranslator {
+		t.Error("new install: fast mode off")
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"fastModeOff":true}`), 0o644)
+	NewApp(dir, 1)
+	if emu.MMUTranslator {
+		t.Error("turned off: still on")
+	}
+}
