@@ -112,6 +112,7 @@ func (m *Machine) RestoreState(st *State, base *lf2000.NAND) error {
 		}
 	}
 	m.CPU.FlushTLB()
+	m.CPU.JITForget() // (translated code came from the memory as it was)
 	for i := range m.GPIOIn {
 		if i == buttonPort {
 			m.GPIOIn[i] |= 0x3fff // nothing is held at the moment a state is loaded
