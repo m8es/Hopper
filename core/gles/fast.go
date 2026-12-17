@@ -187,6 +187,16 @@ func (g *GL) rastFast(a, b, c *vert, area float32, x0, x1, y0, y1 int, tex *text
 			}
 		}
 		d := g.color[(y*W+xs)*4 : (y*W+xe)*4]
+		if spanTexOn && !dtest && tex != nil && !linear && (white || replace) && (mode == blendAlpha || mode == blendOff) {
+			// the usual 2D case (a picture drawn as it is, nearest texel):
+			// when the whole span's texels are inside the texture, a loop
+			// with nothing else to decide
+			n := xe - xs - 1
+			if u0, u1, v0, v1 := s>>16, (s+ds*n)>>16, t>>16, (t+dt*n)>>16; uint(u0) < uint(tw) && uint(u1) < uint(tw) && uint(v0) < uint(th) && uint(v1) < uint(th) {
+				spanTex(d, pix, tw, s, t, ds, dt, alphaMin, mode == blendAlpha)
+				continue
+			}
+		}
 		var zb []float32
 		if dtest {
 			zb = g.depth[y*W+xs : y*W+xe]
@@ -279,6 +289,39 @@ func (g *GL) rastFast(a, b, c *vert, area float32, x0, x1, y0, y1 int, tex *text
 		}
 	}
 	return true
+}
+
+// spanTexOn: spanTex is used where it can be (tests compare without it).
+var spanTexOn = true
+
+// spanTex draws one row's span of an unlit picture with nearest texels,
+// all inside the texture (16.16 coordinates s, t stepping ds, dt), drawn
+// over (alpha) or in place of (off) what is there; texels with alpha not
+// above alphaMin are skipped (the alpha test).
+func spanTex(d, pix []byte, tw, s, t, ds, dt, alphaMin int, alpha bool) {
+	for i := 0; i+3 < len(d); i += 4 {
+		o := ((t>>16)*tw + s>>16) * 4
+		p := pix[o : o+4 : o+4]
+		sa := int(p[3])
+		s += ds
+		t += dt
+		if sa <= alphaMin {
+			continue
+		}
+		q := d[i : i+4 : i+4]
+		switch {
+		case !alpha:
+			q[0], q[1], q[2], q[3] = p[0], p[1], p[2], p[3]
+		case sa >= 255:
+			q[0], q[1], q[2], q[3] = p[0], p[1], p[2], 255
+		case sa > 0:
+			ia := 255 - sa
+			q[0] = byte((int(p[0])*sa + int(q[0])*ia + 127) * 257 >> 16)
+			q[1] = byte((int(p[1])*sa + int(q[1])*ia + 127) * 257 >> 16)
+			q[2] = byte((int(p[2])*sa + int(q[2])*ia + 127) * 257 >> 16)
+			q[3] = byte((sa*sa + int(q[3])*ia + 127) * 257 >> 16)
+		}
+	}
 }
 
 func sat8(v int) byte {
