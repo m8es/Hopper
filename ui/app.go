@@ -771,7 +771,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
-		a.toast("V.Flash: the disc takes about half a minute to load. Arrows are the joystick, Enter is Enter, Z X C V the coloured buttons, Esc Exit. No sound yet.")
+		a.toast("V.Flash: the disc takes about half a minute to load. Arrows are the joystick, Enter is Enter, Z X C V the coloured buttons, Esc Exit. Music and speech that the console's DSP decodes are still silent.")
 	case "pixtermulti":
 		path := ""
 		if cart != "" {
