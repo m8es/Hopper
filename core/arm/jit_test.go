@@ -1041,3 +1041,22 @@ func TestJITNeonPNGForms(t *testing.T) {
 		}
 	}
 }
+
+// A store multiple with its base in the list (push {sp, lr}) stores the
+// base as it was before the write-back, translated as interpreted.
+func TestJITStoreMultipleWithBase(t *testing.T) {
+	c := jitProgram(t, true, 3000, func(c *CPU) { c.R[10], c.R[14] = 0x9000, 0x8100 },
+		0xe1a0d00a, // mov sp, r10
+		0xe92d6000, // push {sp, lr}
+		0xe59d0000, // ldr r0, [sp]
+		0xe59d2004, // ldr r2, [sp, #4]
+		0xe2811001, // add r1, r1, #1
+		0xeafffff9, // b back
+	)
+	if len(c.jit.Bailed) != 0 {
+		t.Errorf("not translated: %v", c.jit.Bailed)
+	}
+	if c.R[0] != 0x9000 || c.R[2] != 0x8100 || c.R[13] != 0x9000-8 || c.R[1] == 0 {
+		t.Errorf("r0 %x (want the old sp 9000), r2 %x (lr 8100), sp %x, r1 %d", c.R[0], c.R[2], c.R[13], c.R[1])
+	}
+}

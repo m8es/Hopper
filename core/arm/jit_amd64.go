@@ -1615,7 +1615,11 @@ func (j *jit) multiple(insn, pc uint32, k int) (ok, end bool) {
 	rn, list := insn>>16&15, insn&0xffff
 	p, u, s, w, l := insn&(1<<24) != 0, insn&(1<<23) != 0, insn&(1<<22) != 0, insn&(1<<21) != 0, insn&(1<<20) != 0
 	n := uint32(bits.OnesCount32(list))
-	if s || rn == 15 || n == 0 || !l && list&0x8000 != 0 || w && list>>rn&1 != 0 {
+	// (a store with the base in its list stores the base as it was, as
+	// the interpreter does: the write-back comes after the stores; push
+	// {sp, lr} is one, LeapPad2 Explorer games run it 200,000 times a
+	// second)
+	if s || rn == 15 || n == 0 || !l && list&0x8000 != 0 || w && l && list>>rn&1 != 0 {
 		return false, false
 	}
 	start, wb := uint32(0), 4*n
