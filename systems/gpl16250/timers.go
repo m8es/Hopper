@@ -554,7 +554,7 @@ func (b *Bus) intStatus3() uint16 {
 	if b.mm(0x7b97) != 0 || b.mm(0x7bb7) != 0 {
 		v |= 2
 	}
-	if b.mm(0x7b85)&0x4000 != 0 {
+	if b.mm(0x7b85)&0xc000 == 0xc000 { // the beat's status, while its interrupt is on
 		v |= 4
 	}
 	return v
@@ -696,7 +696,11 @@ func spuStatus(r *[0x1000]uint16) uint16 {
 	if r[oSPUe1] != 0 || r[oSPUe2] != 0 {
 		v |= 2
 	}
-	if r[oBeat]&0x4000 != 0 {
+	// The beat counter's interrupt (bit 15 on, bit 14 its status). A game
+	// may switch the beat off with its status still set (Cars 2 on the
+	// MobiGo does, while loading): the interrupt must stop then, or it
+	// fires after every instruction.
+	if r[oBeat]&0xc000 == 0xc000 {
 		v |= 4
 	}
 	return v
