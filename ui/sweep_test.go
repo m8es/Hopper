@@ -43,6 +43,8 @@ import (
 //	HOPPER_SWEEP_STORAGE  start each console from a copy of the folder's own
 //	                   Storage (profiles made, set-up done) instead of none;
 //	                   the folder's Storage is only read
+//	HOPPER_SWEEP_TURBO seconds of turbo after the sound, to measure how fast
+//	                   the game can run (the session's speed, 1 = real time)
 //	HOPPER_SWEEP_SHOTS a folder: each game's last picture
 //	HOPPER_SWEEP_WAV   a folder: each game's sound
 //	HOPPER_SWEEP_NOTAP no taps (by default the middle of the screen is
@@ -142,12 +144,13 @@ type sweepResult struct {
 	wall    time.Duration
 	load    float64
 	speed   float64
+	turbo   float64
 	note    string
 }
 
 func (r sweepResult) line() string {
-	return fmt.Sprintf("%s\t%s\taudio %.1fs\tpeak %d\trms %.1f dB\tclipped %d\tclicks %d\tgap %d ms\tlit %.2f\tpic %s\twall %.1fs\tload %.2f\tspeed %.2f\t%s",
-		r.key, r.status, r.audio, r.peak, r.rmsDB, r.clipped, r.clicks, r.gapMs, r.lit, r.pic, r.wall.Seconds(), r.load, r.speed, r.note)
+	return fmt.Sprintf("%s\t%s\taudio %.1fs\tpeak %d\trms %.1f dB\tclipped %d\tclicks %d\tgap %d ms\tlit %.2f\tpic %s\twall %.1fs\tload %.2f\tspeed %.2f\tturbo %.2f\t%s",
+		r.key, r.status, r.audio, r.peak, r.rmsDB, r.clipped, r.clicks, r.gapMs, r.lit, r.pic, r.wall.Seconds(), r.load, r.speed, r.turbo, r.note)
 }
 
 func readSweep(path string) (map[string]sweepResult, error) {
@@ -282,6 +285,18 @@ func sweepOne(a *App, g *game, secs float64, boot, wall time.Duration) (r sweepR
 	}
 	if r.status == "" {
 		r.status = "ok"
+		if ts := envFloat("HOPPER_SWEEP_TURBO", 0); ts > 0 {
+			// how fast it can go: turbo for a while, the session's own
+			// measure of speed at the end (1 = real time)
+			s.SetTurbo(true)
+			end := time.Now().Add(time.Duration(ts * float64(time.Second)))
+			for time.Now().Before(end) {
+				tap()
+				time.Sleep(20 * time.Millisecond)
+			}
+			r.turbo = s.Speed()
+			s.SetTurbo(false)
+		}
 	}
 	r.audio = float64(len(pcm)/2) / emu.AudioRate
 	if r.audio > 0.5 {
