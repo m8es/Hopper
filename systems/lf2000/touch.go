@@ -35,6 +35,9 @@ func (m *Machine) SetTouch(x, y int, down bool) {
 	m.touchU, m.touchV, m.touchDown = clamp(1-v), clamp(1-u), down
 }
 
+// touchWander is how far a held finger's readings move (in 10-bit steps).
+var touchWander = [...]int{0, 3, -2, 1, -3, 2, -1}
+
 func (m *Machine) touchADC(ch int) uint16 {
 	out, oe, pu := m.regs[0x14080], m.regs[0x14084], m.regs[0x1409c]
 	const (
@@ -105,6 +108,18 @@ func (m *Machine) touchADC(ch int) uint16 {
 	}
 	if p.driven {
 		vp = p.v
+	}
+	if m.touchDown && !p.driven {
+		// A real panel's readings wander a little while it is held. The
+		// kernel passes on only readings that change, and the touch library
+		// (tslib's variance filter) holds a sample back until the next one
+		// comes, so a perfectly steady finger is reported only when it
+		// lifts: a held on-screen button (the A of an Explorer game) would
+		// arrive as a press and a release 3 ms apart. So the reading moves
+		// by up to three steps of the driver's 10 bits (about a pixel and a
+		// half), changing every 4 ms in a fixed pattern, so the driver's
+		// samples (100 a second) differ and the same happens every run.
+		vp += float64(touchWander[m.NowNS/4e6%uint64(len(touchWander))]) * 4 / 4095
 	}
 	if vp < 0 {
 		vp = 0
