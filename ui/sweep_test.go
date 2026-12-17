@@ -44,6 +44,7 @@ import (
 //	                   Storage (profiles made, set-up done) instead of none;
 //	                   the folder's Storage is only read
 //	HOPPER_SWEEP_SHOTS a folder: each game's last picture
+//	HOPPER_SWEEP_WAV   a folder: each game's sound
 //	HOPPER_SWEEP_NOTAP no taps (by default the middle of the screen is
 //	                   tapped every half second, so tablets don't switch
 //	                   off for want of input); HOPPER_SWEEP_TAPAT=x,y taps
@@ -279,6 +280,9 @@ func sweepOne(a *App, g *game, secs float64, boot, wall time.Duration) (r sweepR
 		r.status = "ok"
 	}
 	r.audio = float64(len(pcm)/2) / emu.AudioRate
+	if d := os.Getenv("HOPPER_SWEEP_WAV"); d != "" && len(pcm) > 0 {
+		writeWAV(filepath.Join(d, strings.NewReplacer("/", "_", " ", "_").Replace(r.key)+".wav"), pcm)
+	}
 	r.peak, r.rmsDB, r.clipped, r.clicks, r.gapMs = soundFaults(pcm)
 	if pix, w, h, _, _ := s.Frame(); len(pix) >= w*h*4 && w*h > 0 {
 		lit := 0
@@ -373,4 +377,24 @@ func copyTree(from, to string) error {
 		}
 		return os.WriteFile(dst, b, 0o644)
 	})
+}
+
+func writeWAV(path string, pcm []int16) {
+	b := make([]byte, 44+2*len(pcm))
+	copy(b, "RIFF")
+	binary.LittleEndian.PutUint32(b[4:], uint32(36+2*len(pcm)))
+	copy(b[8:], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(b[16:], 16)
+	binary.LittleEndian.PutUint16(b[20:], 1)
+	binary.LittleEndian.PutUint16(b[22:], 2)
+	binary.LittleEndian.PutUint32(b[24:], emu.AudioRate)
+	binary.LittleEndian.PutUint32(b[28:], emu.AudioRate*4)
+	binary.LittleEndian.PutUint16(b[32:], 4)
+	binary.LittleEndian.PutUint16(b[34:], 16)
+	copy(b[36:], "data")
+	binary.LittleEndian.PutUint32(b[40:], uint32(2*len(pcm)))
+	for i, v := range pcm {
+		binary.LittleEndian.PutUint16(b[44+2*i:], uint16(v))
+	}
+	os.WriteFile(path, b, 0o644)
 }
