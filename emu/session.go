@@ -181,6 +181,7 @@ type Session struct {
 	saveMu    sync.Mutex // one storage write at a time
 	fmu       sync.Mutex // guards the composed picture below
 	fseq      uint64     // display frame number the picture was composed for
+	picAt     time.Time  // (LeapPad2) when composeFrame last ran
 	fgen      uint64
 	fw2, fh2  int
 	fon       bool
@@ -675,7 +676,21 @@ func (s *Session) loop() {
 			if s.m.Vsyncs != v0 {
 				frameNow = true
 				s.frameDone()
-				s.composeFrame()
+				compose := !turbo || time.Since(s.picAt) >= turboComposeGap
+				if !compose {
+					// Faster than the window can show: the last picture
+					// stands for this frame too (so the window doesn't
+					// compose one itself, mid-frame).
+					s.fmu.Lock()
+					if compose = s.frame == nil; !compose {
+						s.fseq = s.vsyncs.Load() + 1
+					}
+					s.fmu.Unlock()
+				}
+				if compose {
+					s.composeFrame()
+					s.picAt = time.Now()
+				}
 				select {
 				case s.frameCh <- struct{}{}:
 				default:
@@ -914,6 +929,11 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	s.fseq, s.fw2, s.fh2, s.fon, s.fgen = seq, w, h, on, hsh
 	return s.frame, w, h, on, hsh
 }
+
+// turboComposeGap: in turbo the LeapPad2 composes a picture at most this
+// often (wall time); a window can't show them faster, and putting each one
+// together cost about a tenth of a fast start.
+const turboComposeGap = 8 * time.Millisecond
 
 // composeFrame builds the picture for the display frame that has just
 // begun. It is called by the tablet's own loop at each of the tablet's
