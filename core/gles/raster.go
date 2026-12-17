@@ -480,22 +480,12 @@ func (g *GL) rastNow(a, b, c vert, tex *texture) {
 			src := [4]float32{q0*a.r + q1*b.r + q2*c.r, q0*a.g + q1*b.g + q2*c.g, q0*a.b + q1*b.b + q2*c.b, q0*a.a + q1*b.a + q2*c.a}
 			if tex != nil {
 				tc := tex.sample(q0*a.s+q1*b.s+q2*c.s, q0*a.t+q1*b.t+q2*c.t)
-				switch g.texEnv {
-				case 0x1E01: // replace
-					src = tc
-				case 0x2101: // decal
-					for i := 0; i < 3; i++ {
-						src[i] = src[i]*(1-tc[3]) + tc[i]*tc[3]
-					}
-				case 0x0104: // add
-					for i := 0; i < 3; i++ {
-						src[i] += tc[i]
-					}
-					src[3] *= tc[3]
-				default: // modulate
+				if g.texEnv == 0x2100 { // modulate, the usual one, inline
 					for i := 0; i < 4; i++ {
 						src[i] *= tc[i]
 					}
+				} else {
+					src = g.texEnvApply(src, tc)
 				}
 			}
 			if fogC != nil {

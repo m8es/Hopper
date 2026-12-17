@@ -30,11 +30,12 @@ type rastBatch struct {
 
 type rastQueue struct {
 	g     *GL
-	snap  bool        // this is a draw call's copy of the state, on the worker
-	fog   *[4]float32 // the copy's fog colour (nil: no fog)
-	cull  cullState   // the copy's face culling
-	on    bool        // a draw call is collecting its triangles
-	cur   []rastJob   // the triangles of the draw call being made
+	snap  bool         // this is a draw call's copy of the state, on the worker
+	fog   *[4]float32  // the copy's fog colour (nil: no fog)
+	cull  cullState    // the copy's face culling
+	comb  combineState // the copy's texture combiner and constant colour
+	on    bool         // a draw call is collecting its triangles
+	cur   []rastJob    // the triangles of the draw call being made
 	jobs  chan rastBatch
 	spare chan []rastJob
 	wg    sync.WaitGroup
@@ -116,7 +117,7 @@ func (g *GL) rastState() *GL {
 			s.caps[c] = true
 		}
 	}
-	q := &rastQueue{snap: true, cull: g.cullSettings()}
+	q := &rastQueue{snap: true, cull: g.cullSettings(), comb: *g.combineSettings()}
 	if f := g.fogColor(); f != nil {
 		c := *f
 		q.fog = &c

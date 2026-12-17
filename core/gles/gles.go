@@ -287,6 +287,7 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 		g.finishTarget()
 		delete(fboExts, g)
 		delete(culls, g)
+		delete(combines, g)
 		delete(palExts, g)
 		delete(texExts, g)
 		delete(lightExts, g)
@@ -436,11 +437,25 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			if name == "glTexEnvf" {
 				v = uint32(fl(a2))
 			}
-			switch v {
-			case 0x2100, 0x1E01, 0x2101, 0x0BE2, 0x0104, 0x8570:
-				g.texEnv = v
-			} // anything else is an error on the real driver and changes nothing
+			g.setTexEnvMode(v)
+		} else {
+			v := float32(int32(a2))
+			switch name {
+			case "glTexEnvf":
+				v = fl(a2)
+			case "glTexEnvx":
+				if a1 == 0x8573 || a1 == 0x0D1C { // scales are numbers; the rest are enums
+					v = fx(a2)
+				}
+			}
+			g.texEnvParam(a1, v)
 		}
+	case "glTexEnvfv":
+		g.texEnvVector(c, 'f', a1, a2)
+	case "glTexEnvxv":
+		g.texEnvVector(c, 'x', a1, a2)
+	case "glTexEnviv":
+		g.texEnvVector(c, 'i', a1, a2)
 	case "glGetTexEnvxv", "glGetTexEnviv", "glGetTexEnvfv":
 		if a1 == 0x2200 {
 			v := g.texEnv
@@ -743,14 +758,7 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			v = uint32(fl(a2))
 		}
 		if t := g.tex[g.bound]; t != nil {
-			switch a1 {
-			case 0x2800:
-				t.linear = v == 0x2601
-			case 0x2802:
-				t.clampS = v != 0x2901
-			case 0x2803:
-				t.clampT = v != 0x2901
-			}
+			t.setParam(a1, v)
 		}
 	case "glFogf", "glFogfv", "glFogx", "glFogxv":
 		g.fogCall(name, c)
@@ -785,13 +793,19 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 		if name == "glTexParameterfv" {
 			v = uint32(fl(v))
 		}
-		switch a1 {
-		case 0x2800:
-			t.linear = v == 0x2601
-		case 0x2802:
-			t.clampS = v != 0x2901
-		case 0x2803:
-			t.clampT = v != 0x2901
+		t.setParam(a1, v)
+	case "glGetTexParameteriv", "glGetTexParameterxv", "glGetTexParameterfv":
+		// Games save a filter or wrap mode, change it to draw text, and put
+		// back what they read (Clam Prix does this every frame).
+		t := g.tex[g.bound]
+		if t == nil {
+			return 0
+		}
+		if v, ok := t.param(a1); ok {
+			if name == "glGetTexParameterfv" {
+				v = math.Float32bits(float32(v))
+			}
+			c.put32(a2, v)
 		}
 	case "glDrawTexiOES", "glDrawTexsOES", "glDrawTexxOES", "glDrawTexfOES":
 		var v [5]float32
@@ -885,7 +899,7 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 	case "glShadeModel", "glHint", "glFlush", "glFinish", "glDepthRangef", "glDepthRangex", "glClearDepthf", "glClearDepthx",
 		"glLineWidthx", "glLineWidth",
 		"glStencilMask", "glStencilFunc", "glStencilOp", "glClearStencil", "glColorMask",
-		"glPointSizex", "glBlendEquationOES", "glGetTexParameteriv":
+		"glPointSizex", "glBlendEquationOES":
 		// accepted, no effect in this renderer
 	default:
 		if r, ok := g.fboCall(name, c); ok {
