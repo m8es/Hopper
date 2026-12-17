@@ -92,12 +92,21 @@ func (m *Machine) presentGL() {
 	}
 	src, n, sw := m.GL.Front, m.GL.Scale, m.GL.W
 	m.glAddr = m.regs[base+0x38]
+	// The picture keeps its alpha when the video layer is on behind it:
+	// Frozen's sled ride clears the 3D layer to transparent and shows its
+	// scrolling scenery on the video layer underneath. Otherwise it is
+	// made opaque, as before.
+	keepAlpha := m.videoBehindGL()
 	if n <= 1 {
 		for y := 0; y < h; y++ {
 			d := dst[y*stride : y*stride+w*4]
 			s := src[y*w*4 : (y+1)*w*4]
 			for x := 0; x < w*4; x += 4 {
-				d[x], d[x+1], d[x+2], d[x+3] = s[x+2], s[x+1], s[x], 0xff
+				a := byte(0xff)
+				if keepAlpha {
+					a = s[x+3]
+				}
+				d[x], d[x+1], d[x+2], d[x+3] = s[x+2], s[x+1], s[x], a
 			}
 		}
 		return
@@ -117,7 +126,24 @@ func (m *Machine) presentGL() {
 					b += int(p[i*4+2])
 				}
 			}
-			d[x*4], d[x*4+1], d[x*4+2], d[x*4+3] = byte(b/nn), byte(g/nn), byte(r/nn), 0xff
+			a := byte(0xff)
+			if keepAlpha {
+				var al int
+				for j := 0; j < n; j++ {
+					p := src[((y*n+j)*sw+x*n)*4:]
+					for i := 0; i < n; i++ {
+						al += int(p[i*4+3])
+					}
+				}
+				a = byte(al / nn)
+			}
+			d[x*4], d[x*4+1], d[x*4+2], d[x*4+3] = byte(b/nn), byte(g/nn), byte(r/nn), a
 		}
 	}
+}
+
+// videoBehindGL reports whether the video layer is on and stacked behind
+// RGB layer 1, the 3D layer (MLC priority 2 or 3).
+func (m *Machine) videoBehindGL() bool {
+	return m.regs[0x807c]&0x20 != 0 && m.regs[0x8000]>>8&3 >= 2
 }

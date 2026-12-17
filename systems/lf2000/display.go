@@ -68,7 +68,10 @@ func (m *Machine) DisplayState() DisplayState {
 		gw, gh := m.glWindow()
 		sw, sh := d.Size()
 		full := gw == sw && gh == sh && d.reg(0x8034)>>16 == 0 && d.reg(0x8038)>>16 == 0
-		if d.reg(0x8000)&2 != 0 && l1on && !l0on && !vidFront && full && d.reg(0x806c) == m.glAddr {
+		// (a video layer behind shows through the 3D layer's clear parts,
+		// which only the composed picture has)
+		vidBehind := m.videoBehindGL()
+		if d.reg(0x8000)&2 != 0 && l1on && !l0on && !vidFront && !vidBehind && full && d.reg(0x806c) == m.glAddr {
 			d.hd, d.hdW, d.hdH, d.hdN = g.Front, g.W, g.H, g.Frames
 		}
 	}
