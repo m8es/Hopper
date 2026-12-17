@@ -1,27 +1,33 @@
 package vflash
 
 // The graphics processor's 3D part, as far as it is understood (worked out
-// from Scooby-Doo's scenes, 16 Dec 2026):
+// from Scooby-Doo's, Shrek's, Bratz's and Wacky Race's scenes, 16-17 Dec
+// 2026):
 //
-//   - Numbers are IEEE half-precision floats. (Read without the hidden bit
-//     the scenes held together less well: Scooby's plaza then showed as a
-//     flat floor; as IEEE its road, kerbs and walls line up.) The games'
-//     model matrices have 1.5 (0x3E00) down the diagonal.
+//   - Numbers are 16-bit floats with a sign, 6 exponent bits (bias 31) and
+//     9 mantissa bits (f16): the format of the number converter at
+//     0xA4000000. Bratz's turning models check it: their rotation rows
+//     (0x3DD6, 0x3A40 → 0.959, 0.281) are of length 1 only read this way.
 //   - 0x20 rr nnnn writes n of them to registers rr on: 0x3C the model's
-//     scale (3), 0x40 the model's 3×3 matrix (rows), 0x4C its translation,
-//     0x50 the view's matrix and 0x5C its translation.
+//     scale (3), 0x40 its 3×3 matrix (rows) and 0x4C its translation,
+//     which together take a vertex straight to the camera's space. 0x50
+//     and 0x5C are a second matrix and translation that are not applied:
+//     Shrek never writes them, Bratz writes the same values as 0x40/0x4C
+//     and Scooby changes them between objects (perhaps the lighting's).
 //   - 0x0A addr points at a vertex buffer. 0x40 ff nnnn draws a strip,
 //     0x44 ff nnnn a list of triangles: with bit 6 of ff (0x78) n
 //     halfword indices follow (word offsets into the buffer, 5 words a
 //     vertex), else (0x38) n vertices inline.
-//   - A vertex is 10 halfwords: position (3), normal (3), texture u and v
-//     (0..1 of the texture), a BGR555 colour (lighting) and 0x7FFF.
+//   - A vertex is 10 halfwords: position (3), normal (3, of length 1),
+//     texture u and v (0..1 of the texture), a BGR555 colour (lighting)
+//     and 0x7FFF.
 //   - The texture is the one 0x87/0x86/0x8F name, as for sprites; 0x86's
 //     bits 0-2 and 3-5 are its width and height as 8 << n, and bits 17-18
 //     its depth (texel3D).
-//   - The camera looks down -z; screen x = 256 + f·x/−z and y = 120 −
-//     f·y/z (y up), with f = 200 (a guess: the projection registers, 0x78 on,
-//     are not decoded yet).
+//   - The camera looks down -z with y up: screen x = 256 + 512·x/−z and
+//     y = 120 − 320·y/−z, a 4:3 picture on 512×240 pixels. (Measured from
+//     Scooby's title panel, which fills the screen; the projection
+//     registers, 0x78 on, are not decoded.)
 //
 // Render modes (0x1C, 0x1D, 0x1E: blending, culling, depth) are not
 // decoded: every triangle is drawn opaque with a depth test.
@@ -36,11 +42,19 @@ type gpu3D struct {
 	model, view   [9]float32
 	mt, vt, scale [3]float32
 	work          int // pixels touched since the processor was last asked how long a list took
-	depth         [ScreenW * ScreenH]float32
-	depthClear    bool
+	// a 0xD3 fill held back until the next drawing (gpu.applyFill), and the
+	// last frame finished without sprites, as it was before that fill
+	pend       [3]uint32
+	havePend   bool
+	plainShot  []uint16
+	depth      [ScreenW * ScreenH]float32
+	depthClear bool
 }
 
-const proj3D = 200
+var proj3D float32 = 512 // across; up and down it is 5/8 of this (projY)
+
+// projY is the vertical scale: the picture is 4:3 on 512×240 pixels.
+func projY() float32 { return proj3D * 5 / 8 }
 
 func (g *gpu) d3() *gpu3D {
 	if g.g3 == nil {
@@ -58,17 +72,16 @@ func (d *gpu3D) clearDepth() {
 	}
 }
 
-// f16 decodes the graphics processor's 16-bit float (IEEE half; no
-// infinities or NaNs are expected).
+// f16 decodes the graphics processor's 16-bit float: sign, 6 exponent
+// bits (bias 31) and 9 mantissa bits with a hidden bit, the format the
+// number converter at 0xA4000000 makes (halfToFix). An exponent of 0 is 0.
 func f16(h uint16) float32 {
-	e := int(h >> 10 & 31)
-	v := float32(h&0x3ff) / 1024
-	if e != 0 {
-		v++ // the hidden bit
-	} else {
-		e = 1
+	e := int(h >> 9 & 63)
+	if e == 0 {
+		return 0
 	}
-	for e -= 15; e > 0; e-- {
+	v := 1 + float32(h&0x1ff)/512
+	for e -= 31; e > 0; e-- {
 		v *= 2
 	}
 	for ; e < 0; e++ {
@@ -130,8 +143,11 @@ func (g *gpu) vertex(a uint32) vtx3 {
 	px, py, pz := f16(g.half(a, 0))*d.scale[0], f16(g.half(a, 1))*d.scale[1], f16(g.half(a, 2))*d.scale[2]
 	wx, wy, wz := mul3(&d.model, px, py, pz)
 	wx, wy, wz = wx+d.mt[0], wy+d.mt[1], wz+d.mt[2]
-	ex, ey, ez := mul3(&d.view, wx, wy, wz)
-	ex, ey, ez = ex+d.vt[0], ey+d.vt[1], ez+d.vt[2]
+	// 0x40/0x4C already take the vertex to eye space: Shrek never sets
+	// 0x50/0x5C, Bratz sets them to the same values as 0x40/0x4C and
+	// Scooby changes them between objects, so they are not a camera
+	// (perhaps the lighting's frame); they are kept but not applied.
+	ex, ey, ez := wx, wy, wz
 	v := vtx3{ex: ex, ey: ey, z: -ez, u: f16(g.half(a, 6)), v: f16(g.half(a, 7)), col: g.half(a, 8)}
 	v.ok = v.z == v.z && v.ex == v.ex && v.ey == v.ey && v.z < 1e6 && v.z > -1e6
 	// A vertex's last halfword is 0 (in buffers) or 0xFFFF (inline).
@@ -146,7 +162,7 @@ func (g *gpu) vertex(a uint32) vtx3 {
 
 func (v *vtx3) project() {
 	iz := 1 / v.z
-	v.x, v.y = ScreenW/2+proj3D*v.ex*iz, ScreenH/2-proj3D*v.ey*iz
+	v.x, v.y = ScreenW/2+proj3D*v.ex*iz, ScreenH/2-projY()*v.ey*iz
 	v.uz, v.vz, v.iz = v.u*iz, v.v*iz, iz
 }
 

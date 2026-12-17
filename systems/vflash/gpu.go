@@ -49,6 +49,10 @@ func (g *gpu) vblank() {
 	}
 	if g.plain {
 		g.shot = g.fb
+		if d := g.g3; d != nil && len(d.plainShot) == len(g.shot) {
+			copy(g.shot[:], d.plainShot)
+			d.plainShot = d.plainShot[:0]
+		}
 		g.frames++
 		g.plain = false
 	}
@@ -138,6 +142,7 @@ func (g *gpu) run(a uint32, depth int) {
 			g.d3().vb = g.rd(a)
 			a += 4
 		case op == 0x44 || op == 0x40:
+			g.applyFill()
 			// 0x40 a strip, 0x44 a list; bit 22: n halfword indices into
 			// the vertex buffer, else n vertices inline (5 words each)
 			k := w & 0xffff
@@ -157,13 +162,18 @@ func (g *gpu) run(a uint32, depth int) {
 			// only with the commands straight after: Shrek, Bratz)
 			a = g.rd(a)
 		case op == 0xd3:
-			p, s, c := g.rd(a), g.rd(a+4), g.rd(a+8)
+			// Held back until the next drawing: a fill that is the last
+			// thing before a frame is finished (0x96) clears for the next
+			// frame, so it is done after the finished frame is kept.
+			// Bratz and Wacky Race end every frame with a whole-screen
+			// fill (Bratz's green, Wacky Race's black).
+			g.applyFill()
+			d := g.d3()
+			d.pend = [3]uint32{g.rd(a), g.rd(a + 4), g.rd(a + 8)}
+			d.havePend = true
 			a += 12
-			g.fill(int(p&0xffff), int(p>>16), int(s&0xffff), int(s>>16), uint16(c))
-			if p == 0 && int(s&0xffff) >= ScreenW && int(s>>16) >= ScreenH {
-				g.d3().clearDepth() // a whole-screen clear starts a frame
-			}
 		case op == 0xc8:
+			g.applyFill()
 			cnt := w & 0xff
 			if cnt >= 5 {
 				g.sprite(g.rd(a+4), g.rd(a+8), g.rd(a+12))
@@ -176,9 +186,8 @@ func (g *gpu) run(a uint32, depth int) {
 		case op == 0x8f, op == 0x92: // 0x92: Wacky Race's form
 			g.clutX, g.clutY = w&0xfff, w>>12&0xfff
 		case op == 0x96:
-			if g.g3 != nil {
-				g.g3.clearDepth()
-			}
+			d := g.d3()
+			d.clearDepth()
 			if g.drawn > 0 {
 				g.shot = g.fb
 				g.frames++
@@ -186,7 +195,12 @@ func (g *gpu) run(a uint32, depth int) {
 				g.spriteAge = 0
 			} else {
 				g.plain = true
+				if d.havePend {
+					// the frame as finished, for vblank
+					d.plainShot = append(d.plainShot[:0], g.fb[:]...)
+				}
 			}
+			g.applyFill()
 		case op == 0x20:
 			k := w & 0xffff
 			g.reg3D(w>>16&0xff, a, k)
@@ -195,6 +209,20 @@ func (g *gpu) run(a uint32, depth int) {
 		default:
 			return // not known: the rest of the list can't be followed
 		}
+	}
+}
+
+// applyFill does the fill held back by 0xD3, if any.
+func (g *gpu) applyFill() {
+	d := g.d3()
+	if !d.havePend {
+		return
+	}
+	d.havePend = false
+	p, s, c := d.pend[0], d.pend[1], d.pend[2]
+	g.fill(int(p&0xffff), int(p>>16), int(s&0xffff), int(s>>16), uint16(c))
+	if p == 0 && int(s&0xffff) >= ScreenW && int(s>>16) >= ScreenH {
+		d.clearDepth() // a whole-screen clear starts a frame
 	}
 }
 
