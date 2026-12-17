@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"leapemu/emu"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -112,8 +113,14 @@ func (a *App) crashNote() string {
 // reportText is the report: what Hopper and the PC are, and the latest
 // problems. No names, folders or files other than the game's file name.
 func (a *App) reportText(max int) string {
+	return "**What happened?** (please describe what you did and what went wrong)\n\n\n\n---\n" + a.problemsText(max)
+}
+
+// problemsText is Hopper's version and the PC's system, the latest problems
+// and the last crash.
+func (a *App) problemsText(max int) string {
 	var s strings.Builder
-	fmt.Fprintf(&s, "**What happened?** (please describe what you did and what went wrong)\n\n\n\n---\n%s %s, %s/%s\n", AppName, Version, runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(&s, "%s %s, %s/%s\n", AppName, Version, runtime.GOOS, runtime.GOARCH)
 	ps := a.problems()
 	if len(ps) == 0 {
 		s.WriteString("No problems noted by Hopper.\n")
@@ -157,7 +164,10 @@ func (a *App) drawProblems(c *Canvas, x, y, w, h int) {
 	y = a.heading(c, x, y, w, "Problems", "Something not working? Hopper keeps a note of every error it meets. Send a report and it can be looked into.")
 	w = min(w, a.px(860))
 	bx := x
-	bx += a.button(c, bx, y, 0, "Report on GitHub", true, func() {
+	if a.Sess != nil {
+		bx += a.button(c, bx, y, 0, "Report the game running", true, a.reportGame) + a.px(10)
+	}
+	bx += a.button(c, bx, y, 0, "Report on GitHub", a.Sess == nil, func() {
 		if a.OpenURL != nil {
 			a.OpenURL(a.reportLink())
 		}
@@ -201,4 +211,91 @@ func (a *App) drawProblems(c *Canvas, x, y, w, h int) {
 		a.wrap(c, a.F.Small, x+a.px(20), y+a.px(40), w-a.px(40), f[4], cClay)
 		y += ch + a.px(8)
 	}
+}
+
+// gameReportText describes the running game and the settings that bear on
+// how it plays and sounds, for a report about it. No names or folders.
+func (a *App) gameReportText(console string) string {
+	var s strings.Builder
+	title := a.playTitle
+	if title == "" {
+		title = a.runCart
+	}
+	fmt.Fprintf(&s, "Console: %s\nGame: %s\n", console, title)
+	if a.runCart != "" && a.runCart != title {
+		fmt.Fprintf(&s, "File: %s\n", a.runCart)
+	}
+	if a.Sess != nil {
+		fmt.Fprintf(&s, "Running for %s, at %.2f times real time\n", a.Sess.Uptime().Round(time.Second), a.Sess.Speed())
+	}
+	rate := refreshNames[max(0, min(a.Set.RefreshRate, len(refreshNames)-1))]
+	fmt.Fprintf(&s, "Settings: fast mode %s, refresh rate %s, full screen %s, volume %d%%, graphics card %s, upscaling %d, screen effect %d\n",
+		onOff(!a.Set.NoFastMode), rate, onOff(a.Fullscreen), a.masterVolume(), onOff(!a.Set.NoGPUPresent), a.Set.Filter, a.Set.Effect)
+	monitor := "not known"
+	if hz := emu.MonitorHz(); hz > 0 {
+		monitor = fmt.Sprintf("%.0f Hz", hz)
+	}
+	fmt.Fprintf(&s, "PC: %d processor threads, monitor %s\n", runtime.NumCPU(), monitor)
+	return s.String()
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
+}
+
+// reportGame is "Report a problem" with a game running: it keeps a picture
+// of the screen and the details in a folder of its own (Reports, in
+// Hopper's folder), opens that folder, and opens a report on GitHub filled
+// in with the details, for the person to describe what went wrong and add
+// the picture. Nothing is sent by itself.
+func (a *App) reportGame() {
+	if a.Sess == nil {
+		a.toast("Start the game with the problem, then press Report while it shows")
+		return
+	}
+	png, console := a.screenshotPNG()
+	details := a.gameReportText(console)
+	title := a.playTitle
+	if title == "" {
+		title = a.runCart
+	}
+	name := strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`<>:"/\|?*`, r) || r < 32 {
+			return -1
+		}
+		return r
+	}, console+" "+title)
+	if len(name) > 60 {
+		name = name[:60]
+	}
+	dir := filepath.Join(a.Dir, "Reports", time.Now().Format("2006-01-02 15.04.05")+" "+strings.TrimSpace(name))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		a.fail("making a report", "The report could not be saved: "+err.Error())
+		return
+	}
+	os.WriteFile(filepath.Join(dir, "screen.png"), png, 0o644)
+	full := details + "\n" + a.problemsText(40)
+	if exe, err := os.Executable(); err == nil {
+		if b, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "hopper-gpu.log")); err == nil {
+			if len(b) > 8000 {
+				b = b[len(b)-8000:]
+			}
+			full += "\nEnd of hopper-gpu.log:\n" + a.scrub(string(b))
+		}
+	}
+	os.WriteFile(filepath.Join(dir, "report.txt"), []byte(full), 0o644)
+	if a.OpenFolder != nil {
+		a.OpenFolder(dir)
+	}
+	if a.OpenURL != nil {
+		body := "**What happened?** (please describe what you did and what went wrong, and drag screen.png from the folder Hopper just opened into this box)\n\n\n\n---\n" + details + "\n" + a.problemsText(8)
+		for len(url.QueryEscape(body)) > 6000 && len(body) > 1500 {
+			body = body[:len(body)*3/4]
+		}
+		a.OpenURL(ReportURL + "/new?title=" + url.QueryEscape(console+": "+title+": ") + "&body=" + url.QueryEscape(body))
+	}
+	a.toast("Report kept in Reports. Describe the problem on the page that opened, and add the picture screen.png")
 }

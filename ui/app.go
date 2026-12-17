@@ -892,6 +892,20 @@ func (a *App) Screenshot() {
 		a.toast("Power on first to take a screenshot")
 		return
 	}
+	png, console := a.screenshotPNG()
+	dir := filepath.Join(a.Dir, "Screenshots")
+	os.MkdirAll(dir, 0o755)
+	name := console + time.Now().Format(" 2006-01-02 15.04.05") + ".png"
+	if err := os.WriteFile(filepath.Join(dir, name), png, 0o644); err != nil {
+		a.fail("saving a screenshot", "Screenshot could not be saved: "+err.Error())
+		return
+	}
+	a.toast("Screenshot saved to Screenshots\\" + name)
+}
+
+// screenshotPNG is the running game's picture as a PNG, the way it is
+// shown (rotated, and enlarged when Enhanced is on), and the console's name.
+func (a *App) screenshotPNG() ([]byte, string) {
 	pix, w, h, _, gen := a.Sess.Frame()
 	// saved the way it is shown: rotated, and enlarged when Enhanced is on
 	var one scaler
@@ -906,18 +920,11 @@ func (a *App) Screenshot() {
 	img := one.render(pix, w, h, gen, a.viewRot(), a.Set.Filter, rw*k, rh*k)
 	c := NewCanvas(rw*k, rh*k)
 	c.blit32(img, rw*k, rh*k, 0, 0)
-	dir := filepath.Join(a.Dir, "Screenshots")
-	os.MkdirAll(dir, 0o755)
 	console := "LeapPad2"
 	if sys, ok := emu.SystemByID(a.runSys); ok && a.Sess.Upright() {
 		console = sys.Name
 	}
-	name := console + time.Now().Format(" 2006-01-02 15.04.05") + ".png"
-	if err := os.WriteFile(filepath.Join(dir, name), c.PNG(), 0o644); err != nil {
-		a.fail("saving a screenshot", "Screenshot could not be saved: "+err.Error())
-		return
-	}
-	a.toast("Screenshot saved to Screenshots\\" + name)
+	return c.PNG(), console
 }
 
 // ---- input ----
@@ -2017,6 +2024,9 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 		} else {
 			a.subtitleToolsLabel()
 		}
+	}
+	if len(bar) > 0 && bar[0].label != "Cancel" {
+		bar = append(bar, barButton{"Report", a.reportGame})
 	}
 	if a.runCart != "" && len(bar) > 0 && bar[0].label != "Cancel" {
 		lbl := "Reset progress"
