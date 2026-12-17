@@ -166,6 +166,7 @@ var (
 	offI  = int32(unsafe.Offsetof(CPU{}.I))
 	offF  = int32(unsafe.Offsetof(CPU{}.F))
 	offSC = int32(unsafe.Offsetof(CPU{}.SCTLR))
+	offIL = int32(unsafe.Offsetof(CPU{}.IRQLine)) // FIQLine follows it
 	offEV = int32(unsafe.Offsetof(CPU{}.cpuExtra) + unsafe.Offsetof(cpuExtra{}.exclVal))
 	jitOK = unsafe.Offsetof(CPU{}.V) == unsafe.Offsetof(CPU{}.C)+1
 )
@@ -553,6 +554,11 @@ func (j *jit) run(c *CPU, budget int) int {
 			continue
 		}
 		if n == 0 || total >= budget || (c.T && !j.thumbOn) {
+			break
+		}
+		if c.IRQLine && !c.I || c.FIQLine && !c.F {
+			// an interrupt is due (a block unmasked one, or a device
+			// raised one): the outer loop takes it
 			break
 		}
 	}
@@ -1348,6 +1354,33 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 					if insn&f.bit != 0 {
 						j.flagImm(f.off, 1)
 					}
+				}
+			}
+			return true, false
+		}
+		if j.mmu && insn&0xfffefe3f == 0xf1080000 {
+			// CPSIE (A, I, F) with no mode change: the kernel's on each
+			// system call. Unmasking can let a waiting interrupt in, which
+			// the interpreter takes before the next instruction: when a
+			// line is up, leave for the outer loop, which does that.
+			if j.mpriv != 0 {
+				for _, f := range [...]struct {
+					bit uint32
+					off int32
+				}{{0x100, offA}, {0x80, offI}, {0x40, offF}} {
+					if insn&f.bit != 0 {
+						j.flagImm(f.off, 0)
+					}
+				}
+				if insn&0xc0 != 0 {
+					j.b(0x66, 0x83, 0xBB) // cmp word [IRQLine, FIQLine], 0
+					j.m(uint32(offIL))
+					j.b(0)
+					up, _ := j.toCold(0x0F, 0x85)
+					j.cold(func() {
+						j.spend(k + 1)
+						j.lookUp(pc + 4)
+					}, up)
 				}
 			}
 			return true, false

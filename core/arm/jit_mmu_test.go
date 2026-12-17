@@ -248,9 +248,9 @@ func TestJITMMUUserAccess(t *testing.T) {
 	}
 }
 
-// TestJITMMUKernelForms: in a privileged mode, CPSID and SCTLR writes that
-// change only the alignment check are translated, and give what the
-// interpreter gives; in user mode CPSID does nothing.
+// TestJITMMUKernelForms: in a privileged mode, CPSID, CPSIE and SCTLR
+// writes that change only the alignment check are translated, and give what the
+// interpreter gives; in user mode they do nothing.
 func TestJITMMUKernelForms(t *testing.T) {
 	prog := []uint32{
 		0xee114f10, // 1000 mrc p15, 0, r4, c1, c0, 0
@@ -259,17 +259,18 @@ func TestJITMMUKernelForms(t *testing.T) {
 		0xee015f10, // 100c mcr p15, 0, r5, c1, c0, 0
 		0xe2800001, // 1010 add r0, r0, #1
 		0xee014f10, // 1014 mcr p15, 0, r4, c1, c0, 0 (and off)
-		0xe3500064, // 1018 cmp r0, #100
-		0xbafffff9, // 101c blt 1008
-		0xeafffffe, // 1020 b .
+		0xf1080080, // 1018 cpsie i
+		0xe3500064, // 101c cmp r0, #100
+		0xbafffff8, // 1020 blt 1008
+		0xeafffffe, // 1024 b .
 	}
 	for _, mode := range []uint32{ModeSVC, ModeUSR} {
 		run := func(jit, check bool) *CPU {
 			c := mmuMachine(t, jit, check, prog, nil)
 			c.SetCPSR(mode, 0x1f)
-			c.I = false
+			c.I = mode == ModeUSR // (user mode: CPSIE must leave it set)
 			if mode == ModeUSR {
-				// no MRC/MCR in user mode: only CPSID and the count
+				// no MRC/MCR in user mode: only CPSID, CPSIE and the count
 				for _, a := range []uint32{0x1000, 0x1004, 0x100c, 0x1014} {
 					binary.LittleEndian.PutUint32(c.Ram[a:], 0xe1a00000) // nop
 				}
@@ -278,7 +279,10 @@ func TestJITMMUKernelForms(t *testing.T) {
 			return c
 		}
 		ref := run(false, false)
-		if ref.R[0] != 100 || ref.R[15] != 0x1020 {
+		if ref.I != (mode == ModeUSR) {
+			t.Fatalf("mode %x: I %v at the end", mode, ref.I)
+		}
+		if ref.R[0] != 100 || ref.R[15] != 0x1024 {
 			t.Fatalf("mode %x: the program did not run as meant: r %x", mode, ref.R)
 		}
 		for _, check := range []bool{true, false} {
