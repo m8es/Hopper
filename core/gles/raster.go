@@ -186,8 +186,15 @@ func (g *GL) draw(c *call, prim uint32, first, count int, itype, iptr uint32, in
 			tri(i, i+1, i+2)
 		}
 	case 5:
+		// Every other triangle of a strip has its first two corners
+		// swapped, so that all of them wind the same way (the GL spec's
+		// rule; it matters once back faces are culled).
 		for i := 0; i+2 < count; i++ {
-			tri(i, i+1, i+2)
+			if i&1 == 0 {
+				tri(i, i+1, i+2)
+			} else {
+				tri(i+1, i, i+2)
+			}
 		}
 	case 6:
 		for i := 1; i+1 < count; i++ {
