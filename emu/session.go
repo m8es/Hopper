@@ -167,8 +167,12 @@ type Session struct {
 	tiltWant  [2]float64 // lean asked for (right, toward), as sines
 	tilt      [2]float64 // lean in force, eased toward tiltWant
 	nativeW   int
-	exWin     [4]int          // the Leapster Explorer game's window on a LeapPad2 (x, y, w, h), w 0 when none; under fmu
-	exHeld    map[string]bool // the Explorer buttons ExplorerButton is holding down; under fmu
+	exWin     [4]int                          // the Leapster Explorer game's window on a LeapPad2 (x, y, w, h), w 0 when none; under fmu
+	exHeld    map[string]bool                 // the Explorer buttons ExplorerButton is holding down; under fmu
+	exQueue   []*exPress                      // Explorer button presses waiting or being touched (exPump); under mu
+	exCur     *exPress                        // the one touching the panel now
+	exSince   uint64                          // the tablet's time (ns) the panel was last touched or let go
+	exDpad    map[lf2000.Button]lf2000.Button // d-pad buttons pressed while an Explorer game showed, and the pin pressed for each; under fmu
 	nativeH   int
 	frameOwn  bool      // s.frame is our own buffer (not the 3D renderer's)
 	ring      [3][]byte // pictures composed at the tablet's vertical syncs
@@ -678,6 +682,7 @@ func (s *Session) loop() {
 				}
 			}
 			s.runTaps()
+			s.exPump()
 			s.housekeeping()
 		}
 		s.mu.Unlock()
@@ -1201,6 +1206,7 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 	if s.small() {
 		return
 	}
+	b = s.explorerDpad(b, down)
 	s.mu.Lock()
 	s.m.SetButton(b, down)
 	s.mu.Unlock()
@@ -1944,6 +1950,7 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	}
 	s.cart, s.cartName = s.m.Cart, info.Cart
 	s.taps, s.tapUp, s.launchPending, s.inSignIn = nil, 0, false, false
+	s.exQueue, s.exCur = nil, nil
 	s.appPath = info.App
 	s.m.SetSpeed(int(s.mips))
 	if s.hd < 1 {
