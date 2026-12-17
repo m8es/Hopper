@@ -247,3 +247,79 @@ func TestJITMMUUserAccess(t *testing.T) {
 		}
 	}
 }
+
+// TestJITMMUKernelForms: in a privileged mode, CPSID and SCTLR writes that
+// change only the alignment check are translated, and give what the
+// interpreter gives; in user mode CPSID does nothing.
+func TestJITMMUKernelForms(t *testing.T) {
+	prog := []uint32{
+		0xee114f10, // 1000 mrc p15, 0, r4, c1, c0, 0
+		0xe3845002, // 1004 orr r5, r4, #2 (the alignment check on)
+		0xf10c0080, // 1008 cpsid i
+		0xee015f10, // 100c mcr p15, 0, r5, c1, c0, 0
+		0xe2800001, // 1010 add r0, r0, #1
+		0xee014f10, // 1014 mcr p15, 0, r4, c1, c0, 0 (and off)
+		0xe3500064, // 1018 cmp r0, #100
+		0xbafffff9, // 101c blt 1008
+		0xeafffffe, // 1020 b .
+	}
+	for _, mode := range []uint32{ModeSVC, ModeUSR} {
+		run := func(jit, check bool) *CPU {
+			c := mmuMachine(t, jit, check, prog, nil)
+			c.SetCPSR(mode, 0x1f)
+			c.I = false
+			if mode == ModeUSR {
+				// no MRC/MCR in user mode: only CPSID and the count
+				for _, a := range []uint32{0x1000, 0x1004, 0x100c, 0x1014} {
+					binary.LittleEndian.PutUint32(c.Ram[a:], 0xe1a00000) // nop
+				}
+			}
+			c.Run(5000)
+			return c
+		}
+		ref := run(false, false)
+		if ref.R[0] != 100 || ref.R[15] != 0x1020 {
+			t.Fatalf("mode %x: the program did not run as meant: r %x", mode, ref.R)
+		}
+		for _, check := range []bool{true, false} {
+			c := run(true, check)
+			if c.R != ref.R || c.I != ref.I || c.SCTLR != ref.SCTLR {
+				t.Errorf("mode %x check %v: r %x I %v sctlr %x, want r %x I %v sctlr %x", mode, check, c.R, c.I, c.SCTLR, ref.R, ref.I, ref.SCTLR)
+			}
+			if mode == ModeSVC && c.jit.stats.none > 3 {
+				t.Errorf("mode %x check %v: %d instructions left to the interpreter (%s)", mode, check, c.jit.stats.none, c.JITStats())
+			}
+		}
+	}
+}
+
+// An SCTLR write that changes more than the alignment check (here the
+// high vectors, bit 13) leaves for the interpreter, with the same result.
+func TestJITMMUSCTLROtherBits(t *testing.T) {
+	prog := []uint32{
+		0xee114f10, // 1000 mrc p15, 0, r4, c1, c0, 0
+		0xe3845a02, // 1004 orr r5, r4, #0x2000
+		0xee015f10, // 1008 mcr p15, 0, r5, c1, c0, 0
+		0xe2800001, // 100c add r0, r0, #1
+		0xee014f10, // 1010 mcr p15, 0, r4, c1, c0, 0
+		0xe3500032, // 1014 cmp r0, #50
+		0xbafffffa, // 1018 blt 1008
+		0xeafffffe, // 101c b .
+	}
+	run := func(jit, check bool) *CPU {
+		c := mmuMachine(t, jit, check, prog, nil)
+		c.SetCPSR(ModeSVC, 0x1f)
+		c.Run(3000)
+		return c
+	}
+	ref := run(false, false)
+	if ref.R[0] != 50 || ref.R[15] != 0x101c {
+		t.Fatalf("the program did not run as meant: r %x", ref.R)
+	}
+	for _, check := range []bool{true, false} {
+		c := run(true, check)
+		if c.R != ref.R || c.SCTLR != ref.SCTLR {
+			t.Errorf("check %v: r %x sctlr %x, want r %x sctlr %x", check, c.R, c.SCTLR, ref.R, ref.SCTLR)
+		}
+	}
+}

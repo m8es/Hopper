@@ -162,6 +162,10 @@ var (
 	offFP = int32(unsafe.Offsetof(CPU{}.FPSCR))
 	offSV = int32(unsafe.Offsetof(CPU{}.cpuExtra) + unsafe.Offsetof(cpuExtra{}.jitSVC))
 	offTP = int32(unsafe.Offsetof(CPU{}.TPIDRURO))
+	offA  = int32(unsafe.Offsetof(CPU{}.A))
+	offI  = int32(unsafe.Offsetof(CPU{}.I))
+	offF  = int32(unsafe.Offsetof(CPU{}.F))
+	offSC = int32(unsafe.Offsetof(CPU{}.SCTLR))
 	offEV = int32(unsafe.Offsetof(CPU{}.cpuExtra) + unsafe.Offsetof(cpuExtra{}.exclVal))
 	jitOK = unsafe.Offsetof(CPU{}.V) == unsafe.Offsetof(CPU{}.C)+1
 )
@@ -1332,6 +1336,22 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 			j.flagImm(offXV, 0)
 			return true, false
 		}
+		if j.mmu && insn&0xfffefe3f == 0xf10c0000 {
+			// CPSID (A, I, F) with no mode change: masking needs no
+			// check for a waiting interrupt; in user mode it does nothing
+			// (the Linux kernel runs one on each system call)
+			if j.mpriv != 0 {
+				for _, f := range [...]struct {
+					bit uint32
+					off int32
+				}{{0x100, offA}, {0x80, offI}, {0x40, offF}} {
+					if insn&f.bit != 0 {
+						j.flagImm(f.off, 1)
+					}
+				}
+			}
+			return true, false
+		}
 		return j.neon(insn, pc, k), false
 	}
 	if insn>>24 == 0xef && j.verify == nil && !j.mmu {
@@ -1479,6 +1499,23 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 	case 6, 7:
 		if cp := insn >> 8 & 15; (cp == 10 || cp == 11) && insn&0x0f000000 != 0x0f000000 {
 			return j.vfp(insn, pc, k)
+		}
+		if j.mmu && j.mpriv != 0 && insn&0x0fff0fff == 0x0e010f10 && rd != 15 {
+			// MCR p15, 0, Rt, c1, c0, 0 (SCTLR) changing at most the
+			// alignment check (bit 1), which nothing translated depends on
+			// (misaligned accesses leave for the interpreter): the Linux
+			// kernel writes it on each system call. Any other change is the
+			// interpreter's (it may need the TLB forgotten).
+			j.load(0, rd, pc)
+			j.b(0x89, 0xC2) // mov edx, eax
+			j.b(0x33, 0x93) // xor edx, [SCTLR]
+			j.m(uint32(offSC))
+			j.b(0x81, 0xE2) // and edx, ^2
+			j.d32(^uint32(2))
+			j.jcc(0x85, -1-k) // jnz: leave before it
+			j.b(0x89, 0x83)   // mov [SCTLR], eax
+			j.m(uint32(offSC))
+			return true, false
 		}
 		if insn&0x0fff0fff == 0x0e1d0f70 && rd != 15 { // MRC p15, 0, Rt, c13, c0, 3: the thread register
 			j.b(0x8B, 0x83) // mov eax, [TPIDRURO]
