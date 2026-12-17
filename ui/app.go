@@ -103,6 +103,10 @@ type Settings struct {
 	// RefreshRate is refreshRates' index: the monitor's refresh rate that
 	// Smart Cycle games keep step with (0 measured, the last off)
 	RefreshRate int `json:"refreshRate"`
+	// RefreshPicked: the player has chosen RefreshRate. Until then it is
+	// Off (the owner's choice, 17 Dec), whatever an older Hopper saved as
+	// its default (0, Auto)
+	RefreshPicked bool `json:"refreshPicked"`
 	// NoGPUPresent draws the play window with GDI instead of the graphics card
 	NoGPUPresent bool `json:"gpuPresentOff"`
 	// Updates
@@ -304,6 +308,9 @@ func NewApp(dir string, scale float64) *App {
 	}
 	a.Set.SmartSmooth = max(0, min(a.Set.SmartSmooth, 2))
 	emu.SmoothFrames = strconv.Itoa(a.Set.SmartSmooth)
+	if !a.Set.RefreshPicked && a.Set.RefreshRate == 0 {
+		a.Set.RefreshRate = refreshOff // the default
+	}
 	a.applyRefresh()
 	a.baseScale = scale
 	a.applyLook()
@@ -2152,7 +2159,7 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 		rates = append([]string{fmt.Sprintf("Auto (%d Hz)", int(hz+0.5))}, refreshNames[1:]...)
 	}
 	y += a.choice(c, x, y, w, "Monitor refresh rate", "Smart Cycle games keep step with it.", rates, a.Set.RefreshRate, func(i int) {
-		a.Set.RefreshRate = i
+		a.Set.RefreshRate, a.Set.RefreshPicked = i, true
 		a.applyRefresh()
 		a.save()
 	})
@@ -2316,6 +2323,9 @@ var (
 	refreshNames = []string{"Auto", "60 Hz", "75 Hz", "120 Hz", "144 Hz", "165 Hz", "240 Hz", "360 Hz", "Off"}
 	refreshHz    = []float64{0, 60, 75, 120, 144, 165, 240, 360, -1}
 )
+
+// refreshOff is Off's index, the default.
+var refreshOff = len(refreshHz) - 1
 
 func (a *App) applyRefresh() {
 	a.Set.RefreshRate = max(0, min(a.Set.RefreshRate, len(refreshHz)-1))
