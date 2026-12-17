@@ -452,6 +452,41 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 	case "glGetIntegerv", "glGetFixedv", "glGetFloatv", "glGetBooleanv":
 		// State queries. Games read blending and texture state back before
 		// drawing text and restore it afterwards, so these must be right.
+		// Matrices and the current colour are fractional: written here.
+		var fr []float32
+		switch a0 {
+		case 0x0BA6, 0x0BA7, 0x0BA8: // modelview, projection, texture matrix
+			m := g.stacks[a0-0x0BA6][len(g.stacks[a0-0x0BA6])-1]
+			fr = m[:]
+		case 0x0B00: // current colour
+			fr = g.cur[:]
+		}
+		if fr != nil {
+			for i, v := range fr {
+				var out uint32
+				switch name {
+				case "glGetFloatv":
+					out = math.Float32bits(v)
+				case "glGetFixedv":
+					out = uint32(int32(v * 65536))
+				case "glGetBooleanv":
+					b := uint32(0)
+					if v != 0 {
+						b = 1
+					}
+					c.put8(a1+uint32(i), b)
+					continue
+				default:
+					if a0 == 0x0B00 { // colours as integers span the whole range
+						out = uint32(int32(float64(v) * 2147483647))
+					} else {
+						out = uint32(int32(math.Round(float64(v))))
+					}
+				}
+				c.put32(a1+uint32(i)*4, out)
+			}
+			break
+		}
 		var vals []int
 		switch a0 {
 		case 0x0D33: // max texture size
