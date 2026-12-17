@@ -98,6 +98,9 @@ func panelRaw(sx, sy int) (rx, ry int) {
 	return max(0, min(1023, rx)), max(0, min(1023, ry))
 }
 
+// panelWander is how far a held finger's readings move (in ADC steps).
+var panelWander = [...]int{0, 3, -2, 1, -3, 2, -1}
+
 // panelADC is what ADC channels 4-7 (X1, Y1, X2, Y2) read. Each plate is a
 // resistor between its two ends: an end the software drives reads its own
 // level, an undriven end the level of a driven one. A plate with neither
@@ -112,6 +115,14 @@ func (m *Machine) panelADC(ch int) uint16 {
 	pull := m.regs[b+0x1c] // pull-up enables (GPIOxPUENB)
 	t := m.touch()
 	rx, ry := panelRaw(t.x, t.y)
+	if t.down {
+		// A held finger's readings wander a little, as on a real panel
+		// (see lf2000's touchWander: the touch library holds a sample
+		// back until the next one differs).
+		i := m.NowNS / 4e6
+		rx = max(0, min(1023, rx+panelWander[i%7]))
+		ry = max(0, min(1023, ry+panelWander[(i+3)%7]))
+	}
 	level := func(p uint32) int { return int(out>>p&1) * 1023 }
 	driven := func(p uint32) bool { return oe>>p&1 != 0 }
 	// plate 0 is X (pins X1, X2: channels 4, 6), plate 1 is Y (5, 7)

@@ -498,6 +498,9 @@ func (c *didjCore) newMachine(flash *lf2000.NAND, cart string) (*lf1000.Machine,
 	if c.explorer {
 		m = lf1000.NewExplorer()
 	}
+	if mmuTranslator() && m.CPU.EnableJITMMU() && testJITVerify != nil {
+		m.CPU.JITVerify(testJITVerify)
+	}
 	m.Flash = flash
 	if cart != "" {
 		img, err := os.ReadFile(cart)

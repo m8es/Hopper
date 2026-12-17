@@ -77,6 +77,9 @@ func (m *Machine) servoCommand(v uint32) {
 	if n >= 8 {
 		d.lastByte = v >> (n - 8) & 0xff
 	}
+	if n == 24 && v>>16&0xff == 0x39 {
+		m.regs[0xc4000010] = servoReadBack(v >> 8 & 0x7f)
+	}
 	switch {
 	case top == 0 && n == 8: // focus control: servo on, or a search (it finds the focus at once)
 		d.focusOn = v&0x08 != 0 || v&0x0e == 0x02
@@ -99,6 +102,9 @@ func (m *Machine) servoCommand(v uint32) {
 	} else if top == 4 && n >= 8 {
 		k := 0
 		switch sub := v >> (n - 8) & 0xf; sub &^ 1 {
+		case 4: // fine search: N tracks ($7), the traverse ($B) it counts done
+			k = d.jumpN
+			d.travDone = d.trav
 		case 8:
 			k = 1
 		case 0xa:
@@ -125,6 +131,19 @@ func (m *Machine) servoCommand(v uint32) {
 			d.sledDir = 0
 		}
 	}
+}
+
+// servoReadBack is what a $39 command reads back (in 0xC4000010's low
+// byte) from the servo's measurement registers: values a drive in good order
+// gives, inside the windows the drivers check. $391F is the gain the
+// automatic adjustment measured: Shrek and Bratz's driver raises the gain
+// until it reads between -103 and -89; the older driver ignores it.
+func servoReadBack(addr uint32) uint32 {
+	switch addr {
+	case 0x1f:
+		return 0xa0 // -96
+	}
+	return 0
 }
 
 // cdSens is 0xC4000018: bit 1 the servo's SENS pin, which says what the

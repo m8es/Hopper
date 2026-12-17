@@ -2,7 +2,7 @@ package zippity
 
 import "testing"
 
-// A colour-code-3 sprite of 16 bits a pixel and one of 8 bits a pixel, with
+// A colour-code-3 sprite of 16 bits a pixel and one of 6 bits a pixel, with
 // their pictures counted from the segment at PPU 0x080.
 func TestSpritePictures(t *testing.T) {
 	m := testMachine()
@@ -30,11 +30,14 @@ func TestSpritePictures(t *testing.T) {
 		}
 		m.RAM[seg+0x1000+2*i], m.RAM[seg+0x1000+2*i+1] = byte(v), byte(v>>8)
 	}
-	// 8 bits a pixel (b12): every line, green, at depth 3 (b12-13)
+	// 6 bits a pixel (b12): every line, first pixel in the top bits,
+	// green (6) but for the last pixel of the first row, colour 0 (clear),
+	// at depth 3 (b12-13); palette field 0 of bank 2
 	entry(1, 0x2000, 0x8003|3<<12, 30, 10)
-	for i := 0; i < 64; i++ {
-		m.RAM[seg+0x2000+i] = 6
+	for i := 0; i < 16; i++ { // 4 pixels in each 3 bytes: 000110 x4
+		copy(m.RAM[seg+0x2000+3*i:], []byte{0x18, 0x61, 0x86})
 	}
+	m.RAM[seg+0x2000+5] = 0x80 // pixel 7 of row 0: 000000
 	pix := make([]uint32, ScreenW*ScreenH)
 	for d := uint32(0); d < 4; d++ {
 		m.drawSprites(pix, ScreenW, d)
@@ -46,6 +49,12 @@ func TestSpritePictures(t *testing.T) {
 		t.Errorf("see-through palette entry drawn as %06x", c)
 	}
 	if c := pix[17*ScreenW+32]; c != 0x00FF00 {
-		t.Errorf("8-bit sprite pixel = %06x, want green", c)
+		t.Errorf("6-bit sprite pixel = %06x, want green", c)
+	}
+	if c := pix[10*ScreenW+36]; c != 0x00FF00 {
+		t.Errorf("6-bit sprite pixel 6 = %06x, want green", c)
+	}
+	if c := pix[10*ScreenW+37]; c != 0 {
+		t.Errorf("6-bit colour 0 drawn as %06x", c)
 	}
 }

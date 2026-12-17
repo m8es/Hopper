@@ -167,8 +167,12 @@ type Session struct {
 	tiltWant  [2]float64 // lean asked for (right, toward), as sines
 	tilt      [2]float64 // lean in force, eased toward tiltWant
 	nativeW   int
-	exWin     [4]int          // the Leapster Explorer game's window on a LeapPad2 (x, y, w, h), w 0 when none; under fmu
-	exHeld    map[string]bool // the Explorer buttons ExplorerButton is holding down; under fmu
+	exWin     [4]int                          // the Leapster Explorer game's window on a LeapPad2 (x, y, w, h), w 0 when none; under fmu
+	exHeld    map[string]bool                 // the Explorer buttons ExplorerButton is holding down; under fmu
+	exQueue   []*exPress                      // Explorer button presses waiting or being touched (exPump); under mu
+	exCur     *exPress                        // the one touching the panel now
+	exSince   uint64                          // the tablet's time (ns) the panel was last touched or let go
+	exDpad    map[lf2000.Button]lf2000.Button // d-pad buttons pressed while an Explorer game showed, and the pin pressed for each; under fmu
 	nativeH   int
 	frameOwn  bool      // s.frame is our own buffer (not the 3D renderer's)
 	ring      [3][]byte // pictures composed at the tablet's vertical syncs
@@ -177,6 +181,7 @@ type Session struct {
 	saveMu    sync.Mutex // one storage write at a time
 	fmu       sync.Mutex // guards the composed picture below
 	fseq      uint64     // display frame number the picture was composed for
+	picAt     time.Time  // (LeapPad2) when composeFrame last ran
 	fgen      uint64
 	fw2, fh2  int
 	fon       bool
@@ -671,13 +676,28 @@ func (s *Session) loop() {
 			if s.m.Vsyncs != v0 {
 				frameNow = true
 				s.frameDone()
-				s.composeFrame()
+				compose := !turbo || time.Since(s.picAt) >= turboComposeGap
+				if !compose {
+					// Faster than the window can show: the last picture
+					// stands for this frame too (so the window doesn't
+					// compose one itself, mid-frame).
+					s.fmu.Lock()
+					if compose = s.frame == nil; !compose {
+						s.fseq = s.vsyncs.Load() + 1
+					}
+					s.fmu.Unlock()
+				}
+				if compose {
+					s.composeFrame()
+					s.picAt = time.Now()
+				}
 				select {
 				case s.frameCh <- struct{}{}:
 				default:
 				}
 			}
 			s.runTaps()
+			s.exPump()
 			s.housekeeping()
 		}
 		s.mu.Unlock()
@@ -910,6 +930,11 @@ func (s *Session) Frame() (pix []byte, w, h int, on bool, gen uint64) {
 	return s.frame, w, h, on, hsh
 }
 
+// turboComposeGap: in turbo the LeapPad2 composes a picture at most this
+// often (wall time); a window can't show them faster, and putting each one
+// together cost about a tenth of a fast start.
+const turboComposeGap = 8 * time.Millisecond
+
 // composeFrame builds the picture for the display frame that has just
 // begun. It is called by the tablet's own loop at each of the tablet's
 // vertical syncs, with the tablet stopped between two slices: that is the
@@ -1070,6 +1095,34 @@ var VsyncLock = true
 // refreshes a frame lasts (a compositor can run at another monitor's rate).
 var RefreshHz float64
 
+// monitorHz is the refresh rate of the monitor the play window is on, as
+// the system reports it (math.Float64bits; 0: not known). With Auto, it
+// chooses how many refreshes a frame lasts as a rate set in Settings
+// would, so a window on a 144 Hz monitor beside a 60 Hz one is right.
+var monitorHz atomic.Uint64
+
+// SetMonitorHz notes the play window's monitor's refresh rate (0: unknown).
+func SetMonitorHz(hz float64) { monitorHz.Store(math.Float64bits(max(hz, 0))) }
+
+// MonitorHz is the play window's monitor's refresh rate, or 0.
+func MonitorHz() float64 { return math.Float64frombits(monitorHz.Load()) }
+
+// refreshesBelievable says whether refreshes measured period p apart can
+// be the play window's monitor's: within 2% of the rate the system gives
+// for it (when it gives one). In full screen the compositor can stop
+// composing, and the refreshes it then reports come at another rate; a
+// console kept in step with them runs fast or slow and its sound, kept
+// up by stretching, is distorted (voices, as reported on 17 Dec). Then
+// the console keeps its own clock instead.
+func refreshesBelievable(p time.Duration) bool {
+	hz := MonitorHz()
+	if hz <= 0 || p <= 0 {
+		return true
+	}
+	got := float64(time.Second) / float64(p)
+	return math.Abs(got-hz) <= 0.02*hz
+}
+
 // vsyncStep is how many refreshes a frame lasts and how long that is, or
 // 0 when the monitor's refreshes aren't known (no compositor, the window
 // hidden, a stall).
@@ -1078,12 +1131,14 @@ func (s *Session) vsyncStep() (int, time.Duration) {
 		return 0, 0
 	}
 	p := time.Duration(s.vb.period.Load()) // the refreshes as measured
-	if p <= 0 || time.Since(time.Unix(0, s.vb.last.Load())) > 100*time.Millisecond {
+	if p <= 0 || time.Since(time.Unix(0, s.vb.last.Load())) > 100*time.Millisecond || !refreshesBelievable(p) {
 		return 0, 0
 	}
 	choose := p
 	if RefreshHz > 0 {
 		choose = time.Duration(float64(time.Second) / RefreshHz)
+	} else if hz := MonitorHz(); hz > 0 {
+		choose = time.Duration(float64(time.Second) / hz)
 	}
 	n := 1
 	for time.Second/(choose*time.Duration(n)) > 75 {
@@ -1201,6 +1256,7 @@ func (s *Session) Button(b lf2000.Button, down bool) {
 	if s.small() {
 		return
 	}
+	b = s.explorerDpad(b, down)
 	s.mu.Lock()
 	s.m.SetButton(b, down)
 	s.mu.Unlock()
@@ -1944,6 +2000,7 @@ func (s *Session) LoadState(path, version, cartDir string) (cart string, err err
 	}
 	s.cart, s.cartName = s.m.Cart, info.Cart
 	s.taps, s.tapUp, s.launchPending, s.inSignIn = nil, 0, false, false
+	s.exQueue, s.exCur = nil, nil
 	s.appPath = info.App
 	s.m.SetSpeed(int(s.mips))
 	if s.hd < 1 {

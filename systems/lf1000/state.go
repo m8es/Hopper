@@ -24,7 +24,7 @@ var stateCodec = &snap.Codec{
 		"GL.vs": true, "GL.fronts": true, "GL.NoFastPath": true,
 	},
 	SkipTypes: map[string]bool{"lf1000.Machine": true},
-	Transient: map[string]bool{"CPU.cpuExtra": true, "GL.scratch": true, "GL.nrm": true, "Machine.MachID": true, "Machine.ECart": true, "Machine.i2c": true},
+	Transient: map[string]bool{"CPU.cpuExtra": true, "GL.scratch": true, "GL.nrm": true, "Machine.MachID": true, "Machine.ECart": true, "Machine.i2c": true, "Machine.rtcOff": true},
 }
 
 const stateMagic = "HOPDIDJ1"
@@ -112,6 +112,7 @@ func (m *Machine) RestoreState(st *State, base *lf2000.NAND) error {
 		}
 	}
 	m.CPU.FlushTLB()
+	m.CPU.JITForget() // (translated code came from the memory as it was)
 	for i := range m.GPIOIn {
 		if i == buttonPort {
 			m.GPIOIn[i] |= 0x3fff // nothing is held at the moment a state is loaded

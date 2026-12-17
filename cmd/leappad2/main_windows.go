@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"leapemu/dump"
+	"leapemu/emu"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -49,6 +50,7 @@ var (
 	pReleaseDC          = user32.NewProc("ReleaseDC")
 	pMessageBoxW        = user32.NewProc("MessageBoxW")
 	pDestroyWindow      = user32.NewProc("DestroyWindow")
+	pEnumDisplaySetW    = user32.NewProc("EnumDisplaySettingsW")
 	pSetFocus           = user32.NewProc("SetFocus")
 	pGetDeviceCaps      = gdi32.NewProc("GetDeviceCaps")
 	pSetDIBitsToDevice  = gdi32.NewProc("SetDIBitsToDevice")
@@ -736,7 +738,18 @@ func main() {
 	// the compositor (or if it refuses), the tablet's frame clock is used.
 	go func() {
 		compositor := pDwmFlush.Find() == nil
+		var rateAt time.Time
 		for {
+			if time.Since(rateAt) > time.Second {
+				// the monitor the window is on, now (it may have been
+				// moved to another): its refresh rate, for Auto
+				rateAt = time.Now()
+				w := hwndPlay
+				if w == 0 {
+					w = hwndMain
+				}
+				emu.SetMonitorHz(monitorRate(w))
+			}
 			if compositor && hwndPlay != 0 && app.Sess != nil {
 				t0 := time.Now()
 				if r, _, _ := pDwmFlush.Call(); r != 0 {
@@ -824,4 +837,34 @@ func dwmRefresh() (uint64, float64) {
 		dwmInfoSize = 1 // none accepted: don't ask again
 	}
 	return 0, 0
+}
+
+// monitorRate is the refresh rate of the monitor the window is mostly on,
+// as Windows has it set (whole hertz), or 0 when it won't say.
+func monitorRate(hwnd uintptr) float64 {
+	if hwnd == 0 || pMonitorFromWindow.Find() != nil || pGetMonitorInfoW.Find() != nil || pEnumDisplaySetW.Find() != nil {
+		return 0
+	}
+	mon, _, _ := pMonitorFromWindow.Call(hwnd, 2) // MONITOR_DEFAULTTONEAREST
+	if mon == 0 {
+		return 0
+	}
+	// MONITORINFOEXW: cbSize, rcMonitor, rcWork, dwFlags, szDevice[32]
+	var mi [104]byte
+	*(*uint32)(unsafe.Pointer(&mi[0])) = uint32(len(mi))
+	if r, _, _ := pGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi[0]))); r == 0 {
+		return 0
+	}
+	// DEVMODEW (220 bytes): dmSize at 68, dmDisplayFrequency at 184
+	var dm [220]byte
+	*(*uint16)(unsafe.Pointer(&dm[68])) = uint16(len(dm))
+	const enumCurrentSettings = 0xFFFFFFFF
+	if r, _, _ := pEnumDisplaySetW.Call(uintptr(unsafe.Pointer(&mi[40])), enumCurrentSettings, uintptr(unsafe.Pointer(&dm[0]))); r == 0 {
+		return 0
+	}
+	hz := *(*uint32)(unsafe.Pointer(&dm[184]))
+	if hz <= 1 || hz > 1000 { // 0 and 1: "the hardware's default"
+		return 0
+	}
+	return float64(hz)
 }

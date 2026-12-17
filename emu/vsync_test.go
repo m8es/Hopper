@@ -63,3 +63,44 @@ func TestVsyncStep(t *testing.T) {
 		t.Errorf("no refreshes: %d", n)
 	}
 }
+
+// The play window's monitor's rate as the system reports it: refreshes
+// measured at another rate (a full-screen window the compositor no
+// longer composes) aren't followed, by Smart Cycle games or by the other
+// consoles' frame pacing; at that rate, they are; a rate set in Settings
+// still chooses how many refreshes a frame lasts.
+func TestVsyncStepMonitorHz(t *testing.T) {
+	defer SetMonitorHz(0)
+	defer func(was float64) { RefreshHz = was }(RefreshHz)
+	s := &Session{}
+	p := time.Second / 144
+	base := time.Now().Add(-100 * p)
+	for i := 0; i < 100; i++ {
+		s.Vblank(base.Add(time.Duration(i) * p))
+	}
+	RefreshHz = 0
+	if n, _ := s.vsyncStep(); n != 2 {
+		t.Errorf("measured 144 Hz: %d refreshes a frame, want 2", n)
+	}
+	if n, ok := s.refreshesPerFrame(time.Second / 72); n != 2 || !ok {
+		t.Errorf("measured 144 Hz: a 72 Hz frame is %d refreshes (%v), want 2", n, ok)
+	}
+	SetMonitorHz(60) // the window's monitor says 60: the 144 measured is wrong
+	if MonitorHz() != 60 {
+		t.Errorf("MonitorHz %v", MonitorHz())
+	}
+	if n, _ := s.vsyncStep(); n != 0 {
+		t.Errorf("monitor 60 Hz, measured 144: %d refreshes a frame, want 0 (own clock)", n)
+	}
+	if _, ok := s.refreshesPerFrame(time.Second / 72); ok {
+		t.Error("monitor 60 Hz, measured 144: frames still locked to the refreshes")
+	}
+	SetMonitorHz(143.9) // agrees, near enough
+	if n, _ := s.vsyncStep(); n != 2 {
+		t.Errorf("monitor 143.9 Hz: %d refreshes a frame, want 2", n)
+	}
+	RefreshHz = 240 // set in Settings: it chooses
+	if n, _ := s.vsyncStep(); n != 4 {
+		t.Errorf("set 240 Hz: %d refreshes a frame, want 4", n)
+	}
+}

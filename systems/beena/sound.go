@@ -3,8 +3,10 @@ package beena
 import "math"
 
 // PCM is the chip's speech and sample channel: 16-bit mono samples pushed
-// into a FIFO (0x5001000C) and a priority FIFO (0x50010010), played at
-// 8 or 16 kHz.
+// into a FIFO (0x5001000C) and a second FIFO (0x50010010), played at 8 or
+// 16 kHz. The two play together, mixed: games stream speech into the first
+// while sounds go into the second (Cooking Beena keeps both going for
+// seconds at a time).
 type PCM struct {
 	regs   [0x10]uint32
 	rate   int
@@ -22,7 +24,12 @@ type PCM struct {
 	musLP    biquad // the same for the music
 	dcOn     bool
 	dcX, dcY float64 // the speaker coupling: takes away the DC level (the BIOS ramps it up at power-on)
+
+	fx *pcmSecond // the second FIFO's place (not kept in states)
 }
+
+// pcmSecond is the second FIFO's playing sample and the one before it.
+type pcmSecond struct{ prev, cur int16 }
 
 // biquad is a second-order low-pass filter (RBJ cookbook).
 type biquad struct {
@@ -119,10 +126,11 @@ func (p *PCM) write(r, v uint32, a uint32, size int) {
 	}
 }
 
+// push adds a sample to a FIFO. A sample of 0 is a sample like any other:
+// speech passes through 0 (the BIOS's ramp, quiet dither like 1 1 0 0,
+// the middle of words); they were once dropped, which cut about one sample
+// in 200 out of Tomica's speech and left a click at each.
 func push(q *[]int16, s uint16) {
-	if s == 0 {
-		return
-	}
 	if len(*q) >= fifoMax {
 		*q = (*q)[1:]
 	}
@@ -131,30 +139,34 @@ func push(q *[]int16, s uint16) {
 
 // next is the PCM channel's next output sample.
 func (p *PCM) next() float64 {
+	if p.fx == nil {
+		p.fx = &pcmSecond{}
+	}
+	f := p.fx
 	p.acc += float64(p.rate) / OutRate
 	for p.acc >= 1 {
 		p.acc--
-		p.prev = p.cur
-		switch {
-		case len(p.fast) > 0:
-			p.cur, p.fast = p.fast[0], p.fast[1:]
-		case len(p.fifo) > 0:
+		p.prev, f.prev = p.cur, f.cur
+		p.cur, f.cur = 0, 0
+		if len(p.fifo) > 0 {
 			p.cur, p.fifo = p.fifo[0], p.fifo[1:]
-		default:
-			p.cur = 0
+		}
+		if len(p.fast) > 0 {
+			f.cur, p.fast = p.fast[0], p.fast[1:]
 		}
 	}
 	if p.lpRate != p.rate {
 		p.lpRate = p.rate
 		p.lp.set(float64(p.rate) * 0.45)
 	}
+	cur, prev := float64(p.cur)+float64(f.cur), float64(p.prev)+float64(f.prev)
 	if !p.dcOn { // silent until the first sound, which the speaker was already at
-		if p.cur == 0 {
+		if cur == 0 {
 			return 0
 		}
-		p.prev, p.dcX, p.dcOn = p.cur, float64(p.cur), true
+		prev, p.dcX, p.dcOn = cur, cur, true
 	}
-	x := float64(p.prev) + (float64(p.cur)-float64(p.prev))*p.acc
+	x := prev + (cur-prev)*p.acc
 	const r = 1 - 2*math.Pi*20/OutRate // 20 Hz high-pass
 	p.dcY = x - p.dcX + r*p.dcY
 	p.dcX = x

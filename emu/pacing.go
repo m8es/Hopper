@@ -30,7 +30,7 @@ func (s *Session) refreshesPerFrame(frame time.Duration) (int, bool) {
 		return 0, false
 	}
 	p := time.Duration(s.vb.period.Load())
-	if p <= 0 || time.Since(time.Unix(0, s.vb.last.Load())) > 100*time.Millisecond {
+	if p <= 0 || time.Since(time.Unix(0, s.vb.last.Load())) > 100*time.Millisecond || !refreshesBelievable(p) {
 		return 0, false
 	}
 	n := int((frame + p/2) / p)

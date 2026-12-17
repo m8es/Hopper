@@ -247,3 +247,131 @@ func TestJITMMUUserAccess(t *testing.T) {
 		}
 	}
 }
+
+// TestJITMMUKernelForms: in a privileged mode, CPSID, CPSIE, MRS and MSR
+// of SVC's SPSR, and SCTLR writes that change only the alignment check are
+// translated, and give what the
+// interpreter gives; in user mode they do nothing.
+func TestJITMMUKernelForms(t *testing.T) {
+	prog := []uint32{
+		0xee114f10, // 1000 mrc p15, 0, r4, c1, c0, 0
+		0xe3845002, // 1004 orr r5, r4, #2 (the alignment check on)
+		0xf10c0080, // 1008 cpsid i
+		0xee015f10, // 100c mcr p15, 0, r5, c1, c0, 0
+		0xe2800001, // 1010 add r0, r0, #1
+		0xee014f10, // 1014 mcr p15, 0, r4, c1, c0, 0 (and off)
+		0xf1080080, // 1018 cpsie i
+		0xe14f6000, // 101c mrs r6, spsr
+		0xe2866001, // 1020 add r6, r6, #1
+		0xe16ff006, // 1024 msr spsr_fsxc, r6
+		0xe3500064, // 1028 cmp r0, #100
+		0xbafffff5, // 102c blt 1008
+		0xeafffffe, // 1030 b .
+	}
+	for _, mode := range []uint32{ModeSVC, ModeUSR} {
+		run := func(jit, check bool) *CPU {
+			c := mmuMachine(t, jit, check, prog, nil)
+			c.SetCPSR(mode, 0x1f)
+			c.I = mode == ModeUSR // (user mode: CPSIE must leave it set)
+			if mode == ModeUSR {
+				// no MRC/MCR or SPSR in user mode: only CPSID, CPSIE and the count
+				for _, a := range []uint32{0x1000, 0x1004, 0x100c, 0x1014, 0x101c, 0x1024} {
+					binary.LittleEndian.PutUint32(c.Ram[a:], 0xe1a00000) // nop
+				}
+			}
+			c.Run(5000)
+			return c
+		}
+		ref := run(false, false)
+		if mode == ModeSVC && ref.SPSR() != 100 {
+			t.Fatalf("SPSR %x at the end", ref.SPSR())
+		}
+		if ref.I != (mode == ModeUSR) {
+			t.Fatalf("mode %x: I %v at the end", mode, ref.I)
+		}
+		if ref.R[0] != 100 || ref.R[15] != 0x1030 {
+			t.Fatalf("mode %x: the program did not run as meant: r %x", mode, ref.R)
+		}
+		for _, check := range []bool{true, false} {
+			c := run(true, check)
+			if c.R != ref.R || c.I != ref.I || c.SCTLR != ref.SCTLR || c.SPSR() != ref.SPSR() {
+				t.Errorf("mode %x check %v: r %x I %v sctlr %x spsr %x, want r %x I %v sctlr %x spsr %x", mode, check, c.R, c.I, c.SCTLR, c.SPSR(), ref.R, ref.I, ref.SCTLR, ref.SPSR())
+			}
+			if mode == ModeSVC && c.jit.stats.none > 3 {
+				t.Errorf("mode %x check %v: %d instructions left to the interpreter (%s)", mode, check, c.jit.stats.none, c.JITStats())
+			}
+		}
+	}
+}
+
+// An SCTLR write that changes more than the alignment check (here the
+// high vectors, bit 13) leaves for the interpreter, with the same result.
+func TestJITMMUSCTLROtherBits(t *testing.T) {
+	prog := []uint32{
+		0xee114f10, // 1000 mrc p15, 0, r4, c1, c0, 0
+		0xe3845a02, // 1004 orr r5, r4, #0x2000
+		0xee015f10, // 1008 mcr p15, 0, r5, c1, c0, 0
+		0xe2800001, // 100c add r0, r0, #1
+		0xee014f10, // 1010 mcr p15, 0, r4, c1, c0, 0
+		0xe3500032, // 1014 cmp r0, #50
+		0xbafffffa, // 1018 blt 1008
+		0xeafffffe, // 101c b .
+	}
+	run := func(jit, check bool) *CPU {
+		c := mmuMachine(t, jit, check, prog, nil)
+		c.SetCPSR(ModeSVC, 0x1f)
+		c.Run(3000)
+		return c
+	}
+	ref := run(false, false)
+	if ref.R[0] != 50 || ref.R[15] != 0x101c {
+		t.Fatalf("the program did not run as meant: r %x", ref.R)
+	}
+	for _, check := range []bool{true, false} {
+		c := run(true, check)
+		if c.R != ref.R || c.SCTLR != ref.SCTLR {
+			t.Errorf("check %v: r %x sctlr %x, want r %x sctlr %x", check, c.R, c.SCTLR, ref.R, ref.SCTLR)
+		}
+	}
+}
+
+// TestJITMMUUserBank: STM and LDM with ^ in SVC mode move the user's SP
+// and LR (banked) and its R8-R12 (its own), as the Linux kernel does on
+// each system call; translated, they give what the interpreter gives,
+// with and without the checker.
+func TestJITMMUUserBank(t *testing.T) {
+	prog := []uint32{
+		0xe9486000, // 1000 stmdb r8, {sp, lr}^
+		0xe918000c, // 1004 ldmdb r8, {r2, r3}
+		0xe2822001, // 1008 add r2, r2, #1
+		0xe2833002, // 100c add r3, r3, #2
+		0xe908000c, // 1010 stmdb r8, {r2, r3}
+		0xe9586000, // 1014 ldmdb r8, {sp, lr}^
+		0xe2800001, // 1018 add r0, r0, #1
+		0xe3500032, // 101c cmp r0, #50
+		0xbafffff6, // 1020 blt 1000
+		0xeafffffe, // 1024 b .
+	}
+	run := func(jit, check bool) *CPU {
+		c := mmuMachine(t, jit, check, prog, nil)
+		c.SetCPSR(ModeSVC, 0x1f)
+		c.R[13], c.R[14] = 0x00180000, 0x2000 // SVC's own
+		c.bankSP[0], c.bankLR[0] = 0x1234, 0x5678
+		c.R[8] = 0x00170000
+		c.Run(5000)
+		return c
+	}
+	ref := run(false, false)
+	if ref.R[0] != 50 || ref.R[15] != 0x1024 || ref.bankSP[0] != 0x1234+50 || ref.bankLR[0] != 0x5678+100 || ref.R[13] != 0x00180000 || ref.R[14] != 0x2000 {
+		t.Fatalf("the program did not run as meant: r %x user sp %x lr %x", ref.R, ref.bankSP[0], ref.bankLR[0])
+	}
+	for _, check := range []bool{true, false} {
+		c := run(true, check)
+		if c.R != ref.R || c.bankSP != ref.bankSP || c.bankLR != ref.bankLR {
+			t.Errorf("check %v: r %x user sp %x lr %x, want r %x user sp %x lr %x", check, c.R, c.bankSP[0], c.bankLR[0], ref.R, ref.bankSP[0], ref.bankLR[0])
+		}
+		if c.jit.stats.none > 0 {
+			t.Errorf("check %v: %d instructions left to the interpreter (%s)", check, c.jit.stats.none, c.JITStats())
+		}
+	}
+}

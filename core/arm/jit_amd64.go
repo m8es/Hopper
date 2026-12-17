@@ -162,6 +162,15 @@ var (
 	offFP = int32(unsafe.Offsetof(CPU{}.FPSCR))
 	offSV = int32(unsafe.Offsetof(CPU{}.cpuExtra) + unsafe.Offsetof(cpuExtra{}.jitSVC))
 	offTP = int32(unsafe.Offsetof(CPU{}.TPIDRURO))
+	offA  = int32(unsafe.Offsetof(CPU{}.A))
+	offI  = int32(unsafe.Offsetof(CPU{}.I))
+	offF  = int32(unsafe.Offsetof(CPU{}.F))
+	offSC = int32(unsafe.Offsetof(CPU{}.SCTLR))
+	offIL = int32(unsafe.Offsetof(CPU{}.IRQLine)) // FIQLine follows it
+	offMo = int32(unsafe.Offsetof(CPU{}.Mode))
+	offPS = int32(unsafe.Offsetof(CPU{}.spsr)) + 4*3 // SVC's SPSR (see modeIdx)
+	offUS = int32(unsafe.Offsetof(CPU{}.bankSP)) // the user mode's SP and LR,
+	offUL = int32(unsafe.Offsetof(CPU{}.bankLR)) // banked while in another mode
 	offEV = int32(unsafe.Offsetof(CPU{}.cpuExtra) + unsafe.Offsetof(cpuExtra{}.exclVal))
 	jitOK = unsafe.Offsetof(CPU{}.V) == unsafe.Offsetof(CPU{}.C)+1
 )
@@ -446,7 +455,11 @@ func (j *jit) run(c *CPU, budget int) int {
 			c.jitTries = max(c.jitTries, 1)
 			j.stats.none++
 			if c.NoneHist != nil && total == 0 {
-				c.NoneHist[binary.LittleEndian.Uint32(c.Ram[pc:])]++
+				at := pc
+				if j.mmu {
+					at = pa + pc&0xffc
+				}
+				c.NoneHist[binary.LittleEndian.Uint32(c.Ram[at:])]++
 			}
 			break
 		}
@@ -545,6 +558,11 @@ func (j *jit) run(c *CPU, budget int) int {
 			continue
 		}
 		if n == 0 || total >= budget || (c.T && !j.thumbOn) {
+			break
+		}
+		if c.IRQLine && !c.I || c.FIQLine && !c.F {
+			// an interrupt is due (a block unmasked one, or a device
+			// raised one): the outer loop takes it
 			break
 		}
 	}
@@ -1328,7 +1346,68 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 			j.flagImm(offXV, 0)
 			return true, false
 		}
+		if j.mmu && insn&0xfffefe3f == 0xf10c0000 {
+			// CPSID (A, I, F) with no mode change: masking needs no
+			// check for a waiting interrupt; in user mode it does nothing
+			// (the Linux kernel runs one on each system call)
+			if j.mpriv != 0 {
+				for _, f := range [...]struct {
+					bit uint32
+					off int32
+				}{{0x100, offA}, {0x80, offI}, {0x40, offF}} {
+					if insn&f.bit != 0 {
+						j.flagImm(f.off, 1)
+					}
+				}
+			}
+			return true, false
+		}
+		if j.mmu && insn&0xfffefe3f == 0xf1080000 {
+			// CPSIE (A, I, F) with no mode change: the kernel's on each
+			// system call. Unmasking can let a waiting interrupt in, which
+			// the interpreter takes before the next instruction: when a
+			// line is up, leave for the outer loop, which does that.
+			if j.mpriv != 0 {
+				for _, f := range [...]struct {
+					bit uint32
+					off int32
+				}{{0x100, offA}, {0x80, offI}, {0x40, offF}} {
+					if insn&f.bit != 0 {
+						j.flagImm(f.off, 0)
+					}
+				}
+				if insn&0xc0 != 0 {
+					j.b(0x66, 0x83, 0xBB) // cmp word [IRQLine, FIQLine], 0
+					j.m(uint32(offIL))
+					j.b(0)
+					up, _ := j.toCold(0x0F, 0x85)
+					j.cold(func() {
+						j.spend(k + 1)
+						j.lookUp(pc + 4)
+					}, up)
+				}
+			}
+			return true, false
+		}
 		return j.neon(insn, pc, k), false
+	}
+	if j.mmu && j.mpriv != 0 && cond == 0xe && (insn&0x0fff0fff == 0x014f0000 && insn>>12&15 != 15 || insn&0x0ffffff0 == 0x016ff000 && insn&15 != 15) {
+		// MRS Rd, SPSR and MSR SPSR_fsxc, Rn in SVC mode: the kernel's
+		// system-call entry and return. In any other mode, the interpreter.
+		j.b(0x83, 0xBB) // cmp dword [Mode], SVC
+		j.m(uint32(offMo))
+		j.b(ModeSVC)
+		j.jcc(0x85, -1-k) // jne: leave before it
+		if insn&0x00200000 == 0 { // MRS
+			j.b(0x8B, 0x83) // mov eax, [SPSR]
+			j.m(uint32(offPS))
+			j.store(0, insn>>12&15)
+		} else {
+			j.load(0, insn&15, pc)
+			j.b(0x89, 0x83) // mov [SPSR], eax
+			j.m(uint32(offPS))
+		}
+		return true, false
 	}
 	if insn>>24 == 0xef && j.verify == nil && !j.mmu {
 		// SVC: back to jitCall, which hands it to the SVC hook (when
@@ -1476,6 +1555,23 @@ func (j *jit) insn(insn, pc uint32, k int) (ok, end bool) {
 		if cp := insn >> 8 & 15; (cp == 10 || cp == 11) && insn&0x0f000000 != 0x0f000000 {
 			return j.vfp(insn, pc, k)
 		}
+		if j.mmu && j.mpriv != 0 && insn&0x0fff0fff == 0x0e010f10 && rd != 15 {
+			// MCR p15, 0, Rt, c1, c0, 0 (SCTLR) changing at most the
+			// alignment check (bit 1), which nothing translated depends on
+			// (misaligned accesses leave for the interpreter): the Linux
+			// kernel writes it on each system call. Any other change is the
+			// interpreter's (it may need the TLB forgotten).
+			j.load(0, rd, pc)
+			j.b(0x89, 0xC2) // mov edx, eax
+			j.b(0x33, 0x93) // xor edx, [SCTLR]
+			j.m(uint32(offSC))
+			j.b(0x81, 0xE2) // and edx, ^2
+			j.d32(^uint32(2))
+			j.jcc(0x85, -1-k) // jnz: leave before it
+			j.b(0x89, 0x83)   // mov [SCTLR], eax
+			j.m(uint32(offSC))
+			return true, false
+		}
 		if insn&0x0fff0fff == 0x0e1d0f70 && rd != 15 { // MRC p15, 0, Rt, c13, c0, 3: the thread register
 			j.b(0x8B, 0x83) // mov eax, [TPIDRURO]
 			j.m(uint32(offTP))
@@ -1611,8 +1707,24 @@ func (j *jit) multiple(insn, pc uint32, k int) (ok, end bool) {
 	rn, list := insn>>16&15, insn&0xffff
 	p, u, s, w, l := insn&(1<<24) != 0, insn&(1<<23) != 0, insn&(1<<22) != 0, insn&(1<<21) != 0, insn&(1<<20) != 0
 	n := uint32(bits.OnesCount32(list))
-	if s || rn == 15 || n == 0 || !l && list&0x8000 != 0 || w && list>>rn&1 != 0 {
+	// (a store with the base in its list stores the base as it was, as
+	// the interpreter does: the write-back comes after the stores; push
+	// {sp, lr} is one, LeapPad2 Explorer games run it 200,000 times a
+	// second)
+	// With ^ (S) and no PC: the user mode's registers, which the Linux
+	// kernel saves and restores on each system call (stmdb r8, {sp, lr}^
+	// and ldmdb sp, {r1-lr}^). Taken in SVC mode only (checked as the
+	// block runs), where R8-R12 are the user's own and its SP and LR are
+	// banked; without write-back, which ^ makes unpredictable.
+	user := s && j.mmu && j.mpriv != 0 && !w && list&0x8000 == 0
+	if s && !user || rn == 15 || n == 0 || !l && list&0x8000 != 0 || w && l && list>>rn&1 != 0 {
 		return false, false
+	}
+	if user {
+		j.b(0x83, 0xBB) // cmp dword [Mode], SVC
+		j.m(uint32(offMo))
+		j.b(ModeSVC)
+		j.jcc(0x85, -1-k) // jne: leave before it
 	}
 	start, wb := uint32(0), 4*n
 	if !u {
@@ -1657,14 +1769,28 @@ func (j *jit) multiple(insn, pc uint32, k int) (ok, end bool) {
 		if list>>r&1 == 0 {
 			continue
 		}
+		bank := int32(-1) // (^: the user's SP or LR)
+		if user && r == 13 {
+			bank = offUS
+		} else if user && r == 14 {
+			bank = offUL
+		}
 		if l {
 			j.b(0x8B, 0x94, 0x06) // mov edx, [rsi+rax+4i]
 			j.d32(4 * i)
-			if r != 15 {
+			if bank >= 0 {
+				j.b(0x89, 0x93) // mov [bank], edx
+				j.m(uint32(bank))
+			} else if r != 15 {
 				j.store(2, r)
 			}
 		} else {
-			j.load(2, r, pc)
+			if bank >= 0 {
+				j.b(0x8B, 0x93) // mov edx, [bank]
+				j.m(uint32(bank))
+			} else {
+				j.load(2, r, pc)
+			}
 			j.b(0x89, 0x94, 0x06)
 			j.d32(4 * i)
 		}
@@ -2447,9 +2573,13 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		xv         bool
 		xa         uint32
 		it         uint32
+		spsr       [7]uint32 // (the kernel forms: MRS/MSR SPSR, CPS, SCTLR)
+		a, i, f    bool
+		sctlr      uint32
+		bsp, blr   [7]uint32 // (the user's registers with ^)
 	}
 	get := func() state {
-		return state{c.R, c.N, c.Z, c.C, c.V, c.T, c.Q, c.D, c.FPSCR, c.exclValid, c.exclAddr, c.IT}
+		return state{c.R, c.N, c.Z, c.C, c.V, c.T, c.Q, c.D, c.FPSCR, c.exclValid, c.exclAddr, c.IT, c.spsr, c.A, c.I, c.F, c.SCTLR, c.bankSP, c.bankLR}
 	}
 	before := get()
 	mode0 := c.CPSR() & 0x1f
@@ -2503,6 +2633,8 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 	}
 	c.R, c.N, c.Z, c.C, c.V, c.T, c.Q = before.r, before.n, before.z, before.c, before.v, before.t, before.q
 	c.D, c.FPSCR, c.exclValid, c.exclAddr, c.IT = before.d, before.fpscr, before.xv, before.xa, before.it
+	c.spsr, c.A, c.I, c.F, c.SCTLR = before.spsr, before.a, before.i, before.f, before.sctlr
+	c.bankSP, c.bankLR = before.bsp, before.blr
 	njk, _ := jitCall(code, unsafe.Pointer(c), unsafe.Pointer(&c.Ram[0]), j.lim, 1<<20, &c.R[15], &c.T, nil)
 	nj := int(njk)
 	got := get()
@@ -2536,6 +2668,9 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 		j.verify("code at " + fmt.Sprintf("%#x:", pc) + code)
 		j.verify(fmt.Sprintf("block %#x (%d instructions): got r %x nzcv %v%v%v%v t %v it %x fpscr %x, want r %x nzcv %v%v%v%v t %v it %x fpscr %x; before r %x",
 			pc, ni, got.r, got.n, got.z, got.c, got.v, got.t, got.it, got.fpscr, want.r, want.n, want.z, want.c, want.v, want.t, want.it, want.fpscr, before.r))
+		if got.spsr != want.spsr || got.a != want.a || got.i != want.i || got.f != want.f || got.sctlr != want.sctlr || got.bsp != want.bsp || got.blr != want.blr {
+			j.verify(fmt.Sprintf("  spsr %x aif %v%v%v sctlr %x banked sp %x lr %x, want spsr %x aif %v%v%v sctlr %x banked sp %x lr %x", got.spsr, got.a, got.i, got.f, got.sctlr, got.bsp, got.blr, want.spsr, want.a, want.i, want.f, want.sctlr, want.bsp, want.blr))
+		}
 		for i := range got.d {
 			if got.d[i] != want.d[i] {
 				j.verify(fmt.Sprintf("  d%d: got %016x, want %016x, before %016x", i, got.d[i], want.d[i], before.d[i]))
@@ -2556,6 +2691,8 @@ func (j *jit) runVerified(c *CPU, code uintptr, pc uint32, blockLen int) int {
 	}
 	c.R, c.N, c.Z, c.C, c.V, c.T, c.Q = want.r, want.n, want.z, want.c, want.v, want.t, want.q
 	c.D, c.FPSCR, c.exclValid, c.exclAddr, c.IT = want.d, want.fpscr, want.xv, want.xa, want.it
+	c.spsr, c.A, c.I, c.F, c.SCTLR = want.spsr, want.a, want.i, want.f, want.sctlr
+	c.bankSP, c.bankLR = want.bsp, want.blr
 	return ni
 }
 
