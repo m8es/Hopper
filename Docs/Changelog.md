@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.37.0 (17 December 2026)
+- **Monitor refresh rate is now Off by default.** With it on, some voices and sounds broke up in
+  full screen. Anyone who never chose a rate now has it Off; a rate you picked yourself is kept.
+  If you turn it on (Settings → Monitor refresh rate), Auto now asks Windows for the rate of the
+  monitor the play window is on, follows the window to another monitor, and shows what it found,
+  for example "Auto (144 Hz)". When the refreshes Windows reports can't be that monitor's (as in
+  full screen), games keep their own clock instead, so their sound is no longer stretched.
+- **Advanced Pico Beena sound:**
+  - Speech no longer waits behind sound effects. The Beena plays its two sound channels
+    together, and Hopper had played one after the other: in Cooking Beena the speech was held up
+    for about 9 seconds in every 30.
+  - Small clicks in speech are gone (samples of exactly zero were being thrown away).
+- LeapPad2:
+  - **Wolverine and the X-Men and other Leapster Explorer games** now take their on-screen
+    buttons from the keyboard and the controller, and the d-pad points the right way (right had
+    arrived as down).
+  - **Frozen – Special Delivery's sled ride** shows its scenery.
+  - 3D drawn over video (Frozen's sled ride) is put together about twice as fast, and 2D games
+    draw faster too.
+  - Every one of 80 LeapPad2 cartridges tried starts and reaches its title or menu.
+- Didj:
+  - Games start however long you wait before signing in. The Didj's clock now follows the PC's;
+    before, anyone who signed in more than about 90 seconds after switching on found that A on
+    "Select a Game" did nothing.
+- **Translator try-out for the LeapPad2, Didj and Leapster Explorer** (start Hopper with the
+  environment variable HOPPER_MMUJIT=1). It now covers the Didj and the Explorer as well, and
+  more of the system's own code: the Explorer runs about twice as fast as without it, the Didj
+  about 1.8 times. PJ Masks, which asks the time hundreds of thousands of times a second, runs
+  about 10% faster than with 0.36.0's try-out. It is still off by default.
+- Leapster Explorer: a held finger on the screen is seen as held. 58 of the 80 LeapPad2
+  cartridges tried run on the Explorer; the other 22 show their own "not supported on this
+  platform" message, as on a real Explorer.
+- Zippity: the console menu's pictures draw instead of noise (their colours are a best guess).
+- V.Flash:
+  - First 3D drawing: Bratz's garden and Scooby-Doo's temple room draw in 3D, with textures and
+    depth. Animated characters are not drawn yet.
+  - Shrek the Third and Bratz now start: Shrek reaches its title screen and 3D menu.
+  - Disney Princess's menu icons and title draw properly, and Wacky Race reaches its title
+    screen.
+  - Games run about twice as fast where they draw a lot.
+
 ## 0.36.0 (16 December 2026)
 - **Go back to an earlier version.** Set up → Updates has a new "Earlier versions" button. It
   lists the earlier releases (six at a time, newest first). Pick one and press "Go back to
