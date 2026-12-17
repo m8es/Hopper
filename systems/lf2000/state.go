@@ -29,7 +29,7 @@ var stateCodec = &snap.Codec{
 	SkipTypes: map[string]bool{"lf2000.Machine": true},
 	// The camera (added after states were in use) is not kept: its sensor
 	// settings are made again whenever a program turns it on.
-	Transient: map[string]bool{"CPU.cpuExtra": true, "GL.scratch": true, "GL.nrm": true, "Machine.CamSensor": true, "Machine.camPages": true, "Machine.Camera": true, "Machine.camPix": true, "Machine.AudioIn": true, "Machine.rtcOff": true},
+	Transient: map[string]bool{"CPU.cpuExtra": true, "GL.scratch": true, "GL.nrm": true, "GL.aq": true, "Machine.CamSensor": true, "Machine.camPages": true, "Machine.Camera": true, "Machine.camPix": true, "Machine.AudioIn": true, "Machine.rtcOff": true, "Machine.pll": true},
 }
 
 // State is a captured machine. Capturing is quick; writing it out can be
@@ -169,9 +169,11 @@ func (m *Machine) RestoreState(st *State) error {
 	if st.pageFull != m.Flash.full() {
 		return errors.New("the state is for a different storage chip")
 	}
+	m.GL.Flush()
 	if _, err := stateCodec.Decode(st.blob, m); err != nil {
 		return err
 	}
+	m.pll = nil // the registers came from the state
 	for i := range m.RAM {
 		m.RAM[i] = 0
 	}

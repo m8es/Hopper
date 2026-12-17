@@ -183,6 +183,7 @@ func (g *GL) copyTex(whole bool, c *call) {
 // BeforeSave puts the screen back as the drawing buffer so that a save
 // state holds the screen; AfterSave carries on drawing into the texture.
 func (g *GL) BeforeSave() {
+	g.Flush()
 	g.finishTarget()
 	if e := texExts[g]; e != nil {
 		e.resume = g.selectUnit0()
@@ -191,6 +192,7 @@ func (g *GL) BeforeSave() {
 
 // AfterSave resumes drawing into the bound framebuffer's texture.
 func (g *GL) AfterSave() {
+	g.Flush()
 	if e := texExts[g]; e != nil && e.resume != nil {
 		e.resume()
 		e.resume = nil

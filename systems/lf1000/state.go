@@ -24,7 +24,7 @@ var stateCodec = &snap.Codec{
 		"GL.vs": true, "GL.fronts": true, "GL.NoFastPath": true,
 	},
 	SkipTypes: map[string]bool{"lf1000.Machine": true},
-	Transient: map[string]bool{"CPU.cpuExtra": true, "GL.scratch": true, "GL.nrm": true, "Machine.MachID": true, "Machine.ECart": true, "Machine.i2c": true, "Machine.rtcOff": true},
+	Transient: map[string]bool{"CPU.cpuExtra": true, "GL.scratch": true, "GL.nrm": true, "GL.aq": true, "Machine.MachID": true, "Machine.ECart": true, "Machine.i2c": true, "Machine.rtcOff": true},
 }
 
 const stateMagic = "HOPDIDJ1"
@@ -49,6 +49,9 @@ func (m *Machine) CaptureState(base *lf2000.NAND) *State {
 	st := &State{sig: stateCodec.Signature(m), ThumbW: 320, ThumbH: 240, HasCart: m.Cart != nil}
 	st.Thumb = make([]byte, 320*240*4)
 	m.Render(st.Thumb, 320, 240)
+	if m.GL != nil {
+		m.GL.Flush() // a draw on the second core must be finished
+	}
 	st.blob = stateCodec.Encode(make([]byte, 0, 1<<20), m)
 	var zero [4096]byte
 	for p := 0; p*4096 < len(m.RAM); p++ {
@@ -90,6 +93,9 @@ func (m *Machine) RestoreState(st *State, base *lf2000.NAND) error {
 	want := map[uint32][]byte{}
 	for r := st.flash; len(r) >= 4+full; r = r[4+full:] {
 		want[binary.LittleEndian.Uint32(r)] = r[4 : 4+full]
+	}
+	if m.GL != nil {
+		m.GL.Flush()
 	}
 	if _, err := stateCodec.Decode(st.blob, m); err != nil {
 		return err

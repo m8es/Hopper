@@ -349,6 +349,15 @@ func ifloor(f float32) int {
 }
 
 func (g *GL) rast(a, b, c vert, tex *texture) {
+	if q := g.aq; q != nil && q.on {
+		q.cur = append(q.cur, rastJob{a, b, c, tex})
+		return
+	}
+	g.rastNow(a, b, c, tex)
+}
+
+// rastNow fills a triangle (on the worker when drawing is asynchronous).
+func (g *GL) rastNow(a, b, c vert, tex *texture) {
 	vp, sc := g.scaled(g.vp), g.scaled(g.scissor)
 	// perspective divide and viewport transform (framebuffer row 0 = top)
 	vs := [3]*vert{&a, &b, &c}
@@ -431,7 +440,7 @@ func (g *GL) rast(a, b, c vert, tex *texture) {
 	}
 	dtest := g.caps[0x0B71]
 	persp := iw[0] != iw[1] || iw[1] != iw[2]
-	fogC := g.fogColor()
+	fogC := g.rastFog()
 	if fogC == nil && (!dtest || a.z == b.z && b.z == c.z) && !persp && !g.NoFastPath && g.fastBands(&a, &b, &c, area, x0, x1, y0, y1, tex) {
 		return
 	}

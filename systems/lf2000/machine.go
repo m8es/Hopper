@@ -83,10 +83,11 @@ type Machine struct {
 	AudioOut       func(pcm []byte) // receives 32 kHz 16-bit stereo samples as the firmware plays them
 	dmaNext        uint64
 	glShown        uint64
-	glAddr         uint32    // frame buffer address the last 3D frame was presented into
-	HideLayer      int       // debugging: 1 or 2 hides RGB layer 0 or 1
-	MLCTrace       io.Writer // display controller register changes
-	rtcOff         int64     // the tablet's clock less the host's, in seconds (set by writes; not kept in states)
+	glAddr         uint32     // frame buffer address the last 3D frame was presented into
+	HideLayer      int        // debugging: 1 or 2 hides RGB layer 0 or 1
+	MLCTrace       io.Writer  // display controller register changes
+	rtcOff         int64      // the tablet's clock less the host's, in seconds (set by writes; not kept in states)
+	pll            *[2]uint64 // the PLLs' rates, worked out once (nil: not yet, or the clock registers changed); not kept in states
 }
 
 // hostSeconds is the host's clock (seconds since 1970 in the PC's own time
@@ -174,7 +175,17 @@ func New() *Machine {
 // SetSpeed sets the virtual CPU speed in million instructions per second.
 func (m *Machine) SetSpeed(mips int) { m.NSPerIns = 1024 * 1000 / uint64(mips) }
 
+// pllHz is PLL n's rate. The timers ask for it on every update (thousands
+// of times a frame) and the registers live in a map, so the rates are kept
+// until the clock registers are written.
 func (m *Machine) pllHz(n int) uint64 {
+	if m.pll == nil {
+		m.pll = &[2]uint64{m.pllHzRegs(0), m.pllHzRegs(1)}
+	}
+	return m.pll[n&1]
+}
+
+func (m *Machine) pllHzRegs(n int) uint64 {
 	v := m.regs[0x1e008+uint32(n)*4]
 	var p, mm, s uint32
 	if n == 0 {
@@ -495,6 +506,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 			mask = 0xffff
 		}
 		m.regs[off&^3] = m.regs[off&^3]&^(mask<<sh) | (v&mask)<<sh
+		if off>>8 == 0x1e0 { // clock generator: the PLL rates may change
+			m.pll = nil
+		}
 		return
 	}
 	if addr-0x2c000000 < 0x100 {

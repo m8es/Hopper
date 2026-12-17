@@ -112,6 +112,9 @@ type Settings struct {
 	// NoFastMode runs the LeapPad2, Didj and Leapster Explorer one
 	// instruction at a time instead of through the translator
 	NoFastMode bool `json:"fastModeOff"`
+	// GLThread fills the LeapPad2's, Didj's and Explorer's 3D graphics on a
+	// second core
+	GLThread bool `json:"drawOnSecondCore"`
 	// Updates
 	NoUpdateCheck   bool              `json:"noUpdateCheck"`
 	LastUpdateCheck time.Time         `json:"lastUpdateCheck"`
@@ -312,6 +315,7 @@ func NewApp(dir string, scale float64) *App {
 	a.Set.SmartSmooth = max(0, min(a.Set.SmartSmooth, 2))
 	emu.SmoothFrames = strconv.Itoa(a.Set.SmartSmooth)
 	emu.MMUTranslator = !a.Set.NoFastMode
+	emu.SetGLThread(a.Set.GLThread)
 	if !a.Set.RefreshPicked && a.Set.RefreshRate == 0 {
 		a.Set.RefreshRate = refreshOff // the default
 	}
@@ -2180,6 +2184,11 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	y += a.toggle(c, x, y, w, "Fast mode", "LeapPad2, Didj and Leapster Explorer games run about twice as fast. Turn off if one misbehaves. From the next game.", !a.Set.NoFastMode, func() {
 		a.Set.NoFastMode = !a.Set.NoFastMode
 		emu.MMUTranslator = !a.Set.NoFastMode
+		a.save()
+	})
+	y += a.toggle(c, x, y, w, "Draw 3D on a second core", "LeapPad2, Didj and Leapster Explorer games hand their 3D drawing to another core of the PC, so a slower PC keeps up. The picture is the same. From the next game.", a.Set.GLThread, func() {
+		a.Set.GLThread = !a.Set.GLThread
+		emu.SetGLThread(a.Set.GLThread)
 		a.save()
 	})
 	y += a.toggle(c, x, y, w, "Show games with the graphics card", "Puts each picture on the screen in step with the monitor. Turn off if the play window stays black.", !a.Set.NoGPUPresent, func() {

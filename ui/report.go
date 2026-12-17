@@ -229,8 +229,8 @@ func (a *App) gameReportText(console string) string {
 		fmt.Fprintf(&s, "Running for %s, at %.2f times real time\n", a.Sess.Uptime().Round(time.Second), a.Sess.Speed())
 	}
 	rate := refreshNames[max(0, min(a.Set.RefreshRate, len(refreshNames)-1))]
-	fmt.Fprintf(&s, "Settings: fast mode %s, refresh rate %s, full screen %s, volume %d%%, graphics card %s, upscaling %d, screen effect %d\n",
-		onOff(!a.Set.NoFastMode), rate, onOff(a.Fullscreen), a.masterVolume(), onOff(!a.Set.NoGPUPresent), a.Set.Filter, a.Set.Effect)
+	fmt.Fprintf(&s, "Settings: fast mode %s, 3D on a second core %s, refresh rate %s, full screen %s, volume %d%%, graphics card %s, upscaling %d, screen effect %d\n",
+		onOff(!a.Set.NoFastMode), onOff(a.Set.GLThread), rate, onOff(a.Fullscreen), a.masterVolume(), onOff(!a.Set.NoGPUPresent), a.Set.Filter, a.Set.Effect)
 	monitor := "not known"
 	if hz := emu.MonitorHz(); hz > 0 {
 		monitor = fmt.Sprintf("%.0f Hz", hz)

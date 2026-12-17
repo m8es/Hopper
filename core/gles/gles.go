@@ -95,6 +95,7 @@ type GL struct {
 	va, ca, ta      array
 	warned          map[string]bool
 	vs              []vert
+	aq              *rastQueue // drawing on a second core (async.go); not part of a state
 }
 
 type vert struct {
@@ -248,7 +249,19 @@ func (g *GL) Call(id int, a *[4]uint32, sp uint32, m Mem) (ret uint32, handled b
 		return 0, true
 	}
 	c := &call{a: a, sp: sp, m: m, scratch: &g.scratch}
-	ret = g.dispatch(Names[id], c)
+	name := Names[id]
+	if q := g.aq; q != nil {
+		if asyncDraws[name] {
+			q.begin()
+			ret = g.dispatch(name, c)
+			q.end()
+			return ret, !c.bad
+		}
+		if !noWait[name] {
+			g.Flush()
+		}
+	}
+	ret = g.dispatch(name, c)
 	return ret, !c.bad
 }
 
@@ -1019,6 +1032,7 @@ func (g *GL) scaled(r [4]int) [4]int {
 // SetScale changes the internal resolution. Drawing state is kept; the
 // picture is black until the guest draws its next frame.
 func (g *GL) SetScale(n int) {
+	g.Flush()
 	if n < 1 {
 		n = 1
 	}
@@ -1042,6 +1056,7 @@ func (g *GL) SetScale(n int) {
 // SetSize changes the size of the surface the guest draws to. The default
 // viewport and scissor follow it, as they do for a newly made surface.
 func (g *GL) SetSize(w, h int) {
+	g.Flush()
 	if w < 16 || h < 16 || w > 1024 || h > 1024 || (w == g.LW && h == g.LH) {
 		return
 	}
@@ -1065,6 +1080,7 @@ func (g *GL) SetSize(w, h int) {
 
 // AfterRestore rebuilds buffers that are not part of a saved state.
 func (g *GL) AfterRestore() {
+	g.Flush()
 	if g.Scale < 1 {
 		g.Scale = 1
 	}

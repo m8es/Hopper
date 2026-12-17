@@ -65,6 +65,7 @@ func (g *GL) drawTex(x, y, z, w, h float32) {
 // BoundTexture returns the bound texture's size and RGBA pixels (for
 // debugging tools; the slice must not be changed).
 func (g *GL) BoundTexture() (w, h int, pix []byte) {
+	g.Flush()
 	if t := g.tex[g.bound]; t != nil {
 		return t.w, t.h, t.pix
 	}
