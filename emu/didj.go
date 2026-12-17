@@ -126,26 +126,15 @@ func StartDidj(fwDir, storageDir, cart string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := lf1000.New()
-	m.Flash = flash
-	if cart != "" {
-		img, err := os.ReadFile(cart)
-		if err != nil {
-			return nil, err
-		}
-		c, err := lf1000.NewCartNAND(img)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %v", filepath.Base(cart), err)
-		}
-		m.InsertCart(c)
-	}
-	if err := m.LoadKernel(m.FlashData(0x200000, 0x200000)); err != nil {
+	c := &didjCore{live: live, last: time.Now(), pix: make([]byte, 320*240*4), cart: cart, fwDir: fwDir, vol: 0.75}
+	m, err := c.newMachine(flash, cart)
+	if err != nil {
 		return nil, err
 	}
+	c.m = m
 	if err := os.MkdirAll(storageDir, 0o755); err != nil {
 		return nil, err
 	}
-	c := &didjCore{m: m, live: live, last: time.Now(), pix: make([]byte, 320*240*4), cart: cart, fwDir: fwDir, vol: 0.75}
 	m.SetVolume(c.vol)
 	s := &Session{stop: make(chan struct{}), done: make(chan struct{}), started: time.Now(), speed: 1,
 		frameCh: make(chan struct{}, 1), nativeW: 320, nativeH: 240}
