@@ -1,6 +1,7 @@
 package gles
 
 import (
+	"math"
 	"runtime"
 	"sync"
 )
@@ -127,21 +128,28 @@ func (g *GL) rastFast(a, b, c *vert, area float32, x0, x1, y0, y1 int, tex *text
 		a0 := ((bx-px)*(cy-py) - (by-py)*(cx-px)) * inv
 		a1 := ((cx-px)*(ay-py) - (cy-py)*(ax-px)) * inv
 		const slack = 1e-7
-		xs := x0
-		for ; xs < x1; xs++ {
-			if a0 >= -slack && a1 >= -slack && 1-a0-a1 >= -slack {
-				break
+		var xs, xe int
+		if x1-x0 >= spanSolveMin {
+			// wide: where each edge's sum crosses -slack, worked out
+			// rather than walked to (rounding is settled below)
+			xs, xe = solveSpan(a0, a1, dw0x, dw1x, slack, x0, x1)
+		} else {
+			xs = x0
+			for ; xs < x1; xs++ {
+				if a0 >= -slack && a1 >= -slack && 1-a0-a1 >= -slack {
+					break
+				}
+				a0 += dw0x
+				a1 += dw1x
 			}
-			a0 += dw0x
-			a1 += dw1x
-		}
-		xe := xs
-		for ; xe < x1; xe++ {
-			if a0 < -slack || a1 < -slack || 1-a0-a1 < -slack {
-				break
+			xe = xs
+			for ; xe < x1; xe++ {
+				if a0 < -slack || a1 < -slack || 1-a0-a1 < -slack {
+					break
+				}
+				a0 += dw0x
+				a1 += dw1x
 			}
-			a0 += dw0x
-			a1 += dw1x
 		}
 		for xs < xe && !in(xs) {
 			xs++
@@ -311,4 +319,37 @@ func (g *GL) fastBands(a, b, c *vert, area float32, x0, x1, y0, y1 int, tex *tex
 	}
 	wg.Wait()
 	return true
+}
+
+// spanSolveMin: from this bounding-box width on, a row's span is worked out
+// from the edges rather than walked to (a few divisions a row, which only
+// pay on wide triangles).
+var spanSolveMin = 32
+
+// solveSpan estimates the pixels [xs, xe) of the row from x0 to x1 that
+// are inside the triangle, from the two weights a0, a1 at x0's centre and
+// their steps along the row: each of a0, a1 and 1-a0-a1 must stay at least
+// -slack. The caller settles the ends exactly.
+func solveSpan(a0, a1, d0, d1, slack float64, x0, x1 int) (int, int) {
+	n := float64(x1 - x0)
+	lo, hi := 0.0, n
+	for _, e := range [3][2]float64{{a0, d0}, {a1, d1}, {1 - a0 - a1, -d0 - d1}} {
+		v, d := e[0], e[1]
+		if d == 0 {
+			if v < -slack {
+				return x1, x1
+			}
+			continue
+		}
+		k := (-slack - v) / d // where v + d*k = -slack
+		if d > 0 {
+			lo = max(lo, math.Ceil(min(k, n)))
+		} else {
+			hi = min(hi, math.Floor(max(k, -1))+1)
+		}
+	}
+	if hi <= lo {
+		return x1, x1
+	}
+	return x0 + int(lo), x0 + int(hi)
 }
