@@ -199,6 +199,7 @@ func (g *gpu) run(a uint32, depth int) {
 }
 
 func (g *gpu) fill(x, y, w, h int, c uint16) {
+	g.d3().work += max(0, min(x+w, ScreenW)-max(x, 0)) * max(0, min(y+h, ScreenH)-max(y, 0))
 	for j := max(y, 0); j < y+h && j < ScreenH; j++ {
 		for i := max(x, 0); i < x+w && i < ScreenW; i++ {
 			g.fb[j*ScreenW+i] = c
@@ -211,6 +212,7 @@ func (g *gpu) sprite(pos, size, uv uint32) {
 	x0, y0 := int(int16(pos))+ScreenW/2, int(int16(pos>>16))+ScreenH/2
 	w, h := int(size&0xffff), int(size>>16)
 	u0, v0 := uv&0xffff, uv>>16
+	g.d3().work += max(0, min(x0+w, ScreenW)-max(x0, 0)) * max(0, min(y0+h, ScreenH)-max(y0, 0))
 	for j := max(0, -y0); j < h && y0+j < ScreenH; j++ {
 		for i := max(0, -x0); i < w && x0+i < ScreenW; i++ {
 			p, a := g.texel(u0+uint32(i), v0+uint32(j))

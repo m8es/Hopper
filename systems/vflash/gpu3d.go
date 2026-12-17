@@ -35,6 +35,7 @@ type gpu3D struct {
 	vb            uint32
 	model, view   [9]float32
 	mt, vt, scale [3]float32
+	work          int // pixels touched since the processor was last asked how long a list took
 	depth         [ScreenW * ScreenH]float32
 	depthClear    bool
 }
@@ -242,6 +243,7 @@ func (g *gpu) fillTri(a, b, c vtx3) {
 	}
 	d := g.d3()
 	g.drawn++
+	d.work += (maxX - minX + 1) * (maxY - minY + 1) / 2
 	tw, th := float32(uint32(8)<<(g.texFmt&7)), float32(uint32(8)<<(g.texFmt>>3&7))
 	inv := 1 / area
 	for y := minY; y <= maxY; y++ {

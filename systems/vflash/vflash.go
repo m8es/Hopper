@@ -39,6 +39,7 @@ const (
 	freeRunInsns     = 75000   // the free-running counter at 0x900C000C
 	dmaInsns         = 3000
 	gpuInsns         = 20000 // how long the graphics processor takes over a list
+	gpuPixelInsns    = 2     // and for each pixel it draws (fills, sprites, triangles)
 	spinReads        = 16    // reads of an unchanged counter that make a wait
 )
 
@@ -460,10 +461,17 @@ func (m *Machine) Write(a uint32, size int, v uint32) {
 		return
 	case 0xa8000028: // a display list to run
 		if v != 0 {
+			d := m.gpu.d3()
+			d.work = 0
 			m.gpu.run(v, 0)
-			m.dsp.acks++ // it answers "done" (0xFD) a little later
+			// it answers "done" (0xFD) a little later: after the time it
+			// takes over the list, longer the more pixels it touched
+			cost := uint64(d.work) * gpuPixelInsns
+			m.dsp.acks++
 			if m.dsp.due == 0 {
-				m.dsp.due = m.CPU.Insns + gpuInsns
+				m.dsp.due = m.CPU.Insns + gpuInsns + cost
+			} else {
+				m.dsp.due += cost
 			}
 		}
 	case 0x90020000, 0x90030000:
