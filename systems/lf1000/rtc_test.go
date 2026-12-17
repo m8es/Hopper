@@ -2,7 +2,7 @@ package lf1000
 
 import "testing"
 
-// The Didj's real-time clock follows the host's clock, and a time the
+// The Didj's and the Explorer's real-time clock follows the host's clock, and a time the
 // system writes moves it by the same amount from then on.
 func TestRTC(t *testing.T) {
 	now := int64(1797500000)
@@ -21,9 +21,9 @@ func TestRTC(t *testing.T) {
 	if got := read(); got != 1199149350 {
 		t.Fatalf("90 s later the clock reads %d, want %d", got, 1199149350)
 	}
-	// the Explorer keeps its old behaviour (its own date set-up)
+	// the Explorer's too (it read 0, 1970, until 17 Dec 2026)
 	e := NewExplorer()
-	if got := e.Read(IOBase+offRTC+4, 4); got != 0 {
-		t.Fatalf("Explorer clock reads %d, want 0", got)
+	if got := e.Read(IOBase+offRTC+4, 4); got != uint32(now) {
+		t.Fatalf("Explorer clock reads %d, want the host's %d", got, now)
 	}
 }

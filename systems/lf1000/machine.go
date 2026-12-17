@@ -363,9 +363,7 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 		case nfECCStatus:
 			v = 3 // encode and decode finished, no errors
 		case offRTC + 4: // RTCCNTREAD
-			if m.MachID != ExplorerMachID {
-				v = uint32(hostSeconds() + m.rtcOff)
-			}
+			v = uint32(hostSeconds() + m.rtcOff)
 		case offCLKPWR + 0x7c: // PWRMODE: PLL change done at once
 			v &^= 1 << 15
 		}
@@ -447,7 +445,7 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 			}
 			return
 		}
-		if off == offRTC && size == 4 && m.MachID != ExplorerMachID { // RTCCNTWRITE
+		if off == offRTC && size == 4 { // RTCCNTWRITE
 			m.rtcOff = int64(v) - hostSeconds()
 		}
 		if off&^3 == nfControl {
@@ -479,7 +477,11 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 // the date to 1 January 2008, 01:01, and a user who signs in after about
 // 01:02 (some 90 s after switching on) can't start a game: pressing A on
 // the game does nothing.
-var hostSeconds = func() int64 { return time.Now().Unix() }
+var hostSeconds = func() int64 {
+	now := time.Now() // in the PC's own time zone: the Didj and the Explorer have none set
+	_, zone := now.Zone()
+	return now.Unix() + int64(zone)
+}
 
 // Trace, when set, logs every access to the registers it accepts.
 var TraceRegs func(off uint32) bool

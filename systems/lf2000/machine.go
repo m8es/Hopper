@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"time"
 
 	"leapemu/core/arm"
 	"leapemu/core/gles"
@@ -85,6 +86,17 @@ type Machine struct {
 	glAddr         uint32    // frame buffer address the last 3D frame was presented into
 	HideLayer      int       // debugging: 1 or 2 hides RGB layer 0 or 1
 	MLCTrace       io.Writer // display controller register changes
+	rtcOff         int64     // the tablet's clock less the host's, in seconds (set by writes; not kept in states)
+}
+
+// hostSeconds is the host's clock (seconds since 1970 in the PC's own time
+// zone, as the tablet has no time zone set and shows its clock as it is),
+// which the tablet's real-time clock follows (until 17 Dec 2026 it read 0:
+// 1970 at every start).
+var hostSeconds = func() int64 {
+	now := time.Now()
+	_, zone := now.Zone()
+	return now.Unix() + int64(zone)
 }
 
 func New() *Machine {
@@ -372,6 +384,8 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 			v = (out&oe | m.GPIOIn[port]&^oe) >> ((off & 3) * 8)
 		}
 		switch off {
+		case 0x32404: // RTCCNTREAD
+			v = uint32(hostSeconds() + m.rtcOff)
 		case 0x2b07c: // NFCONTROL: bit 15 = ready event pending
 			v |= 0x8000 // the chip model finishes every operation at once
 		case 0x2b0bc: // NFECCSTATUS: encode and decode finished, no errors
@@ -434,6 +448,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 		if m.Debug != nil && !m.seen[off|0x80000000] {
 			m.seen[off|0x80000000] = true
 			fmt.Fprintf(m.Debug, "[io] W%d %s+%03x (%08x) <= %x  pc=%08x\n", size, m.blockName(off), off&0xfff, addr, v, m.CPU.R[15])
+		}
+		if off == 0x32400 && size == 4 { // RTCCNTWRITE: the clock is set
+			m.rtcOff = int64(v) - hostSeconds()
 		}
 		if m.MLCTrace != nil && off>>12 == 0x8 && m.regs[off] != v {
 			fmt.Fprintf(m.MLCTrace, "[mlc] %03x <= %08x (was %08x)\n", off&0xfff, v, m.regs[off])
