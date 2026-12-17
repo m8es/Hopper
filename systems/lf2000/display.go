@@ -183,6 +183,14 @@ func (d *DisplayState) Render(dst []byte, w, h int) bool {
 			if !blend && !tpen && d.opaqueRow(dst[y*w*4:], row, left, right, w, hs, format) {
 				continue
 			}
+			if !tpen && hs == 4 && format&0x4000 == 0 {
+				m := 255
+				if blend {
+					m = alpha
+				}
+				alphaRow(dst[y*w*4:], row, left, right, w, m, format&0x8000 != 0)
+				continue
+			}
 			for x := left; x <= right && x < w; x++ {
 				if x < 0 {
 					continue
@@ -225,6 +233,41 @@ func (d *DisplayState) Render(dst []byte, w, h int) bool {
 		}
 	}
 	return any
+}
+
+// alphaRow draws one row of 32-bit pixels that carry their own alpha (BGRA
+// in memory, or RGBA when swap is set), scaled by m (255 for none), over
+// out. It does what the general loop does for them, with the choices made
+// once for the row; wholly clear pixels, common in a 3D layer over video,
+// cost only the test.
+func alphaRow(out, row []byte, left, right, w, m int, swap bool) {
+	x0 := max(left, 0)
+	x1 := min(right, w-1)
+	for x := x0; x <= x1; x++ {
+		p := row[(x-left)*4 : (x-left)*4+4]
+		a := int(p[3])
+		if a == 0 {
+			continue
+		}
+		if m != 255 {
+			a = a * m / 255
+			if a == 0 {
+				continue
+			}
+		}
+		r, g, b := int(p[2]), int(p[1]), int(p[0])
+		if swap {
+			r, b = b, r
+		}
+		d := out[x*4 : x*4+3]
+		if a >= 255 {
+			d[0], d[1], d[2] = byte(r), byte(g), byte(b)
+		} else {
+			d[0] = byte((r*a + int(d[0])*(255-a)) / 255)
+			d[1] = byte((g*a + int(d[1])*(255-a)) / 255)
+			d[2] = byte((b*a + int(d[2])*(255-a)) / 255)
+		}
+	}
 }
 
 // opaqueRow draws one row of a layer that has neither blending nor a
@@ -322,39 +365,46 @@ func (d *DisplayState) renderVideo(dst []byte, w, h int) bool {
 	if ctl&4 != 0 {
 		alpha = int(d.reg(0x8084)>>28) * 17
 	}
-	clamp := func(v int) int {
-		if v < 0 {
-			return 0
-		}
-		if v > 255 {
-			return 255
-		}
-		return v
+	x0, x1 := max(left, 0), min(right, w-1)
+	if x1 < x0 {
+		return true
 	}
-	for y := top; y <= bottom && y < h; y++ {
-		if y < 0 {
-			continue
-		}
+	// where each screen column reads from, worked out once a frame
+	sxs := make([]int32, x1-x0+1)
+	for i := range sxs {
+		sxs[i] = int32((x0 + i - left) * hsc / 2048)
+	}
+	for y := max(top, 0); y <= bottom && y < h; y++ {
 		sy := (y - top) * vsc / 2048
-		for x := left; x <= right && x < w; x++ {
-			if x < 0 {
-				continue
-			}
-			sx := (x - left) * hsc / 2048
-			c := (int(yp[sy*ys+sx]) - 16) * 298
-			u, v := int(up[sy/2*us+sx/2])-128, int(vp[sy/2*vs+sx/2])-128
-			r, g, b := clamp((c+409*v+128)>>8), clamp((c-100*u-208*v+128)>>8), clamp((c+516*u+128)>>8)
-			d := dst[(y*w+x)*4:]
+		yr, ur, vr := yp[sy*ys:], up[sy/2*us:], vp[sy/2*vs:]
+		out := dst[(y*w+x0)*4 : (y*w+x1+1)*4]
+		for i, sx32 := range sxs {
+			sx := int(sx32)
+			c := (int(yr[sx]) - 16) * 298
+			u, v := int(ur[sx>>1])-128, int(vr[sx>>1])-128
+			r, g, b := clamp8((c+409*v+128)>>8), clamp8((c-100*u-208*v+128)>>8), clamp8((c+516*u+128)>>8)
+			d := out[i*4 : i*4+3]
 			if alpha >= 255 {
-				d[0], d[1], d[2] = byte(r), byte(g), byte(b)
+				d[0], d[1], d[2] = r, g, b
 			} else {
-				d[0] = byte((r*alpha + int(d[0])*(255-alpha)) / 255)
-				d[1] = byte((g*alpha + int(d[1])*(255-alpha)) / 255)
-				d[2] = byte((b*alpha + int(d[2])*(255-alpha)) / 255)
+				d[0] = byte((int(r)*alpha + int(d[0])*(255-alpha)) / 255)
+				d[1] = byte((int(g)*alpha + int(d[1])*(255-alpha)) / 255)
+				d[2] = byte((int(b)*alpha + int(d[2])*(255-alpha)) / 255)
 			}
 		}
 	}
 	return true
+}
+
+// clamp8 limits v to a byte.
+func clamp8(v int) byte {
+	if uint(v) <= 255 {
+		return byte(v)
+	}
+	if v < 0 {
+		return 0
+	}
+	return 255
 }
 
 // HD returns the full-resolution 3D frame (RGBA) if that is what the screen

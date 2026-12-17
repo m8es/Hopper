@@ -446,7 +446,11 @@ func (j *jit) run(c *CPU, budget int) int {
 			c.jitTries = max(c.jitTries, 1)
 			j.stats.none++
 			if c.NoneHist != nil && total == 0 {
-				c.NoneHist[binary.LittleEndian.Uint32(c.Ram[pc:])]++
+				at := pc
+				if j.mmu {
+					at = pa + pc&0xffc
+				}
+				c.NoneHist[binary.LittleEndian.Uint32(c.Ram[at:])]++
 			}
 			break
 		}
