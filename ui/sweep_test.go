@@ -50,6 +50,11 @@ import (
 //	                   off for want of input); HOPPER_SWEEP_TAPAT=x,y taps
 //	                   there instead (in the console's own pixels)
 //
+// Each game's load is the host processor time it took (all threads) for
+// each second of the console's time, at normal speed: 1.0 is one whole core
+// of the PC running the sweep. A game with a high load is the first to
+// stutter on a slower PC. Speed is the console's time over real time.
+//
 // The sound check counts what can be heard as a fault: clipped samples,
 // clicks (a jump of more than half the range between two samples, with
 // quiet on both sides) and the longest stretch of exact silence after the
@@ -99,19 +104,15 @@ func TestSweep(t *testing.T) {
 		r := sweepOne(a, g, secs, boot, wall)
 		t.Log(r.line())
 		out = append(out, r)
-	}
-	if p := os.Getenv("HOPPER_SWEEP_OUT"); p != "" {
-		var b strings.Builder
-		for _, r := range out {
-			b.WriteString(r.line() + "\n")
-		}
-		f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-		if err == nil {
-			_, err = f.WriteString(b.String())
-			f.Close()
-		}
-		if err != nil {
-			t.Error(err)
+		if p := os.Getenv("HOPPER_SWEEP_OUT"); p != "" { // each as it comes
+			f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+			if err == nil {
+				_, err = f.WriteString(r.line() + "\n")
+				f.Close()
+			}
+			if err != nil {
+				t.Error(err)
+			}
 		}
 	}
 	if p := os.Getenv("HOPPER_SWEEP_BASE"); p != "" {
@@ -139,12 +140,14 @@ type sweepResult struct {
 	lit     float64 // share of the picture that is not black
 	pic     string  // fingerprint of the last picture
 	wall    time.Duration
+	load    float64
+	speed   float64
 	note    string
 }
 
 func (r sweepResult) line() string {
-	return fmt.Sprintf("%s\t%s\taudio %.1fs\tpeak %d\trms %.1f dB\tclipped %d\tclicks %d\tgap %d ms\tlit %.2f\tpic %s\twall %.1fs\t%s",
-		r.key, r.status, r.audio, r.peak, r.rmsDB, r.clipped, r.clicks, r.gapMs, r.lit, r.pic, r.wall.Seconds(), r.note)
+	return fmt.Sprintf("%s\t%s\taudio %.1fs\tpeak %d\trms %.1f dB\tclipped %d\tclicks %d\tgap %d ms\tlit %.2f\tpic %s\twall %.1fs\tload %.2f\tspeed %.2f\t%s",
+		r.key, r.status, r.audio, r.peak, r.rmsDB, r.clipped, r.clicks, r.gapMs, r.lit, r.pic, r.wall.Seconds(), r.load, r.speed, r.note)
 }
 
 func readSweep(path string) (map[string]sweepResult, error) {
@@ -247,6 +250,7 @@ func sweepOne(a *App, g *game, secs float64, boot, wall time.Duration) (r sweepR
 	buf := make([]byte, 1<<16)
 	want := int(secs * emu.AudioRate)
 	var offSince time.Time
+	cpu0, w0 := cpuTime(), time.Now()
 	for len(pcm)/2 < want && time.Since(t0) < wall {
 		n := s.PullAudio(buf)
 		for i := 0; i+1 < n; i += 2 {
@@ -280,6 +284,12 @@ func sweepOne(a *App, g *game, secs float64, boot, wall time.Duration) (r sweepR
 		r.status = "ok"
 	}
 	r.audio = float64(len(pcm)/2) / emu.AudioRate
+	if r.audio > 0.5 {
+		// host processor time for each second of the console's time (all
+		// threads; 1.0 is a whole core of this PC), and how fast it ran
+		r.load = (cpuTime() - cpu0).Seconds() / r.audio
+		r.speed = r.audio / time.Since(w0).Seconds()
+	}
 	if d := os.Getenv("HOPPER_SWEEP_WAV"); d != "" && len(pcm) > 0 {
 		writeWAV(filepath.Join(d, strings.NewReplacer("/", "_", " ", "_").Replace(r.key)+".wav"), pcm)
 	}
