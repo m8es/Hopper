@@ -102,6 +102,9 @@ func (m *Machine) servoCommand(v uint32) {
 	} else if top == 4 && n >= 8 {
 		k := 0
 		switch sub := v >> (n - 8) & 0xf; sub &^ 1 {
+		case 4: // fine search: N tracks ($7), the traverse ($B) it counts done
+			k = d.jumpN
+			d.travDone = d.trav
 		case 8:
 			k = 1
 		case 0xa:
