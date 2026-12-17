@@ -9,19 +9,23 @@ package zippity
 //	+2   halfword: left edge  } from the corner unit (see corners)
 //	+4   halfword: top edge   }
 //	+6   halfword: b0-1 colour code, b2-3 flips, b4-5 width and b6-7
-//	     height (8 << n), b8-11 palette (colour codes 0-2), b12 with
-//	     colour code 3: 8 bits a pixel, b12-13 depth, b15 palette bank
-//	     bit 1
+//	     height (8 << n), b8-11 palette (colour codes 0-2 and b12's
+//	     6-bit pictures), b12 with colour code 3: 6 bits a pixel,
+//	     b12-13 depth, b15 palette bank bit 1
 //	+8   byte: b0-6 picture offset bits 16-22, b7 palette bank bit 0
 //	+9   byte: b0-5 opacity (63 solid)
 //	+10, +12, +14: right and bottom edges (corners)
 //
 // A picture's offset counts from the segment at PPU 0x080, where the
-// software's sprite cache starts. Colour code 3 is either 8 bits a pixel
-// (b12 set: every line) or 16 bits a pixel, a palette index in the low byte
-// and an opacity in bits 8-13 with bit 14 set (every other line, a TV
-// field); both take 256 colours from the palette bank, and palette entries
-// with bit 15 set are see-through. Depth 3 is the farthest back.
+// software's sprite cache starts. Colour code 3 is either 6 bits a pixel
+// (b12 set: every line, the first pixel in the top bits of its byte, colour
+// 0 see-through, 64 colours from the palette field as for codes 0-2; the
+// console menu's 64x64 pictures, e.g. its Disney logo, read this way: a
+// plain run of colour 31 is the bytes 7D F7 DF over and over) or 16 bits a
+// pixel, a palette index in the low byte and an opacity in bits 8-13 with
+// bit 14 set (every other line, a TV field) taking 256 colours from the
+// palette bank. Palette entries with bit 15 set are see-through. Depth 3 is
+// the farthest back.
 //
 // The software hands the PPU each sprite's four corners at 0x300-0x31C
 // (x from -320 to 320 left to right, y upward) and reads five halfwords
@@ -87,21 +91,24 @@ func (m *Machine) drawSprites(pix []uint32, w int, depth uint32) {
 			continue
 		}
 		// Pictures hold every other line (a TV field): sh/2 rows,
-		// stretched over the quad, but 8-bit ones hold them all. Colour
+		// stretched over the quad, but colour code 3's 6-bit ones hold them all. Colour
 		// codes 0-2 are 2, 4 and 6 bits a pixel from a palette.
 		rows := max(sh/2, 1)
 		field := a0 >> 8 & 15
 		bank := a0>>15&1<<1 | e[2]>>7&1
 		format := fmtPalette
 		bpp := []int{2, 4, 6, 8}[a0&3]
-		if a0&3 == 3 && a0&0x1000 == 0 {
-			format, bpp = fmtIndexAlpha, 16
+		msb := false // pixels from the top bits of each byte down
+		if a0&3 == 3 {
+			if a0&0x1000 == 0 {
+				format, bpp = fmtIndexAlpha, 16
+			} else {
+				bpp, msb = 6, true
+				rows = sh // these hold every line
+			}
 		}
-		if bpp == 8 {
-			rows = sh // 8-bit pictures hold every line
-		}
-		// palettes: 16-colour steps from the bank and field, or with 8
-		// bits a pixel (and colour code 3), the bank's 256 colours
+		// palettes: 16-colour steps from the bank and field, or with 16
+		// bits a pixel, the bank's 256 colours
 		palBase := int(bank<<4|field) * 16
 		if bpp >= 8 {
 			palBase = int(bank) * 256
@@ -149,6 +156,12 @@ func (m *Machine) drawSprites(pix []uint32, w int, depth uint32) {
 					c, a = rgb555(pv), (v>>8&63)*alpha/63
 				default:
 					idx := int(v>>(bit&7)) & (1<<bpp - 1)
+					if msb {
+						vb := uint32(m.mem[o])<<8 | uint32(m.mem[o+1])
+						if idx = int(vb>>(16-bit&7-bpp)) & (1<<bpp - 1); idx == 0 {
+							continue
+						}
+					}
 					pe := palBase + idx
 					if pe >= 2048 {
 						continue
