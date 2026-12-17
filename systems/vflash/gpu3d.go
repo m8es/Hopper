@@ -3,10 +3,10 @@ package vflash
 // The graphics processor's 3D part, as far as it is understood (worked out
 // from Scooby-Doo's scenes, 16 Dec 2026):
 //
-//   - Numbers are 16-bit floats without a hidden bit: sign, a 5-bit
-//     exponent and a 10-bit mantissa whose top bit is the integer one when
-//     the number is normal, value = m / 1024 * 2^(e-14). So 0x3E00 is 1.0
-//     (it is 1.5 read as IEEE half precision) and 0x4000 is 0.
+//   - Numbers are IEEE half-precision floats. (Read without the hidden bit
+//     the scenes held together less well: Scooby's plaza then showed as a
+//     flat floor; as IEEE its road, kerbs and walls line up.) The games'
+//     model matrices have 1.5 (0x3E00) down the diagonal.
 //   - 0x20 rr nnnn writes n of them to registers rr on: 0x3C the model's
 //     scale (3), 0x40 the model's 3×3 matrix (rows), 0x4C its translation,
 //     0x50 the view's matrix and 0x5C its translation.
@@ -57,11 +57,17 @@ func (d *gpu3D) clearDepth() {
 	}
 }
 
-// f16 decodes the graphics processor's 16-bit float (no hidden bit).
+// f16 decodes the graphics processor's 16-bit float (IEEE half; no
+// infinities or NaNs are expected).
 func f16(h uint16) float32 {
+	e := int(h >> 10 & 31)
 	v := float32(h&0x3ff) / 1024
-	e := int(h>>10&31) - 14
-	for ; e > 0; e-- {
+	if e != 0 {
+		v++ // the hidden bit
+	} else {
+		e = 1
+	}
+	for e -= 15; e > 0; e-- {
 		v *= 2
 	}
 	for ; e < 0; e++ {
