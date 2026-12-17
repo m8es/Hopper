@@ -372,10 +372,8 @@ func (g *GL) rastNow(a, b, c vert, tex *texture) {
 	if area == 0 {
 		return
 	}
-	if g.caps[0x0B44] { // cull back faces (CCW front in GL space = CW here)
-		if area > 0 {
-			return
-		}
+	if g.caps[0x0B44] && g.culled(area) {
+		return
 	}
 	x0, x1 := vp[0], vp[0]+vp[2]
 	y0, y1 := g.H-vp[1]-vp[3], g.H-vp[1]

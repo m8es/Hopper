@@ -286,6 +286,7 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 	case "eglCreateContext":
 		g.finishTarget()
 		delete(fboExts, g)
+		delete(culls, g)
 		delete(palExts, g)
 		delete(texExts, g)
 		delete(lightExts, g)
@@ -842,8 +843,12 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			}
 		}
 
+	case "glCullFace":
+		cullOf(g).mode = a0
+	case "glFrontFace":
+		cullOf(g).front = a0
 	case "glShadeModel", "glHint", "glFlush", "glFinish", "glDepthRangef", "glDepthRangex", "glClearDepthf", "glClearDepthx",
-		"glCullFace", "glFrontFace", "glLineWidthx", "glLineWidth",
+		"glLineWidthx", "glLineWidth",
 		"glStencilMask", "glStencilFunc", "glStencilOp", "glClearStencil", "glColorMask",
 		"glPointSizex", "glBlendEquationOES", "glGetTexParameteriv":
 		// accepted, no effect in this renderer
