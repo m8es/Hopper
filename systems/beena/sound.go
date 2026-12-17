@@ -119,10 +119,11 @@ func (p *PCM) write(r, v uint32, a uint32, size int) {
 	}
 }
 
+// push adds a sample to a FIFO. A sample of 0 is a sample like any other:
+// speech passes through 0 (the BIOS's ramp, quiet dither like 1 1 0 0,
+// the middle of words); they were once dropped, which cut about one sample
+// in 200 out of Tomica's speech and left a click at each.
 func push(q *[]int16, s uint16) {
-	if s == 0 {
-		return
-	}
 	if len(*q) >= fifoMax {
 		*q = (*q)[1:]
 	}
