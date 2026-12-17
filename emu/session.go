@@ -1107,6 +1107,22 @@ func SetMonitorHz(hz float64) { monitorHz.Store(math.Float64bits(max(hz, 0))) }
 // MonitorHz is the play window's monitor's refresh rate, or 0.
 func MonitorHz() float64 { return math.Float64frombits(monitorHz.Load()) }
 
+// refreshesBelievable says whether refreshes measured period p apart can
+// be the play window's monitor's: within 2% of the rate the system gives
+// for it (when it gives one). In full screen the compositor can stop
+// composing, and the refreshes it then reports come at another rate; a
+// console kept in step with them runs fast or slow and its sound, kept
+// up by stretching, is distorted (voices, as reported on 17 Dec). Then
+// the console keeps its own clock instead.
+func refreshesBelievable(p time.Duration) bool {
+	hz := MonitorHz()
+	if hz <= 0 || p <= 0 {
+		return true
+	}
+	got := float64(time.Second) / float64(p)
+	return math.Abs(got-hz) <= 0.02*hz
+}
+
 // vsyncStep is how many refreshes a frame lasts and how long that is, or
 // 0 when the monitor's refreshes aren't known (no compositor, the window
 // hidden, a stall).
@@ -1115,7 +1131,7 @@ func (s *Session) vsyncStep() (int, time.Duration) {
 		return 0, 0
 	}
 	p := time.Duration(s.vb.period.Load()) // the refreshes as measured
-	if p <= 0 || time.Since(time.Unix(0, s.vb.last.Load())) > 100*time.Millisecond {
+	if p <= 0 || time.Since(time.Unix(0, s.vb.last.Load())) > 100*time.Millisecond || !refreshesBelievable(p) {
 		return 0, 0
 	}
 	choose := p
