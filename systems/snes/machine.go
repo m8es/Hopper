@@ -68,6 +68,7 @@ type Machine struct {
 	irqFired         bool // the H/V IRQ already fired this line
 	SRAMDirty        bool
 	nmiLate          int // instructions until an NMI enabled in vblank
+	isOBC1           bool
 	frames           uint64
 }
 
@@ -96,7 +97,10 @@ func New(rom []byte) (*Machine, error) {
 
 // NewWithCart makes a Super Nintendo with a cartridge.
 func NewWithCart(c *Cart) *Machine {
-	m := &Machine{Cart: c, SRAM: c.SRAM}
+	if c.Coprocessor() == "OBC1" && len(c.SRAM) < 0x2000 {
+		c.SRAM = make([]byte, 0x2000)
+	}
+	m := &Machine{Cart: c, SRAM: c.SRAM, isOBC1: c.Coprocessor() == "OBC1"}
 	m.CPU = w65816.New(m)
 	m.APU.reset()
 	m.Reset()
@@ -170,6 +174,9 @@ func (m *Machine) read(bank byte, off uint16) (byte, bool) {
 		case off >= 0x4200 && off < 0x4400:
 			return m.readCPUReg(off)
 		case off >= 0x6000 && off < 0x8000:
+			if m.isOBC1 && bank&0x7F < 0x40 {
+				return m.obcRead(off), true
+			}
 			if m.Cart.HiROM && bank&0x7F >= 0x20 && len(m.SRAM) > 0 {
 				return m.SRAM[(uint32(bank&0x1F)<<13|uint32(off-0x6000))%uint32(len(m.SRAM))], true
 			}
@@ -237,6 +244,10 @@ func (m *Machine) write(bank byte, off uint16, v byte) {
 		case off >= 0x4200 && off < 0x4400:
 			m.writeCPUReg(off, v)
 		case off >= 0x6000 && off < 0x8000:
+			if m.isOBC1 && bank&0x7F < 0x40 {
+				m.obcWrite(off, v)
+				return
+			}
 			if m.Cart.HiROM && bank&0x7F >= 0x20 && len(m.SRAM) > 0 {
 				m.SRAM[(uint32(bank&0x1F)<<13|uint32(off-0x6000))%uint32(len(m.SRAM))] = v
 				m.SRAMDirty = true
