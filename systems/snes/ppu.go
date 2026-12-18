@@ -279,8 +279,10 @@ var bgDepth = [8][4]int{
 	{8, 2, 0, 0}, {4, 2, 0, 0}, {4, 0, 0, 0}, {8, 0, 0, 0},
 }
 
-// drawBG draws BG n of line y into out (only opaque pixels set).
-func (p *PPU) drawBG(n, y int, out *lineBuf) {
+// drawBG draws BG n of line y into out (only opaque pixels set). In the
+// hi-res modes (5 and 6) half picks the even (0) or odd (1) half-pixels
+// of the 512-wide line; elsewhere it is -1.
+func (p *PPU) drawBG(n, y, half int, out *lineBuf) {
 	mode := p.bgmode & 7
 	depth := bgDepth[mode][n]
 	if depth == 0 {
@@ -290,6 +292,10 @@ func (p *PPU) drawBG(n, y int, out *lineBuf) {
 	tsz := 8
 	if big {
 		tsz = 16
+	}
+	tw := tsz // tile width
+	if half >= 0 {
+		tw = 16
 	}
 	sc := p.bgsc[n]
 	mapBase := uint16(sc&0xFC) << 8
@@ -305,6 +311,9 @@ func (p *PPU) drawBG(n, y int, out *lineBuf) {
 		y -= y % mosaic
 	}
 	hofs, vofs := int(p.hofs[n]&0x3FF), int(p.vofs[n]&0x3FF)
+	if half >= 0 {
+		hofs <<= 1
+	}
 	yy := y + vofs
 	var cachedTile = -1
 	var row [8]byte
@@ -315,7 +324,10 @@ func (p *PPU) drawBG(n, y int, out *lineBuf) {
 			sx -= sx % mosaic
 		}
 		xx := sx + hofs
-		tx, ty := xx/tsz, yy/tsz
+		if half >= 0 {
+			xx = 2*sx + half + hofs
+		}
+		tx, ty := xx/tw, yy/tsz
 		// tilemap entry
 		mx, my := tx&31, ty&31
 		scr := uint16(0)
@@ -331,15 +343,16 @@ func (p *PPU) drawBG(n, y int, out *lineBuf) {
 		}
 		entry = p.VRAM[(mapBase+scr*0x400+uint16(my*32+mx))&0x7FFF]
 		tile := int(entry & 0x3FF)
-		fx, fy := xx%tsz, yy%tsz
+		fx, fy := xx%tw, yy%tsz
 		if entry&0x4000 != 0 {
-			fx = tsz - 1 - fx
+			fx = tw - 1 - fx
 		}
 		if entry&0x8000 != 0 {
 			fy = tsz - 1 - fy
 		}
+		tile += fx / 8
 		if big {
-			tile += fx/8 + fy/8*16
+			tile += fy / 8 * 16
 		}
 		key := tile<<3 | fy&7
 		if key != cachedTile {
@@ -594,9 +607,11 @@ func (p *PPU) renderLine(y int) {
 		}
 		return
 	}
-	var layers [5]lineBuf
+	var layers, even [5]lineBuf
 	mode := p.bgmode & 7
 	used := p.tm | p.ts
+	hires := mode == 5 || mode == 6
+	pseudo := p.setini&8 != 0 && !hires
 	if mode == 7 {
 		if used&1 != 0 {
 			p.drawMode7(y, &layers[0], false)
@@ -606,13 +621,25 @@ func (p *PPU) renderLine(y int) {
 		}
 	} else {
 		for n := 0; n < 4; n++ {
-			if used&(1<<n) != 0 {
-				p.drawBG(n, y, &layers[n])
+			if used&(1<<n) == 0 {
+				continue
+			}
+			if hires {
+				// the main screen shows the odd half-pixels, the sub
+				// screen the even ones
+				p.drawBG(n, y, 1, &layers[n])
+				p.drawBG(n, y, 0, &even[n])
+			} else {
+				p.drawBG(n, y, -1, &layers[n])
 			}
 		}
 	}
 	if used&0x10 != 0 {
 		p.drawOBJ(y, &layers[4])
+		even[4] = layers[4]
+	}
+	if !hires {
+		even = layers
 	}
 	var winMain, winSub [5][256]bool
 	for l := 0; l < 5; l++ {
@@ -633,71 +660,93 @@ func (p *PPU) renderLine(y int) {
 	}
 	ord := p.order()
 	back := px{color: p.CGRAM[0], layer: 5, opaque: true}
-	pick := func(x int, screen byte, win *[5][256]bool) px {
-		for _, s := range ord {
-			if screen&(1<<s.layer) == 0 {
-				continue
-			}
-			q := layers[s.layer][x]
-			if !q.opaque || q.prio != s.prio || win[s.layer][x] {
-				continue
-			}
-			return q
-		}
-		return back
-	}
 	bright := uint32(p.inidisp & 15)
 	for x := 0; x < 256; x++ {
-		m := pick(x, p.tm, &winMain)
-		c := m.color
-		// colour math
-		inWin := colWin[x]
-		clip := false
-		switch p.cgwsel >> 6 {
-		case 1:
-			clip = !inWin
-		case 2:
-			clip = inWin
-		case 3:
-			clip = true
-		}
-		if clip {
-			c = 0
-		}
-		prevent := false
-		switch p.cgwsel >> 4 & 3 {
-		case 1:
-			prevent = !inWin
-		case 2:
-			prevent = inWin
-		case 3:
-			prevent = true
-		}
-		enabled := p.cgadsub&(1<<m.layer) != 0
-		if m.layer == 4 && !m.math {
-			enabled = false
-		}
-		if enabled && !prevent {
-			other := p.fixed
-			half := p.cgadsub&0x40 != 0
-			if p.cgwsel&2 != 0 {
-				s := pick(x, p.ts, &winSub)
-				if s.layer != 5 {
-					other = s.color
-				} else {
-					half = false
-				}
+		c := p.mainColor(&layers, ord, back, &winMain, &winSub, &colWin, x)
+		if hires || pseudo {
+			// the TV blends each pair of half-pixels
+			var e uint16
+			if hires && p.ts == 0 {
+				e = p.mainColor(&even, ord, back, &winMain, &winSub, &colWin, x)
+			} else {
+				e = p.pickFrom(&even, ord, back, x, p.ts, &winSub).color
 			}
-			if clip {
-				half = false
-			}
-			c = mathColor(c, other, p.cgadsub&0x80 != 0, half)
+			c = blend(c, e)
 		}
 		r := uint32(c&31) * bright / 15
 		g := uint32(c>>5&31) * bright / 15
 		b := uint32(c>>10&31) * bright / 15
 		row[x] = 0xFF000000 | (b<<3|b>>2)<<16 | (g<<3|g>>2)<<8 | (r<<3 | r>>2)
 	}
+}
+
+// blend averages two colours.
+func blend(a, b uint16) uint16 {
+	return (a&0x7BDE)>>1 + (b&0x7BDE)>>1 + (a & b & 0x0421)
+}
+
+// pickFrom finds the frontmost opaque pixel of the layers on screen.
+func (p *PPU) pickFrom(layers *[5]lineBuf, ord []slot, back px, x int, screen byte, win *[5][256]bool) px {
+	for _, s := range ord {
+		if screen&(1<<s.layer) == 0 {
+			continue
+		}
+		q := layers[s.layer][x]
+		if !q.opaque || q.prio != s.prio || win[s.layer][x] {
+			continue
+		}
+		return q
+	}
+	return back
+}
+
+// mainColor is the main screen's colour at x, after colour math.
+func (p *PPU) mainColor(layers *[5]lineBuf, ord []slot, back px, winMain, winSub *[5][256]bool, colWin *[256]bool, x int) uint16 {
+	m := p.pickFrom(layers, ord, back, x, p.tm, winMain)
+	c := m.color
+	inWin := colWin[x]
+	clip := false
+	switch p.cgwsel >> 6 {
+	case 1:
+		clip = !inWin
+	case 2:
+		clip = inWin
+	case 3:
+		clip = true
+	}
+	if clip {
+		c = 0
+	}
+	prevent := false
+	switch p.cgwsel >> 4 & 3 {
+	case 1:
+		prevent = !inWin
+	case 2:
+		prevent = inWin
+	case 3:
+		prevent = true
+	}
+	enabled := p.cgadsub&(1<<m.layer) != 0
+	if m.layer == 4 && !m.math {
+		enabled = false
+	}
+	if enabled && !prevent {
+		other := p.fixed
+		half := p.cgadsub&0x40 != 0
+		if p.cgwsel&2 != 0 {
+			s := p.pickFrom(layers, ord, back, x, p.ts, winSub)
+			if s.layer != 5 {
+				other = s.color
+			} else {
+				half = false
+			}
+		}
+		if clip {
+			half = false
+		}
+		c = mathColor(c, other, p.cgadsub&0x80 != 0, half)
+	}
+	return c
 }
 
 func mathColor(a, b uint16, sub, half bool) uint16 {

@@ -37,7 +37,9 @@ type iplState struct {
 	phase  int
 	want   byte
 	echo   byte
+	fresh  bool // no byte of this block yet: the echo may still be in the port
 	addr   uint16
+	wait   int // SPC700 cycles until the next step, as the loader's own code takes
 }
 
 const (
@@ -176,6 +178,10 @@ func (a *APU) iplHLE() bool {
 		p.active = true
 		p.phase = 0
 	}
+	if p.wait > 0 {
+		p.wait -= 2
+		return true
+	}
 	switch p.phase {
 	case 0: // start: clear the zero page, say we are ready
 		s.SP = 0xEF
@@ -186,22 +192,23 @@ func (a *APU) iplHLE() bool {
 		p.phase = 1
 	case 1: // wait for $CC
 		if a.in[0] == 0xCC {
-			p.phase, p.echo = 4, 0xCC
+			p.phase, p.echo, p.wait = 4, 0xCC, 12
 		}
 	case 2: // receiving bytes
 		v := a.in[0]
 		switch {
 		case v == p.want:
-			p.phase = 3
-		case p.want == 0 && v == p.echo:
+			p.phase, p.wait = 3, 4
+		case p.fresh && v == p.echo:
 			// the CPU has not answered the block's echo yet
 		case int8(v-p.want) > 0:
-			p.phase, p.echo = 4, v
+			p.phase, p.echo, p.wait = 4, v, 12
 		}
 	case 3: // the index arrived; read the byte a moment later, as the
 		// loader's own instructions do, so the data write has landed
 		a.write(p.addr, a.in[1])
 		a.port[0] = p.want
+		p.fresh = false
 		p.addr++
 		p.want++
 		p.phase = 2
@@ -227,6 +234,7 @@ func (a *APU) blockStart(echo byte) int {
 		return 0
 	}
 	p.want = 0
+	p.fresh = true
 	return 2
 }
 
