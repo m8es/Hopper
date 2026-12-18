@@ -241,6 +241,9 @@ func (m *Machine) runEvents() {
 }
 
 func (m *Machine) raise(bit uint32) {
+	if raiseHook != nil {
+		raiseHook(bit)
+	}
 	m.miIntr |= bit
 	m.CPU.setIP(2, m.miIntr&m.miMask != 0)
 }
@@ -249,6 +252,12 @@ func (m *Machine) lower(bit uint32) {
 	m.miIntr &^= bit
 	m.CPU.setIP(2, m.miIntr&m.miMask != 0)
 }
+
+// dmaHook, when set, sees every RSP DMA (debugging).
+var dmaHook func(m *Machine, v uint32, toRDRAM bool)
+
+// raiseHook, when set, sees every RCP interrupt raised (debugging).
+var raiseHook func(bit uint32)
 
 // stepHook, when set, is called before every processor step (debugging).
 var stepHook func(m *Machine)
@@ -818,6 +827,9 @@ func (m *Machine) spWrite(n, v uint32) {
 // skip in v (rows of length+1 bytes, count+1 rows, skip bytes between them
 // in RDRAM).
 func (m *Machine) spDMA(v uint32, toRDRAM bool) {
+	if dmaHook != nil {
+		dmaHook(m, v, toRDRAM)
+	}
 	ln := (v&0xFFF | 7) + 1
 	count := v>>12&0xFF + 1
 	skip := v >> 20 & 0xFF8
@@ -828,17 +840,22 @@ func (m *Machine) spDMA(v uint32, toRDRAM bool) {
 	off := m.spMem & 0xFF8
 	dram := m.spDRAM
 	for r := uint32(0); r < count; r++ {
-		for i := uint32(0); i < ln; i++ {
+		// a row, in pieces that wrap neither the RSP memory nor RDRAM
+		for i := uint32(0); i < ln; {
 			a := (dram + i) & 0xFFFFFF
 			o := (off + i) & 0xFFF
+			n := min(ln-i, 0x1000-o)
 			if a >= uint32(len(m.RDRAM)) {
+				i += n
 				continue
 			}
+			n = min(n, uint32(len(m.RDRAM))-a)
 			if toRDRAM {
-				m.RDRAM[a] = mem[o]
+				copy(m.RDRAM[a:a+n], mem[o:o+n])
 			} else {
-				mem[o] = m.RDRAM[a]
+				copy(mem[o:o+n], m.RDRAM[a:a+n])
 			}
+			i += n
 		}
 		off = (off + ln) & 0xFFF
 		dram += ln + skip
