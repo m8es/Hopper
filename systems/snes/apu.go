@@ -188,6 +188,11 @@ func (a *APU) iplHLE() bool {
 		for i := 0; i < 0xF0; i++ {
 			a.ram[i] = 0
 		}
+		// clearing the zero page takes the loader about 1,400 cycles;
+		// a CPU restarting it ("execute at $FFC0") reads the echo of its
+		// last index meanwhile (Rock 'N Roll Racing waits for it)
+		p.phase, p.wait = 5, 1400
+	case 5:
 		a.port[0], a.port[1] = 0xAA, 0xBB
 		p.phase = 1
 	case 1: // wait for $CC

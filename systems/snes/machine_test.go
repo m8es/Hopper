@@ -21,7 +21,7 @@ func TestIPLUpload(t *testing.T) {
 	var a APU
 	a.reset()
 	clock := uint64(0)
-	run := func() { clock += 2000; a.runTo(clock) }
+	run := func() { clock += 40000; a.runTo(clock) }
 	run()
 	if a.port[0] != 0xAA || a.port[1] != 0xBB {
 		t.Fatalf("ready signal %X %X", a.port[0], a.port[1])
