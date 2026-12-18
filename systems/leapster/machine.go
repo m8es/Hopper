@@ -24,8 +24,9 @@ type Machine struct {
 
 	cartTargets, biosTargets []uint32 // see tableTargets
 
-	changes uint64 // stores that changed memory, and device writes (see idle)
-	clocks  uint64 // reads of the counters that run with time (see idle)
+	changes  uint64 // stores that changed memory, and device writes (see idle)
+	clocks   uint64 // reads of the counters that run with time (see idle)
+	idleMiss uint   // idle's looks in a row that found the processor busy
 
 	regs  [0x10000]uint32    // 0x01800000-0x0180FFFF as last written (by byte address)
 	other map[uint32]*uint32 // registers elsewhere
@@ -548,7 +549,7 @@ func (m *Machine) RunFrame() {
 		if m.next != 0 && m.next < end {
 			until = m.next
 		}
-		m.CPU.Limit = min(until, m.CPU.Cycles+idleChunk)
+		m.CPU.Limit = min(until, m.CPU.Cycles+idleChunk<<min(m.idleMiss, 4))
 		before := m.CPU.Cycles
 		m.CPU.Run()
 		switch {
@@ -587,6 +588,9 @@ func (m *Machine) idle(until uint64) {
 	}
 	if c.PC == pc && c.R == r && c.Status32 == st && m.changes == ch && m.clocks == ck && c.Cycles < until {
 		c.Skip(uint32(until - c.Cycles))
+		m.idleMiss = 0
+	} else {
+		m.idleMiss++ // busy: look less often (up to every 32000 cycles)
 	}
 }
 
