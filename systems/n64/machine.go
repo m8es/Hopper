@@ -89,6 +89,7 @@ type event struct {
 const (
 	evPIDone = iota
 	evSIDone
+	evSPDone
 )
 
 // New makes a Nintendo 64 with the cartridge rom (in any of the three byte
@@ -233,6 +234,8 @@ func (m *Machine) runEvents() {
 				m.siStatus &^= 3
 				m.siStatus |= 1 << 12
 				m.raise(miSI)
+			case evSPDone:
+				m.raise(miSP)
 			}
 			continue
 		}
@@ -965,3 +968,10 @@ func (m *Machine) dpWrite(n, v uint32) {
 		m.dpStatus = s
 	}
 }
+
+// spDoneDelay is how long (in processor cycles) the RSP's interrupt comes
+// after its BREAK. Raised at once, from inside the RSP's run, it reaches
+// some schedulers before they have taken in the task's start (Hydro
+// Thunder then asks a finished task to yield and waits forever; Banjo-
+// Kazooie and Pokemon Stadium 2 stall the same way).
+const spDoneDelay = 3000

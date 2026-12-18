@@ -121,7 +121,7 @@ func (r *RSP) exec(insn, pc uint32) {
 			m := r.m
 			m.spStatus |= 1 | 2
 			if m.spStatus&(1<<6) != 0 {
-				m.raise(miSP)
+				m.schedule(spDoneDelay, evSPDone)
 			}
 		case 0x20, 0x21:
 			g[rd] = g[rs] + g[rt]
