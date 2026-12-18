@@ -199,11 +199,11 @@ func (m *Machine) Reset() {
 	copy(m.DMEM[:], m.ROM[:0x1000])
 	c := &m.CPU
 	seed := map[int]uint64{6101: 0x3F, 6102: 0x3F, 6103: 0x78, 6105: 0x91, 6106: 0x85, 7102: 0x3F}[m.Header().CIC]
-	c.R[19] = 0    // s3: the cartridge boots from the cartridge
-	c.R[20] = 1    // s4: NTSC
-	c.R[21] = 0    // s5: a cold reset
-	c.R[22] = seed // s6: the boot chip's seed
-	c.R[23] = 0    // s7: console version
+	c.R[19] = 0                  // s3: the cartridge boots from the cartridge
+	c.R[20] = 1                  // s4: NTSC
+	c.R[21] = 0                  // s5: a cold reset
+	c.R[22] = seed               // s6: the boot chip's seed
+	c.R[23] = 0                  // s7: console version
 	c.R[11] = sext32(0xA4000040) // t3: where IPL3 starts (the 6105's code reads from it)
 	c.R[29] = sext32(0xA4001FF0)
 	c.R[31] = sext32(0xA4001550)
