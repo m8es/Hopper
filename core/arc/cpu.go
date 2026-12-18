@@ -423,7 +423,7 @@ func (c *CPU) tick(n uint32) {
 // interrupt takes the highest-priority enabled pending interrupt, if any.
 func (c *CPU) interrupt() bool {
 	p := c.Pending & c.Enabled
-	if p == 0 {
+	if p == 0 || c.Status32&(FlagE1|FlagE2) == 0 {
 		return false
 	}
 	for n := uint32(3); n < 32; n++ {
