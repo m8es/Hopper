@@ -204,6 +204,7 @@ func (m *Machine) Reset() {
 	c.R[21] = 0    // s5: a cold reset
 	c.R[22] = seed // s6: the boot chip's seed
 	c.R[23] = 0    // s7: console version
+	c.R[11] = sext32(0xA4000040) // t3: where IPL3 starts (the 6105's code reads from it)
 	c.R[29] = sext32(0xA4001FF0)
 	c.R[31] = sext32(0xA4001550)
 	c.PC = sext32(0xA4000040)
@@ -608,11 +609,60 @@ func (m *Machine) pifControl() {
 	if c&0x20 != 0 { // the boot code's checksum check: answer it done
 		m.PIF[63] |= 0x80
 	}
+	if c&0x02 != 0 { // a CIC-NUS-6105 challenge in bytes 48-62
+		var chl, rsp [30]byte
+		for i := 0; i < 15; i++ {
+			chl[i*2], chl[i*2+1] = m.PIF[48+i]>>4, m.PIF[48+i]&15
+		}
+		cic6105(chl[:], rsp[:])
+		m.PIF[46], m.PIF[47] = 0, 0
+		for i := 0; i < 15; i++ {
+			m.PIF[48+i] = rsp[i*2]<<4 | rsp[i*2+1]
+		}
+		m.PIF[63] &^= 0x02
+	}
 	if c&0x08 != 0 { // end of boot
 		m.PIF[63] &^= 0x08
 	}
 	if c&0x30 == 0x30 {
 		m.PIF[63] = 0x80
+	}
+}
+
+// cic6105 answers the challenge games with the CIC-NUS-6105 boot chip
+// send through the PIF, a nibble at a time, as the chip's documented
+// algorithm does: each answer nibble mixes the challenge nibble with a key
+// that one of two tables gives from the previous answer.
+func cic6105(chl, rsp []byte) {
+	lut0 := [16]byte{0x4, 0x7, 0xA, 0x7, 0xE, 0x5, 0xE, 0x1, 0xC, 0xF, 0x8, 0xF, 0x6, 0x3, 0x6, 0x9}
+	lut1 := [16]byte{0x4, 0x1, 0xA, 0x7, 0xE, 0x5, 0xE, 0x1, 0xC, 0x9, 0x8, 0x5, 0x6, 0x3, 0xC, 0x9}
+	key := byte(0xB)
+	second := false
+	for i := range chl {
+		r := (key + 5*chl[i]) & 15
+		rsp[i] = r
+		if second {
+			key = lut1[r]
+		} else {
+			key = lut0[r]
+		}
+		sgn := r >> 3 & 1
+		mag := r
+		if sgn == 1 {
+			mag = ^r
+		}
+		mag &= 7
+		mod := 1 - sgn
+		if mag%3 == 1 {
+			mod = sgn
+		}
+		if second && (r == 1 || r == 9) {
+			mod = 1
+		}
+		if second && (r == 0xB || r == 0xE) {
+			mod = 0
+		}
+		second = mod == 1
 	}
 }
 
