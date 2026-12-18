@@ -246,6 +246,9 @@ func (m *Machine) lower(bit uint32) {
 	m.CPU.setIP(2, m.miIntr&m.miMask != 0)
 }
 
+// rspSpeed scales the RSP's steps a line (a testing knob).
+var rspSpeed = 1
+
 // RunFrame runs one video frame (a field of V_SYNC half-lines).
 func (m *Machine) RunFrame() {
 	lines := int(m.vi[viVSync]&0x3FF)/2 + 1
@@ -255,7 +258,7 @@ func (m *Machine) RunFrame() {
 	per := CPUHz * 10 / cpi10 / FrameHz / lines
 	for l := 0; l < lines; l++ {
 		end := m.CPU.Cycles + uint64(per)
-		rspSteps := per // 62.5 MHz: about as many steps a line as the processor's
+		rspSteps := per * rspSpeed // 62.5 MHz: about as many steps a line as the processor's
 		for m.CPU.Cycles < end {
 			chunk := end - m.CPU.Cycles
 			if chunk > 64 {

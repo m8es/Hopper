@@ -121,3 +121,17 @@ func TestStateRoundTrip(t *testing.T) {
 		t.Error("the restored processor points at the wrong machine")
 	}
 }
+
+func TestZCompress(t *testing.T) {
+	if zDecompress(0xFFFC) != 0x3FFFF {
+		t.Fatalf("clear value %x", zDecompress(0xFFFC))
+	}
+	prev := uint32(0)
+	for z := uint32(0); z <= 0x3FFFF; z += 7 {
+		d := zDecompress(zCompress(z))
+		if d > z || d < prev {
+			t.Fatalf("z %x -> %x (prev %x)", z, d, prev)
+		}
+		prev = d
+	}
+}

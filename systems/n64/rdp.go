@@ -616,8 +616,12 @@ func (d *RDP) shadePixel(x, y uint32, p *pixel) {
 	o := d.other
 	two := d.cycleType() == 1
 	if o>>4&1 != 0 && d.zAddr != 0 { // Z compare
-		old := uint32(d.rd16(d.zAddr + (y*d.colorWidth+x)*2))
-		if p.z>>2 > old && o>>10&3 != 3 {
+		old := zDecompress(d.rd16(d.zAddr + (y*d.colorWidth+x)*2))
+		if o>>10&3 == 3 { // decal: only on (nearly) the same surface
+			if p.z > old+0x100 || p.z+0x100 < old {
+				return
+			}
+		} else if p.z > old {
 			return
 		}
 	}
@@ -638,11 +642,7 @@ func (d *RDP) shadePixel(x, y uint32, p *pixel) {
 		}
 	}
 	if o>>5&1 != 0 && d.zAddr != 0 {
-		z := p.z >> 2
-		if z > 0xFFFF {
-			z = 0xFFFF
-		}
-		d.wr16(d.zAddr+(y*d.colorWidth+x)*2, uint16(z))
+		d.wr16(d.zAddr+(y*d.colorWidth+x)*2, zCompress(p.z))
 	}
 	out := d.blend(x, y, c, p, 0)
 	if two {
@@ -689,7 +689,9 @@ func (d *RDP) blend(x, y uint32, in [4]int32, p *pixel, cycle int) [4]int32 {
 	case 2:
 		b = 255
 	}
-	if !forceBlend {
+	// Without force blend, the last cycle passes the pixel through (no
+	// coverage is modelled); the first of two cycles always blends.
+	if !forceBlend && (cycle == 1 || d.cycleType() != 1) {
 		return col(pm)
 	}
 	P, M := col(pm), col(mm)
@@ -747,8 +749,11 @@ func (d *RDP) fillRect(w uint64) {
 				d.fillPixel(uint32(x), uint32(y))
 				continue
 			}
-			p := pixel{shade: [4]int32{255, 255, 255, 255}, z: d.primZ << 2}
+			p := pixel{shade: [4]int32{255, 255, 255, 255}, z: d.primZ << 3 & 0x3FFFF}
 			d.shadePixel(uint32(x), uint32(y), &p)
+			if PixHook != nil {
+				PixHook(d, &p, uint32(x), uint32(y))
+			}
 		}
 	}
 }
@@ -789,8 +794,11 @@ func (d *RDP) texRect(w0, w1 uint64, flip bool) {
 				d.writeColor(uint32(x), uint32(y), tex)
 				continue
 			}
-			p := pixel{shade: [4]int32{255, 255, 255, 255}, tex0: tex, tex1: d.sample(tn+1, ss, tt), z: d.primZ << 2}
+			p := pixel{shade: [4]int32{255, 255, 255, 255}, tex0: tex, tex1: d.sample(tn+1, ss, tt), z: d.primZ << 3 & 0x3FFFF}
 			d.shadePixel(uint32(x), uint32(y), &p)
+			if PixHook != nil {
+				PixHook(d, &p, uint32(x), uint32(y))
+			}
 		}
 	}
 }
@@ -826,7 +834,14 @@ func attrs(c []uint64) (v, dx, de, dy [4]int32) {
 	return
 }
 
+// TriHook, when set, sees every triangle command before it is drawn (for
+// debugging tools).
+var TriHook func(d *RDP, c []uint64)
+
 func (d *RDP) triangle(c []uint64) {
+	if TriHook != nil {
+		TriHook(d, c)
+	}
 	w := c[0]
 	kind := w >> 56 & 7
 	lft := w>>55&1 != 0
@@ -932,11 +947,41 @@ func (d *RDP) triangle(c []uint64) {
 					zz = 0
 				}
 				p.z = uint32(zz >> 13) // 15.3: 18 bits
+				if p.z > 0x3FFFF {
+					p.z = 0x3FFFF
+				}
 				if d.other>>2&1 != 0 {
-					p.z = d.primZ << 2
+					p.z = d.primZ << 3 & 0x3FFFF
 				}
 			}
 			d.shadePixel(uint32(x), uint32(y), &p)
+			if PixHook != nil {
+				PixHook(d, &p, uint32(x), uint32(y))
+			}
 		}
 	}
+}
+
+// PixHook, when set, sees every triangle pixel after it is shaded.
+var PixHook func(d *RDP, p *pixel, x, y uint32)
+
+// The Z buffer holds depth in a 14-bit floating form (3-bit exponent,
+// 11-bit mantissa) shifted left by two; the low two bits hold the depth
+// slope, which this renderer leaves at zero.
+var zShift = [8]uint32{6, 5, 4, 3, 2, 1, 0, 0}
+var zAdd = [8]uint32{0, 0x20000, 0x30000, 0x38000, 0x3C000, 0x3E000, 0x3F000, 0x3F800}
+
+func zCompress(z uint32) uint16 {
+	z &= 0x3FFFF
+	e := uint32(0)
+	for e < 7 && z>>(17-e)&1 != 0 {
+		e++
+	}
+	m := (z - zAdd[e]) >> zShift[e] & 0x7FF
+	return uint16((e<<11 | m) << 2)
+}
+
+func zDecompress(v uint16) uint32 {
+	e, m := uint32(v>>13), uint32(v>>2&0x7FF)
+	return m<<zShift[e] + zAdd[e]
 }
