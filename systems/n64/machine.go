@@ -577,8 +577,9 @@ func (m *Machine) piWrite(n, v uint32) {
 		}
 		m.piDone(ln)
 	case 4:
-		if v&2 != 0 {
+		if v&2 != 0 { // clear the interrupt, and its bit here too
 			m.lower(miPI)
+			m.piStatus &^= 8
 		}
 		if v&1 != 0 {
 			m.piStatus = 0
