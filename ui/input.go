@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"leapemu/systems/leapster"
 	"leapemu/systems/nes"
+	"leapemu/systems/snes"
 	"math"
 	"os"
 	"path/filepath"
@@ -238,6 +239,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 		return true
 	}
 	if a.nesKey(vk, down) {
+		return true
+	}
+	if a.snesKey(vk, down) {
 		return true
 	}
 	if a.scKey(vk, down) {
@@ -694,6 +698,18 @@ func (a *App) PadState(in PadInput) {
 			s.NESPad(in.Connected, nesPadButtons(in))
 		} else {
 			s.NESPad(false, 0)
+		}
+		a.padBits = bits &^ (1<<padLT | 1<<padRT)
+		if in.Buttons&0x0020 == 0 { // Back still opens the menu
+			return
+		}
+	}
+	if s := a.Sess; s != nil && s.IsSNES() {
+		// the controller is the Super Nintendo's: it plays the game directly
+		if a.PlayOpen {
+			s.SNESPad(in.Connected, snesPadButtons(in))
+		} else {
+			s.SNESPad(false, 0)
 		}
 		a.padBits = bits &^ (1<<padLT | 1<<padRT)
 		if in.Buttons&0x0020 == 0 { // Back still opens the menu
@@ -1782,6 +1798,52 @@ func (a *App) nesKey(vk uint32, down bool) bool {
 	a.testKeySent("NES", name, down)
 	a.Sess.NESKey(name, down)
 	return true
+}
+
+// snesKey passes the PC keyboard to a Super Nintendo game: arrows the
+// d-pad, X A, Z B, S X, A Y, Q L, W R, Enter Start and Shift Select.
+func (a *App) snesKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsSNES() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		'X': "a", 'Z': "b", 'S': "x", 'A': "y", 'Q': "l", 'W': "r",
+		0x0d: "start", 0x10: "select", 0xA0: "select", 0xA1: "select"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Super Nintendo", name, down)
+	a.Sess.SNESKey(name, down)
+	return true
+}
+
+// snesPadButtons maps a PC controller to the Super Nintendo's buttons by
+// where they sit: the face buttons as on the Super Nintendo's pad (the
+// bottom one B, the right one A, the left one Y, the top one X), the
+// bumpers L and R, either trigger Select and Start Start (Back stays
+// Hopper's menu).
+func snesPadButtons(in PadInput) uint16 {
+	var b uint16
+	set := func(on bool, v uint16) {
+		if on {
+			b |= v
+		}
+	}
+	x := in.Buttons
+	const dead = 16000
+	set(x&0x0001 != 0 || in.LY > dead, snes.BtnUp)
+	set(x&0x0002 != 0 || in.LY < -dead, snes.BtnDown)
+	set(x&0x0004 != 0 || in.LX < -dead, snes.BtnLeft)
+	set(x&0x0008 != 0 || in.LX > dead, snes.BtnRight)
+	set(x&0x1000 != 0, snes.BtnB)
+	set(x&0x2000 != 0, snes.BtnA)
+	set(x&0x4000 != 0, snes.BtnY)
+	set(x&0x8000 != 0, snes.BtnX)
+	set(x&0x0100 != 0, snes.BtnL)
+	set(x&0x0200 != 0, snes.BtnR)
+	set(in.LT > 100 || in.RT > 100, snes.BtnSelect)
+	set(x&0x0010 != 0, snes.BtnStart)
+	return b
 }
 
 // nesPadButtons maps a PC controller to the NES's buttons: the d-pad or
