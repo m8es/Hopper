@@ -40,6 +40,8 @@ import (
 //	HOPPER_SWEEP_OUT   write the results there (tab-separated)
 //	HOPPER_SWEEP_BASE  an earlier HOPPER_SWEEP_OUT: report what changed
 //	HOPPER_SWEEP_LOG   a folder: the console log of a game that switched off
+//	                   (GL calls a game made that Hopper does not draw are
+//	                   always noted, as "gl missing: …")
 //	HOPPER_SWEEP_STORAGE  start each console from a copy of the folder's own
 //	                   Storage (profiles made, set-up done) instead of none;
 //	                   the folder's Storage is only read
@@ -282,6 +284,16 @@ func sweepOne(a *App, g *game, secs float64, boot, wall time.Duration) (r sweepR
 			tap()
 			time.Sleep(5 * time.Millisecond)
 		}
+	}
+	// GL calls the game made that Hopper does not draw (logged once each)
+	var missing []string
+	for _, l := range s.Console(5000) {
+		if i := strings.Index(l, "gles: not implemented: "); i >= 0 {
+			missing = append(missing, strings.TrimSpace(l[i+len("gles: not implemented: "):]))
+		}
+	}
+	if len(missing) > 0 {
+		r.note = strings.TrimSpace(r.note + " gl missing: " + strings.Join(missing, ", "))
 	}
 	if r.status == "" {
 		r.status = "ok"
