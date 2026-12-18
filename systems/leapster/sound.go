@@ -22,19 +22,20 @@ import (
 //	                    voices 5-7: the end address, high and low halves
 //	0x0180413C+4n       left volume (0x7FFF full)
 //	0x018041A4+4n       right volume
-//	0x01804184+4n       voices 0-4: the instrument's sample rate (0x400
-//	                    is 8 kHz; the music writes the same value to
-//	                    0x01804170+4n)
-//	0x0180415C+4n       voices 0-4: the note's pitch against that rate
-//	                    (0x8000 plays it as recorded; equal-tempered
-//	                    ratios such as 0x8000·2^(4/12) = 0xA145)
+//	0x0180415C+4n       voices 0-4: the note's pitch (0x8000 plays the
+//	                    sample at 8 kHz; equal-tempered ratios such as
+//	                    0x8000·2^(4/12) = 0xA145)
+//	0x01804184+4n       voices 0-4: how long the note sounds, in ms
+//	                    (0x7FFF: until stopped); the music writes the
+//	                    same value to 0x01804170+4n
 //
-// A note sounds until its sample ends or, for a looping instrument, until
-// the music stops the voice. Either way its playing bit clears (with
-// interrupt 21) when it first reaches the end of its sample: the music
-// waits on that bit before reusing a voice, and a looping note goes on
-// sounding from its loop point. (The BaseROM's instrument records all
-// give a loop; one-shot sounds loop over their last byte.)
+// The music works a note's pitch out from its frequency and a figure in
+// each instrument record (0x8000 over the sample's own pitch when played
+// at 8 kHz). A note loops from its loop point (the BaseROM's instrument
+// records all give one; one-shot sounds loop over their last byte) for
+// its length, then ends, clearing its playing bit with interrupt 21: the
+// music waits on that bit before going on. A note with no length reports
+// its end after one pass through its sample and sounds on until stopped.
 //
 // Voices 0-4 play the BaseROM's instruments for the music (8-bit A-law,
 // looping from the loop address); voices 5-7 play sound effects and
@@ -63,6 +64,7 @@ type voice struct {
 	step      uint64 // position advance per output sample (16.16 bytes)
 	n         int
 	endAt     uint64 // cycle at which a voice that does not loop ends
+	timed     bool   // a music note that ends at endAt
 }
 
 type sound struct {
@@ -104,15 +106,20 @@ func (m *Machine) startVoice(n int) {
 		v.end = hi | r(0x01804104+8*uint32(n))
 		v.loop = hi | r(0x01804108+8*uint32(n))
 		v.looping = v.loop < v.end && v.loop >= start
-		// the instrument's sample rate (0x400: 8 kHz), and the note's
-		// pitch relative to it (0x8000: as recorded; the music writes
-		// equal-tempered ratios, such as 0xA145 for four semitones up)
-		rate := uint64(r(0x01804184 + 4*uint32(n)))
+		// the note's pitch: 0x8000 plays the sample at 8 kHz; the music
+		// works the ratio out from the note's frequency and a figure in
+		// each instrument record, 0x8000 over the sample's own pitch at
+		// 8 kHz
 		ratio := uint64(r(0x0180415C + 4*uint32(n)))
 		if ratio == 0 {
 			ratio = 0x8000
 		}
-		v.step = rate * ratio * 8000 << 16 / 0x400 / 0x8000 / SampleRate
+		v.step = ratio * 8000 << 16 / 0x8000 / SampleRate
+		// how long the note sounds, in milliseconds (0x7FFF: until stopped)
+		if d := uint64(r(0x01804184 + 4*uint32(n))); d != 0 && d < 0x7FFF {
+			v.endAt = m.CPU.Cycles + d*CPUHz/1000
+			v.timed = true
+		}
 	} else {
 		v.end = r(0x01804104+8*uint32(n))<<16 | r(0x01804108+8*uint32(n))
 		v.step = 8000 << 16 / SampleRate
@@ -125,7 +132,7 @@ func (m *Machine) startVoice(n int) {
 	if v.end <= start && !v.celp {
 		v.end = start + 1
 	}
-	if !v.celp { // the end of the first pass through the sample
+	if !v.celp && !(v.timed && v.looping) { // the end of the first pass through the sample
 		samples := uint64(v.end-start) << 16 / max(v.step, 1)
 		if at := m.CPU.Cycles + samples*(CPUHz/SampleRate); v.endAt == 0 || at < v.endAt {
 			v.endAt = at
@@ -241,7 +248,7 @@ func (m *Machine) updateSound() {
 	}
 	for n, v := range m.snd.v {
 		if v.on && v.endAt != 0 && now >= v.endAt {
-			if v.looping {
+			if v.looping && !v.timed {
 				// a looping note goes on sounding until it is
 				// stopped, but reports the end of its first pass
 				m.snd.v[n].endAt = 0
