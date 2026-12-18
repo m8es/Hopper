@@ -1,5 +1,7 @@
 package gles
 
+import "math"
+
 // Pixel coverage shared by both rasterisers.
 //
 // Each edge function is computed on its own from the two vertices of that
@@ -44,4 +46,25 @@ func (cv *cover) at(x, y float64) (in bool, e0, e1 float64) {
 		return e > 0 || (e == 0 && tl)
 	}
 	return ok(e0, cv.tl[0]) && ok(e1, cv.tl[1]) && ok(e2, cv.tl[2]), e0, e1
+}
+
+// span is a range [lo, hi] of x outside which no pixel centre on row y
+// can be inside (it may be wider than the true one; at decides).
+func (cv *cover) span(y float64) (lo, hi float64) {
+	lo, hi = math.Inf(-1), math.Inf(1)
+	for _, e := range [3][4]float64{{cv.bx, cv.by, cv.cx, cv.cy}, {cv.cx, cv.cy, cv.ax, cv.ay}, {cv.ax, cv.ay, cv.bx, cv.by}} {
+		// edge(p, q, x, y) = c + k*x
+		k := (e[1] - e[3]) * cv.sign
+		if k == 0 {
+			continue
+		}
+		c := edge(e[0], e[1], e[2], e[3], 0, y) * cv.sign
+		x := -c / k
+		if k > 0 {
+			lo = math.Max(lo, x)
+		} else {
+			hi = math.Min(hi, x)
+		}
+	}
+	return lo, hi
 }

@@ -1,6 +1,12 @@
 package gles
 
-import "sync"
+import (
+	"math"
+	"sync"
+)
+
+// noSpanClip turns off the row clipping in rastNow (tests compare both).
+var noSpanClip bool
 
 func (g *GL) fetch(c *call, arr *array, idx int, n int, def [4]float32) [4]float32 {
 	out := def
@@ -456,7 +462,19 @@ func (g *GL) rastNow(a, b, c vert, tex *texture) {
 	flatZ := a.z == b.z && b.z == c.z // exact, as interpolation could drift by a rounding step
 	for y := y0; y < y1; y++ {
 		py := float64(y) + 0.5
-		for x := x0; x < x1; x++ {
+		// Only the part of the row near the triangle is tested (a margin of
+		// two pixels each side; at still decides every pixel).
+		xs, xe := x0, x1
+		if !noSpanClip {
+			lo, hi := cv.span(py)
+			if l := math.Floor(lo-0.5) - 2; l > float64(xs) {
+				xs = int(l)
+			}
+			if h := math.Floor(hi-0.5) + 3; h < float64(xe) {
+				xe = int(h)
+			}
+		}
+		for x := xs; x < xe; x++ {
 			in, e0, e1 := cv.at(float64(x)+0.5, py)
 			if !in {
 				continue
