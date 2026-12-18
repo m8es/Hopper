@@ -40,6 +40,17 @@ type Board struct {
 	fmeOn     bool // counting
 	wramIsROM bool
 	wramBank  int
+
+	// MMC5
+	m5       [0x40]byte  // $5100-$513F as written ($513E: the IRQ's line, $513F: IRQ enable)
+	exram    [0x400]byte // $5C00-$5FFF
+	chrMapB  [8]int      // the background's CHR banks with 8x16 sprites
+	prgIsRAM [4]bool     // windows showing work RAM
+	m5Line   byte        // scanline counter
+	m5In     bool        // in frame
+	m5Mul    [2]byte
+	BigSpr   bool `state:"-"` // the PPU's 8x16 sprites (set by the PPU)
+	SprFetch bool `state:"-"` // the PPU is fetching sprites (set by the PPU)
 }
 
 // MirrorMapped: each quarter of the nametables picks its page (ntMap).
@@ -50,7 +61,7 @@ var Supported = map[int]string{
 	0: "NROM", 1: "MMC1", 2: "UxROM", 3: "CNROM", 4: "MMC3", 7: "AxROM",
 	9: "MMC2", 10: "MMC4", 11: "Color Dreams", 34: "BNROM", 66: "GxROM", 71: "Camerica",
 	33: "Taito TC0190", 69: "Sunsoft FME-7", 75: "VRC1", 79: "NINA-003/006", 87: "Jaleco J87",
-	113: "NINA-006 (HES)", 118: "TxSROM", 152: "Bandai 152", 184: "Sunsoft-1", 232: "Camerica Quattro",
+	5: "MMC5", 113: "NINA-006 (HES)", 118: "TxSROM", 152: "Bandai 152", 184: "Sunsoft-1", 232: "Camerica Quattro",
 }
 
 func newBoard(c *Cart) *Board {
@@ -126,6 +137,10 @@ func (b *Board) reset() {
 		b.latch = [2]byte{0xFE, 0xFE}
 	case 79, 113:
 		b.setPRG32(0)
+	case 5:
+		b.m5[0x00] = 3
+		b.m5[0x17] = 0xFF
+		b.mmc5PRG()
 	case 118:
 		b.mmc3R = [8]byte{0, 2, 4, 5, 6, 7, 0, 1}
 		b.mmc3Update(0)
@@ -143,6 +158,9 @@ func (b *Board) Mirroring() int { return b.mirror }
 
 // readPRG reads $6000-$FFFF.
 func (b *Board) readPRG(a uint16) byte {
+	if a >= 0x8000 && b.prgIsRAM[a>>13&3] {
+		return b.WRAM[a&0x1FFF]
+	}
 	if a < 0x8000 {
 		if b.wramIsROM {
 			return b.PRG[b.wramBank+int(a&0x1FFF)]
@@ -167,6 +185,10 @@ func (b *Board) writePRG(a uint16, v byte) {
 		if !b.wramIsROM {
 			b.WRAM[a&0x1FFF] = v
 		}
+		return
+	}
+	if b.prgIsRAM[a>>13&3] {
+		b.WRAM[a&0x1FFF] = v
 		return
 	}
 	switch b.Number {
@@ -229,6 +251,9 @@ func (b *Board) writePRG(a uint16, v byte) {
 
 // readCHR reads the pattern tables ($0000-$1FFF).
 func (b *Board) readCHR(a uint16) byte {
+	if b.Number == 5 && b.BigSpr && !b.SprFetch {
+		return b.CHR[b.chrMapB[a>>10&7]+int(a&0x3FF)]
+	}
 	v := b.CHR[b.chrMap[a>>10&7]+int(a&0x3FF)]
 	if b.Number == 9 || b.Number == 10 {
 		b.mmc2Latch(a)
@@ -424,8 +449,13 @@ func (b *Board) mmc2Latch(a uint16) {
 	b.mmc2Update()
 }
 
-// writeLow takes writes to $4020-$5FFF (the NINA boards' register).
+// writeLow takes writes to $4020-$5FFF (the NINA boards' register,
+// MMC5's registers and ExRAM).
 func (b *Board) writeLow(a uint16, v byte) {
+	if b.Number == 5 {
+		b.mmc5Write(a, v)
+		return
+	}
 	if a&0xE100 != 0x4100 {
 		return
 	}
@@ -551,4 +581,174 @@ func (b *Board) ntPage(a uint16) int {
 		return int(b.ntMap[n])
 	}
 	return n
+}
+
+// --- MMC5 ---
+
+// readLow reads $4020-$5FFF (MMC5's status, multiplier and ExRAM); ok is
+// false where nothing answers.
+func (b *Board) readLow(a uint16) (byte, bool) {
+	if b.Number != 5 {
+		return 0, false
+	}
+	switch {
+	case a == 0x5204:
+		v := byte(0)
+		if b.IRQ {
+			v |= 0x80
+		}
+		if b.m5In {
+			v |= 0x40
+		}
+		b.IRQ = false
+		return v, true
+	case a == 0x5205:
+		return byte(uint16(b.m5Mul[0]) * uint16(b.m5Mul[1])), true
+	case a == 0x5206:
+		return byte(uint16(b.m5Mul[0]) * uint16(b.m5Mul[1]) >> 8), true
+	case a >= 0x5C00 && b.m5[0x04] >= 2:
+		return b.exram[a&0x3FF], true
+	}
+	return 0, false
+}
+
+func (b *Board) mmc5Write(a uint16, v byte) {
+	switch {
+	case a >= 0x5C00:
+		if b.m5[0x04] != 3 {
+			b.exram[a&0x3FF] = v
+		}
+	case a == 0x5205 || a == 0x5206:
+		b.m5Mul[a-0x5205] = v
+	case a >= 0x5100 && a < 0x5140:
+		b.m5[a-0x5100] = v
+		switch r := a - 0x5100; {
+		case r == 0x05:
+			b.mirror = MirrorMapped
+		case r == 0x00 || (r >= 0x13 && r <= 0x17):
+			b.mmc5PRG()
+		case r == 0x01 || (r >= 0x20 && r <= 0x30):
+			b.mmc5CHR(int(r))
+		}
+	case a == 0x5203:
+		b.m5[0x3E] = v // the IRQ's line
+	case a == 0x5204:
+		b.m5[0x3F] = v & 0x80 // IRQ enable
+	}
+}
+
+func (b *Board) mmc5PRG() {
+	r := b.m5[0x14:0x18]
+	set := func(w int, bank byte, size int) { // size in 8 KB windows
+		for i := 0; i < size; i++ {
+			b.prgIsRAM[w+i] = bank&0x80 == 0 && w+i < 3
+			n := int(bank&0x7F)&^(size-1) + i
+			b.setPRG8(w+i, n)
+		}
+	}
+	switch b.m5[0x00] & 3 {
+	case 0:
+		set(0, r[3]|0x80, 4)
+	case 1:
+		set(0, r[1], 2)
+		set(2, r[3]|0x80, 2)
+	case 2:
+		set(0, r[1], 2)
+		set(2, r[2], 1)
+		set(3, r[3]|0x80, 1)
+	case 3:
+		set(0, r[0], 1)
+		set(1, r[1], 1)
+		set(2, r[2], 1)
+		set(3, r[3]|0x80, 1)
+	}
+}
+
+func (b *Board) mmc5CHR(reg int) {
+	hi := int(b.m5[0x30]&3) << 8
+	bank := func(i int) int { return int(b.m5[i]) | hi }
+	mode := b.m5[0x01] & 3
+	// sprites (and 8x8 backgrounds): $5120-$5127
+	switch mode {
+	case 0:
+		b.setCHR(0, 8, bank(0x27))
+	case 1:
+		b.setCHR(0, 4, bank(0x23))
+		b.setCHR(4, 4, bank(0x27))
+	case 2:
+		for i := 0; i < 4; i++ {
+			b.setCHR(i*2, 2, bank(0x21+i*2))
+		}
+	case 3:
+		for i := 0; i < 8; i++ {
+			b.setCHR1(i, bank(0x20+i))
+		}
+	}
+	// the background with 8x16 sprites: $5128-$512B, repeated over both halves
+	keep := b.chrMap
+	switch mode {
+	case 0:
+		b.setCHR(0, 8, bank(0x2B))
+	case 1:
+		b.setCHR(0, 4, bank(0x2B))
+		b.setCHR(4, 4, bank(0x2B))
+	case 2:
+		b.setCHR(0, 2, bank(0x29))
+		b.setCHR(2, 2, bank(0x2B))
+		b.setCHR(4, 2, bank(0x29))
+		b.setCHR(6, 2, bank(0x2B))
+	case 3:
+		for i := 0; i < 8; i++ {
+			b.setCHR1(i, bank(0x28+i&3))
+		}
+	}
+	b.chrMapB, b.chrMap = b.chrMap, keep
+}
+
+// mmc5Line is called at the start of each visible line while rendering.
+func (b *Board) mmc5Line(y int) {
+	if b.Number != 5 {
+		return
+	}
+	if y == 0 {
+		b.m5In, b.m5Line = true, 0
+		b.IRQ = false
+	} else {
+		b.m5Line++
+	}
+	if b.m5Line == b.m5[0x3E] && b.m5[0x3E] != 0 {
+		b.IRQ = true
+	}
+}
+
+// mmc5Frame ends MMC5's frame (vblank, or rendering off).
+func (b *Board) mmc5Frame() { b.m5In = false }
+
+// IRQLine is the board's interrupt output.
+func (b *Board) IRQLine() bool {
+	if b.Number == 5 {
+		return b.IRQ && b.m5[0x3F] != 0
+	}
+	return b.IRQ
+}
+
+// ntRead and ntWrite reach nametable addresses mapped by MMC5 to ExRAM or
+// its fill mode; ok is false for the console's own nametable pages.
+func (b *Board) ntRead(a uint16) (byte, int, bool) {
+	q := int(a>>10) & 3
+	sel := int(b.m5[0x05]>>(q*2)) & 3
+	switch sel {
+	case 0, 1:
+		return 0, sel, false
+	case 2:
+		if b.m5[0x04] <= 1 {
+			return b.exram[a&0x3FF], 0, true
+		}
+		return 0, 0, true
+	}
+	if a&0x3FF < 0x3C0 {
+		return b.m5[0x06], 0, true
+	}
+	c := b.m5[0x07] & 3
+	return c | c<<2 | c<<4 | c<<6, 0, true
 }

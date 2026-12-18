@@ -93,6 +93,9 @@ func (m *Machine) read(a uint16) byte {
 		m.latch[i] = m.latch[i]>>1 | 0x80 // after 8 reads: 1s
 		return v
 	case a < 0x6000:
+		if v, ok := m.Board.readLow(a); ok {
+			return v
+		}
 		return byte(a >> 8) // open bus
 	default:
 		return m.Board.readPRG(a)
@@ -143,7 +146,7 @@ func (m *Machine) runCPU(toDot uint64) {
 		if cur >= target {
 			return
 		}
-		m.CPU.IRQLine = m.APU.FrameIRQ || m.APU.DMC.IRQ || m.Board.IRQ
+		m.CPU.IRQLine = m.APU.FrameIRQ || m.APU.DMC.IRQ || m.Board.IRQLine()
 		n := int(target - cur)
 		if n > 8 {
 			n = 8 // keep the APU and IRQs in step
@@ -179,6 +182,7 @@ func (m *Machine) RunFrame() {
 				m.Board.Scanline()
 			}
 		case line == 241:
+			m.Board.mmc5Frame()
 			m.runCPU(start + 1)
 			p.Status |= 0x80
 			if p.Ctrl&0x80 != 0 {

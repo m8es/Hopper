@@ -31,6 +31,13 @@ func (m *Machine) ppuRead(a uint16) byte {
 	case a < 0x2000:
 		return m.Board.readCHR(a)
 	case a < 0x3F00:
+		if m.Board.Number == 5 {
+			v, page, ok := m.Board.ntRead(a)
+			if ok {
+				return v
+			}
+			return m.PPU.NT[page][a&0x3FF]
+		}
 		return m.PPU.NT[m.Board.ntPage(a)][a&0x3FF]
 	default:
 		return m.PPU.Pal[palIndex(a)]
@@ -43,6 +50,14 @@ func (m *Machine) ppuWrite(a uint16, v byte) {
 	case a < 0x2000:
 		m.Board.writeCHR(a, v)
 	case a < 0x3F00:
+		if m.Board.Number == 5 {
+			if _, page, ok := m.Board.ntRead(a); !ok {
+				m.PPU.NT[page][a&0x3FF] = v
+			} else if m.Board.m5[0x05]>>(int(a>>10&3)*2)&3 == 2 && m.Board.m5[0x04] <= 1 {
+				m.Board.exram[a&0x3FF] = v
+			}
+			return
+		}
 		m.PPU.NT[m.Board.ntPage(a)][a&0x3FF] = v
 	default:
 		m.PPU.Pal[palIndex(a)] = v & 0x3F
@@ -175,6 +190,8 @@ func (m *Machine) renderLine(y int, lineStart uint64) {
 		}
 		return
 	}
+	m.Board.BigSpr = p.Ctrl&0x20 != 0
+	m.Board.mmc5Line(y)
 	if p.Mask&8 != 0 {
 		v := p.v
 		fineY := v >> 12 & 7
@@ -214,6 +231,8 @@ func (m *Machine) renderLine(y int, lineStart uint64) {
 	var front [256]bool // in front of the background
 	var zero [256]bool  // sprite 0's pixels
 	if p.Mask&0x10 != 0 {
+		m.Board.SprFetch = true
+		defer func() { m.Board.SprFetch = false }()
 		h := 8
 		if p.Ctrl&0x20 != 0 {
 			h = 16
