@@ -972,6 +972,6 @@ func (m *Machine) dpWrite(n, v uint32) {
 // spDoneDelay is how long (in processor cycles) the RSP's interrupt comes
 // after its BREAK. Raised at once, from inside the RSP's run, it reaches
 // some schedulers before they have taken in the task's start (Hydro
-// Thunder then asks a finished task to yield and waits forever; Banjo-
-// Kazooie and Pokemon Stadium 2 stall the same way).
+// Thunder then asks a finished task to yield and waits forever, and
+// Banjo-Kazooie stalls after its first frames).
 const spDoneDelay = 3000
