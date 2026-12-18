@@ -120,6 +120,7 @@ type Session struct {
 	core     *frameCoreRun // set when the session runs a FrameCore (console.go)
 	cdisp    consoleDisp   // how evenly the pictures reach the screen (display.go)
 	iq       *iquestCore   // set when the session is an iQuest
+	n64      *n64Core      // set when the session is a Nintendo 64
 	zp       *zippityCore  // set when the session is a Zippity
 	offWhy   string        // why the console stopped by itself, when it says more than "switched itself off"
 	offFine  bool          // and that stop was a normal one (a game that closed itself): not a problem

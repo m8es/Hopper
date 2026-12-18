@@ -226,6 +226,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.vfKey(vk, down) {
 		return true
 	}
+	if a.n64Key(vk, down) {
+		return true
+	}
 	if a.scKey(vk, down) {
 		return true
 	}
@@ -673,6 +676,18 @@ func (a *App) PadState(in PadInput) {
 		}
 		a.padBits = bits
 		return
+	}
+	if s := a.Sess; s != nil && s.IsN64() {
+		// the controller is the N64's: it plays the game directly
+		if a.PlayOpen {
+			s.N64Pad(in.Connected, n64PadButtons(in), stick80(in.LX), stick80(in.LY))
+		} else {
+			s.N64Pad(false, 0, 0, 0)
+		}
+		a.padBits = bits &^ (1<<padLT | 1<<padRT)
+		if in.Buttons&0x0020 == 0 { // Back still opens the menu
+			return
+		}
 	}
 	if s := a.Sess; s != nil && s.IsSmartCycle() {
 		// a racing game's controls: the right trigger pedals, the left
@@ -1632,6 +1647,70 @@ func (a *App) vfKey(vk uint32, down bool) bool {
 	a.testKeySent("V.Flash", name, down)
 	a.Sess.VFlashButton(name, down)
 	return true
+}
+
+// n64Key passes the PC keyboard to a Nintendo 64 game: arrows lean the
+// stick, X is A, C B, Z Z, Enter Start, Q L, E R, I J K L the C buttons
+// and T F G H the d-pad.
+func (a *App) n64Key(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsN64() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		'X': "a", 'C': "b", 'Z': "z", 0x0d: "start", 'Q': "l", 'E': "r",
+		'I': "cup", 'K': "cdown", 'J': "cleft", 'L': "cright",
+		'T': "dup", 'G': "ddown", 'F': "dleft", 'H': "dright"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Nintendo 64", name, down)
+	a.Sess.N64Key(name, down)
+	return true
+}
+
+// n64PadButtons maps a PC controller to the N64's buttons: A A, X B, B C
+// down, Y C left, the triggers Z, the bumpers L and R, Start Start, the
+// right stick the C buttons and the d-pad the d-pad.
+func n64PadButtons(in PadInput) uint16 {
+	var b uint16
+	set := func(on bool, v uint16) {
+		if on {
+			b |= v
+		}
+	}
+	x := in.Buttons
+	set(x&0x1000 != 0, 0x8000)            // A
+	set(x&0x4000 != 0, 0x4000)            // X: B
+	set(x&0x2000 != 0, 0x0004)            // B: C down
+	set(x&0x8000 != 0, 0x0002)            // Y: C left
+	set(in.LT > 60 || in.RT > 60, 0x2000) // Z
+	set(x&0x0010 != 0, 0x1000)            // Start
+	set(x&0x0100 != 0, 0x0020)            // LB: L
+	set(x&0x0200 != 0, 0x0010)            // RB: R
+	set(x&0x0001 != 0, 0x0800)            // d-pad
+	set(x&0x0002 != 0, 0x0400)
+	set(x&0x0004 != 0, 0x0200)
+	set(x&0x0008 != 0, 0x0100)
+	const dead = 16000
+	set(in.RY > dead, 0x0008)
+	set(in.RY < -dead, 0x0004)
+	set(in.RX < -dead, 0x0002)
+	set(in.RX > dead, 0x0001)
+	return b
+}
+
+// stick80 turns an XInput stick axis into the N64's range (about ±80).
+func stick80(v int16) int8 {
+	f := float64(v) / 32767 * 85
+	if f > 80 {
+		f = 80
+	} else if f < -80 {
+		f = -80
+	}
+	if f > -6 && f < 6 { // the dead zone
+		f = 0
+	}
+	return int8(f)
 }
 
 // scKey passes the PC keyboard to a Smart Cycle game as the bike: Up

@@ -1,0 +1,191 @@
+package emu
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"leapemu/systems/lf2000"
+	"leapemu/systems/n64"
+)
+
+// n64Core is a running Nintendo 64 on emu.FrameCore.
+type n64Core struct {
+	m    *n64.Machine
+	save string // where the cartridge's save memory is kept
+
+	mu    sync.Mutex
+	keys  map[string]bool // keyboard
+	pad   n64.Pad         // the PC controller
+	padOn bool
+}
+
+// N64CartOK checks that a file looks like a Nintendo 64 cartridge image.
+func N64CartOK(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".z64", ".n64", ".v64", ".rom":
+	default:
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b := make([]byte, 4)
+	if _, err := f.Read(b); err != nil {
+		return false
+	}
+	switch uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]) {
+	case 0x80371240, 0x37804012, 0x40123780:
+		return true
+	}
+	return false
+}
+
+// N64CartTitle is the name in a cartridge's header.
+func N64CartTitle(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b := make([]byte, 0x40)
+	if _, err := f.Read(b); err != nil {
+		return ""
+	}
+	norm, err := n64.NormalizeROM(append(b, make([]byte, 0x1000)...))
+	if err != nil {
+		return ""
+	}
+	name := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r >= 0x7F {
+			return -1
+		}
+		return r
+	}, string(norm[0x20:0x34])))
+	return name
+}
+
+// StartN64 turns on a Nintendo 64 with the cartridge at cart; its save
+// memory is kept in storeDir.
+func StartN64(storeDir, cart string) (*Session, error) {
+	if cart == "" {
+		return nil, errors.New("choose a cartridge: the Nintendo 64 does nothing without one")
+	}
+	rom, err := os.ReadFile(cart)
+	if err != nil {
+		return nil, err
+	}
+	m, err := n64.New(rom)
+	if err != nil {
+		return nil, err
+	}
+	c := &n64Core{m: m, keys: map[string]bool{}}
+	if storeDir != "" {
+		os.MkdirAll(storeDir, 0o755)
+		c.save = filepath.Join(storeDir, strings.TrimSuffix(filepath.Base(cart), filepath.Ext(cart))+".sav")
+		if b, err := os.ReadFile(c.save); err == nil {
+			m.Save.Load(b)
+		}
+	}
+	s := StartFrameCore(c, filepath.Base(cart))
+	s.n64 = c
+	return s, nil
+}
+
+func (c *n64Core) RunFrame() {
+	c.mu.Lock()
+	c.m.Pads[0] = c.input()
+	c.mu.Unlock()
+	c.m.RunFrame()
+}
+
+func (c *n64Core) TakeAudio() []byte { return c.m.TakeAudio() }
+
+func (c *n64Core) Screen(dst []byte) ([]byte, int, int) { return c.m.Screen(dst) }
+
+// Button: the play bar's arrows lean the stick.
+func (c *n64Core) Button(b lf2000.Button, down bool) {
+	if n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left", lf2000.BtnRight: "right", lf2000.BtnHome: "start"}[b]; n != "" {
+		c.mu.Lock()
+		c.keys[n] = down
+		c.mu.Unlock()
+	}
+}
+
+func (c *n64Core) Touch(x, y int, down bool) {}
+
+func (c *n64Core) Keep() {
+	if c.save == "" || !c.m.Save.Dirty {
+		return
+	}
+	c.m.Save.Dirty = false
+	b := c.m.Save.Bytes()
+	writeStateFile(c.save, func(f *os.File) error { _, err := f.Write(b); return err })
+}
+
+// n64Buttons are the controller's buttons by name, as the console reads them.
+var n64Buttons = map[string]uint16{
+	"a": 0x8000, "b": 0x4000, "z": 0x2000, "start": 0x1000,
+	"dup": 0x0800, "ddown": 0x0400, "dleft": 0x0200, "dright": 0x0100,
+	"l": 0x0020, "r": 0x0010, "cup": 0x0008, "cdown": 0x0004, "cleft": 0x0002, "cright": 0x0001,
+}
+
+// input merges the keyboard and the PC controller into the console's
+// first controller.
+func (c *n64Core) input() n64.Pad {
+	p := n64.Pad{Connected: true}
+	if c.padOn {
+		p = c.pad
+		p.Connected = true
+	}
+	for k, on := range c.keys {
+		if on {
+			p.Buttons |= n64Buttons[k]
+		}
+	}
+	if c.keys["left"] {
+		p.X = -80
+	}
+	if c.keys["right"] {
+		p.X = 80
+	}
+	if c.keys["up"] {
+		p.Y = 80
+	}
+	if c.keys["down"] {
+		p.Y = -80
+	}
+	return p
+}
+
+// IsN64 reports whether this session is a Nintendo 64.
+func (s *Session) IsN64() bool { return s.n64 != nil }
+
+// N64Key presses or lets go of a controller button by name ("a", "b", "z",
+// "start", "l", "r", "dup".."dright", "cup".."cright") or leans the stick
+// ("up", "down", "left", "right") from the keyboard.
+func (s *Session) N64Key(name string, down bool) {
+	if s.n64 == nil {
+		return
+	}
+	s.n64.mu.Lock()
+	s.n64.keys[name] = down
+	s.n64.mu.Unlock()
+}
+
+// N64Pad sets the first controller from the PC's controller: buttons as
+// the console reads them and the stick (-80..80, up positive); on false,
+// the keyboard alone plays.
+func (s *Session) N64Pad(on bool, buttons uint16, x, y int8) {
+	if s.n64 == nil {
+		return
+	}
+	s.n64.mu.Lock()
+	s.n64.padOn = on
+	s.n64.pad = n64.Pad{Connected: true, Buttons: buttons, X: x, Y: y}
+	s.n64.mu.Unlock()
+}

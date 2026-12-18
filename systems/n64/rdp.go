@@ -1,0 +1,881 @@
+package n64
+
+import (
+	"encoding/binary"
+)
+
+// RDP is the Reality Display Processor: it takes 64-bit commands (from
+// RDRAM, or from the RSP's data memory) and draws triangles and rectangles
+// into the colour image, with textures from its 4 KB texture memory
+// (TMEM), the colour combiner, the blender and the Z buffer. Drawn in
+// software, a pixel at a time.
+type RDP struct {
+	m *Machine
+
+	tmem [0x1000]byte
+
+	other   uint64 // set other modes
+	combine uint64
+
+	fillColor, fogColor, blendColor, primColor, envColor [4]int32 // r, g, b, a (fill: raw)
+	fillRaw                                              uint32
+	primZ, primDZ                                        uint32
+	primLOD                                              int32
+	keyCenter, keyScale                                  [3]int32
+	convert                                              [6]int32
+
+	sxh, syh, sxl, syl int32 // scissor (10.2)
+
+	colorAddr, colorWidth, colorSize, colorFmt uint32
+	zAddr                                      uint32
+	texAddr, texWidth, texSize, texFmt         uint32
+
+	tiles [8]tile
+
+	cmdBuf []uint64
+}
+
+type tile struct {
+	fmt, size, line, tmem, pal   uint32
+	ct, mt, cs, ms               bool
+	maskT, shiftT, maskS, shiftS uint32
+	sl, tl, sh, th               int32 // 10.2
+}
+
+func (d *RDP) reset() {
+	m := d.m
+	*d = RDP{m: m}
+}
+
+// Run takes the commands from DP_CURRENT to DP_END.
+func (d *RDP) Run() {
+	m := d.m
+	if m.dpStatus&2 != 0 { // frozen
+		return
+	}
+	for m.dpCur < m.dpEnd {
+		var w uint64
+		if m.dpStatus&1 != 0 { // from DMEM
+			w = binary.BigEndian.Uint64(m.DMEM[m.dpCur&0xFF8:])
+		} else if int(m.dpCur)+8 <= len(m.RDRAM) {
+			w = binary.BigEndian.Uint64(m.RDRAM[m.dpCur:])
+		}
+		m.dpCur += 8
+		d.cmdBuf = append(d.cmdBuf, w)
+		need := cmdLen[d.cmdBuf[0]>>56&0x3F]
+		if len(d.cmdBuf) >= need {
+			d.command(d.cmdBuf)
+			d.cmdBuf = d.cmdBuf[:0]
+		}
+	}
+	m.dpStatus |= 0x80 // ready
+}
+
+// cmdLen is each command's length in 64-bit words.
+var cmdLen [64]int
+
+func init() {
+	for i := range cmdLen {
+		cmdLen[i] = 1
+	}
+	for i := 8; i < 16; i++ {
+		n := 4
+		if i&4 != 0 {
+			n += 8
+		}
+		if i&2 != 0 {
+			n += 8
+		}
+		if i&1 != 0 {
+			n += 2
+		}
+		cmdLen[i] = n
+	}
+	cmdLen[0x24], cmdLen[0x25] = 2, 2
+}
+
+func (d *RDP) command(c []uint64) {
+	w := c[0]
+	switch w >> 56 & 0x3F {
+	case 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F:
+		d.triangle(c)
+	case 0x24, 0x25:
+		d.texRect(c[0], c[1], w>>56&0x3F == 0x25)
+	case 0x29: // sync full
+		d.m.raise(miDP)
+	case 0x2A: // key GB
+		d.keyCenter[1], d.keyScale[1] = int32(w>>24&0xFF), int32(w>>16&0xFF)
+		d.keyCenter[2], d.keyScale[2] = int32(w>>8&0xFF), int32(w&0xFF)
+	case 0x2B:
+		d.keyCenter[0], d.keyScale[0] = int32(w>>8&0xFF), int32(w&0xFF)
+	case 0x2C:
+		for i := 0; i < 6; i++ {
+			d.convert[i] = int32(int64(w<<(10+9*uint(i))) >> 55)
+		}
+	case 0x2D:
+		d.sxh, d.syh = int32(w>>44&0xFFF), int32(w>>32&0xFFF)
+		d.sxl, d.syl = int32(w>>12&0xFFF), int32(w&0xFFF)
+	case 0x2E:
+		d.primZ, d.primDZ = uint32(w>>16&0xFFFF), uint32(w&0xFFFF)
+	case 0x2F:
+		d.other = w
+	case 0x30:
+		d.loadTLUT(w)
+	case 0x32:
+		t := &d.tiles[w>>24&7]
+		t.sl, t.tl = int32(w>>44&0xFFF), int32(w>>32&0xFFF)
+		t.sh, t.th = int32(w>>12&0xFFF), int32(w&0xFFF)
+	case 0x33:
+		d.loadBlock(w)
+	case 0x34:
+		d.loadTile(w)
+	case 0x35:
+		t := &d.tiles[w>>24&7]
+		t.fmt, t.size = uint32(w>>53&7), uint32(w>>51&3)
+		t.line, t.tmem = uint32(w>>41&0x1FF), uint32(w>>32&0x1FF)
+		t.pal = uint32(w >> 20 & 15)
+		t.ct, t.mt = w>>19&1 != 0, w>>18&1 != 0
+		t.maskT, t.shiftT = uint32(w>>14&15), uint32(w>>10&15)
+		t.cs, t.ms = w>>9&1 != 0, w>>8&1 != 0
+		t.maskS, t.shiftS = uint32(w>>4&15), uint32(w&15)
+	case 0x36:
+		d.fillRect(w)
+	case 0x37:
+		d.fillRaw = uint32(w)
+	case 0x38:
+		d.fogColor = rgba32(uint32(w))
+	case 0x39:
+		d.blendColor = rgba32(uint32(w))
+	case 0x3A:
+		d.primColor = rgba32(uint32(w))
+		d.primLOD = int32(w >> 32 & 0xFF)
+	case 0x3B:
+		d.envColor = rgba32(uint32(w))
+	case 0x3C:
+		d.combine = w
+	case 0x3D:
+		d.texFmt, d.texSize = uint32(w>>53&7), uint32(w>>51&3)
+		d.texWidth, d.texAddr = uint32(w>>32&0x3FF)+1, uint32(w&0xFFFFFF)
+	case 0x3E:
+		d.zAddr = uint32(w & 0xFFFFFF)
+	case 0x3F:
+		d.colorFmt, d.colorSize = uint32(w>>53&7), uint32(w>>51&3)
+		d.colorWidth, d.colorAddr = uint32(w>>32&0x3FF)+1, uint32(w&0xFFFFFF)
+	}
+}
+
+func rgba32(v uint32) [4]int32 {
+	return [4]int32{int32(v >> 24), int32(v >> 16 & 0xFF), int32(v >> 8 & 0xFF), int32(v & 0xFF)}
+}
+
+func (d *RDP) cycleType() uint64 { return d.other >> 52 & 3 }
+
+// --- memory ---
+
+func (d *RDP) rd8(a uint32) byte {
+	a &= 0xFFFFFF
+	if int(a) < len(d.m.RDRAM) {
+		return d.m.RDRAM[a]
+	}
+	return 0
+}
+
+func (d *RDP) rd16(a uint32) uint16 { return uint16(d.rd8(a))<<8 | uint16(d.rd8(a+1)) }
+
+func (d *RDP) wr16(a uint32, v uint16) {
+	a &= 0xFFFFFF
+	if int(a)+2 <= len(d.m.RDRAM) {
+		binary.BigEndian.PutUint16(d.m.RDRAM[a:], v)
+	}
+}
+
+func (d *RDP) wr32(a uint32, v uint32) {
+	a &= 0xFFFFFF
+	if int(a)+4 <= len(d.m.RDRAM) {
+		binary.BigEndian.PutUint32(d.m.RDRAM[a:], v)
+	}
+}
+
+// --- texture loading ---
+
+func (d *RDP) loadTLUT(w uint64) {
+	t := &d.tiles[w>>24&7]
+	sl, tl := uint32(w>>44&0xFFF)>>2, uint32(w>>32&0xFFF)>>2
+	sh := uint32(w>>12&0xFFF) >> 2
+	n := sh - sl + 1
+	src := d.texAddr + (tl*d.texWidth+sl)*2
+	base := t.tmem * 8
+	for i := uint32(0); i < n && i < 256; i++ {
+		v := d.rd16(src + i*2)
+		for k := uint32(0); k < 4; k++ { // each entry four times, as the hardware does
+			o := (base + i*8 + k*2) & 0xFFF
+			d.tmem[o], d.tmem[o+1] = byte(v>>8), byte(v)
+		}
+	}
+}
+
+func (d *RDP) loadBlock(w uint64) {
+	t := &d.tiles[w>>24&7]
+	sl, tl := uint32(w>>44&0xFFF), uint32(w>>32&0xFFF)
+	sh, dxt := uint32(w>>12&0xFFF), uint32(w&0xFFF)
+	t.sl, t.tl, t.sh, t.th = int32(sl<<2), int32(tl<<2), int32(sh<<2), int32(dxt)
+	bpp := texelBits(d.texSize)
+	bytes := ((sh-sl+1)*bpp + 7) / 8
+	src := d.texAddr + (tl*d.texWidth+sl)*bpp/8
+	words := (bytes + 7) / 8
+	base := t.tmem * 8
+	acc := uint32(0)
+	for i := uint32(0); i < words; i++ {
+		odd := (acc>>11)&1 != 0
+		for k := uint32(0); k < 8; k++ {
+			o := base + i*8 + k
+			if odd {
+				o ^= 4
+			}
+			if d.texSize == 3 { // 32-bit: red/green in the low half, blue/alpha in the high
+				continue
+			}
+			d.tmem[o&0xFFF] = d.rd8(src + i*8 + k)
+		}
+		if d.texSize == 3 {
+			for k := uint32(0); k < 8; k += 4 {
+				o := (base/2 + i*4 + k/2)
+				if odd {
+					o ^= 2
+				}
+				p := src + i*8 + k
+				d.tmem[o&0x7FF], d.tmem[(o+1)&0x7FF] = d.rd8(p), d.rd8(p+1)
+				d.tmem[0x800|o&0x7FF], d.tmem[0x800|(o+1)&0x7FF] = d.rd8(p+2), d.rd8(p+3)
+			}
+		}
+		acc += dxt
+	}
+}
+
+func (d *RDP) loadTile(w uint64) {
+	t := &d.tiles[w>>24&7]
+	sl, tl := uint32(w>>44&0xFFF), uint32(w>>32&0xFFF)
+	sh, th := uint32(w>>12&0xFFF), uint32(w&0xFFF)
+	t.sl, t.tl, t.sh, t.th = int32(sl), int32(tl), int32(sh), int32(th)
+	sl, tl, sh, th = sl>>2, tl>>2, sh>>2, th>>2
+	bpp := texelBits(d.texSize)
+	base := t.tmem * 8
+	for y := tl; y <= th; y++ {
+		row := base + (y-tl)*t.line*8
+		if d.texSize == 3 {
+			for x := sl; x <= sh; x++ {
+				p := d.texAddr + (y*d.texWidth+x)*4
+				o := row/2 + (x-sl)*2
+				if (y-tl)&1 != 0 {
+					o ^= 2
+				}
+				d.tmem[o&0x7FF], d.tmem[(o+1)&0x7FF] = d.rd8(p), d.rd8(p+1)
+				d.tmem[0x800|o&0x7FF], d.tmem[0x800|(o+1)&0x7FF] = d.rd8(p+2), d.rd8(p+3)
+			}
+			continue
+		}
+		n := ((sh-sl+1)*bpp + 7) / 8
+		src := d.texAddr + (y*d.texWidth+sl)*bpp/8
+		for i := uint32(0); i < n; i++ {
+			o := row + i
+			if (y-tl)&1 != 0 {
+				o ^= 4
+			}
+			d.tmem[o&0xFFF] = d.rd8(src + i)
+		}
+	}
+}
+
+func texelBits(size uint32) uint32 { return 4 << size }
+
+// --- texture sampling ---
+
+// texel reads texel (s, t) of tile tn (whole texels, after wrapping) as
+// r, g, b, a.
+func (d *RDP) texel(tn uint32, s, t int32) [4]int32 {
+	tl := &d.tiles[tn&7]
+	s, t = wrapCoord(s, tl.maskS, tl.ms, tl.cs, tl.sl, tl.sh), wrapCoord(t, tl.maskT, tl.mt, tl.ct, tl.tl, tl.th)
+	base := tl.tmem*8 + uint32(t)*tl.line*8
+	odd := uint32(t&1) * 4
+	tlut := d.other>>47&1 != 0
+	switch tl.size {
+	case 0: // 4-bit
+		o := (base + uint32(s)/2) ^ odd
+		b := d.tmem[o&0xFFF]
+		v := b >> 4
+		if s&1 != 0 {
+			v = b & 15
+		}
+		if tlut || tl.fmt == 2 {
+			return d.palette(tl.pal<<4 | uint32(v))
+		}
+		switch tl.fmt {
+		case 3: // IA4
+			i := int32(v>>1) * 255 / 7
+			return [4]int32{i, i, i, int32(v&1) * 255}
+		default: // I4
+			i := int32(v) * 17
+			return [4]int32{i, i, i, i}
+		}
+	case 1: // 8-bit
+		o := (base + uint32(s)) ^ odd
+		v := d.tmem[o&0xFFF]
+		if tlut || tl.fmt == 2 {
+			return d.palette(uint32(v))
+		}
+		switch tl.fmt {
+		case 3: // IA8
+			i := int32(v>>4) * 17
+			return [4]int32{i, i, i, int32(v&15) * 17}
+		default: // I8
+			i := int32(v)
+			return [4]int32{i, i, i, i}
+		}
+	case 2: // 16-bit
+		o := (base + uint32(s)*2) ^ odd
+		v := uint16(d.tmem[o&0xFFF])<<8 | uint16(d.tmem[(o+1)&0xFFF])
+		if tlut && tl.fmt == 2 {
+			return d.palette(uint32(v >> 8))
+		}
+		if tl.fmt == 3 { // IA16
+			i := int32(v >> 8)
+			return [4]int32{i, i, i, int32(v & 0xFF)}
+		}
+		return rgba16(v)
+	default: // 32-bit: split halves
+		o := (base/2 + uint32(s)*2) ^ (odd / 2)
+		rg := uint16(d.tmem[o&0x7FF])<<8 | uint16(d.tmem[(o+1)&0x7FF])
+		ba := uint16(d.tmem[0x800|o&0x7FF])<<8 | uint16(d.tmem[0x800|(o+1)&0x7FF])
+		return [4]int32{int32(rg >> 8), int32(rg & 0xFF), int32(ba >> 8), int32(ba & 0xFF)}
+	}
+}
+
+func (d *RDP) palette(i uint32) [4]int32 {
+	o := (0x800 + (i&0xFF)*8) & 0xFFF
+	v := uint16(d.tmem[o])<<8 | uint16(d.tmem[o+1])
+	if d.other>>46&1 != 0 { // IA16
+		c := int32(v >> 8)
+		return [4]int32{c, c, c, int32(v & 0xFF)}
+	}
+	return rgba16(v)
+}
+
+func rgba16(v uint16) [4]int32 {
+	r, g, b := int32(v>>11&31), int32(v>>6&31), int32(v>>1&31)
+	return [4]int32{r<<3 | r>>2, g<<3 | g>>2, b<<3 | b>>2, int32(v&1) * 255}
+}
+
+// wrapCoord wraps, mirrors or clamps a texel coordinate (lo, hi in 10.2).
+func wrapCoord(v int32, mask uint32, mirror, clamp bool, lo, hi int32) int32 {
+	if clamp || mask == 0 {
+		max := (hi - lo) >> 2
+		if clamp {
+			if v < 0 {
+				v = 0
+			} else if v > max {
+				v = max
+			}
+		}
+	}
+	if mask != 0 {
+		m := int32(1)<<mask - 1
+		if mirror && v&(m+1) != 0 {
+			v = m - v&m
+		} else {
+			v &= m
+		}
+	}
+	if v < 0 {
+		v = 0
+	}
+	return v
+}
+
+// sample takes the texture at s, t (10.5 texel coordinates, before the
+// tile's shift and origin) from tile tn: one texel, or four blended.
+func (d *RDP) sample(tn uint32, s, t int32) [4]int32 {
+	tl := &d.tiles[tn&7]
+	s = shiftCoord(s, tl.shiftS) - tl.sl<<3
+	t = shiftCoord(t, tl.shiftT) - tl.tl<<3
+	if d.other>>45&1 == 0 || d.cycleType() >= 2 { // point sampling
+		return d.texel(tn, s>>5, t>>5)
+	}
+	s -= 16
+	t -= 16
+	s0, t0 := s>>5, t>>5
+	fs, ft := s&31, t&31
+	a, b := d.texel(tn, s0, t0), d.texel(tn, s0+1, t0)
+	c, e := d.texel(tn, s0, t0+1), d.texel(tn, s0+1, t0+1)
+	var out [4]int32
+	for i := 0; i < 4; i++ {
+		top := a[i]*(32-fs) + b[i]*fs
+		bot := c[i]*(32-fs) + e[i]*fs
+		out[i] = (top*(32-ft) + bot*ft) >> 10
+	}
+	return out
+}
+
+func shiftCoord(v int32, sh uint32) int32 {
+	switch {
+	case sh == 0:
+		return v
+	case sh <= 10:
+		return v >> sh
+	}
+	return v << (16 - sh)
+}
+
+// --- the pixel pipeline ---
+
+type pixel struct {
+	shade [4]int32
+	tex0  [4]int32
+	tex1  [4]int32
+	z     uint32
+}
+
+func clamp8(v int32) int32 {
+	if v < 0 {
+		return 0
+	}
+	if v > 255 {
+		return 255
+	}
+	return v
+}
+
+// combineCycle runs one cycle of the colour combiner.
+func (d *RDP) combineCycle(p *pixel, comb [4]int32, cycle int) [4]int32 {
+	w := d.combine
+	var aR, cR, bR, dR, aA, cA, bA, dA uint64
+	if cycle == 0 {
+		aR, cR, aA, cA = w>>52&15, w>>47&31, w>>44&7, w>>41&7
+		bR, dR, bA, dA = w>>28&15, w>>15&7, w>>12&7, w>>9&7
+	} else {
+		aR, cR, aA, cA = w>>37&15, w>>32&31, w>>21&7, w>>18&7
+		bR, dR, bA, dA = w>>24&15, w>>6&7, w>>3&7, w&7
+	}
+	src := func(n uint64) [4]int32 {
+		switch n {
+		case 0:
+			return comb
+		case 1:
+			return p.tex0
+		case 2:
+			return p.tex1
+		case 3:
+			return d.primColor
+		case 4:
+			return p.shade
+		case 5:
+			return d.envColor
+		}
+		return [4]int32{}
+	}
+	var a, b, c, dd [4]int32
+	switch {
+	case aR < 6:
+		a = src(aR)
+	case aR == 6:
+		a = [4]int32{255, 255, 255, 255}
+	}
+	switch {
+	case bR < 6:
+		b = src(bR)
+	case bR == 6:
+		b = [4]int32{d.keyCenter[0], d.keyCenter[1], d.keyCenter[2], 0}
+	}
+	switch {
+	case cR < 6:
+		c = src(cR)
+	case cR == 6:
+		c = [4]int32{d.keyScale[0], d.keyScale[1], d.keyScale[2], 0}
+	case cR == 7:
+		x := comb[3]
+		c = [4]int32{x, x, x, x}
+	case cR >= 8 && cR <= 12:
+		x := src(cR - 7)[3]
+		c = [4]int32{x, x, x, x}
+	case cR == 13:
+		c = [4]int32{255, 255, 255, 255} // LOD fraction
+	case cR == 14:
+		c = [4]int32{d.primLOD, d.primLOD, d.primLOD, d.primLOD}
+	}
+	switch {
+	case dR < 6:
+		dd = src(dR)
+	case dR == 6:
+		dd = [4]int32{255, 255, 255, 255}
+	}
+	asrc := func(n uint64, isC bool) int32 {
+		switch n {
+		case 0:
+			if isC {
+				return 255 // LOD fraction (no mipmaps: the full texel)
+			}
+			return comb[3]
+		case 6:
+			if isC {
+				return d.primLOD
+			}
+			return 255
+		case 7:
+			return 0
+		}
+		return src(n)[3]
+	}
+	var out [4]int32
+	for i := 0; i < 3; i++ {
+		out[i] = clamp8((a[i]-b[i])*(c[i]+c[i]>>7)/256 + dd[i])
+	}
+	ca := asrc(cA, true)
+	out[3] = clamp8((asrc(aA, false)-asrc(bA, false))*(ca+ca>>7)/256 + asrc(dA, false))
+	return out
+}
+
+func (d *RDP) readColor(x, y uint32) [4]int32 {
+	if d.colorSize == 3 {
+		a := d.colorAddr + (y*d.colorWidth+x)*4
+		return [4]int32{int32(d.rd8(a)), int32(d.rd8(a + 1)), int32(d.rd8(a + 2)), int32(d.rd8(a + 3))}
+	}
+	v := d.rd16(d.colorAddr + (y*d.colorWidth+x)*2)
+	c := rgba16(v)
+	return c
+}
+
+func (d *RDP) writeColor(x, y uint32, c [4]int32) {
+	if d.colorSize == 3 {
+		d.wr32(d.colorAddr+(y*d.colorWidth+x)*4, uint32(c[0])<<24|uint32(c[1])<<16|uint32(c[2])<<8|uint32(c[3]))
+		return
+	}
+	v := uint16(c[0]>>3)<<11 | uint16(c[1]>>3)<<6 | uint16(c[2]>>3)<<1
+	if c[3] >= 128 || d.other>>8&3 != 0 {
+		v |= 1
+	}
+	d.wr16(d.colorAddr+(y*d.colorWidth+x)*2, v)
+}
+
+// shadePixel runs the combiner, the tests and the blender for one pixel
+// and writes it.
+func (d *RDP) shadePixel(x, y uint32, p *pixel) {
+	o := d.other
+	two := d.cycleType() == 1
+	if o>>4&1 != 0 && d.zAddr != 0 { // Z compare
+		old := uint32(d.rd16(d.zAddr + (y*d.colorWidth+x)*2))
+		if p.z>>2 > old && o>>10&3 != 3 {
+			return
+		}
+	}
+	// one-cycle mode uses the second cycle's combiner settings
+	var c [4]int32
+	if two {
+		c = d.combineCycle(p, d.combineCycle(p, [4]int32{}, 0), 1)
+	} else {
+		c = d.combineCycle(p, [4]int32{}, 1)
+	}
+	if o&1 != 0 { // alpha compare
+		th := d.blendColor[3]
+		if o>>1&1 != 0 {
+			th = 128
+		}
+		if c[3] < th || c[3] == 0 {
+			return
+		}
+	}
+	if o>>5&1 != 0 && d.zAddr != 0 {
+		z := p.z >> 2
+		if z > 0xFFFF {
+			z = 0xFFFF
+		}
+		d.wr16(d.zAddr+(y*d.colorWidth+x)*2, uint16(z))
+	}
+	out := d.blend(x, y, c, p, 0)
+	if two {
+		out = d.blend(x, y, out, p, 1)
+	}
+	d.writeColor(x, y, out)
+}
+
+func (d *RDP) blend(x, y uint32, in [4]int32, p *pixel, cycle int) [4]int32 {
+	o := d.other
+	sh := uint(30 - 2*cycle)
+	pm, am, mm, bm := o>>sh&3, o>>(sh-4)&3, o>>(sh-8)&3, o>>(sh-12)&3
+	forceBlend := o>>14&1 != 0
+	var mem [4]int32
+	if pm == 1 || mm == 1 || bm == 1 {
+		mem = d.readColor(x, y)
+	}
+	col := func(n uint64) [4]int32 {
+		switch n {
+		case 0:
+			return in
+		case 1:
+			return mem
+		case 2:
+			return d.blendColor
+		}
+		return d.fogColor
+	}
+	var a int32
+	switch am {
+	case 0:
+		a = in[3]
+	case 1:
+		a = d.fogColor[3]
+	case 2:
+		a = p.shade[3]
+	}
+	var b int32
+	switch bm {
+	case 0:
+		b = 255 - a
+	case 1:
+		b = 255 // memory coverage: full
+	case 2:
+		b = 255
+	}
+	if !forceBlend {
+		return col(pm)
+	}
+	P, M := col(pm), col(mm)
+	sum := a + b
+	if sum == 0 {
+		return P
+	}
+	var out [4]int32
+	for i := 0; i < 3; i++ {
+		out[i] = clamp8((P[i]*a + M[i]*b) / sum)
+	}
+	out[3] = in[3]
+	return out
+}
+
+// --- rectangles ---
+
+func (d *RDP) scissor(x0, y0, x1, y1 int32) (int32, int32, int32, int32) {
+	if x0 < d.sxh {
+		x0 = d.sxh
+	}
+	if y0 < d.syh {
+		y0 = d.syh
+	}
+	if x1 > d.sxl {
+		x1 = d.sxl
+	}
+	if y1 > d.syl {
+		y1 = d.syl
+	}
+	return x0, y0, x1, y1
+}
+
+func (d *RDP) fillRect(w uint64) {
+	xl, yl := int32(w>>44&0xFFF), int32(w>>32&0xFFF)
+	xh, yh := int32(w>>12&0xFFF), int32(w&0xFFF)
+	ct := d.cycleType()
+	if ct >= 2 { // copy and fill include the right and bottom edges
+		xl += 4
+		yl += 4
+	}
+	xh, yh, xl, yl = d.scissor(xh, yh, xl, yl)
+	for y := yh >> 2; y < yl>>2; y++ {
+		for x := xh >> 2; x < xl>>2; x++ {
+			if x < 0 || y < 0 || uint32(x) >= d.colorWidth {
+				continue
+			}
+			if ct == 3 {
+				d.fillPixel(uint32(x), uint32(y))
+				continue
+			}
+			p := pixel{shade: [4]int32{255, 255, 255, 255}, z: d.primZ << 2}
+			d.shadePixel(uint32(x), uint32(y), &p)
+		}
+	}
+}
+
+func (d *RDP) texRect(w0, w1 uint64, flip bool) {
+	xl, yl := int32(w0>>44&0xFFF), int32(w0>>32&0xFFF)
+	tn := uint32(w0 >> 24 & 7)
+	xh, yh := int32(w0>>12&0xFFF), int32(w0&0xFFF)
+	s, t := int32(int16(w1>>48)), int32(int16(w1>>32))
+	dsdx, dtdy := int32(int16(w1>>16)), int32(int16(w1))
+	ct := d.cycleType()
+	if ct >= 2 {
+		xl += 4
+		yl += 4
+		if ct == 2 {
+			dsdx >>= 2
+		}
+	}
+	x0, y0, x1, y1 := d.scissor(xh, yh, xl, yl)
+	for y := y0 >> 2; y < y1>>2; y++ {
+		for x := x0 >> 2; x < x1>>2; x++ {
+			if x < 0 || y < 0 || uint32(x) >= d.colorWidth {
+				continue
+			}
+			dx, dy := x-xh>>2, y-yh>>2
+			// s, t are 10.5; the steps 5.10
+			ss := s + (dsdx*dx)>>5
+			tt := t + (dtdy*dy)>>5
+			if flip {
+				ss = s + (dsdx*dy)>>5
+				tt = t + (dtdy*dx)>>5
+			}
+			tex := d.sample(tn, ss, tt)
+			if ct == 2 { // copy: the texel as it is
+				if d.other&1 != 0 && tex[3] == 0 {
+					continue
+				}
+				d.writeColor(uint32(x), uint32(y), tex)
+				continue
+			}
+			p := pixel{shade: [4]int32{255, 255, 255, 255}, tex0: tex, tex1: d.sample(tn+1, ss, tt), z: d.primZ << 2}
+			d.shadePixel(uint32(x), uint32(y), &p)
+		}
+	}
+}
+
+func (d *RDP) fillPixel(x, y uint32) {
+	if d.colorSize == 3 {
+		d.wr32(d.colorAddr+(y*d.colorWidth+x)*4, d.fillRaw)
+		return
+	}
+	v := uint16(d.fillRaw >> 16)
+	if x&1 != 0 {
+		v = uint16(d.fillRaw)
+	}
+	d.wr16(d.colorAddr+(y*d.colorWidth+x)*2, v)
+}
+
+// --- triangles ---
+
+func s32(v uint64) int32 { return int32(uint32(v)) }
+
+// attr reads a set of four attribute coefficients (shade or texture): the
+// value, its x step, its edge step and its y step, as s15.16.
+func attrs(c []uint64) (v, dx, de, dy [4]int32) {
+	get := func(hi, lo uint64, i uint) int32 {
+		return int32(uint32(hi>>(48-16*i))<<16 | uint32(lo>>(48-16*i))&0xFFFF)
+	}
+	for i := uint(0); i < 4; i++ {
+		v[i] = get(c[0], c[2], i)
+		dx[i] = get(c[1], c[3], i)
+		de[i] = get(c[4], c[6], i)
+		dy[i] = get(c[5], c[7], i)
+	}
+	return
+}
+
+func (d *RDP) triangle(c []uint64) {
+	w := c[0]
+	kind := w >> 56 & 7
+	lft := w>>55&1 != 0
+	tn := uint32(w >> 48 & 7)
+	yl := int32(int64(w<<18) >> 50) // s11.2
+	ym := int32(int64(w<<34) >> 50)
+	yh := int32(int64(w<<50) >> 50)
+	xl, dxl := s32(c[1]>>32), s32(c[1])
+	xh, dxh := s32(c[2]>>32), s32(c[2])
+	xm, dxm := s32(c[3]>>32), s32(c[3])
+	n := 4
+	var sh, sdx, sde [4]int32
+	var th, tdx, tde [4]int32
+	if kind&4 != 0 {
+		sh, sdx, sde, _ = attrs(c[n : n+8])
+		n += 8
+	}
+	if kind&2 != 0 {
+		th, tdx, tde, _ = attrs(c[n : n+8])
+		n += 8
+	}
+	var z, zdx, zde int32
+	if kind&1 != 0 {
+		z, zdx = s32(c[n]>>32), s32(c[n])
+		zde = s32(c[n+1] >> 32)
+	}
+	persp := d.other>>51&1 != 0
+	// edges are given at the first whole scanline at or above yh
+	y0 := yh >> 2
+	ymid := ym >> 2
+	top, bottom := yh>>2, (yl+3)>>2
+	if top < d.syh>>2 {
+		top = d.syh >> 2
+	}
+	if bottom > d.syl>>2 {
+		bottom = d.syl >> 2
+	}
+	for y := top; y < bottom; y++ {
+		if y < 0 {
+			continue
+		}
+		dyH := y - y0
+		xH := xh + dxh*dyH
+		var xM int32
+		if y < ymid {
+			xM = xm + dxm*dyH
+		} else {
+			xM = xl + dxl*(y-ymid)
+		}
+		left, right := xH, xM
+		if !lft {
+			left, right = xM, xH
+		}
+		x0, x1 := (left+0x8000)>>16, (right+0x8000)>>16
+		if x0 < d.sxh>>2 {
+			x0 = d.sxh >> 2
+		}
+		if x1 > d.sxl>>2 {
+			x1 = d.sxl >> 2
+		}
+		var sl, tl [4]int32
+		for i := 0; i < 4; i++ {
+			sl[i] = sh[i] + sde[i]*dyH
+			tl[i] = th[i] + tde[i]*dyH
+		}
+		zl := z + zde*dyH
+		for x := x0; x < x1; x++ {
+			if x < 0 || uint32(x) >= d.colorWidth {
+				continue
+			}
+			if d.cycleType() == 3 { // fill mode: the fill colour
+				d.fillPixel(uint32(x), uint32(y))
+				continue
+			}
+			dx := (x<<16 - xH) >> 8 // 8.8 pixels from the major edge
+			var p pixel
+			if kind&4 != 0 {
+				for i := 0; i < 4; i++ {
+					p.shade[i] = clamp8((sl[i] + int32(int64(sdx[i])*int64(dx)>>8)) >> 16)
+				}
+			} else {
+				p.shade = d.primColor
+			}
+			if kind&2 != 0 {
+				S := int64(tl[0]) + int64(tdx[0])*int64(dx)>>8
+				T := int64(tl[1]) + int64(tdx[1])*int64(dx)>>8
+				W := int64(tl[2]) + int64(tdx[2])*int64(dx)>>8
+				var ss, tt int32
+				if persp && W != 0 {
+					ss = int32(S * 0x8000 / W)
+					tt = int32(T * 0x8000 / W)
+				} else {
+					ss, tt = int32(S>>16), int32(T>>16)
+				}
+				p.tex0 = d.sample(tn, ss, tt)
+				if d.cycleType() == 1 {
+					p.tex1 = d.sample(tn+1, ss, tt)
+				}
+			}
+			if kind&1 != 0 {
+				zz := int64(zl) + int64(zdx)*int64(dx)>>8
+				if zz < 0 {
+					zz = 0
+				}
+				p.z = uint32(zz >> 13) // 15.3: 18 bits
+				if d.other>>2&1 != 0 {
+					p.z = d.primZ << 2
+				}
+			}
+			d.shadePixel(uint32(x), uint32(y), &p)
+		}
+	}
+}

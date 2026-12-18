@@ -1,0 +1,98 @@
+package n64
+
+import (
+	"encoding/binary"
+	"testing"
+)
+
+func testROM() []byte {
+	rom := make([]byte, 0x101000)
+	binary.BigEndian.PutUint32(rom, 0x80371240)
+	copy(rom[0x20:], "HOPPER TEST")
+	return rom
+}
+
+// TestNormalizeROM: the three byte orders of cartridge images come out the
+// same.
+func TestNormalizeROM(t *testing.T) {
+	z := testROM()
+	v := append([]byte(nil), z...)
+	for i := 0; i+1 < len(v); i += 2 {
+		v[i], v[i+1] = v[i+1], v[i]
+	}
+	n := append([]byte(nil), z...)
+	for i := 0; i+3 < len(n); i += 4 {
+		n[i], n[i+1], n[i+2], n[i+3] = n[i+3], n[i+2], n[i+1], n[i]
+	}
+	for _, b := range [][]byte{z, v, n} {
+		out, err := NormalizeROM(b)
+		if err != nil || string(out[0x20:0x2B]) != "HOPPER TEST" {
+			t.Fatalf("not normalised: %v %q", err, out[0x20:0x2B])
+		}
+	}
+	if _, err := NormalizeROM(make([]byte, 0x2000)); err == nil {
+		t.Error("a file with no header was taken")
+	}
+}
+
+// run puts program at 0x80001000 and runs n instructions.
+func run(t *testing.T, prog []uint32, n int) *Machine {
+	m, err := New(testROM())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, w := range prog {
+		binary.BigEndian.PutUint32(m.RDRAM[0x1000+i*4:], w)
+	}
+	m.CPU.PC = sext32(0x80001000)
+	m.CPU.NPC = m.CPU.PC + 4
+	m.CPU.CP0[cp0Status] = 0x241000E0 // interrupts off
+	for i := 0; i < n; i++ {
+		m.CPU.Step()
+	}
+	return m
+}
+
+// TestCPUBasics: arithmetic, a delay slot, a likely branch, 64-bit shifts,
+// a load and store through kseg0 and an overflow exception.
+func TestCPUBasics(t *testing.T) {
+	m := run(t, []uint32{
+		0x24080005, // addiu t0, zero, 5
+		0x24090007, // addiu t1, zero, 7
+		0x01095021, // addu t2, t0, t1        = 12
+		0x11080002, // beq t0, t0, +2
+		0x240B0001, // addiu t3, zero, 1  (delay slot: runs)
+		0x240C0001, // addiu t4, zero, 1  (skipped)
+		0x5100FFFF, // beql t0, zero, -1  (not taken: delay slot skipped)
+		0x240D0001, // addiu t5, zero, 1  (nullified)
+		0x000A703C, // dsll32 t6, t2, 0       = 12 << 32
+		0x3C0F8000, // lui t7, 0x8000
+		0xADEA0100, // sw t2, 0x100(t7)
+		0x8DF80100, // lw t8, 0x100(t7)
+	}, 11)
+	r := m.CPU.R
+	if r[10] != 12 || r[11] != 1 || r[12] != 0 || r[13] != 0 || r[14] != 12<<32 || r[24] != 12 {
+		t.Errorf("t2 %d t3 %d t4 %d t5 %d t6 %#x t8 %d", r[10], r[11], r[12], r[13], r[14], r[24])
+	}
+	m = run(t, []uint32{
+		0x3C087FFF, // lui t0, 0x7fff
+		0x3508FFFF, // ori t0, t0, 0xffff
+		0x21090001, // addi t1, t0, 1: overflow
+	}, 3)
+	if code := m.CPU.CP0[cp0Cause] >> 2 & 31; code != excOv || m.CPU.R[9] != 0 {
+		t.Errorf("no overflow exception: cause %d t1 %#x", code, m.CPU.R[9])
+	}
+}
+
+// TestRSPReciprocal: VRCP's table and rounding for a few inputs (the values
+// the console gives, as checked with a hardware-verified test ROM).
+func TestRSPReciprocal(t *testing.T) {
+	for _, c := range []struct {
+		in  int32
+		out uint32
+	}{{0, 0x7FFFFFFF}, {1, 0x40000000}, {3, 0x2AAAA000}, {0x100, 0x00400000}, {-1, 0xBFFFFFFF}, {-32768, 0xFFFF0000}} {
+		if got := rcp(c.in); got != c.out {
+			t.Errorf("rcp(%d) = %#x, want %#x", c.in, got, c.out)
+		}
+	}
+}

@@ -829,6 +829,15 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
 		a.toast("Pixter: the mouse is the stylus; the dark strip under the screen is the row of printed buttons")
+	case "n64":
+		s, err := emu.StartN64(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("Nintendo 64: arrows are the stick, X A, C B, Z Z, Enter Start, Q L, E R, I J K L the C buttons; a controller plays as an N64 pad")
 	case "iquest":
 		path := ""
 		if cart != "" {
