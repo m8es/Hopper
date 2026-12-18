@@ -772,6 +772,10 @@ func init() {
 	for i := range rcpTab {
 		rcpTab[i] = uint16((uint64(1)<<34/uint64(i+512) + 1) >> 8)
 	}
+	// Entry 0 (inputs that are powers of two) is 0xFFFF on the chip: the
+	// formula gives 0x20000, which does not fit with the implied top bit and
+	// would halve those results.
+	rcpTab[0] = 0xFFFF
 	for i := range rsqTab {
 		// bit 0 of the index is the input's exponent parity
 		a := uint64(i+512) >> uint(i&1)
