@@ -12,6 +12,11 @@ import "math"
 // The game writes a command byte to the data register, then the command's
 // 16-bit parameters (low byte first), then reads the results the same
 // way. The status register always says the chip is ready.
+//
+// Raster (0Ah) runs until the game stops it. Games stop it either by
+// writing a new command, or (Super Mario Kart) by writing the word 8000h
+// a few times; those words are swallowed, and the next byte that is not
+// part of one is a command.
 
 type dsp1 struct {
 	cmd    byte
@@ -24,6 +29,9 @@ type dsp1 struct {
 	lowOut bool // the low byte of a result has been read
 
 	busy bool // a command is collecting parameters
+
+	ending bool // Raster was ended by 8000h words; more may follow
+	endLow bool // a 00h byte arrived that may start another 8000h
 
 	// the projection set by Parameter (02h)
 	eye, fwd, right, down [3]float64
@@ -44,6 +52,26 @@ var dsp1In = map[byte]int{
 func (d *dsp1) readSR() byte { return 0x80 }
 
 func (d *dsp1) writeDR(v byte) {
+	if d.ending || d.busy && d.cmd == 0x0A && len(d.in) >= d.need {
+		if d.endLow {
+			d.endLow = false
+			if v == 0x80 { // 8000h: Raster ends here
+				d.ending, d.busy = true, false
+				d.out, d.outAt, d.lowOut = d.out[:0], 0, false
+				return
+			}
+			// the 00h was a command (Multiply), and v its first byte
+			d.ending, d.busy = false, false
+			d.writeDR(0x00)
+			d.writeDR(v)
+			return
+		}
+		if v == 0x00 {
+			d.endLow = true
+			return
+		}
+		d.ending, d.busy = false, false
+	}
 	if !d.busy || len(d.in) >= d.need {
 		// a command (one written while results are still to be read
 		// cuts them short, as games end Raster's endless lines)
@@ -211,6 +239,9 @@ func (d *dsp1) run() {
 	}
 }
 
+// maxZenith is the largest zenith angle Parameter uses (about 79°).
+const maxZenith = 0x38C0
+
 // parameter sets up the projection: the point the viewer looks at (F),
 // the viewer's distance from it (Lfe) and from the screen (Les), and the
 // view's azimuth (Aas, round the vertical) and zenith angle (Azs, from
@@ -220,7 +251,14 @@ func (d *dsp1) run() {
 func (d *dsp1) parameter() {
 	fx, fy, fz := float64(d.in[0]), float64(d.in[1]), float64(d.in[2])
 	lfe, les := float64(d.in[3]), float64(d.in[4])
-	aas, azs := angle(d.in[5]), angle(d.in[6])
+	// The chip will not look up past a little below the horizon: a larger
+	// zenith angle is held at its limit (Pilotwings asks for 112.5°, a
+	// chase view above the plane, and gets the ground below it).
+	z := d.in[6]
+	if z > maxZenith {
+		z = maxZenith
+	}
+	aas, azs := angle(d.in[5]), angle(z)
 	sa, ca := math.Sincos(aas)
 	sz, cz := math.Sincos(azs)
 	// looking along fwd: azimuth 0 faces -y (up the map), zenith 0 is
