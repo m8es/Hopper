@@ -459,6 +459,11 @@ func (a *App) scanList(old map[string]*game, beenaJP bool) ([]*game, map[string]
 							return false
 						}
 						g.readable = true
+					} else if sys.ID == "nes" {
+						if !emu.NESCartOK(p) {
+							return false
+						}
+						g.readable = true
 					} else if sys.ID == "n64" {
 						if !emu.N64CartOK(p) {
 							return false
@@ -1318,7 +1323,7 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = ok, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
-	case "ios", "smartcycle", "leapfrogapps", "innotabapps", "leappad1", "plugnplay", "telestory", "smartv", "n64", "pico":
+	case "ios", "smartcycle", "leapfrogapps", "innotabapps", "leappad1", "plugnplay", "telestory", "smartv", "n64", "pico", "nes":
 		return true // no firmware: Hopper supplies iOS itself; LeapPad books carry their own
 	case "vsmile", "vsmilemotion":
 		_, err := emu.FindVSmileBIOS(filepath.Join(a.Dir, "Firmware", sys.Folder))

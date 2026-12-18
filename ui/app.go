@@ -852,6 +852,15 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
 		a.toast("Leapster: arrows the d-pad, X or Enter A, Z B, H Hint, Esc Home, P Pause; the mouse is the stylus. Speech is still silent")
+	case "nes":
+		s, err := emu.StartNES(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("NES: arrows the d-pad, X A, Z B, Enter Start, Shift Select; a controller plays as an NES pad")
 	case "n64":
 		s, err := emu.StartN64(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
 		if err != nil {

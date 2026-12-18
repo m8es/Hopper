@@ -31,6 +31,7 @@ type CPU struct {
 	IRQLine       bool // level
 	Bad           uint64
 	Waiting       bool // stopped by the board (sleep); IRQ/NMI wake it
+	NoDecimal     bool // the D flag has no effect (the NES's 2A03)
 
 	bus Bus
 }
@@ -184,7 +185,7 @@ func (c *CPU) branch(cond bool) {
 
 func (c *CPU) adc(v byte) {
 	carry := uint16(c.P & FlagC)
-	if c.P&FlagD != 0 {
+	if c.P&FlagD != 0 && !c.NoDecimal {
 		lo := uint16(c.A&0x0f) + uint16(v&0x0f) + carry
 		hi := uint16(c.A>>4) + uint16(v>>4)
 		if lo > 9 {
@@ -227,7 +228,7 @@ func (c *CPU) adc(v byte) {
 }
 
 func (c *CPU) sbc(v byte) {
-	if c.P&FlagD != 0 {
+	if c.P&FlagD != 0 && !c.NoDecimal {
 		borrow := 1 - int(c.P&FlagC)
 		bin := int(c.A) - int(v) - borrow
 		lo := int(c.A&0x0f) - int(v&0x0f) - borrow

@@ -121,6 +121,7 @@ type Session struct {
 	cdisp    consoleDisp   // how evenly the pictures reach the screen (display.go)
 	iq       *iquestCore   // set when the session is an iQuest
 	n64      *n64Core      // set when the session is a Nintendo 64
+	nes      *nesCore      // set when the session is an NES
 	pico     *picoCore     // set when the session is a Sega Pico
 	lst      *leapsterCore // set when the session is a Leapster
 	zp       *zippityCore  // set when the session is a Zippity
@@ -1875,6 +1876,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 	f.Seek(0, 0)
 	if info, ok := readN64StateInfo(f); ok {
 		return info, nil // a Nintendo 64 state
+	}
+	f.Seek(0, 0)
+	if info, ok := readNESStateInfo(f); ok {
+		return info, nil // an NES state
 	}
 	f.Seek(0, 0)
 	if info, ok := readPicoStateInfo(f); ok {

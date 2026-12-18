@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"leapemu/systems/leapster"
+	"leapemu/systems/nes"
 	"math"
 	"os"
 	"path/filepath"
@@ -234,6 +235,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 		return true
 	}
 	if a.n64Key(vk, down) {
+		return true
+	}
+	if a.nesKey(vk, down) {
 		return true
 	}
 	if a.scKey(vk, down) {
@@ -683,6 +687,18 @@ func (a *App) PadState(in PadInput) {
 		}
 		a.padBits = bits
 		return
+	}
+	if s := a.Sess; s != nil && s.IsNES() {
+		// the controller is the NES's: it plays the game directly
+		if a.PlayOpen {
+			s.NESPad(in.Connected, nesPadButtons(in))
+		} else {
+			s.NESPad(false, 0)
+		}
+		a.padBits = bits &^ (1<<padLT | 1<<padRT)
+		if in.Buttons&0x0020 == 0 { // Back still opens the menu
+			return
+		}
 	}
 	if s := a.Sess; s != nil && s.IsN64() {
 		// the controller is the N64's: it plays the game directly
@@ -1750,6 +1766,45 @@ func (a *App) n64Key(vk uint32, down bool) bool {
 	a.testKeySent("Nintendo 64", name, down)
 	a.Sess.N64Key(name, down)
 	return true
+}
+
+// nesKey passes the PC keyboard to an NES game: arrows the d-pad, X A, Z
+// B, Enter Start and Shift Select.
+func (a *App) nesKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsNES() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		'X': "a", 'Z': "b", 0x0d: "start", 0x10: "select", 0xA0: "select", 0xA1: "select"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("NES", name, down)
+	a.Sess.NESKey(name, down)
+	return true
+}
+
+// nesPadButtons maps a PC controller to the NES's buttons: the d-pad or
+// left stick the d-pad, A A, B or X B, Y Select and Start Start (Back
+// stays Hopper's menu).
+func nesPadButtons(in PadInput) byte {
+	var b byte
+	set := func(on bool, v byte) {
+		if on {
+			b |= v
+		}
+	}
+	x := in.Buttons
+	const dead = 16000
+	set(x&0x0001 != 0 || in.LY > dead, nes.BtnUp)
+	set(x&0x0002 != 0 || in.LY < -dead, nes.BtnDown)
+	set(x&0x0004 != 0 || in.LX < -dead, nes.BtnLeft)
+	set(x&0x0008 != 0 || in.LX > dead, nes.BtnRight)
+	set(x&0x1000 != 0, nes.BtnA)
+	set(x&0x2000 != 0 || x&0x4000 != 0, nes.BtnB)
+	set(x&0x8000 != 0, nes.BtnSelect)
+	set(x&0x0010 != 0, nes.BtnStart)
+	return b
 }
 
 // n64PadButtons maps a PC controller to the N64's buttons: A A, X B, B C
