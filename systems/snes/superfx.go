@@ -28,7 +28,7 @@ type superFX struct {
 	lastRAM    uint16
 	clock      uint64
 	running    bool
-	latch      byte // low byte of a register write from the console
+	latch      byte      // low byte of a register write from the console
 	pix        [2]pixRow // primary and secondary pixel caches
 	Steps      uint64
 	Plots      uint64
@@ -831,4 +831,3 @@ func (g *superFX) rpix() byte {
 	}
 	return c
 }
-
