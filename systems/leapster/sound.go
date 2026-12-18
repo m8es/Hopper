@@ -8,8 +8,8 @@ import "encoding/binary"
 // being taken. It answers a command with interrupt 29 (bit 18 of the
 // pending register) and the end of a voice with interrupt 21 (bit 16).
 //
-// Commands: 0x80|n starts voice n, 0x10|n stops it; others are taken
-// without effect here.
+// Commands: 0x80|n starts voice n, 0x10|n stops it; others are
+// taken without effect here.
 //
 // Voice n's registers:
 //
@@ -25,9 +25,9 @@ import "encoding/binary"
 //
 // Voices 0-4 play the BaseROM's instruments for the music (8-bit A-law,
 // looping from the loop address); voices 5-7 play sound effects and
-// speech. Sound effects are A-law at 8 kHz; speech is CELP (it starts
-// with 0x0000 and a frame count, 30-byte frames of 30 ms), which is not
-// decoded yet: it is timed but silent.
+// speech. Sound effects are A-law at 8 kHz; speech is coded at 8 kbps
+// (a sub-band or CELP coder: it starts with a type, 0 or 1, and a mask
+// of bands), which is not decoded yet: it is timed but silent.
 const (
 	sndCmd     = 0x01802070
 	sndStatus  = 0x01802078
@@ -97,11 +97,10 @@ func (m *Machine) startVoice(n int) {
 	} else {
 		v.end = r(0x01804104+8*uint32(n))<<16 | r(0x01804108+8*uint32(n))
 		v.step = 8000 << 16 / SampleRate
-		if m.Read16(start) == 0 { // CELP speech: a frame count follows
+		if t := m.Read16(start); t <= 1 { // coded speech
 			v.celp = true
-			frames := uint64(m.Read16(start + 2))
 			v.end = start
-			v.endAt = m.CPU.Cycles + frames*CPUHz*30/1000
+			v.endAt = m.CPU.Cycles + uint64(m.speechLength(start))*CPUHz/1000
 		}
 	}
 	if v.end <= start && !v.celp {
@@ -115,6 +114,25 @@ func (m *Machine) startVoice(n int) {
 	}
 	m.snd.v[n] = v
 	*m.reg(sndStatus) |= 1 << n
+}
+
+// speechLength guesses a coded speech clip's length in bytes (at 8 kbps,
+// one byte is a millisecond). A clip starts with a type (0 or 1) and a
+// 12-bit mask of the bands it codes (always odd, at least two bits); the
+// clip is taken to run to the next such header or A-law clip (D5 D5 D5 D5)
+// in the cartridge, which is right for three clips in four and short for
+// the rest.
+func (m *Machine) speechLength(start uint32) uint32 {
+	for a := start + 4; a < start+60000; a += 2 {
+		t, k := m.Read16(a), m.Read16(a+2)
+		if t == 0xD5D5 && k == 0xD5D5 {
+			return a - start
+		}
+		if t <= 1 && k <= 0xFFF && k&1 != 0 && k&(k-1) != 0 {
+			return a - start
+		}
+	}
+	return 60000
 }
 
 func (m *Machine) endVoice(n int) {
