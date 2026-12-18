@@ -31,6 +31,10 @@ type Machine struct {
 	tickLoad  uint32
 	tickAt    uint64
 	tickFired bool
+	tickCtl   uint32 // the tick's control register
+	tickDue   uint64 // CPU cycle at which the tick wraps (0: never)
+
+	next uint64 // CPU cycle of the earliest device event (0: none)
 
 	// Frame is the picture last sent to the LCD (0xRRGGBB, 160x160).
 	Frame      []uint32
@@ -51,17 +55,46 @@ type Machine struct {
 // Step runs one instruction and the devices.
 func (m *Machine) Step() int {
 	n := m.CPU.Step()
-	m.updateTick()
-	if m.lcdBusy {
-		m.updateLCD()
-	}
-	if m.snd.next != 0 && m.CPU.Cycles >= m.snd.next {
-		m.updateSound()
-	}
-	if m.timerAt != 0 && m.CPU.Cycles >= m.timerAt {
-		m.updateTimers()
+	if m.next != 0 && m.CPU.Cycles >= m.next {
+		m.events()
 	}
 	return n
+}
+
+// events runs the devices whose time has come and works out the next.
+func (m *Machine) events() {
+	now := m.CPU.Cycles
+	if m.tickDue != 0 && now >= m.tickDue {
+		m.updateTick()
+	}
+	if m.lcdBusy && now >= m.lcdAt {
+		m.updateLCD()
+	}
+	if m.snd.next != 0 && now >= m.snd.next {
+		m.updateSound()
+	}
+	if m.timerAt != 0 && now >= m.timerAt {
+		m.updateTimers()
+	}
+	m.plan()
+}
+
+// plan works out the next device event.
+func (m *Machine) plan() {
+	m.tickDue = 0
+	if m.tickCtl&3 == 3 && !m.tickFired {
+		m.tickDue = (m.tickAt + uint64(0x1000000-m.tickLoad)) * cpuPerTick
+	}
+	next := uint64(0)
+	for _, t := range [...]uint64{m.tickDue, m.timerAt, m.snd.next} {
+		if t != 0 && (next == 0 || t < next) {
+			next = t
+		}
+	}
+	if m.lcdBusy && (next == 0 || m.lcdAt < next) {
+		next = m.lcdAt
+	}
+	m.next = next
 }
 
 const (
@@ -216,7 +249,7 @@ func (m *Machine) ticks() uint64 { return m.CPU.Cycles / cpuPerTick }
 
 // tickValue is the tick counter now.
 func (m *Machine) tickValue() uint32 {
-	if m.IO[tickCtrl]&1 == 0 {
+	if m.tickCtl&1 == 0 {
 		return m.tickLoad
 	}
 	return uint32(uint64(m.tickLoad)+m.ticks()-m.tickAt) & 0xFFFFFF
@@ -224,7 +257,7 @@ func (m *Machine) tickValue() uint32 {
 
 // updateTick raises the tick interrupt when the counter has wrapped.
 func (m *Machine) updateTick() {
-	if m.IO[tickCtrl]&3 != 3 {
+	if m.tickCtl&3 != 3 {
 		return
 	}
 	if m.ticks()-m.tickAt >= uint64(0x1000000-m.tickLoad) && !m.tickFired {
@@ -271,6 +304,11 @@ func (m *Machine) ioValue(a uint32) uint32 {
 }
 
 func (m *Machine) ioWrite(a, v uint32, size int) {
+	m.ioStore(a, v, size)
+	m.plan()
+}
+
+func (m *Machine) ioStore(a, v uint32, size int) {
 	if t := m.timerFor(a); t != nil {
 		m.timerWrite(t, a, v)
 	}
@@ -322,9 +360,10 @@ func (m *Machine) ioWrite(a, v uint32, size int) {
 			m.serialTransfer()
 		}
 	case tickCtrl:
-		if v&1 != 0 && m.IO[tickCtrl]&1 == 0 {
+		if v&1 != 0 && m.tickCtl&1 == 0 {
 			m.tickAt = m.ticks()
 		}
+		m.tickCtl = v
 		m.CPU.Raise(tickIRQ, false) // writing the control acknowledges
 		if m.tickFired {
 			// the counter carried on past its wrap: keep counting from there
@@ -368,4 +407,46 @@ func (m *Machine) serialTransfer() {
 		m.IO[0x01800038] = v
 	}
 	m.IO[blk80] |= 0x80 // done at once
+}
+
+// FrameCycles is one 60th of a second of the processor.
+const FrameCycles = CPUHz / 60
+
+// RunFrame runs the machine for a 60th of a second.
+func (m *Machine) RunFrame() {
+	end := m.CPU.Cycles + FrameCycles
+	for m.CPU.Cycles < end {
+		if m.CPU.Sleeping && m.CPU.Pending == 0 {
+			// asleep until the next device event
+			to := end
+			if m.next != 0 && m.next < to {
+				to = m.next
+			}
+			if to > m.CPU.Cycles+4 {
+				m.CPU.Skip(uint32(to - m.CPU.Cycles))
+				if m.next != 0 && m.CPU.Cycles >= m.next {
+					m.events()
+				}
+				continue
+			}
+		}
+		m.Step()
+	}
+}
+
+// CodeAt lets the processor fetch instructions straight from memory.
+func (m *Machine) CodeAt(a uint32) ([]byte, uint32) {
+	switch {
+	case a >= cartBase && a-cartBase < uint32(len(m.Cart)):
+		return m.Cart, cartBase
+	case a >= biosBase && a-biosBase < uint32(len(m.BIOS)):
+		return m.BIOS, biosBase
+	case a >= dramBase && a-dramBase < dramSize:
+		return m.DRAM, dramBase
+	case a >= ramBase && a-ramBase < ramSize:
+		return m.RAM, ramBase
+	case a < uint32(len(m.BIOS)) && a < 0x100000:
+		return m.BIOS[:min(len(m.BIOS), 0x100000)], 0
+	}
+	return nil, 0
 }

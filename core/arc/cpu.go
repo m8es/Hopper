@@ -17,6 +17,13 @@ type Bus interface {
 	Write32(a uint32, v uint32)
 }
 
+// CodeBus is an optional faster way to fetch instructions: CodeAt gives
+// the memory holding address a and the address of its first byte (nil
+// where instructions must go through Read16). The memory must not move.
+type CodeBus interface {
+	CodeAt(a uint32) (mem []byte, base uint32)
+}
+
 // Register numbers with roles.
 const (
 	RGP     = 26
@@ -100,6 +107,10 @@ type CPU struct {
 
 	bus Bus
 
+	code     CodeBus // set when bus is a CodeBus
+	codeMem  []byte  // the region instructions were last fetched from
+	codeBase uint32
+
 	// the instruction being run
 	cur     uint32 // its address
 	next    uint32 // the address after it (and its long immediate)
@@ -112,7 +123,9 @@ type CPU struct {
 
 // New makes a processor on bus.
 func New(bus Bus) *CPU {
-	return &CPU{bus: bus, Aux: map[uint32]uint32{}, Enabled: 0xFFFFFFF8}
+	c := &CPU{bus: bus, Aux: map[uint32]uint32{}, Enabled: 0xFFFFFFF8}
+	c.code, _ = bus.(CodeBus)
+	return c
 }
 
 // SetBus reconnects the bus (after a state is restored).
@@ -191,7 +204,21 @@ func (c *CPU) cond(q uint32) bool {
 
 // --- registers and fetching ---
 
-func (c *CPU) fetch16(a uint32) uint32 { return uint32(c.bus.Read16(a &^ 1)) }
+func (c *CPU) fetch16(a uint32) uint32 {
+	a &^= 1
+	if o := a - c.codeBase; o+1 < uint32(len(c.codeMem)) {
+		return uint32(c.codeMem[o]) | uint32(c.codeMem[o+1])<<8
+	}
+	if c.code != nil {
+		if mem, base := c.code.CodeAt(a); mem != nil {
+			c.codeMem, c.codeBase = mem, base
+			if o := a - base; o+1 < uint32(len(mem)) {
+				return uint32(mem[o]) | uint32(mem[o+1])<<8
+			}
+		}
+	}
+	return uint32(c.bus.Read16(a))
+}
 
 func (c *CPU) fetch32(a uint32) uint32 { return c.fetch16(a)<<16 | c.fetch16(a+2) }
 
@@ -427,6 +454,13 @@ func (c *CPU) Step() int {
 	c.Cycles += uint64(n)
 	c.tick(uint32(n))
 	return n
+}
+
+// Skip lets n cycles pass with the processor asleep (the core's own
+// timers still run).
+func (c *CPU) Skip(n uint32) {
+	c.Cycles += uint64(n)
+	c.tick(n)
 }
 
 // one runs a single instruction.
