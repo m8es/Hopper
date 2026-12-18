@@ -41,7 +41,8 @@ import (
 //	HOPPER_SWEEP_BASE  an earlier HOPPER_SWEEP_OUT: report what changed
 //	HOPPER_SWEEP_LOG   a folder: the console log of a game that switched off
 //	                   (GL calls a game made that Hopper does not draw are
-//	                   always noted, as "gl missing: …")
+//	                   always noted, as "gl missing: …");
+//	                   HOPPER_SWEEP_LOGALL a folder: every game's console log
 //	HOPPER_SWEEP_STORAGE  start each console from a copy of the folder's own
 //	                   Storage (profiles made, set-up done) instead of none;
 //	                   the folder's Storage is only read
@@ -49,6 +50,12 @@ import (
 //	                   the game can run (the session's speed, 1 = real time)
 //	HOPPER_SWEEP_SHOTS a folder: each game's last picture
 //	HOPPER_SWEEP_WAV   a folder: each game's sound
+//	HOPPER_SWEEP_PLAY  seconds of play after start-up, in turbo, to get past
+//	                   the menus: random taps away from the screen's edges
+//	                   (LeapPad2), random presses of A and the arrows (Didj,
+//	                   Explorer and Explorer games on the LeapPad2), the same
+//	                   for every run of a game; HOPPER_SWEEP_PLAYSHOT=n saves
+//	                   a picture every n seconds of it to HOPPER_SWEEP_SHOTS
 //	HOPPER_SWEEP_NOTAP no taps (by default the middle of the screen is
 //	                   tapped every half second, so tablets don't switch
 //	                   off for want of input); HOPPER_SWEEP_TAPAT=x,y taps
@@ -251,6 +258,9 @@ func sweepOne(a *App, g *game, secs float64, boot, wall time.Duration) (r sweepR
 		s.SetTurbo(false)
 		s.PullAudio(make([]byte, 1<<20))
 	}
+	if ps := envFloat("HOPPER_SWEEP_PLAY", 0); ps > 0 {
+		sweepPlay(s, r.key, time.Duration(ps*float64(time.Second)), envFloat("HOPPER_SWEEP_PLAYSHOT", 0))
+	}
 	var pcm []int16
 	buf := make([]byte, 1<<16)
 	want := int(secs * emu.AudioRate)
@@ -294,6 +304,10 @@ func sweepOne(a *App, g *game, secs float64, boot, wall time.Duration) (r sweepR
 	}
 	if len(missing) > 0 {
 		r.note = strings.TrimSpace(r.note + " gl missing: " + strings.Join(missing, ", "))
+	}
+	if d := os.Getenv("HOPPER_SWEEP_LOGALL"); d != "" {
+		name := strings.NewReplacer("/", "_", " ", "_").Replace(r.key) + ".log"
+		os.WriteFile(filepath.Join(d, name), []byte(strings.Join(s.Console(5000), "\n")), 0o644)
 	}
 	if r.status == "" {
 		r.status = "ok"
@@ -345,6 +359,69 @@ func sweepOne(a *App, g *game, secs float64, boot, wall time.Duration) (r sweepR
 		}
 	}
 	return
+}
+
+// sweepPlay plays a game blindly for a while, in turbo, as a child poking
+// at it would, so that the sweep sees more than its menus.
+func sweepPlay(s *emu.Session, key string, d time.Duration, shotEvery float64) {
+	h := fnv.New64a()
+	h.Write([]byte(key))
+	seed := h.Sum64()
+	rnd := func(n int) int { // xorshift: the same presses every run
+		seed ^= seed << 13
+		seed ^= seed >> 7
+		seed ^= seed << 17
+		return int(seed % uint64(n))
+	}
+	press := func(name string) bool {
+		if s.IsDidj() {
+			s.DidjButton(name, true)
+			time.Sleep(60 * time.Millisecond)
+			s.DidjButton(name, false)
+			return true
+		}
+		if s.ExplorerButton(name, true) {
+			time.Sleep(60 * time.Millisecond)
+			s.ExplorerButton(name, false)
+			return true
+		}
+		return false
+	}
+	buttons := []string{"A", "A", "A", "A", "Left", "Right", "Up", "Down", "Right", "Up"}
+	shotDir := os.Getenv("HOPPER_SWEEP_SHOTS")
+	t0, nextShot, n := time.Now(), shotEvery, 0
+	s.SetTurbo(true)
+	defer s.SetTurbo(false)
+	for time.Since(t0) < d && s.Crash() == "" && !s.PoweredOff() {
+		// buttons where there are any, and taps too (Explorer games on the
+		// LeapPad2 take both)
+		if rnd(3) == 0 || !press(buttons[rnd(len(buttons))]) {
+			w, h := s.NativeSize()
+			// away from the edges, where games keep their way out
+			x := w*3/20 + rnd(w*7/10)
+			y := h/4 + rnd(h*13/20)
+			s.Touch(x, y, true)
+			time.Sleep(40 * time.Millisecond)
+			s.Touch(x, y, false)
+		}
+		time.Sleep(250 * time.Millisecond)
+		if shotEvery > 0 && shotDir != "" && time.Since(t0).Seconds() >= nextShot {
+			nextShot += shotEvery
+			n++
+			if pix, w, h, _, _ := s.Frame(); len(pix) >= w*h*4 && w*h > 0 {
+				img := image.NewRGBA(image.Rect(0, 0, w, h))
+				copy(img.Pix, pix[:w*h*4])
+				for i := 3; i < len(img.Pix); i += 4 {
+					img.Pix[i] = 255
+				}
+				name := strings.NewReplacer("/", "_", " ", "_").Replace(key) + fmt.Sprintf("_p%02d.png", n)
+				if f, err := os.Create(filepath.Join(shotDir, name)); err == nil {
+					png.Encode(f, img)
+					f.Close()
+				}
+			}
+		}
+	}
 }
 
 // soundFaults measures interleaved 16-bit stereo.
