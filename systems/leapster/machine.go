@@ -44,6 +44,10 @@ type Machine struct {
 
 	snd sound
 
+	// Buttons are the GPIO input bits (at 0x0180004C) held low by
+	// pressed buttons.
+	Buttons uint32
+
 	// Console collects what is sent out of the serial ports (debug text).
 	Console []byte
 
@@ -231,6 +235,7 @@ const (
 // bit 5 receive empty, bit 7 ready to send).
 const (
 	blk80   = 0x01800080 // unknown block: the BIOS waits for bit 8 of +0x28
+	gpioIn2 = 0x0180004C // the buttons (polled on the tick)
 	gpioIn  = 0x01809004
 	uartIRQ = 27
 	uartA   = 0x0180D500
@@ -293,10 +298,11 @@ func (m *Machine) ioValue(a uint32) uint32 {
 		return 0xE0 // receive empty, transmitter empty and ready
 	case 0x01800010, 0x01800014:
 		return 0 // delay counters: already run down
-	case 0x0180004C:
-		// GPIO inputs; bit 11 low asks the cartridge to power down (the
-		// power switch, or a low battery)
-		return m.IO[a] | 1<<11
+	case gpioIn2:
+		// GPIO inputs, idle high: the buttons pull theirs low (Buttons),
+		// and bit 11 low asks the cartridge to power down (the power
+		// switch, or a low battery)
+		return 0xFFFFFFFF &^ m.Buttons
 	case blk80 + 0x28:
 		return m.IO[a] | 0x100 // ready
 	}

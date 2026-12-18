@@ -17,6 +17,10 @@ const (
 	sndVoiceCycles = 48000000 // half a second
 )
 
+// voiceCycles is how long a voice is taken to play (a variable so tests
+// can change it).
+var voiceCycles uint64 = sndVoiceCycles
+
 type sound struct {
 	cmdAt   uint64    // cycle at which the pending command is taken (0: none)
 	voiceAt [8]uint64 // cycle at which each playing voice ends (0: silent)
@@ -30,7 +34,7 @@ func (m *Machine) soundCommand(v uint32) {
 	if v&0x80 != 0 {
 		n := v & 7
 		m.IO[sndStatus] |= 1 << n
-		m.snd.voiceAt[n] = now + sndVoiceCycles
+		m.snd.voiceAt[n] = now + voiceCycles
 	}
 	m.planSound()
 }
