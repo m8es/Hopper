@@ -484,16 +484,22 @@ func (m *Machine) RunFrame() {
 	m.frames++
 }
 
-// Screen draws the picture (256 x 224 RGBA) into dst.
+// Screen draws the picture into dst: 512 x 448 RGBA, each line twice and
+// each pixel as two half-pixels, so the hi-res modes (Secret of Mana's
+// text, Kirby's Dream Course) keep their detail and the picture its shape.
 func (m *Machine) Screen(dst []byte) ([]byte, int, int) {
-	const h = 224
-	if len(dst) != 256*h*4 {
-		dst = make([]byte, 256*h*4)
+	const w, h = 512, 224
+	if len(dst) != w*h*2*4 {
+		dst = make([]byte, w*h*2*4)
 	}
-	for i, c := range m.PPU.Frame[:256*h] {
-		binary.LittleEndian.PutUint32(dst[i*4:], c)
+	for y := 0; y < h; y++ {
+		line := dst[y*2*w*4 : (y*2+1)*w*4]
+		for x, c := range m.PPU.Frame[y*w : y*w+w] {
+			binary.LittleEndian.PutUint32(line[x*4:], c)
+		}
+		copy(dst[(y*2+1)*w*4:(y*2+2)*w*4], line)
 	}
-	return dst, 256, h
+	return dst, w, h * 2
 }
 
 // TakeAudio is the sound since the last call: 32 kHz 16-bit stereo.

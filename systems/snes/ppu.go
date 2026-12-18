@@ -40,7 +40,7 @@ type PPU struct {
 	obsRange       bool // STAT77 flags
 	obsTime        bool
 
-	Frame [256 * 239]uint32 // RGBA (0xAABBGGRR) as drawn
+	Frame [512 * 239]uint32 // RGBA (0xAABBGGRR) as drawn, in half-pixels
 }
 
 // --- registers ---
@@ -598,9 +598,12 @@ func (p *PPU) order() []slot {
 	return []slot{{4, 3}, {0, 1}, {4, 2}, {1, 1}, {4, 1}, {0, 0}, {4, 0}, {1, 0}}
 }
 
-// renderLine draws visible line y (0-based) into Frame.
+// renderLine draws visible line y (0-based) into Frame. Every line is
+// drawn in half-pixels (512 across): the hi-res modes fill them in pairs
+// from the sub screen (even) and the main screen (odd); the others draw
+// each pixel twice.
 func (p *PPU) renderLine(y int) {
-	row := p.Frame[y*256 : y*256+256]
+	row := p.Frame[y*512 : y*512+512]
 	if p.inidisp&0x80 != 0 {
 		for i := range row {
 			row[i] = 0xFF000000
@@ -661,28 +664,24 @@ func (p *PPU) renderLine(y int) {
 	ord := p.order()
 	back := px{color: p.CGRAM[0], layer: 5, opaque: true}
 	bright := uint32(p.inidisp & 15)
-	for x := 0; x < 256; x++ {
-		c := p.mainColor(&layers, ord, back, &winMain, &winSub, &colWin, x)
-		if hires || pseudo {
-			// the TV blends each pair of half-pixels
-			var e uint16
-			if hires && p.ts == 0 {
-				e = p.mainColor(&even, ord, back, &winMain, &winSub, &colWin, x)
-			} else {
-				e = p.pickFrom(&even, ord, back, x, p.ts, &winSub).color
-			}
-			c = blend(c, e)
-		}
+	rgb := func(c uint16) uint32 {
 		r := uint32(c&31) * bright / 15
 		g := uint32(c>>5&31) * bright / 15
 		b := uint32(c>>10&31) * bright / 15
-		row[x] = 0xFF000000 | (b<<3|b>>2)<<16 | (g<<3|g>>2)<<8 | (r<<3 | r>>2)
+		return 0xFF000000 | (b<<3|b>>2)<<16 | (g<<3|g>>2)<<8 | (r<<3 | r>>2)
 	}
-}
-
-// blend averages two colours.
-func blend(a, b uint16) uint16 {
-	return (a&0x7BDE)>>1 + (b&0x7BDE)>>1 + (a & b & 0x0421)
+	for x := 0; x < 256; x++ {
+		c := rgb(p.mainColor(&layers, ord, back, &winMain, &winSub, &colWin, x))
+		e := c
+		if hires || pseudo {
+			if hires && p.ts == 0 {
+				e = rgb(p.mainColor(&even, ord, back, &winMain, &winSub, &colWin, x))
+			} else {
+				e = rgb(p.pickFrom(&even, ord, back, x, p.ts, &winSub).color)
+			}
+		}
+		row[2*x], row[2*x+1] = e, c
+	}
 }
 
 // pickFrom finds the frontmost opaque pixel of the layers on screen.
