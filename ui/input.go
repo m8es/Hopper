@@ -226,6 +226,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.vfKey(vk, down) {
 		return true
 	}
+	if a.picoKey(vk, down) {
+		return true
+	}
 	if a.n64Key(vk, down) {
 		return true
 	}
@@ -1647,6 +1650,52 @@ func (a *App) vfKey(vk uint32, down bool) bool {
 	a.testKeySent("V.Flash", name, down)
 	a.Sess.VFlashButton(name, down)
 	return true
+}
+
+// picoKey passes the PC keyboard to a Sega Pico: arrows are the
+// direction buttons, X, Space and Enter the red button, Page Up/Down and
+// 0-6 turn the Storyware book's pages, and Shift puts the pen over the
+// page instead of the drawing pad.
+func (a *App) picoKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsPico() || !a.PlayOpen {
+		return false
+	}
+	switch {
+	case vk >= '0' && vk <= '6':
+		a.Sess.PicoKey("page", down, int(vk-'0'))
+		if down {
+			a.toast(picoPageName(int(vk - '0')))
+		}
+		return true
+	case vk == 0x21 || vk == 0x22: // Page Up / Page Down
+		name := "pageprev"
+		if vk == 0x22 {
+			name = "pagenext"
+		}
+		a.Sess.PicoKey(name, down, 0)
+		if down {
+			a.toast(picoPageName(a.Sess.PicoPage()))
+		}
+		return true
+	case vk == 0x10 || vk == 0xA0 || vk == 0xA1: // Shift
+		a.Sess.PicoKey("onpage", down, 0)
+		return true
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		'X': "red", 0x20: "red", 0x0d: "red"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Sega Pico", name, down)
+	a.Sess.PicoKey(name, down, 0)
+	return true
+}
+
+func picoPageName(n int) string {
+	if n == 0 {
+		return "Pico: the book is closed"
+	}
+	return "Pico: page " + string(rune('0'+n)) + " of the book"
 }
 
 // n64Key passes the PC keyboard to a Nintendo 64 game: arrows lean the

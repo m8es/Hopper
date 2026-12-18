@@ -829,6 +829,15 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
 		a.toast("Pixter: the mouse is the stylus; the dark strip under the screen is the row of printed buttons")
+	case "pico":
+		s, err := emu.StartPico(filepath.Join(a.cartDirOf(sys), cart))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("Sega Pico: the mouse is the pen (hold Shift for the book's page), Page Up/Down turn pages, arrows and X the buttons")
 	case "n64":
 		s, err := emu.StartN64(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
 		if err != nil {

@@ -121,6 +121,7 @@ type Session struct {
 	cdisp    consoleDisp   // how evenly the pictures reach the screen (display.go)
 	iq       *iquestCore   // set when the session is an iQuest
 	n64      *n64Core      // set when the session is a Nintendo 64
+	pico     *picoCore     // set when the session is a Sega Pico
 	zp       *zippityCore  // set when the session is a Zippity
 	offWhy   string        // why the console stopped by itself, when it says more than "switched itself off"
 	offFine  bool          // and that stop was a normal one (a game that closed itself): not a problem
@@ -1873,6 +1874,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 	f.Seek(0, 0)
 	if info, ok := readN64StateInfo(f); ok {
 		return info, nil // a Nintendo 64 state
+	}
+	f.Seek(0, 0)
+	if info, ok := readPicoStateInfo(f); ok {
+		return info, nil // a Sega Pico state
 	}
 	f.Seek(0, 0)
 	if dst, err := lf1000.ReadState(f, true); err == nil {
