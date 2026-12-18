@@ -71,6 +71,7 @@ type Machine struct {
 	isOBC1           bool
 	dsp              *dsp1 // the DSP-1, when the cartridge has one
 	sa1              *sa1  // the SA-1, when the cartridge has one
+	gsu              *superFX
 	frames           uint64
 }
 
@@ -105,6 +106,9 @@ func NewWithCart(c *Cart) *Machine {
 	m := &Machine{Cart: c, SRAM: c.SRAM, isOBC1: c.Coprocessor() == "OBC1"}
 	if c.Coprocessor() == "DSP" {
 		m.dsp = &dsp1{}
+	}
+	if c.Coprocessor() == "Super FX" {
+		m.gsu = newSuperFX(m)
 	}
 	if c.Coprocessor() == "SA-1" {
 		if len(m.SRAM) < 0x800 {
@@ -169,6 +173,11 @@ func (m *Machine) Read(a uint32) byte {
 }
 
 func (m *Machine) read(bank byte, off uint16) (byte, bool) {
+	if m.gsu != nil {
+		if v, ok := m.gsu.snesRead(bank, off); ok {
+			return v, true
+		}
+	}
 	if m.sa1 != nil {
 		if m.sa1.conv1 {
 			switch {
@@ -258,6 +267,9 @@ func (m *Machine) Write(a uint32, v byte) {
 }
 
 func (m *Machine) write(bank byte, off uint16, v byte) {
+	if m.gsu != nil && m.gsu.snesWrite(bank, off, v) {
+		return
+	}
 	if m.sa1 != nil && m.sa1.snesWrite(bank, off, v) {
 		return
 	}
@@ -476,6 +488,9 @@ func (m *Machine) runCPU(t uint64) {
 		if m.sa1 != nil {
 			m.CPU.IRQLine = m.irqFlag || m.sa1.snesIRQ()
 		}
+		if m.gsu != nil {
+			m.CPU.IRQLine = m.irqFlag || m.gsu.snesIRQ()
+		}
 		if m.nmiLate > 0 {
 			if m.nmiLate--; m.nmiLate == 0 {
 				m.CPU.NMI = true
@@ -487,6 +502,9 @@ func (m *Machine) runCPU(t uint64) {
 		}
 		if m.sa1 != nil {
 			m.sa1.runTo(m.clock)
+		}
+		if m.gsu != nil {
+			m.gsu.runTo(m.clock)
 		}
 	}
 }

@@ -101,7 +101,7 @@ func StartSNES(storeDir, cart string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cp := c.Coprocessor(); cp != "" && cp != "OBC1" && cp != "DSP" && cp != "SA-1" {
+	if cp := c.Coprocessor(); cp != "" && cp != "OBC1" && cp != "DSP" && cp != "SA-1" && cp != "Super FX" {
 		return nil, errors.New("this cartridge has a " + cp + " chip, which Hopper does not have yet")
 	}
 	m := snes.NewWithCart(c)
