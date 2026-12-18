@@ -69,6 +69,7 @@ type Machine struct {
 	SRAMDirty        bool
 	nmiLate          int // instructions until an NMI enabled in vblank
 	isOBC1           bool
+	dsp              *dsp1 // the DSP-1, when the cartridge has one
 	frames           uint64
 }
 
@@ -101,6 +102,9 @@ func NewWithCart(c *Cart) *Machine {
 		c.SRAM = make([]byte, 0x2000)
 	}
 	m := &Machine{Cart: c, SRAM: c.SRAM, isOBC1: c.Coprocessor() == "OBC1"}
+	if c.Coprocessor() == "DSP" {
+		m.dsp = &dsp1{}
+	}
 	m.CPU = w65816.New(m)
 	m.APU.reset()
 	m.Reset()
@@ -157,6 +161,14 @@ func (m *Machine) Read(a uint32) byte {
 }
 
 func (m *Machine) read(bank byte, off uint16) (byte, bool) {
+	if m.dsp != nil {
+		if sr, ok := m.dspAt(bank, off); ok {
+			if sr {
+				return m.dsp.readSR(), true
+			}
+			return m.dsp.readDR(), true
+		}
+	}
 	if bank == 0x7E || bank == 0x7F {
 		return m.WRAM[uint32(bank&1)<<16|uint32(off)], true
 	}
@@ -225,6 +237,14 @@ func (m *Machine) Write(a uint32, v byte) {
 }
 
 func (m *Machine) write(bank byte, off uint16, v byte) {
+	if m.dsp != nil {
+		if sr, ok := m.dspAt(bank, off); ok {
+			if !sr {
+				m.dsp.writeDR(v)
+			}
+			return
+		}
+	}
 	if bank == 0x7E || bank == 0x7F {
 		m.WRAM[uint32(bank&1)<<16|uint32(off)] = v
 		return
@@ -531,4 +551,22 @@ func (m *Machine) TakeAudio() []byte {
 		binary.LittleEndian.PutUint16(out[i*2:], uint16(v))
 	}
 	return out
+}
+
+// dspAt reports whether bank:off is the DSP-1's (sr: its status register,
+// else its data register): on HiROM boards \$6000-\$6FFF (data) and
+// \$7000-\$7FFF (status) in banks \$00-\$1F; on LoROM boards \$8000-\$BFFF
+// and \$C000-\$FFFF in banks \$30-\$3F (with their \$80 mirrors).
+func (m *Machine) dspAt(bank byte, off uint16) (sr, ok bool) {
+	b := bank & 0x7F
+	if m.Cart.HiROM {
+		if b < 0x20 && off >= 0x6000 && off < 0x8000 {
+			return off >= 0x7000, true
+		}
+		return false, false
+	}
+	if b >= 0x30 && b < 0x40 && off >= 0x8000 {
+		return off >= 0xC000, true
+	}
+	return false, false
 }
