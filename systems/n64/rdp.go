@@ -186,6 +186,13 @@ func (d *RDP) rd8(a uint32) byte {
 
 func (d *RDP) rd16(a uint32) uint16 { return uint16(d.rd8(a))<<8 | uint16(d.rd8(a+1)) }
 
+func (d *RDP) wr8(a uint32, v byte) {
+	a &= 0xFFFFFF
+	if int(a) < len(d.m.RDRAM) {
+		d.m.RDRAM[a] = v
+	}
+}
+
 func (d *RDP) wr16(a uint32, v uint16) {
 	a &= 0xFFFFFF
 	if int(a)+2 <= len(d.m.RDRAM) {
@@ -593,6 +600,10 @@ func (d *RDP) readColor(x, y uint32) [4]int32 {
 		a := d.colorAddr + (y*d.colorWidth+x)*4
 		return [4]int32{int32(d.rd8(a)), int32(d.rd8(a + 1)), int32(d.rd8(a + 2)), int32(d.rd8(a + 3))}
 	}
+	if d.colorSize == 1 { // 8-bit: one intensity byte a pixel
+		b := int32(d.rd8(d.colorAddr + y*d.colorWidth + x))
+		return [4]int32{b, b, b, 255}
+	}
 	v := d.rd16(d.colorAddr + (y*d.colorWidth+x)*2)
 	c := rgba16(v)
 	return c
@@ -601,6 +612,10 @@ func (d *RDP) readColor(x, y uint32) [4]int32 {
 func (d *RDP) writeColor(x, y uint32, c [4]int32) {
 	if d.colorSize == 3 {
 		d.wr32(d.colorAddr+(y*d.colorWidth+x)*4, uint32(c[0])<<24|uint32(c[1])<<16|uint32(c[2])<<8|uint32(c[3]))
+		return
+	}
+	if d.colorSize == 1 {
+		d.wr8(d.colorAddr+y*d.colorWidth+x, byte(c[0]))
 		return
 	}
 	v := uint16(c[0]>>3)<<11 | uint16(c[1]>>3)<<6 | uint16(c[2]>>3)<<1
@@ -812,6 +827,10 @@ func (d *RDP) texRect(w0, w1 uint64, flip bool) {
 func (d *RDP) fillPixel(x, y uint32) {
 	if d.colorSize == 3 {
 		d.wr32(d.colorAddr+(y*d.colorWidth+x)*4, d.fillRaw)
+		return
+	}
+	if d.colorSize == 1 { // 8-bit: the fill word's bytes in turn
+		d.wr8(d.colorAddr+y*d.colorWidth+x, byte(d.fillRaw>>(24-(x&3)*8)))
 		return
 	}
 	v := uint16(d.fillRaw >> 16)
