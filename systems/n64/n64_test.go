@@ -135,3 +135,21 @@ func TestZCompress(t *testing.T) {
 		prev = d
 	}
 }
+
+func TestPakCRC(t *testing.T) {
+	// a page of zeros checks as zero; one of 0xFF as 0xFF... per the
+	// published table, all-zero data gives 0x00
+	if c := pakCRC(make([]byte, 32)); c != 0 {
+		t.Fatalf("zeros %02x", c)
+	}
+	p := blankPak()
+	var sum, inv uint16
+	for i := 0; i < 28; i += 2 {
+		w := uint16(p[0x20+i])<<8 | uint16(p[0x21+i])
+		sum += w
+		inv += ^w
+	}
+	if p[0x3C] != byte(sum>>8) || p[0x3D] != byte(sum) || p[0x3E] != byte(inv>>8) || p[0x3F] != byte(inv) {
+		t.Fatal("id checksum")
+	}
+}

@@ -661,13 +661,37 @@ func (m *Machine) device(ch int, cmd, resp []byte) bool {
 		if !p.Connected {
 			return false
 		}
+		pak := ch == 0 && m.Save.pak != nil
 		switch cmd[0] {
 		case 0x00, 0xFF:
-			copy(resp, []byte{0x05, 0x00, 0x02}) // a controller, no pak
+			if pak {
+				copy(resp, []byte{0x05, 0x00, 0x01}) // a controller with a pak
+			} else {
+				copy(resp, []byte{0x05, 0x00, 0x02}) // a controller, no pak
+			}
 		case 0x01:
 			copy(resp, []byte{byte(p.Buttons >> 8), byte(p.Buttons), byte(p.X), byte(p.Y)})
-		case 0x02, 0x03: // controller pak: none
-			return false
+		case 0x02: // read 32 bytes of the pak
+			if !pak || len(cmd) < 3 || len(resp) < 33 {
+				return false
+			}
+			a := (int(cmd[1])<<8 | int(cmd[2])) &^ 31
+			var d [32]byte
+			if a < len(m.Save.pak) {
+				copy(d[:], m.Save.pak[a:a+32])
+			}
+			copy(resp, d[:])
+			resp[32] = pakCRC(d[:])
+		case 0x03: // write 32 bytes
+			if !pak || len(cmd) < 35 || len(resp) < 1 {
+				return false
+			}
+			a := (int(cmd[1])<<8 | int(cmd[2])) &^ 31
+			if a < len(m.Save.pak) {
+				copy(m.Save.pak[a:a+32], cmd[3:35])
+				m.Save.Dirty = true
+			}
+			resp[0] = pakCRC(cmd[3:35])
 		}
 		return true
 	}

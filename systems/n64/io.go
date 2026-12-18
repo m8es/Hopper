@@ -158,6 +158,7 @@ func (m *Machine) Screen(dst []byte) ([]byte, int, int) {
 type SaveData struct {
 	eeprom []byte
 	sram   []byte // SRAM, or FlashRAM's contents
+	pak    []byte // the Controller Pak in controller 1 (32 KB)
 	flash  bool
 	fState flashState
 	Dirty  bool
@@ -200,6 +201,60 @@ func (s *SaveData) init(h Header) {
 		s.sram = filled(128 << 10)
 		s.flash = true
 	}
+	s.pak = blankPak()
+}
+
+// blankPak is a freshly formatted 32 KB Controller Pak: the ID block and
+// its three copies in page 0, the page table (every page free) in pages 1
+// and 2 with its checksum, and an empty note table, laid out as the
+// public descriptions of the Controller Pak file system give them.
+func blankPak() []byte {
+	b := make([]byte, 32<<10)
+	var id [32]byte
+	for i := 0; i < 24; i++ {
+		id[i] = byte(0x40 + i) // repaired, random and serial: any values
+	}
+	id[0], id[1], id[2], id[3] = 0, 0, 0, 0 // not marked for repair
+	id[25] = 1                              // device id: bit 0 set
+	id[26] = 1                              // one bank
+	var sum, inv uint16
+	for i := 0; i < 28; i += 2 {
+		w := uint16(id[i])<<8 | uint16(id[i+1])
+		sum += w
+		inv += ^w
+	}
+	id[28], id[29] = byte(sum>>8), byte(sum)
+	id[30], id[31] = byte(inv>>8), byte(inv)
+	for _, o := range []int{0x20, 0x60, 0x80, 0xC0} {
+		copy(b[o:], id[:])
+	}
+	for _, pg := range []int{0x100, 0x200} {
+		var c byte
+		for e := 5; e < 128; e++ {
+			b[pg+e*2+1] = 3 // a free page
+			c += 3
+		}
+		b[pg+1] = c
+	}
+	return b
+}
+
+// pakCRC is the check byte the Controller Pak sends after 32 bytes.
+func pakCRC(data []byte) byte {
+	var crc byte
+	for i := 0; i <= 32; i++ {
+		for mask := byte(0x80); mask != 0; mask >>= 1 {
+			tap := crc&0x80 != 0
+			crc <<= 1
+			if i < 32 && data[i]&mask != 0 {
+				crc |= 1
+			}
+			if tap {
+				crc ^= 0x85
+			}
+		}
+	}
+	return crc
 }
 
 func filled(n int) []byte {
@@ -210,18 +265,24 @@ func filled(n int) []byte {
 	return b
 }
 
-// Bytes is the save memory as one file (EEPROM, then SRAM or Flash).
+// Bytes is the save memory as one file (EEPROM, then SRAM or Flash, then
+// the Controller Pak).
 func (s *SaveData) Bytes() []byte {
-	return append(append([]byte{}, s.eeprom...), s.sram...)
+	return append(append(append([]byte{}, s.eeprom...), s.sram...), s.pak...)
 }
 
-// Load puts a file Bytes wrote back (ignored if its size does not fit).
+// Load puts a file Bytes wrote back (ignored if its size does not fit;
+// files from before the Controller Pak keep the blank pak).
 func (s *SaveData) Load(b []byte) {
-	if len(b) != len(s.eeprom)+len(s.sram) {
+	n := len(s.eeprom) + len(s.sram)
+	if len(b) != n && len(b) != n+len(s.pak) {
 		return
 	}
 	copy(s.eeprom, b)
 	copy(s.sram, b[len(s.eeprom):])
+	if len(b) > n {
+		copy(s.pak, b[n:])
+	}
 }
 
 func (s *SaveData) readByte(p uint32) byte {
