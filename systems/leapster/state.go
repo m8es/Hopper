@@ -26,6 +26,7 @@ type voiceState struct {
 	Step      uint64
 	EndAt     uint64
 	Timed     bool
+	Clip      uint32 // speech: the stream, decoded again on loading
 }
 
 type machineState struct {
@@ -59,7 +60,7 @@ func (m *Machine) WriteState(w io.Writer) error {
 		Frame: m.Frame, FrameCount: m.FrameCount, LCDBusy: m.lcdBusy, LCDAt: m.lcdAt,
 		SndCmdAt: m.snd.cmdAt, EEPROM: m.EEPROM, Buttons: m.Buttons}
 	for i, v := range m.snd.v {
-		s.SndVoices[i] = voiceState{v.on, v.celp, v.pos, v.end, v.loop, v.looping, v.step, v.endAt, v.timed}
+		s.SndVoices[i] = voiceState{v.on, v.celp, v.pos, v.end, v.loop, v.looping, v.step, v.endAt, v.timed, v.clip}
 	}
 	for i, t := range m.timers {
 		s.Timers[i] = cmpTimerState{t.zero, t.next, t.ctrl, t.limit}
@@ -116,7 +117,10 @@ func (m *Machine) ReadState(r io.Reader) error {
 	m.Frame, m.FrameCount, m.lcdBusy, m.lcdAt = s.Frame, s.FrameCount, s.LCDBusy, s.LCDAt
 	m.snd.cmdAt = s.SndCmdAt
 	for i, v := range s.SndVoices {
-		m.snd.v[i] = voice{on: v.On, celp: v.CELP, pos: v.Pos, end: v.End, loop: v.Loop, looping: v.Looping, step: v.Step, n: i, endAt: v.EndAt, timed: v.Timed}
+		m.snd.v[i] = voice{on: v.On, celp: v.CELP, pos: v.Pos, end: v.End, loop: v.Loop, looping: v.Looping, step: v.Step, n: i, endAt: v.EndAt, timed: v.Timed, clip: v.Clip}
+		if v.CELP && v.On {
+			m.snd.v[i].pcm = m.decodeSpeech(v.Clip)
+		}
 	}
 	m.snd.mixedAt, m.snd.out = 0, nil
 	m.EEPROM, m.Buttons = s.EEPROM, s.Buttons

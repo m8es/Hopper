@@ -19,6 +19,9 @@ type Machine struct {
 	RAM  []byte // 0x02000000-0x03FFFFFF (sized generously until known)
 	DRAM []byte // 0x3C000000: 2 MB
 
+	cb        []byte // the speech codebook in BIOS
+	cbChecked bool
+
 	cartTargets, biosTargets []uint32 // see tableTargets
 
 	changes uint64 // stores that changed memory, and device writes (see idle)

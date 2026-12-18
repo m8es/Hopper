@@ -2,6 +2,7 @@ package leapster
 
 import (
 	"encoding/binary"
+	"leapemu/systems/leappad"
 	"sort"
 )
 
@@ -65,6 +66,8 @@ type voice struct {
 	n         int
 	endAt     uint64 // cycle at which a voice that does not loop ends
 	timed     bool   // a music note that ends at endAt
+	clip      uint32 // speech: where its stream starts
+	pcm       []int16
 }
 
 type sound struct {
@@ -123,10 +126,17 @@ func (m *Machine) startVoice(n int) {
 	} else {
 		v.end = r(0x01804104+8*uint32(n))<<16 | r(0x01804108+8*uint32(n))
 		v.step = 8000 << 16 / SampleRate
-		if t := m.Read16(start); t <= 1 { // coded speech
+		if t := m.Read16(start); t <= 2 { // coded speech
 			v.celp = true
 			v.end = start
-			v.endAt = m.CPU.Cycles + uint64(m.speechLength(start))*CPUHz/1000
+			v.clip = start
+			v.pos = 0
+			v.pcm = m.decodeSpeech(start)
+			if v.pcm != nil {
+				v.endAt = m.CPU.Cycles + uint64(len(v.pcm))*CPUHz/8000
+			} else {
+				v.endAt = m.CPU.Cycles + uint64(m.speechLength(start))*CPUHz/1000
+			}
 		}
 	}
 	if v.end <= start && !v.celp {
@@ -140,6 +150,42 @@ func (m *Machine) startVoice(n int) {
 	}
 	m.snd.v[n] = v
 	*m.reg(sndStatus) |= 1 << n
+}
+
+// speechGain is the speech's level against the A-law sounds.
+const speechGain = 1
+
+// decodeSpeech decodes the LFC speech stream at a with the BaseROM's
+// codebook (nil without one, or if a holds no stream).
+func (m *Machine) decodeSpeech(a uint32) []int16 {
+	cb := m.codebook()
+	if cb == nil {
+		return nil
+	}
+	p := a
+	limit := a + m.speechLength(a) + 0x1000
+	return leappad.DecodeLFC(cb, func() (uint16, bool) {
+		if p+1 >= limit {
+			return 0, false
+		}
+		w := m.Read16(p)
+		p += 2
+		return w, true
+	})
+}
+
+// codebook is the LFC speech codebook in the BaseROM (the LeapPad's sound
+// unit keeps the same one at the same place).
+func (m *Machine) codebook() []byte {
+	if m.cbChecked {
+		return m.cb
+	}
+	m.cbChecked = true
+	const off, n = leappad.CodebookOffset, leappad.CodebookSize
+	if len(m.BIOS) >= off+n && leappad.ValidCodebook(m.BIOS[off:]) {
+		m.cb = m.BIOS[off : off+n]
+	}
+	return m.cb
 }
 
 // speechLength gives a coded speech clip's length in bytes (at 8 kbps,
@@ -286,7 +332,17 @@ func (m *Machine) mixTo(c uint64) {
 		var l, r int32
 		for i := range m.snd.v {
 			v := &m.snd.v[i]
-			if !v.on || v.celp {
+			if !v.on {
+				continue
+			}
+			if v.celp {
+				i8k := int(v.pos >> 16)
+				if i8k < len(v.pcm) {
+					x := int32(v.pcm[i8k]) * speechGain
+					l += x * volL[i] >> 15
+					r += x * volR[i] >> 15
+					v.pos += v.step
+				}
 				continue
 			}
 			a := uint32(v.pos >> 16)

@@ -286,3 +286,36 @@ func standInCodebook() []byte {
 	standInCB = cb
 	return cb
 }
+
+// DecodeLFC decodes the LFC speech stream that word reads (a 16-bit word
+// at a time; ok false past the end of the data) with the codebook cb, to
+// 8 kHz samples. It gives nil if the stream's mode word is not 0, 1 or 2.
+// The Leapster's sound unit decodes the same streams with the same
+// codebook (its BaseROM keeps it at CodebookOffset too).
+func DecodeLFC(cb []byte, word func() (uint16, bool)) []int16 {
+	d := &lfcDecoder{cb: cb}
+	d.word = func() uint16 {
+		w, ok := word()
+		if !ok {
+			d.end = 2
+			return 0xF000
+		}
+		return w
+	}
+	d.mode = int(d.word())
+	if d.mode > 2 {
+		return nil
+	}
+	var out []int16
+	skip := 256
+	for len(out) < 8000*60 && d.frame() {
+		for _, v := range d.samples {
+			if skip > 0 {
+				skip--
+				continue
+			}
+			out = append(out, int16(v))
+		}
+	}
+	return out
+}
