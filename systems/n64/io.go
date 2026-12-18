@@ -176,9 +176,13 @@ type flashState struct {
 // SRAM, which covers most.
 var saveTypes = map[string]string{
 	"SM": "eeprom4", "MK": "eeprom4", "PW": "eeprom4", "YS": "eeprom16", "MV": "eeprom16",
-	"ZL": "sram", "ZS": "flash", "PO": "sram", "AL": "sram", "MF": "sram", "KT": "eeprom4",
+	"ZL": "sram", "ZS": "flash", "PO": "flash", "AL": "sram", "MF": "sram", "KT": "eeprom4",
 	"FZ": "sram", "NB": "eeprom16", "DO": "eeprom16", "SQ": "eeprom16", "CZ": "flash",
 	"PF": "flash", "PS": "flash", "P2": "flash", "PN": "flash", "MQ": "flash",
+	// more of the US cartridges, from the published lists of save chips
+	"TE": "sram", "B7": "eeprom16", "CW": "eeprom16", "MX": "eeprom16", "YW": "sram",
+	"JF": "flash", "M8": "eeprom16", "M6": "flash", "RI": "sram", "OB": "sram",
+	"PD": "eeprom16", "P3": "flash",
 }
 
 func (s *SaveData) init(h Header) {
