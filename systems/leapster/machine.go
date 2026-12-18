@@ -1,0 +1,257 @@
+// Package leapster is LeapFrog's Leapster (2003): an ARCtangent-A5 with
+// the BaseROM at 0x40000000, the cartridge at 0x80000000 and RAM below,
+// a 160x160 colour LCD, sound and a touch screen. Its hardware is worked
+// out from what the BaseROM does; unknown registers are recorded.
+package leapster
+
+import (
+	"encoding/binary"
+	"errors"
+
+	"leapemu/core/arc"
+)
+
+// Machine is a Leapster.
+type Machine struct {
+	CPU  *arc.CPU
+	BIOS []byte
+	Cart []byte
+	RAM  []byte // 0x02000000-0x03FFFFFF (sized generously until known)
+	DRAM []byte // 0x3C000000: 2 MB
+
+	IO map[uint32]uint32 // registers as last written
+
+	// Seen counts unknown accesses (address | 1<<31 for writes).
+	Seen map[uint32]int
+	// Trace, if set, sees every access outside ROM and RAM.
+	Trace func(write bool, a, v uint32, size int)
+
+	timerZero, timer2Zero uint64
+	tickLoad              uint32
+	tickAt                uint64
+	tickFired             bool
+}
+
+// Step runs one instruction and the devices.
+func (m *Machine) Step() int {
+	n := m.CPU.Step()
+	m.updateTick()
+	return n
+}
+
+const (
+	ramBase  = 0x02000000
+	ramSize  = 0x02000000
+	biosBase = 0x40000000
+	dramBase = 0x3C000000
+	dramSize = 0x00200000
+	cartBase = 0x80000000
+)
+
+// New makes a Leapster from its BaseROM and a cartridge (may be nil).
+func New(bios, cart []byte) (*Machine, error) {
+	if len(bios) < 0x1000 {
+		return nil, errors.New("not a Leapster BaseROM")
+	}
+	m := &Machine{BIOS: bios, Cart: cart, RAM: make([]byte, ramSize), DRAM: make([]byte, dramSize), IO: map[uint32]uint32{}, Seen: map[uint32]int{}}
+	m.CPU = arc.New(m)
+	m.CPU.Reset()
+	return m, nil
+}
+
+func (m *Machine) mem(a uint32, n int) []byte {
+	switch {
+	case a >= biosBase && a < biosBase+uint32(len(m.BIOS)):
+		o := a - biosBase
+		if int(o)+n <= len(m.BIOS) {
+			return m.BIOS[o:]
+		}
+	case a < uint32(len(m.BIOS)) && a < 0x100000: // the reset mirror at 0
+		if int(a)+n <= len(m.BIOS) {
+			return m.BIOS[a:]
+		}
+	case a >= ramBase && a < ramBase+ramSize:
+		o := a - ramBase
+		if int(o)+n <= len(m.RAM) {
+			return m.RAM[o:]
+		}
+	case a >= dramBase && a < dramBase+dramSize:
+		o := a - dramBase
+		if int(o)+n <= len(m.DRAM) {
+			return m.DRAM[o:]
+		}
+	case a >= cartBase && m.Cart != nil && a < cartBase+uint32(len(m.Cart)):
+		o := a - cartBase
+		if int(o)+n <= len(m.Cart) {
+			return m.Cart[o:]
+		}
+	}
+	return nil
+}
+
+func (m *Machine) Read8(a uint32) uint8 {
+	if b := m.mem(a, 1); b != nil {
+		return b[0]
+	}
+	return uint8(m.ioRead(a, 1))
+}
+
+func (m *Machine) Read16(a uint32) uint16 {
+	if b := m.mem(a, 2); b != nil {
+		return binary.LittleEndian.Uint16(b)
+	}
+	return uint16(m.ioRead(a, 2))
+}
+
+func (m *Machine) Read32(a uint32) uint32 {
+	if b := m.mem(a, 4); b != nil {
+		return binary.LittleEndian.Uint32(b)
+	}
+	return m.ioRead(a, 4)
+}
+
+func (m *Machine) writable(a uint32) bool { return a >= ramBase && a < ramBase+ramSize }
+
+func (m *Machine) dram(a uint32, n uint32) []byte {
+	if a >= dramBase && a+n <= dramBase+dramSize {
+		return m.DRAM[a-dramBase:]
+	}
+	return nil
+}
+
+func (m *Machine) Write8(a uint32, v uint8) {
+	if d := m.dram(a, 1); d != nil {
+		d[0] = v
+		return
+	}
+	if m.writable(a) {
+		m.RAM[a-ramBase] = v
+		return
+	}
+	m.ioWrite(a, uint32(v), 1)
+}
+
+func (m *Machine) Write16(a uint32, v uint16) {
+	if d := m.dram(a, 2); d != nil {
+		binary.LittleEndian.PutUint16(d, v)
+		return
+	}
+	if m.writable(a) && a+1 < ramBase+ramSize {
+		binary.LittleEndian.PutUint16(m.RAM[a-ramBase:], v)
+		return
+	}
+	m.ioWrite(a, uint32(v), 2)
+}
+
+func (m *Machine) Write32(a uint32, v uint32) {
+	if d := m.dram(a, 4); d != nil {
+		binary.LittleEndian.PutUint32(d, v)
+		return
+	}
+	if m.writable(a) && a+3 < ramBase+ramSize {
+		binary.LittleEndian.PutUint32(m.RAM[a-ramBase:], v)
+		return
+	}
+	m.ioWrite(a, v, 4)
+}
+
+// Clocks: the processor runs at 96 MHz, the timers at 16 MHz.
+const (
+	CPUHz      = 96000000
+	TimerHz    = 16000000
+	cpuPerTick = CPUHz / TimerHz
+)
+
+// The free-running counters at 0x0180D800 and 0x0180D400 (count at +0).
+const (
+	timerBase = 0x0180D800
+	timer2    = 0x0180D400
+)
+
+// GPIO input pins and the two UARTs (data at +0x10, status at +0x14:
+// bit 5 receive empty).
+const (
+	gpioIn = 0x01809004
+	uartA  = 0x0180D500
+	uartB  = 0x0180D600
+)
+
+// The system tick: a 24-bit up-counter at 0x0180D084 (control at +4: bit
+// 0 runs it, bit 1 lets it interrupt) that raises line 25 when it wraps.
+const (
+	tickCount = 0x0180D084
+	tickCtrl  = 0x0180D088
+	tickIRQ   = 25
+)
+
+func (m *Machine) ticks() uint64 { return m.CPU.Cycles / cpuPerTick }
+
+// tickValue is the tick counter now.
+func (m *Machine) tickValue() uint32 {
+	if m.IO[tickCtrl]&1 == 0 {
+		return m.tickLoad
+	}
+	return uint32(uint64(m.tickLoad)+m.ticks()-m.tickAt) & 0xFFFFFF
+}
+
+// updateTick raises the tick interrupt when the counter has wrapped.
+func (m *Machine) updateTick() {
+	if m.IO[tickCtrl]&3 != 3 {
+		return
+	}
+	if m.ticks()-m.tickAt >= uint64(0x1000000-m.tickLoad) && !m.tickFired {
+		m.tickFired = true
+		m.CPU.Raise(tickIRQ, true)
+	}
+}
+
+func (m *Machine) ioRead(a uint32, size int) uint32 {
+	switch a {
+	case timerBase:
+		return uint32(m.ticks() - m.timerZero)
+	case timer2:
+		return uint32(m.ticks() - m.timer2Zero)
+	case tickCount:
+		return m.tickValue()
+	case gpioIn:
+		// inputs idle high (pulled up); bit 26 low: a cartridge is in
+		v := uint32(0xFFFFFFFF)
+		if m.Cart != nil {
+			v &^= 1 << 26
+		}
+		return v
+	case uartA + 0x14, uartB + 0x14:
+		return 0x60 // receive empty, transmitter empty
+	}
+	v := m.IO[a]
+	m.Seen[a]++
+	if m.Trace != nil {
+		m.Trace(false, a, v, size)
+	}
+	return v
+}
+
+func (m *Machine) ioWrite(a, v uint32, size int) {
+	switch a {
+	case timerBase:
+		m.timerZero = m.ticks() - uint64(v)
+	case timer2:
+		m.timer2Zero = m.ticks() - uint64(v)
+	case tickCount:
+		m.tickLoad, m.tickAt, m.tickFired = v&0xFFFFFF, m.ticks(), false
+	case tickCtrl:
+		if v&1 != 0 && m.IO[tickCtrl]&1 == 0 {
+			m.tickAt = m.ticks()
+		}
+		m.CPU.Raise(tickIRQ, false) // writing the control acknowledges
+		if m.tickFired {
+			// the counter carried on past its wrap: keep counting from there
+			m.tickLoad, m.tickAt, m.tickFired = m.tickValue(), m.ticks(), false
+		}
+	}
+	m.IO[a] = v
+	m.Seen[a|1<<31]++
+	if m.Trace != nil {
+		m.Trace(true, a, v, size)
+	}
+}
