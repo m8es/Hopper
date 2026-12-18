@@ -250,9 +250,9 @@ func (d *RDP) loadBlock(w uint64) {
 		}
 		if d.texSize == 3 {
 			for k := uint32(0); k < 8; k += 4 {
-				o := (base/2 + i*4 + k/2)
+				o := base + i*4 + k/2
 				if odd {
-					o ^= 2
+					o ^= 4
 				}
 				p := src + i*8 + k
 				d.tmem[o&0x7FF], d.tmem[(o+1)&0x7FF] = d.rd8(p), d.rd8(p+1)
@@ -276,9 +276,9 @@ func (d *RDP) loadTile(w uint64) {
 		if d.texSize == 3 {
 			for x := sl; x <= sh; x++ {
 				p := d.texAddr + (y*d.texWidth+x)*4
-				o := row/2 + (x-sl)*2
+				o := row + (x-sl)*2
 				if (y-tl)&1 != 0 {
-					o ^= 2
+					o ^= 4
 				}
 				d.tmem[o&0x7FF], d.tmem[(o+1)&0x7FF] = d.rd8(p), d.rd8(p+1)
 				d.tmem[0x800|o&0x7FF], d.tmem[0x800|(o+1)&0x7FF] = d.rd8(p+2), d.rd8(p+3)
@@ -354,7 +354,9 @@ func (d *RDP) texel(tn uint32, s, t int32) [4]int32 {
 		}
 		return rgba16(v)
 	default: // 32-bit: split halves
-		o := (base/2 + uint32(s)*2) ^ (odd / 2)
+		// each half holds 16 bits a texel, addressed like a 16-bit
+		// texture (rows of line words); odd rows swap 32-bit words
+		o := (base + uint32(s)*2) ^ odd
 		rg := uint16(d.tmem[o&0x7FF])<<8 | uint16(d.tmem[(o+1)&0x7FF])
 		ba := uint16(d.tmem[0x800|o&0x7FF])<<8 | uint16(d.tmem[0x800|(o+1)&0x7FF])
 		return [4]int32{int32(rg >> 8), int32(rg & 0xFF), int32(ba >> 8), int32(ba & 0xFF)}
