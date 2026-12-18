@@ -122,6 +122,7 @@ type Session struct {
 	iq       *iquestCore   // set when the session is an iQuest
 	n64      *n64Core      // set when the session is a Nintendo 64
 	pico     *picoCore     // set when the session is a Sega Pico
+	lst      *leapsterCore // set when the session is a Leapster
 	zp       *zippityCore  // set when the session is a Zippity
 	offWhy   string        // why the console stopped by itself, when it says more than "switched itself off"
 	offFine  bool          // and that stop was a normal one (a game that closed itself): not a problem
@@ -1878,6 +1879,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 	f.Seek(0, 0)
 	if info, ok := readPicoStateInfo(f); ok {
 		return info, nil // a Sega Pico state
+	}
+	f.Seek(0, 0)
+	if info, ok := readLeapsterStateInfo(f); ok {
+		return info, nil // a Leapster state
 	}
 	f.Seek(0, 0)
 	if dst, err := lf1000.ReadState(f, true); err == nil {

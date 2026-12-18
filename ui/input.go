@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"leapemu/systems/leapster"
 	"math"
 	"os"
 	"path/filepath"
@@ -227,6 +228,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 		return true
 	}
 	if a.picoKey(vk, down) {
+		return true
+	}
+	if a.lstKey(vk, down) {
 		return true
 	}
 	if a.n64Key(vk, down) {
@@ -686,6 +690,18 @@ func (a *App) PadState(in PadInput) {
 			s.N64Pad(in.Connected, n64PadButtons(in), stick80(in.LX), stick80(in.LY))
 		} else {
 			s.N64Pad(false, 0, 0, 0)
+		}
+		a.padBits = bits &^ (1<<padLT | 1<<padRT)
+		if in.Buttons&0x0020 == 0 { // Back still opens the menu
+			return
+		}
+	}
+	if s := a.Sess; s != nil && s.IsLeapster() {
+		// the controller is the Leapster's buttons
+		if a.PlayOpen {
+			s.LeapsterPad(lstPadButtons(in))
+		} else {
+			s.LeapsterPad(0)
 		}
 		a.padBits = bits &^ (1<<padLT | 1<<padRT)
 		if in.Buttons&0x0020 == 0 { // Back still opens the menu
@@ -1691,6 +1707,25 @@ func (a *App) picoKey(vk uint32, down bool) bool {
 	return true
 }
 
+// lstKey passes the PC keyboard to a Leapster: arrows are the d-pad, X
+// and Enter A, Z and Backspace B, H Hint, Esc Home, P Pause, + and -
+// the volume, and 1-7 the inputs whose button is not known yet.
+func (a *App) lstKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsLeapster() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		'X': "a", 0x0d: "a", 0x20: "a", 'Z': "b", 0x08: "b", 'H': "hint", 0x1b: "home", 'P': "pause",
+		0xBB: "volup", 0x6B: "volup", 0xBD: "voldown", 0x6D: "voldown",
+		'1': "bit1", '2': "bit2", '3': "bit3", '4': "bit4", '5': "bit5", '6': "bit6", '7': "bit7"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Leapster", name, down)
+	a.Sess.LeapsterKey(name, down)
+	return true
+}
+
 func picoPageName(n int) string {
 	if n == 0 {
 		return "Pico: the book is closed"
@@ -1720,6 +1755,32 @@ func (a *App) n64Key(vk uint32, down bool) bool {
 // n64PadButtons maps a PC controller to the N64's buttons: A A, X B, B C
 // down, Y C left, the triggers Z, the bumpers L and R, Start Start, the
 // right stick the C buttons and the d-pad the d-pad.
+// lstPadButtons maps a PC controller onto the Leapster's buttons: the
+// d-pad or left stick the d-pad, A A, B B, X Hint, Y Home, Start Pause,
+// the shoulder buttons the volume.
+func lstPadButtons(in PadInput) uint32 {
+	var b uint32
+	set := func(on bool, name string) {
+		if on {
+			b |= leapster.ButtonBits[name]
+		}
+	}
+	x := in.Buttons
+	const dead = 16000
+	set(x&0x0001 != 0 || in.LY > dead, "up")
+	set(x&0x0002 != 0 || in.LY < -dead, "down")
+	set(x&0x0004 != 0 || in.LX < -dead, "left")
+	set(x&0x0008 != 0 || in.LX > dead, "right")
+	set(x&0x1000 != 0, "a")
+	set(x&0x2000 != 0, "b")
+	set(x&0x4000 != 0, "hint")
+	set(x&0x8000 != 0, "home")
+	set(x&0x0010 != 0, "pause")
+	set(x&0x0200 != 0, "volup")
+	set(x&0x0100 != 0, "voldown")
+	return b
+}
+
 func n64PadButtons(in PadInput) uint16 {
 	var b uint16
 	set := func(on bool, v uint16) {
