@@ -114,7 +114,7 @@ func StartNES(storeDir, cart string) (*Session, error) {
 		return nil, err
 	}
 	if _, ok := nes.Supported[c.Mapper]; !ok {
-		return nil, errors.New("this cartridge uses mapper " + strconv.Itoa(c.Mapper) + ", which Hopper does not have yet (it has NROM, MMC1-4, UxROM, CNROM, AxROM, Color Dreams, BNROM, GxROM and Camerica)")
+		return nil, errors.New("this cartridge uses mapper " + strconv.Itoa(c.Mapper) + ", which Hopper does not have yet")
 	}
 	m := nes.NewWithCart(c)
 	core := &nesCore{m: m, keys: map[string]bool{}}

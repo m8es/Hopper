@@ -25,29 +25,13 @@ type PPU struct {
 // rendering reports whether the background or sprites are on.
 func (p *PPU) rendering() bool { return p.Mask&0x18 != 0 }
 
-// ntIndex maps a nametable address to one of the four pages.
-func ntIndex(a uint16, mirror int) int {
-	n := int(a>>10) & 3
-	switch mirror {
-	case MirrorHorizontal:
-		return n >> 1
-	case MirrorVertical:
-		return n & 1
-	case MirrorSingleA:
-		return 0
-	case MirrorSingleB:
-		return 1
-	}
-	return n
-}
-
 func (m *Machine) ppuRead(a uint16) byte {
 	a &= 0x3FFF
 	switch {
 	case a < 0x2000:
 		return m.Board.readCHR(a)
 	case a < 0x3F00:
-		return m.PPU.NT[ntIndex(a, m.Board.mirror)][a&0x3FF]
+		return m.PPU.NT[m.Board.ntPage(a)][a&0x3FF]
 	default:
 		return m.PPU.Pal[palIndex(a)]
 	}
@@ -59,7 +43,7 @@ func (m *Machine) ppuWrite(a uint16, v byte) {
 	case a < 0x2000:
 		m.Board.writeCHR(a, v)
 	case a < 0x3F00:
-		m.PPU.NT[ntIndex(a, m.Board.mirror)][a&0x3FF] = v
+		m.PPU.NT[m.Board.ntPage(a)][a&0x3FF] = v
 	default:
 		m.PPU.Pal[palIndex(a)] = v & 0x3F
 	}

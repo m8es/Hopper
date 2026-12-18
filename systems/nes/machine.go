@@ -124,6 +124,7 @@ func (m *Machine) Write(a uint16, v byte) {
 	case a < 0x4018:
 		m.apuWrite(a, v)
 	case a < 0x6000:
+		m.Board.writeLow(a, v)
 	default:
 		if a < 0x8000 && m.Board.Battery() {
 			m.WRAMDirty = true
@@ -155,6 +156,7 @@ func (m *Machine) runCPU(toDot uint64) {
 		for c := cur; c < m.CPU.Cycles; c++ {
 			m.apuStep()
 		}
+		m.Board.Cycles(int(m.CPU.Cycles - cur))
 	}
 }
 
