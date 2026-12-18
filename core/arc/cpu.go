@@ -18,11 +18,21 @@ type Bus interface {
 }
 
 // CodeBus is an optional faster way to fetch instructions: CodeAt gives
-// the memory holding address a and the address of its first byte (nil
-// where instructions must go through Read16). The memory must not move.
+// the memory holding address a, the address of its first byte (nil where
+// instructions must go through Read16) and whether it is read-only (its
+// instructions are then decoded once). The memory must not move.
 type CodeBus interface {
-	CodeAt(a uint32) (mem []byte, base uint32)
+	CodeAt(a uint32) (mem []byte, base uint32, readOnly bool)
 }
+
+// decoded is an instruction fetched from read-only memory.
+type decoded struct {
+	pc, insn, limm uint32
+	size           uint8 // 0: empty
+	hasLimm        bool
+}
+
+const dcacheSize = 1 << 15
 
 // Register numbers with roles.
 const (
@@ -93,6 +103,7 @@ type CPU struct {
 	Cycles   uint64
 	Bad      uint64
 	Sleeping bool
+	Limit    uint64 // see Run
 
 	status32L1, status32L2 uint32
 	lv12                   uint32 // AUX_IRQ_LV12: levels taken
@@ -110,6 +121,8 @@ type CPU struct {
 	code     CodeBus // set when bus is a CodeBus
 	codeMem  []byte  // the region instructions were last fetched from
 	codeBase uint32
+	codeRO   bool
+	dcache   []decoded // dcacheSize entries
 
 	// the instruction being run
 	cur     uint32 // its address
@@ -123,7 +136,7 @@ type CPU struct {
 
 // New makes a processor on bus.
 func New(bus Bus) *CPU {
-	c := &CPU{bus: bus, Aux: map[uint32]uint32{}, Enabled: 0xFFFFFFF8}
+	c := &CPU{bus: bus, Aux: map[uint32]uint32{}, Enabled: 0xFFFFFFF8, dcache: make([]decoded, dcacheSize)}
 	c.code, _ = bus.(CodeBus)
 	return c
 }
@@ -210,8 +223,8 @@ func (c *CPU) fetch16(a uint32) uint32 {
 		return uint32(c.codeMem[o]) | uint32(c.codeMem[o+1])<<8
 	}
 	if c.code != nil {
-		if mem, base := c.code.CodeAt(a); mem != nil {
-			c.codeMem, c.codeBase = mem, base
+		if mem, base, ro := c.code.CodeAt(a); mem != nil {
+			c.codeMem, c.codeBase, c.codeRO = mem, base, ro
 			if o := a - base; o+1 < uint32(len(mem)) {
 				return uint32(mem[o]) | uint32(mem[o+1])<<8
 			}
@@ -337,18 +350,22 @@ func (c *CPU) sr(r, v uint32) {
 		return
 	case AuxControl0:
 		c.tCtrl[0] = v & 0xF
+		c.Limit = c.Cycles // Run works out again whether the timers run
 		return
 	case AuxLimit0:
 		c.tLimit[0] = v
+		c.Limit = c.Cycles // Run works out again whether the timers run
 		return
 	case AuxCount1:
 		c.tCount[1] = v
 		return
 	case AuxControl1:
 		c.tCtrl[1] = v & 0xF
+		c.Limit = c.Cycles // Run works out again whether the timers run
 		return
 	case AuxLimit1:
 		c.tLimit[1] = v
+		c.Limit = c.Cycles // Run works out again whether the timers run
 		return
 	case AuxIntVector:
 		c.IntBase = v &^ 0x3FF
@@ -456,6 +473,29 @@ func (c *CPU) Step() int {
 	return n
 }
 
+// Limit is where Run stops: devices may bring it nearer while it runs
+// (when they have something to do sooner).
+// Run runs instructions until the cycle count reaches Limit, the
+// processor goes to sleep or halts.
+func (c *CPU) Run() {
+	timers := c.tCtrl != [2]uint32{} || c.tLimit != [2]uint32{}
+	for c.Cycles < c.Limit {
+		if c.Pending != 0 && !c.delay && c.interrupt() {
+			c.Cycles += 4
+			c.tick(4)
+			continue
+		}
+		if c.Sleeping || c.Status32&FlagH != 0 {
+			return
+		}
+		n := c.one()
+		c.Cycles += uint64(n)
+		if timers {
+			c.tick(uint32(n))
+		}
+	}
+}
+
 // Skip lets n cycles pass with the processor asleep (the core's own
 // timers still run).
 func (c *CPU) Skip(n uint32) {
@@ -468,22 +508,35 @@ func (c *CPU) one() int {
 	pc := c.PC
 	c.cur = pc
 	c.inDelay = c.delay
-	h := c.fetch16(pc)
-	var size uint32
-	var insn uint32
-	if h>>11 >= 0x0C { // 16-bit
-		insn = h
-		size = 2
+	var size, insn uint32
+	if e := &c.dcache[pc>>1&(dcacheSize-1)]; e.pc == pc && e.size != 0 {
+		// decoded before, from read-only memory
+		insn, size = e.insn, uint32(e.size)
+		c.next = pc + size
+		c.hasLimm = e.hasLimm
+		if e.hasLimm {
+			c.limm = e.limm
+			c.next += 4
+		}
 	} else {
-		insn = h<<16 | c.fetch16(pc+2)
-		size = 4
-	}
-	c.next = pc + size
-	c.hasLimm = false
-	if c.usesLimm(insn, size) {
-		c.limm = c.fetch32(c.next)
-		c.hasLimm = true
-		c.next += 4
+		h := c.fetch16(pc)
+		if h>>11 >= 0x0C { // 16-bit
+			insn = h
+			size = 2
+		} else {
+			insn = h<<16 | c.fetch16(pc+2)
+			size = 4
+		}
+		c.next = pc + size
+		c.hasLimm = false
+		if c.usesLimm(insn, size) {
+			c.limm = c.fetch32(c.next)
+			c.hasLimm = true
+			c.next += 4
+		}
+		if c.codeRO && pc-c.codeBase < uint32(len(c.codeMem)) {
+			*e = decoded{pc: pc, insn: insn, limm: c.limm, size: uint8(size), hasLimm: c.hasLimm}
+		}
 	}
 	taken := c.delay
 	tgt := c.target

@@ -19,9 +19,11 @@ type Machine struct {
 	RAM  []byte // 0x02000000-0x03FFFFFF (sized generously until known)
 	DRAM []byte // 0x3C000000: 2 MB
 
-	IO map[uint32]uint32 // registers as last written
+	regs  [0x10000]uint32    // 0x01800000-0x0180FFFF as last written (by byte address)
+	other map[uint32]*uint32 // registers elsewhere
 
-	// Seen counts unknown accesses (address | 1<<31 for writes).
+	// Seen, if set, counts register accesses (address | 1<<31 for
+	// writes).
 	Seen map[uint32]int
 	// Trace, if set, sees every access outside ROM and RAM.
 	Trace func(write bool, a, v uint32, size int)
@@ -34,7 +36,8 @@ type Machine struct {
 	tickCtl   uint32 // the tick's control register
 	tickDue   uint64 // CPU cycle at which the tick wraps (0: never)
 
-	next uint64 // CPU cycle of the earliest device event (0: none)
+	next     uint64 // CPU cycle of the earliest device event (0: none)
+	frameEnd uint64
 
 	// Frame is the picture last sent to the LCD (0xRRGGBB, 160x160).
 	Frame      []uint32
@@ -99,6 +102,9 @@ func (m *Machine) plan() {
 		next = m.lcdAt
 	}
 	m.next = next
+	if next != 0 && next < m.CPU.Limit {
+		m.CPU.Limit = next // stop Run in time for it
+	}
 }
 
 const (
@@ -115,7 +121,7 @@ func New(bios, cart []byte) (*Machine, error) {
 	if len(bios) < 0x1000 {
 		return nil, errors.New("not a Leapster BaseROM")
 	}
-	m := &Machine{BIOS: bios, Cart: cart, RAM: make([]byte, ramSize), DRAM: make([]byte, dramSize), IO: map[uint32]uint32{}, Seen: map[uint32]int{}}
+	m := &Machine{BIOS: bios, Cart: cart, RAM: make([]byte, ramSize), DRAM: make([]byte, dramSize), other: map[uint32]*uint32{}}
 	m.timers = [2]cmpTimer{{base: timerBase, irq: 30}, {base: timer2, irq: 26}}
 	m.CPU = arc.New(m)
 	m.CPU.Reset()
@@ -273,7 +279,9 @@ func (m *Machine) updateTick() {
 
 func (m *Machine) ioRead(a uint32, size int) uint32 {
 	v := m.ioValue(a)
-	m.Seen[a]++
+	if m.Seen != nil {
+		m.Seen[a]++
+	}
 	if m.Trace != nil {
 		m.Trace(false, a, v, size)
 	}
@@ -304,9 +312,9 @@ func (m *Machine) ioValue(a uint32) uint32 {
 		// switch, or a low battery)
 		return 0xFFFFFFFF &^ m.Buttons
 	case blk80 + 0x28:
-		return m.IO[a] | 0x100 // ready
+		return (*m.reg(a)) | 0x100 // ready
 	}
-	return m.IO[a]
+	return (*m.reg(a))
 }
 
 func (m *Machine) ioWrite(a, v uint32, size int) {
@@ -330,10 +338,10 @@ func (m *Machine) ioStore(a, v uint32, size int) {
 	case uartA + 0x14, uartB + 0x14:
 		// bit 6 asks for an interrupt while the transmitter is empty,
 		// which here it always is
-		m.IO[a] = v
-		m.CPU.Raise(uartIRQ, m.IO[uartA+0x14]&0x40 != 0 || m.IO[uartB+0x14]&0x40 != 0)
+		(*m.reg(a)) = v
+		m.CPU.Raise(uartIRQ, (*m.reg(uartA + 0x14))&0x40 != 0 || (*m.reg(uartB + 0x14))&0x40 != 0)
 	case blk80:
-		m.IO[a] &^= v // write 1 to clear
+		(*m.reg(a)) &^= v // write 1 to clear
 		if v&(1<<16) != 0 {
 			m.CPU.Raise(sndDoneIRQ, false)
 		}
@@ -343,20 +351,24 @@ func (m *Machine) ioStore(a, v uint32, size int) {
 		if v&(1<<14) != 0 {
 			m.CPU.Raise(lcdIRQ, false)
 		}
-		m.Seen[a|1<<31]++
+		if m.Seen != nil {
+			m.Seen[a|1<<31]++
+		}
 		if m.Trace != nil {
 			m.Trace(true, a, v, size)
 		}
 		return
 	case lcdDMA:
 		if v&1 != 0 {
-			m.IO[a] = v
+			(*m.reg(a)) = v
 			m.startLCDDMA()
 		}
 	case lcdDMA + 0x18:
-		m.IO[a] = 0
+		(*m.reg(a)) = 0
 		m.CPU.Raise(lcdIRQ, false)
-		m.Seen[a|1<<31]++
+		if m.Seen != nil {
+			m.Seen[a|1<<31]++
+		}
 		if m.Trace != nil {
 			m.Trace(true, a, v, size)
 		}
@@ -376,8 +388,10 @@ func (m *Machine) ioStore(a, v uint32, size int) {
 			m.tickLoad, m.tickAt, m.tickFired = m.tickValue(), m.ticks(), false
 		}
 	}
-	m.IO[a] = v
-	m.Seen[a|1<<31]++
+	(*m.reg(a)) = v
+	if m.Seen != nil {
+		m.Seen[a|1<<31]++
+	}
 	if m.Trace != nil {
 		m.Trace(true, a, v, size)
 	}
@@ -395,9 +409,9 @@ func (m *Machine) ioStore(a, v uint32, size int) {
 const eepromSize = 0x10000
 
 func (m *Machine) serialTransfer() {
-	cmd := m.IO[0x01800030]
+	cmd := (*m.reg(0x01800030))
 	a := (cmd >> 16) % eepromSize
-	if m.IO[0x0180003C] == 2 {
+	if (*m.reg(0x0180003C)) == 2 {
 		if m.EEPROM == nil {
 			m.EEPROM = make([]byte, eepromSize)
 			for i := range m.EEPROM {
@@ -410,9 +424,9 @@ func (m *Machine) serialTransfer() {
 		if m.EEPROM != nil {
 			v = uint32(m.EEPROM[a])
 		}
-		m.IO[0x01800038] = v
+		(*m.reg(0x01800038)) = v
 	}
-	m.IO[blk80] |= 0x80 // done at once
+	(*m.reg(blk80)) |= 0x80 // done at once
 }
 
 // FrameCycles is one 60th of a second of the processor.
@@ -421,38 +435,67 @@ const FrameCycles = CPUHz / 60
 // RunFrame runs the machine for a 60th of a second.
 func (m *Machine) RunFrame() {
 	end := m.CPU.Cycles + FrameCycles
+	m.frameEnd = end
 	for m.CPU.Cycles < end {
-		if m.CPU.Sleeping && m.CPU.Pending == 0 {
-			// asleep until the next device event
-			to := end
-			if m.next != 0 && m.next < to {
-				to = m.next
-			}
-			if to > m.CPU.Cycles+4 {
-				m.CPU.Skip(uint32(to - m.CPU.Cycles))
-				if m.next != 0 && m.CPU.Cycles >= m.next {
-					m.events()
-				}
-				continue
-			}
+		if m.next != 0 && m.CPU.Cycles >= m.next {
+			m.events()
+			continue
 		}
-		m.Step()
+		m.CPU.Limit = end
+		if m.next != 0 && m.next < end {
+			m.CPU.Limit = m.next
+		}
+		before := m.CPU.Cycles
+		m.CPU.Run()
+		if m.CPU.Cycles == before && m.CPU.Cycles < m.CPU.Limit {
+			// asleep (or halted) until the next device event
+			m.CPU.Skip(uint32(m.CPU.Limit - m.CPU.Cycles))
+		}
 	}
 }
 
 // CodeAt lets the processor fetch instructions straight from memory.
-func (m *Machine) CodeAt(a uint32) ([]byte, uint32) {
+func (m *Machine) CodeAt(a uint32) ([]byte, uint32, bool) {
 	switch {
 	case a >= cartBase && a-cartBase < uint32(len(m.Cart)):
-		return m.Cart, cartBase
+		return m.Cart, cartBase, true
 	case a >= biosBase && a-biosBase < uint32(len(m.BIOS)):
-		return m.BIOS, biosBase
+		return m.BIOS, biosBase, true
 	case a >= dramBase && a-dramBase < dramSize:
-		return m.DRAM, dramBase
+		return m.DRAM, dramBase, false
 	case a >= ramBase && a-ramBase < ramSize:
-		return m.RAM, ramBase
+		return m.RAM, ramBase, false
 	case a < uint32(len(m.BIOS)) && a < 0x100000:
-		return m.BIOS[:min(len(m.BIOS), 0x100000)], 0
+		return m.BIOS[:min(len(m.BIOS), 0x100000)], 0, true
 	}
-	return nil, 0
+	return nil, 0, false
+}
+
+// reg is the register at a (as last written).
+func (m *Machine) reg(a uint32) *uint32 {
+	if o := a - 0x01800000; o < uint32(len(m.regs)) {
+		return &m.regs[o]
+	}
+	p := m.other[a]
+	if p == nil {
+		p = new(uint32)
+		m.other[a] = p
+	}
+	return p
+}
+
+// regMap lists the registers that are not 0 (for save states).
+func (m *Machine) regMap() map[uint32]uint32 {
+	r := map[uint32]uint32{}
+	for i, v := range m.regs {
+		if v != 0 {
+			r[0x01800000+uint32(i)] = v
+		}
+	}
+	for a, p := range m.other {
+		if *p != 0 {
+			r[a] = *p
+		}
+	}
+	return r
 }

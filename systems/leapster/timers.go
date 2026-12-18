@@ -53,7 +53,7 @@ func (m *Machine) timerRead(t *cmpTimer, a uint32) uint32 {
 	case 8:
 		return t.limit
 	}
-	return m.IO[a]
+	return (*m.reg(a))
 }
 
 func (m *Machine) timerWrite(t *cmpTimer, a, v uint32) {

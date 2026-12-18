@@ -29,11 +29,11 @@ type sound struct {
 
 func (m *Machine) soundCommand(v uint32) {
 	now := m.CPU.Cycles
-	m.IO[sndStatus] |= 0x300
+	(*m.reg(sndStatus)) |= 0x300
 	m.snd.cmdAt = now + sndCmdCycles
 	if v&0x80 != 0 {
 		n := v & 7
-		m.IO[sndStatus] |= 1 << n
+		(*m.reg(sndStatus)) |= 1 << n
 		m.snd.voiceAt[n] = now + voiceCycles
 	}
 	m.planSound()
@@ -52,15 +52,15 @@ func (m *Machine) updateSound() {
 	now := m.CPU.Cycles
 	if m.snd.cmdAt != 0 && now >= m.snd.cmdAt {
 		m.snd.cmdAt = 0
-		m.IO[sndStatus] &^= 0x300
-		m.IO[blk80] |= 1 << 18
+		(*m.reg(sndStatus)) &^= 0x300
+		(*m.reg(blk80)) |= 1 << 18
 		m.CPU.Raise(sndCmdIRQ, true)
 	}
 	for n, t := range m.snd.voiceAt {
 		if t != 0 && now >= t {
 			m.snd.voiceAt[n] = 0
-			m.IO[sndStatus] &^= 1 << n
-			m.IO[blk80] |= 1 << 16
+			(*m.reg(sndStatus)) &^= 1 << n
+			(*m.reg(blk80)) |= 1 << 16
 			m.CPU.Raise(sndDoneIRQ, true)
 		}
 	}

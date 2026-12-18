@@ -25,10 +25,10 @@ const (
 // low nibble, green in the high) with blue in the high nibble of byte 1;
 // the right one is byte 2 with blue in the low nibble of byte 1.
 func (m *Machine) startLCDDMA() {
-	src := m.IO[lcdDMA+4] // already at the first row
-	words := m.IO[lcdDMA+8] & 0xFFFF
-	rows := m.IO[lcdDMA+0xC] & 0xFFFF
-	first := int(m.IO[lcdDMA+0x10]&0xFFFF) / int(max(words*4, 1))
+	src := (*m.reg(lcdDMA + 4)) // already at the first row
+	words := (*m.reg(lcdDMA + 8)) & 0xFFFF
+	rows := (*m.reg(lcdDMA + 0xC)) & 0xFFFF
+	first := int((*m.reg(lcdDMA + 0x10))&0xFFFF) / int(max(words*4, 1))
 	m.lcdBusy = true
 	m.lcdAt = m.CPU.Cycles + lcdDMACycles
 	if m.Frame == nil {
@@ -57,8 +57,8 @@ func rgb12(p uint32) uint32 {
 func (m *Machine) updateLCD() {
 	if m.lcdBusy && m.CPU.Cycles >= m.lcdAt {
 		m.lcdBusy = false
-		m.IO[lcdDMA+0x18] = 1
-		m.IO[blk80] |= 1 << 14
+		(*m.reg(lcdDMA + 0x18)) = 1
+		(*m.reg(blk80)) |= 1 << 14
 		m.CPU.Raise(lcdIRQ, true)
 	}
 }

@@ -44,7 +44,7 @@ const ramBlock = 0x10000
 // WriteState writes the machine's state (cartridge and BaseROM are not
 // included: they must be the same when it is read back).
 func (m *Machine) WriteState(w io.Writer) error {
-	s := machineState{CPU: m.CPU.SaveState(), DRAM: m.DRAM, RAMUsed: map[uint32][]byte{}, IO: m.IO,
+	s := machineState{CPU: m.CPU.SaveState(), DRAM: m.DRAM, RAMUsed: map[uint32][]byte{}, IO: m.regMap(),
 		TimerAt: m.timerAt, TickLoad: m.tickLoad, TickAt: m.tickAt, TickFired: m.tickFired, TickCtl: m.tickCtl,
 		Frame: m.Frame, FrameCount: m.FrameCount, LCDBusy: m.lcdBusy, LCDAt: m.lcdAt,
 		SndCmdAt: m.snd.cmdAt, SndVoiceAt: m.snd.voiceAt, EEPROM: m.EEPROM, Buttons: m.Buttons}
@@ -91,9 +91,10 @@ func (m *Machine) ReadState(r io.Reader) error {
 			copy(m.RAM[o:], b)
 		}
 	}
-	m.IO = s.IO
-	if m.IO == nil {
-		m.IO = map[uint32]uint32{}
+	m.regs = [0x10000]uint32{}
+	m.other = map[uint32]*uint32{}
+	for a, v := range s.IO {
+		*m.reg(a) = v
 	}
 	for i, t := range s.Timers {
 		m.timers[i].zero, m.timers[i].next, m.timers[i].ctrl, m.timers[i].limit = t.Zero, t.Next, t.Ctrl, t.Limit
