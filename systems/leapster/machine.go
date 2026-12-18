@@ -171,6 +171,7 @@ const (
 // GPIO input pins and the two UARTs (data at +0x10, status at +0x14:
 // bit 5 receive empty).
 const (
+	blk80  = 0x01800080 // unknown block: the BIOS waits for bit 8 of +0x28
 	gpioIn = 0x01809004
 	uartA  = 0x0180D500
 	uartB  = 0x0180D600
@@ -206,6 +207,15 @@ func (m *Machine) updateTick() {
 }
 
 func (m *Machine) ioRead(a uint32, size int) uint32 {
+	v := m.ioValue(a)
+	m.Seen[a]++
+	if m.Trace != nil {
+		m.Trace(false, a, v, size)
+	}
+	return v
+}
+
+func (m *Machine) ioValue(a uint32) uint32 {
 	switch a {
 	case timerBase:
 		return uint32(m.ticks() - m.timerZero)
@@ -222,13 +232,14 @@ func (m *Machine) ioRead(a uint32, size int) uint32 {
 		return v
 	case uartA + 0x14, uartB + 0x14:
 		return 0x60 // receive empty, transmitter empty
+	case 0x01800010, 0x01800014:
+		return 0 // delay counters: already run down
+	case 0x01800038:
+		return 0xFF // serial data: nothing answering yet
+	case blk80 + 0x28:
+		return m.IO[a] | 0x100 // ready
 	}
-	v := m.IO[a]
-	m.Seen[a]++
-	if m.Trace != nil {
-		m.Trace(false, a, v, size)
-	}
-	return v
+	return m.IO[a]
 }
 
 func (m *Machine) ioWrite(a, v uint32, size int) {
@@ -239,6 +250,17 @@ func (m *Machine) ioWrite(a, v uint32, size int) {
 		m.timer2Zero = m.ticks() - uint64(v)
 	case tickCount:
 		m.tickLoad, m.tickAt, m.tickFired = v&0xFFFFFF, m.ticks(), false
+	case blk80:
+		m.IO[a] &^= v // write 1 to clear
+		m.Seen[a|1<<31]++
+		if m.Trace != nil {
+			m.Trace(true, a, v, size)
+		}
+		return
+	case 0x01800034:
+		if v&1 != 0 {
+			m.IO[blk80] |= 0x80 // the transfer finishes at once
+		}
 	case tickCtrl:
 		if v&1 != 0 && m.IO[tickCtrl]&1 == 0 {
 			m.tickAt = m.ticks()

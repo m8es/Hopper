@@ -512,6 +512,12 @@ func (c *CPU) usesLimm(insn, size uint32) bool {
 	case 0x03: // ST
 		return b == RLimm || c6 == RLimm
 	case 0x04, 0x05, 0x06, 0x07:
+		if sub := insn >> 16 & 63; (op == 0x04 && (sub == 0x0A || sub == 0x2A)) || (op <= 0x05 && sub == 0x2F && insn&63 != 0x3F) {
+			// MOV, LR and the single-operand group write b and read only
+			// c: b = 62 there is a null destination, not a long immediate
+			f := insn >> 22 & 3
+			return (f == 0 || (f == 3 && insn>>5&1 == 0)) && c6 == RLimm
+		}
 		f := insn >> 22 & 3
 		switch f {
 		case 0:
@@ -1239,16 +1245,14 @@ func (c *CPU) alu5(insn uint32) {
 			c.setZN(r)
 			c.setF(FlagC, n != 0 && bv>>(n-1)&1 != 0)
 		}
-	case 0x04, 0x05: // MUL64 / MULU64: results in mlo/mhi (r57/r59)
+	case 0x04, 0x05: // MUL64 / MULU64: the low word in r57 and r58, the high word in r59
 		var p uint64
 		if sub == 4 {
 			p = uint64(int64(int32(bv)) * int64(int32(cv)))
 		} else {
 			p = uint64(bv) * uint64(cv)
 		}
-		c.R[57] = uint32(p)
-		c.R[58] = uint32(p >> 16)
-		c.R[59] = uint32(p >> 32)
+		c.setMul(p)
 		return
 	case 0x06: // ADDS
 		s := int64(int32(bv)) + int64(int32(cv))
@@ -1513,10 +1517,7 @@ func (c *CPU) gen16(insn, b, cc uint32) {
 	case 0x0B:
 		c.setZN(bv & cv)
 	case 0x0C: // MUL64_S
-		p := uint64(int64(int32(bv)) * int64(int32(cv)))
-		c.R[57] = uint32(p)
-		c.R[58] = uint32(p >> 16)
-		c.R[59] = uint32(p >> 32)
+		c.setMul(uint64(int64(int32(bv)) * int64(int32(cv))))
 	case 0x0D:
 		c.R[b] = sext(cv&0xFF, 8)
 	case 0x0E:
@@ -1561,4 +1562,14 @@ func (c *CPU) gen16(insn, b, cc uint32) {
 	default:
 		c.Bad++
 	}
+}
+
+// setMul stores a 64-bit product. On the ARCtangent-A5 the compiler reads
+// the low word from r58 (MLO) and the high word from r59 (MHI), and a
+// context restore rebuilds them with "mulu64 x,1"; r57 keeps the low
+// word too for code written for the later cores.
+func (c *CPU) setMul(p uint64) {
+	c.R[57] = uint32(p)
+	c.R[58] = uint32(p)
+	c.R[59] = uint32(p >> 32)
 }
