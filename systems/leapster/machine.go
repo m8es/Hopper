@@ -21,6 +21,8 @@ type Machine struct {
 
 	cartTargets, biosTargets []uint32 // see tableTargets
 
+	changes uint64 // stores that changed memory, and device writes (see idle)
+
 	regs  [0x10000]uint32    // 0x01800000-0x0180FFFF as last written (by byte address)
 	other map[uint32]*uint32 // registers elsewhere
 
@@ -202,13 +204,35 @@ func (m *Machine) dram(a uint32, n uint32) []byte {
 	return nil
 }
 
+// put16 and put32 store into memory, counting the stores that change it
+// (see idle).
+func (m *Machine) put16(d []byte, v uint16) {
+	if binary.LittleEndian.Uint16(d) != v {
+		binary.LittleEndian.PutUint16(d, v)
+		m.changes++
+	}
+}
+
+func (m *Machine) put32(d []byte, v uint32) {
+	if binary.LittleEndian.Uint32(d) != v {
+		binary.LittleEndian.PutUint32(d, v)
+		m.changes++
+	}
+}
+
 func (m *Machine) Write8(a uint32, v uint8) {
 	if d := m.dram(a, 1); d != nil {
-		d[0] = v
+		if d[0] != v {
+			d[0] = v
+			m.changes++
+		}
 		return
 	}
 	if m.writable(a) {
-		m.RAM[a-ramBase] = v
+		if m.RAM[a-ramBase] != v {
+			m.RAM[a-ramBase] = v
+			m.changes++
+		}
 		return
 	}
 	m.ioWrite(a, uint32(v), 1)
@@ -216,11 +240,11 @@ func (m *Machine) Write8(a uint32, v uint8) {
 
 func (m *Machine) Write16(a uint32, v uint16) {
 	if d := m.dram(a, 2); d != nil {
-		binary.LittleEndian.PutUint16(d, v)
+		m.put16(d, v)
 		return
 	}
 	if m.writable(a) && a+1 < ramBase+ramSize {
-		binary.LittleEndian.PutUint16(m.RAM[a-ramBase:], v)
+		m.put16(m.RAM[a-ramBase:], v)
 		return
 	}
 	m.ioWrite(a, uint32(v), 2)
@@ -228,11 +252,11 @@ func (m *Machine) Write16(a uint32, v uint16) {
 
 func (m *Machine) Write32(a uint32, v uint32) {
 	if d := m.dram(a, 4); d != nil {
-		binary.LittleEndian.PutUint32(d, v)
+		m.put32(d, v)
 		return
 	}
 	if m.writable(a) && a+3 < ramBase+ramSize {
-		binary.LittleEndian.PutUint32(m.RAM[a-ramBase:], v)
+		m.put32(m.RAM[a-ramBase:], v)
 		return
 	}
 	m.ioWrite(a, v, 4)
@@ -337,6 +361,7 @@ func (m *Machine) ioValue(a uint32) uint32 {
 }
 
 func (m *Machine) ioWrite(a, v uint32, size int) {
+	m.changes++
 	m.ioStore(a, v, size)
 	m.plan()
 }
@@ -514,18 +539,49 @@ func (m *Machine) RunFrame() {
 			m.events()
 			continue
 		}
-		m.CPU.Limit = end
+		until := end
 		if m.next != 0 && m.next < end {
-			m.CPU.Limit = m.next
+			until = m.next
 		}
+		m.CPU.Limit = min(until, m.CPU.Cycles+idleChunk)
 		before := m.CPU.Cycles
 		m.CPU.Run()
-		if m.CPU.Cycles == before && m.CPU.Cycles < m.CPU.Limit {
+		switch {
+		case m.CPU.Cycles == before && m.CPU.Cycles < m.CPU.Limit:
 			// asleep (or halted) until the next device event
-			m.CPU.Skip(uint32(m.CPU.Limit - m.CPU.Cycles))
+			m.CPU.Skip(uint32(until - m.CPU.Cycles))
+		case m.CPU.Cycles < until:
+			m.idle(until)
 		}
 	}
 }
+
+// idleChunk is how long the processor runs before idle looks at it.
+const idleChunk = 2000
+
+// idle lets the time up to until pass if the processor is spinning: if one
+// more pass round the loop it is in brings it back to the same place with
+// the same registers and flags, having changed no memory and written to no
+// device, it will go round the same way until an interrupt (or a device
+// event) changes something. (A loop that reads a counter, or counts, comes
+// back with different registers.) The games' frameworks poll for events
+// in such loops, spending most of the processor's time.
+func (m *Machine) idle(until uint64) {
+	c := m.CPU
+	pc, r, st, ch := c.PC, c.R, c.Status32, m.changes
+	for range idleSteps {
+		c.Step()
+		if c.PC == pc {
+			break
+		}
+	}
+	if c.PC == pc && c.R == r && c.Status32 == st && m.changes == ch && c.Cycles < until {
+		c.Skip(uint32(until - c.Cycles))
+	}
+}
+
+// idleSteps bounds the loops idle recognizes.
+const idleSteps = 400
 
 // CodeAt lets the processor fetch instructions straight from memory.
 func (m *Machine) CodeAt(a uint32) ([]byte, uint32, bool) {
