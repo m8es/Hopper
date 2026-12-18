@@ -288,6 +288,7 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 		delete(fboExts, g)
 		delete(culls, g)
 		delete(combines, g)
+		delete(primStates, g)
 		delete(palExts, g)
 		delete(texExts, g)
 		delete(lightExts, g)
@@ -432,7 +433,13 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			g.unpack = int(a1)
 		}
 	case "glTexEnvx", "glTexEnvi", "glTexEnvf":
-		if a1 == 0x2200 {
+		if a0 == 0x8861 { // GL_POINT_SPRITE_OES
+			v := float32(int32(a2))
+			if name == "glTexEnvf" {
+				v = fl(a2)
+			}
+			g.texEnvSprite(a1, v)
+		} else if a1 == 0x2200 {
 			v := a2
 			if name == "glTexEnvf" {
 				v = uint32(fl(a2))
@@ -451,11 +458,35 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			g.texEnvParam(a1, v)
 		}
 	case "glTexEnvfv":
-		g.texEnvVector(c, 'f', a1, a2)
+		if a0 == 0x8861 {
+			v := float32(int32(c.u32(a2)))
+			if 'f' == 'f' {
+				v = fl(c.u32(a2))
+			}
+			g.texEnvSprite(a1, v)
+		} else {
+			g.texEnvVector(c, 'f', a1, a2)
+		}
 	case "glTexEnvxv":
-		g.texEnvVector(c, 'x', a1, a2)
+		if a0 == 0x8861 {
+			v := float32(int32(c.u32(a2)))
+			if 'x' == 'f' {
+				v = fl(c.u32(a2))
+			}
+			g.texEnvSprite(a1, v)
+		} else {
+			g.texEnvVector(c, 'x', a1, a2)
+		}
 	case "glTexEnviv":
-		g.texEnvVector(c, 'i', a1, a2)
+		if a0 == 0x8861 {
+			v := float32(int32(c.u32(a2)))
+			if 'i' == 'f' {
+				v = fl(c.u32(a2))
+			}
+			g.texEnvSprite(a1, v)
+		} else {
+			g.texEnvVector(c, 'i', a1, a2)
+		}
 	case "glGetTexEnvxv", "glGetTexEnviv", "glGetTexEnvfv":
 		if a1 == 0x2200 {
 			v := g.texEnv
@@ -897,9 +928,8 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 	case "glFrontFace":
 		cullOf(g).front = a0
 	case "glShadeModel", "glHint", "glFlush", "glFinish", "glDepthRangef", "glDepthRangex", "glClearDepthf", "glClearDepthx",
-		"glLineWidthx", "glLineWidth",
 		"glStencilMask", "glStencilFunc", "glStencilOp", "glClearStencil", "glColorMask",
-		"glPointSizex", "glBlendEquationOES":
+		"glBlendEquationOES":
 		// accepted, no effect in this renderer
 	default:
 		if r, ok := g.fboCall(name, c); ok {
@@ -909,6 +939,9 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			return r
 		}
 		if r, ok := g.lightCall(name, c); ok {
+			return r
+		}
+		if r, ok := g.primCall(name, c); ok {
 			return r
 		}
 		g.warn(name)

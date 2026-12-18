@@ -21,6 +21,7 @@ import "sync"
 type rastJob struct {
 	a, b, c vert
 	tex     *texture
+	nocull  bool // points, lines and glDrawTex are never culled
 }
 
 type rastBatch struct {
@@ -72,7 +73,7 @@ func (q *rastQueue) work() {
 	for batch := range q.jobs {
 		for i := range batch.jobs {
 			j := &batch.jobs[i]
-			batch.g.rastNow(j.a, j.b, j.c, j.tex)
+			batch.g.rastNowOpt(j.a, j.b, j.c, j.tex, j.nocull)
 		}
 		select {
 		case q.spare <- batch.jobs[:0]:
