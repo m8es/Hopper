@@ -393,6 +393,11 @@ func (m *Machine) read32(p uint32) uint32 {
 			return m.siStatus
 		}
 		return 0
+	case p >= 0x05000000 && p < 0x08000000:
+		// nothing on the cartridge bus here (the 64DD's registers, when
+		// there is none): the bus reads back the address's low half, so
+		// games such as F-Zero X see that no disk drive is there
+		return p&0xFFFF | p<<16
 	case p >= 0x08000000 && p < 0x10000000:
 		return m.Save.read32(p)
 	case p >= 0x10000000 && p < 0x1FC00000:
@@ -400,7 +405,7 @@ func (m *Machine) read32(p uint32) uint32 {
 		if int(o)+4 <= len(m.ROM) {
 			return binary.BigEndian.Uint32(m.ROM[o:])
 		}
-		return 0
+		return p&0xFFFF | p<<16
 	case p >= 0x1FC007C0 && p < 0x1FC00800:
 		return binary.BigEndian.Uint32(m.PIF[p&0x3C:])
 	}
