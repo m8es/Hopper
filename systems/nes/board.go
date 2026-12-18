@@ -17,8 +17,9 @@ type Board struct {
 	mirror int
 	fixed  int // the mirroring from the file, for mappers that do not set it
 
-	reg   [8]byte // the mapper's registers (meaning by mapper)
-	mmc3R [8]byte // MMC3's eight bank registers
+	reg    [8]byte // the mapper's registers (meaning by mapper)
+	mmc3R  [8]byte // MMC3's eight bank registers
+	ramboR [8]byte // RAMBO-1's extra ones (R8, R9 and RF in 0, 1 and 7)
 
 	// MMC1's serial port
 	shift, shiftN byte
@@ -61,7 +62,7 @@ var Supported = map[int]string{
 	0: "NROM", 1: "MMC1", 2: "UxROM", 3: "CNROM", 4: "MMC3", 7: "AxROM",
 	9: "MMC2", 10: "MMC4", 11: "Color Dreams", 34: "BNROM", 66: "GxROM", 71: "Camerica",
 	33: "Taito TC0190", 69: "Sunsoft FME-7", 75: "VRC1", 79: "NINA-003/006", 87: "Jaleco J87",
-	5: "MMC5", 113: "NINA-006 (HES)", 118: "TxSROM", 152: "Bandai 152", 184: "Sunsoft-1", 232: "Camerica Quattro",
+	5: "MMC5", 64: "Tengen RAMBO-1", 113: "NINA-006 (HES)", 118: "TxSROM", 152: "Bandai 152", 184: "Sunsoft-1", 232: "Camerica Quattro",
 }
 
 func newBoard(c *Cart) *Board {
@@ -144,6 +145,9 @@ func (b *Board) reset() {
 	case 118:
 		b.mmc3R = [8]byte{0, 2, 4, 5, 6, 7, 0, 1}
 		b.mmc3Update(0)
+	case 64:
+		b.mmc3R = [8]byte{0, 2, 4, 5, 6, 7, 0, 1}
+		b.ramboUpdate()
 	case 232:
 		b.setPRG16(0, 0)
 		b.setPRG16(2, 3)
@@ -200,6 +204,8 @@ func (b *Board) writePRG(a uint16, v byte) {
 		b.setCHR(0, 8, int(v))
 	case 4, 118:
 		b.mmc3Write(a, v)
+	case 64:
+		b.ramboWrite(a, v)
 	case 7:
 		b.setPRG32(int(v & 7))
 		b.mirror = MirrorSingleA
@@ -386,7 +392,7 @@ func (b *Board) mmc3Update(_ int) {
 // Scanline clocks MMC3's counter (the PPU calls it once a rendered line,
 // when the sprite fetches raise address line 12).
 func (b *Board) Scanline() {
-	if b.Number != 4 {
+	if b.Number != 4 && b.Number != 118 && b.Number != 64 {
 		return
 	}
 	if b.irqCounter == 0 || b.irqReload {
@@ -751,4 +757,74 @@ func (b *Board) ntRead(a uint16) (byte, int, bool) {
 	}
 	c := b.m5[0x07] & 3
 	return c | c<<2 | c<<4 | c<<6, 0, true
+}
+
+// --- Tengen RAMBO-1 (64) ---
+
+func (b *Board) ramboWrite(a uint16, v byte) {
+	even := a&1 == 0
+	switch {
+	case a < 0xA000 && even:
+		b.reg[0] = v
+	case a < 0xA000:
+		switch r := b.reg[0] & 0x0F; {
+		case r < 8:
+			b.mmc3R[r] = v
+		case r == 8:
+			b.ramboR[0] = v
+		case r == 9:
+			b.ramboR[1] = v
+		case r == 0x0F:
+			b.ramboR[7] = v
+		}
+	case a < 0xC000 && even:
+		b.mirror = MirrorVertical
+		if v&1 != 0 {
+			b.mirror = MirrorHorizontal
+		}
+	case a < 0xC000:
+	case a < 0xE000 && even:
+		b.irqLatch = v
+	case a < 0xE000:
+		b.irqCounter, b.irqReload = 0, true
+	case even:
+		b.irqOn, b.IRQ = false, false
+	default:
+		b.irqOn = true
+	}
+	b.ramboUpdate()
+}
+
+func (b *Board) ramboUpdate() {
+	sel := b.reg[0]
+	r := b.mmc3R
+	inv := 0
+	if sel&0x80 != 0 {
+		inv = 4
+	}
+	if sel&0x20 != 0 { // 1 KB banks throughout
+		b.setCHR1(0^inv, int(r[0]))
+		b.setCHR1(1^inv, int(b.ramboR[0]))
+		b.setCHR1(2^inv, int(r[1]))
+		b.setCHR1(3^inv, int(b.ramboR[1]))
+	} else {
+		b.setCHR1(0^inv, int(r[0]&^1))
+		b.setCHR1(1^inv, int(r[0]|1))
+		b.setCHR1(2^inv, int(r[1]&^1))
+		b.setCHR1(3^inv, int(r[1]|1))
+	}
+	b.setCHR1(4^inv, int(r[2]))
+	b.setCHR1(5^inv, int(r[3]))
+	b.setCHR1(6^inv, int(r[4]))
+	b.setCHR1(7^inv, int(r[5]))
+	if sel&0x40 != 0 {
+		b.setPRG8(0, int(b.ramboR[7]))
+		b.setPRG8(1, int(r[6]))
+		b.setPRG8(2, int(r[7]))
+	} else {
+		b.setPRG8(0, int(r[6]))
+		b.setPRG8(1, int(r[7]))
+		b.setPRG8(2, int(b.ramboR[7]))
+	}
+	b.setPRG8(3, -1)
 }
