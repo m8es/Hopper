@@ -190,7 +190,10 @@ func (m *Machine) Reset() {
 	m.RSP.reset()
 	m.RDP.reset()
 	m.events = nil
-	m.ri = [8]uint32{0x0E, 0x40, 0x14, 0, 0, 0, 0, 0} // mode, config, current load, select: RDRAM already set up
+	// mode, config, current load, select: a non-zero select tells IPL3 the
+	// RDRAM is already set up, so it keeps the memory size recorded below
+	// rather than probing the RDRAM chips (which are not modelled).
+	m.ri = [8]uint32{0x0E, 0x40, 0, 0x14, 0, 0, 0, 0}
 	m.lineCycles = CPUHz * 10 / cpi10 / FrameHz / 263
 
 	copy(m.DMEM[:], m.ROM[:0x1000])
@@ -246,6 +249,9 @@ func (m *Machine) lower(bit uint32) {
 	m.CPU.setIP(2, m.miIntr&m.miMask != 0)
 }
 
+// stepHook, when set, is called before every processor step (debugging).
+var stepHook func(m *Machine)
+
 // rspSpeed scales the RSP's steps a line (a testing knob).
 var rspSpeed = 1
 
@@ -264,8 +270,15 @@ func (m *Machine) RunFrame() {
 			if chunk > 64 {
 				chunk = 64
 			}
-			for i := uint64(0); i < chunk; i++ {
-				m.CPU.Step()
+			if stepHook != nil {
+				for i := uint64(0); i < chunk; i++ {
+					stepHook(m)
+					m.CPU.Step()
+				}
+			} else {
+				for i := uint64(0); i < chunk; i++ {
+					m.CPU.Step()
+				}
 			}
 			if len(m.events) > 0 {
 				m.runEvents()
