@@ -1,6 +1,12 @@
 package gles
 
-import "sync"
+import (
+	"math"
+	"sync"
+)
+
+// noSpanClip turns off the row clipping in rastNow (tests compare both).
+var noSpanClip bool
 
 func (g *GL) fetch(c *call, arr *array, idx int, n int, def [4]float32) [4]float32 {
 	out := def
@@ -186,12 +192,39 @@ func (g *GL) draw(c *call, prim uint32, first, count int, itype, iptr uint32, in
 			tri(i, i+1, i+2)
 		}
 	case 5:
+		// Every other triangle of a strip has its first two corners
+		// swapped, so that all of them wind the same way (the GL spec's
+		// rule; it matters once back faces are culled).
 		for i := 0; i+2 < count; i++ {
-			tri(i, i+1, i+2)
+			if i&1 == 0 {
+				tri(i, i+1, i+2)
+			} else {
+				tri(i+1, i, i+2)
+			}
 		}
 	case 6:
 		for i := 1; i+1 < count; i++ {
 			tri(0, i, i+1)
+		}
+	case 0: // points
+		g.drawPoints(vs, func(i int) float32 {
+			p := g.fetch(c, &g.va, idx[i], 4, [4]float32{0, 0, 0, 1})
+			x, y, z, w := mv.apply(p[0], p[1], p[2], p[3])
+			if w != 0 && w != 1 {
+				x, y, z = x/w, y/w, z/w
+			}
+			return float32(math.Sqrt(float64(x*x + y*y + z*z)))
+		}, tex)
+	case 1: // lines
+		for i := 0; i+1 < count; i += 2 {
+			g.drawLine(vs[i], vs[i+1], tex)
+		}
+	case 2, 3: // line loop, line strip
+		for i := 0; i+1 < count; i++ {
+			g.drawLine(vs[i], vs[i+1], tex)
+		}
+		if prim == 2 && count > 2 {
+			g.drawLine(vs[count-1], vs[0], tex)
 		}
 	default:
 		g.warn("primitive type " + hex(prim))
@@ -222,7 +255,9 @@ func lerpV(a, b vert, t float32) vert {
 }
 
 // clipTri clips against the near plane (w > eps) and rasterises the result.
-func (g *GL) clipTri(a, b, c vert, tex *texture) {
+func (g *GL) clipTri(a, b, c vert, tex *texture) { g.clipTriOpt(a, b, c, tex, false) }
+
+func (g *GL) clipTriOpt(a, b, c vert, tex *texture, nocull bool) {
 	const eps = 1e-5
 	in := [3]vert{a, b, c}
 	var out [4]vert
@@ -241,7 +276,7 @@ func (g *GL) clipTri(a, b, c vert, tex *texture) {
 		}
 	}
 	for i := 1; i+1 < n; i++ {
-		g.rast(out[0], out[i], out[i+1], tex)
+		g.rastOpt(out[0], out[i], out[i+1], tex, nocull)
 	}
 }
 
@@ -348,7 +383,21 @@ func ifloor(f float32) int {
 	return i
 }
 
-func (g *GL) rast(a, b, c vert, tex *texture) {
+func (g *GL) rast(a, b, c vert, tex *texture) { g.rastOpt(a, b, c, tex, false) }
+
+// rastOpt is rast, with face culling skipped if nocull.
+func (g *GL) rastOpt(a, b, c vert, tex *texture, nocull bool) {
+	if q := g.aq; q != nil && q.on {
+		q.cur = append(q.cur, rastJob{a, b, c, tex, nocull})
+		return
+	}
+	g.rastNowOpt(a, b, c, tex, nocull)
+}
+
+// rastNow fills a triangle (on the worker when drawing is asynchronous).
+func (g *GL) rastNow(a, b, c vert, tex *texture) { g.rastNowOpt(a, b, c, tex, false) }
+
+func (g *GL) rastNowOpt(a, b, c vert, tex *texture, nocull bool) {
 	vp, sc := g.scaled(g.vp), g.scaled(g.scissor)
 	// perspective divide and viewport transform (framebuffer row 0 = top)
 	vs := [3]*vert{&a, &b, &c}
@@ -363,10 +412,8 @@ func (g *GL) rast(a, b, c vert, tex *texture) {
 	if area == 0 {
 		return
 	}
-	if g.caps[0x0B44] { // cull back faces (CCW front in GL space = CW here)
-		if area > 0 {
-			return
-		}
+	if !nocull && g.caps[0x0B44] && g.culled(area) {
+		return
 	}
 	x0, x1 := vp[0], vp[0]+vp[2]
 	y0, y1 := g.H-vp[1]-vp[3], g.H-vp[1]
@@ -431,7 +478,7 @@ func (g *GL) rast(a, b, c vert, tex *texture) {
 	}
 	dtest := g.caps[0x0B71]
 	persp := iw[0] != iw[1] || iw[1] != iw[2]
-	fogC := g.fogColor()
+	fogC := g.rastFog()
 	if fogC == nil && (!dtest || a.z == b.z && b.z == c.z) && !persp && !g.NoFastPath && g.fastBands(&a, &b, &c, area, x0, x1, y0, y1, tex) {
 		return
 	}
@@ -442,7 +489,19 @@ func (g *GL) rast(a, b, c vert, tex *texture) {
 	flatZ := a.z == b.z && b.z == c.z // exact, as interpolation could drift by a rounding step
 	for y := y0; y < y1; y++ {
 		py := float64(y) + 0.5
-		for x := x0; x < x1; x++ {
+		// Only the part of the row near the triangle is tested (a margin of
+		// two pixels each side; at still decides every pixel).
+		xs, xe := x0, x1
+		if !noSpanClip {
+			lo, hi := cv.span(py)
+			if l := math.Floor(lo-0.5) - 2; l > float64(xs) {
+				xs = int(l)
+			}
+			if h := math.Floor(hi-0.5) + 3; h < float64(xe) {
+				xe = int(h)
+			}
+		}
+		for x := xs; x < xe; x++ {
 			in, e0, e1 := cv.at(float64(x)+0.5, py)
 			if !in {
 				continue
@@ -466,22 +525,12 @@ func (g *GL) rast(a, b, c vert, tex *texture) {
 			src := [4]float32{q0*a.r + q1*b.r + q2*c.r, q0*a.g + q1*b.g + q2*c.g, q0*a.b + q1*b.b + q2*c.b, q0*a.a + q1*b.a + q2*c.a}
 			if tex != nil {
 				tc := tex.sample(q0*a.s+q1*b.s+q2*c.s, q0*a.t+q1*b.t+q2*c.t)
-				switch g.texEnv {
-				case 0x1E01: // replace
-					src = tc
-				case 0x2101: // decal
-					for i := 0; i < 3; i++ {
-						src[i] = src[i]*(1-tc[3]) + tc[i]*tc[3]
-					}
-				case 0x0104: // add
-					for i := 0; i < 3; i++ {
-						src[i] += tc[i]
-					}
-					src[3] *= tc[3]
-				default: // modulate
+				if g.texEnv == 0x2100 { // modulate, the usual one, inline
 					for i := 0; i < 4; i++ {
 						src[i] *= tc[i]
 					}
+				} else {
+					src = g.texEnvApply(src, tc)
 				}
 			}
 			if fogC != nil {

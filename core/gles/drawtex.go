@@ -58,13 +58,14 @@ func (g *GL) drawTex(x, y, z, w, h float32) {
 	b := v(x+w, y, s1, t0)
 	c := v(x+w, y+h, s1, t1)
 	d := v(x, y+h, s0, t1)
-	g.rast(a, b, c, t)
-	g.rast(a, c, d, t)
+	g.rastOpt(a, b, c, t, true) // never culled
+	g.rastOpt(a, c, d, t, true)
 }
 
 // BoundTexture returns the bound texture's size and RGBA pixels (for
 // debugging tools; the slice must not be changed).
 func (g *GL) BoundTexture() (w, h int, pix []byte) {
+	g.Flush()
 	if t := g.tex[g.bound]; t != nil {
 		return t.w, t.h, t.pix
 	}

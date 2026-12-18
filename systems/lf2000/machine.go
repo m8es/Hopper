@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"time"
 
 	"leapemu/core/arm"
 	"leapemu/core/gles"
@@ -82,9 +83,21 @@ type Machine struct {
 	AudioOut       func(pcm []byte) // receives 32 kHz 16-bit stereo samples as the firmware plays them
 	dmaNext        uint64
 	glShown        uint64
-	glAddr         uint32    // frame buffer address the last 3D frame was presented into
-	HideLayer      int       // debugging: 1 or 2 hides RGB layer 0 or 1
-	MLCTrace       io.Writer // display controller register changes
+	glAddr         uint32     // frame buffer address the last 3D frame was presented into
+	HideLayer      int        // debugging: 1 or 2 hides RGB layer 0 or 1
+	MLCTrace       io.Writer  // display controller register changes
+	rtcOff         int64      // the tablet's clock less the host's, in seconds (set by writes; not kept in states)
+	pll            *[2]uint64 // the PLLs' rates, worked out once (nil: not yet, or the clock registers changed); not kept in states
+}
+
+// hostSeconds is the host's clock (seconds since 1970 in the PC's own time
+// zone, as the tablet has no time zone set and shows its clock as it is),
+// which the tablet's real-time clock follows (until 17 Dec 2026 it read 0:
+// 1970 at every start).
+var hostSeconds = func() int64 {
+	now := time.Now()
+	_, zone := now.Zone()
+	return now.Unix() + int64(zone)
 }
 
 func New() *Machine {
@@ -162,7 +175,17 @@ func New() *Machine {
 // SetSpeed sets the virtual CPU speed in million instructions per second.
 func (m *Machine) SetSpeed(mips int) { m.NSPerIns = 1024 * 1000 / uint64(mips) }
 
+// pllHz is PLL n's rate. The timers ask for it on every update (thousands
+// of times a frame) and the registers live in a map, so the rates are kept
+// until the clock registers are written.
 func (m *Machine) pllHz(n int) uint64 {
+	if m.pll == nil {
+		m.pll = &[2]uint64{m.pllHzRegs(0), m.pllHzRegs(1)}
+	}
+	return m.pll[n&1]
+}
+
+func (m *Machine) pllHzRegs(n int) uint64 {
 	v := m.regs[0x1e008+uint32(n)*4]
 	var p, mm, s uint32
 	if n == 0 {
@@ -372,6 +395,8 @@ func (m *Machine) Read(addr uint32, size int) uint32 {
 			v = (out&oe | m.GPIOIn[port]&^oe) >> ((off & 3) * 8)
 		}
 		switch off {
+		case 0x32404: // RTCCNTREAD
+			v = uint32(hostSeconds() + m.rtcOff)
 		case 0x2b07c: // NFCONTROL: bit 15 = ready event pending
 			v |= 0x8000 // the chip model finishes every operation at once
 		case 0x2b0bc: // NFECCSTATUS: encode and decode finished, no errors
@@ -435,6 +460,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 			m.seen[off|0x80000000] = true
 			fmt.Fprintf(m.Debug, "[io] W%d %s+%03x (%08x) <= %x  pc=%08x\n", size, m.blockName(off), off&0xfff, addr, v, m.CPU.R[15])
 		}
+		if off == 0x32400 && size == 4 { // RTCCNTWRITE: the clock is set
+			m.rtcOff = int64(v) - hostSeconds()
+		}
 		if m.MLCTrace != nil && off>>12 == 0x8 && m.regs[off] != v {
 			fmt.Fprintf(m.MLCTrace, "[mlc] %03x <= %08x (was %08x)\n", off&0xfff, v, m.regs[off])
 		}
@@ -478,6 +506,9 @@ func (m *Machine) Write(addr uint32, size int, v uint32) {
 			mask = 0xffff
 		}
 		m.regs[off&^3] = m.regs[off&^3]&^(mask<<sh) | (v&mask)<<sh
+		if off>>8 == 0x1e0 { // clock generator: the PLL rates may change
+			m.pll = nil
+		}
 		return
 	}
 	if addr-0x2c000000 < 0x100 {

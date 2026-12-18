@@ -168,7 +168,7 @@ func TestPageScroll(t *testing.T) {
 		t.Fatalf("dragged to the top, at %d", a.pgScroll[pgEnh])
 	}
 	// a page that fits has no bar
-	big := NewCanvas(1180, 1400)
+	big := NewCanvas(1180, 1600)
 	a.Draw(big)
 	if a.sb.shown {
 		t.Fatal("a scroll bar on a page that fits")

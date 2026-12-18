@@ -2,6 +2,7 @@ package lf2000
 
 import (
 	"fmt"
+	"os"
 
 	"leapemu/core/arm"
 	"leapemu/core/gles"
@@ -22,6 +23,7 @@ func (m cpuMem) W8(a, v uint32) bool         { return m.c.Write8(a, v) }
 
 func (m *Machine) initGL() {
 	m.GL = gles.New(480, 272)
+	m.GL.SetAsync(GLThread)
 	m.GL.Log = func(s string) {
 		if m.Console != nil {
 			fmt.Fprintf(m.Console, "[emu] %s\n", s)
@@ -147,3 +149,7 @@ func (m *Machine) presentGL() {
 func (m *Machine) videoBehindGL() bool {
 	return m.regs[0x807c]&0x20 != 0 && m.regs[0x8000]>>8&3 >= 2
 }
+
+// GLThread, when set before a machine is made, fills its 3D graphics on a
+// second core (gles.SetAsync; emu.SetGLThread sets it).
+var GLThread = os.Getenv("HOPPER_GLTHREAD") == "1"

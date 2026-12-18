@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.38.0 (17 December 2026)
+- **Fast mode is on by default** for the LeapPad2, Didj and Leapster Explorer: the translator
+  that made 0.37.0's try-out about twice as fast now runs unless you switch it off in Settings
+  ("Fast mode"). HOPPER_MMUJIT=0 or 1 still overrides it.
+- **3D drawing fixes for the LeapPad2, Didj and Leapster Explorer:**
+  - SpongeBob SquarePants – The Clam Prix's race had black wedges across the track and no
+    racers. The whole track now draws, with SpongeBob's kart and the other racers.
+  - Faces the game asks to hide are now hidden (back-face culling), and every other triangle of
+    a strip no longer goes missing.
+  - Games that read the camera's matrices back get them (characters animated this way were
+    placed off screen).
+  - Tinted textures and the texture "combiner" are drawn; smoothing settings a game reads and
+    puts back stay as they were.
+  - Points and lines are drawn (they were missing), and on-screen buttons drawn as pictures are
+    never hidden by culling.
+  - Big 3D triangles draw faster.
+- **"Draw 3D on a second core"** (Settings, off for now): the LeapPad2, Didj and Explorer fill
+  their 3D triangles on another core of the PC while the console keeps running. The pictures are
+  the same; heavy 3D games take up to about half less time on the main core.
+- **The LeapPad2's and Explorer's clocks follow the PC's**, as the Didj's already did.
+- **Report a problem from inside a game:** a "Report" button on the game bar saves the picture
+  and the game's details in a Reports folder and opens a pre-filled GitHub issue. The Problems
+  page also has "Report the game running".
+- **MobiGo:** Cars 2 could stop with "its program reached an instruction it does not have" when
+  the screen was tapped at the wrong moment while it loaded. Fixed.
+- LeapPad2: the timers take less time.
+- Checked for this release: all 80 LeapPad2 cartridges start and were played blind for 30
+  seconds each; all 80 Explorer-folder cartridges pass on the Explorer; all 13 Didj games reach
+  their name screen.
+
 ## 0.37.0 (17 December 2026)
 - **Monitor refresh rate is now Off by default.** With it on, some voices and sounds broke up in
   full screen. Anyone who never chose a rate now has it Off; a rate you picked yourself is kept.

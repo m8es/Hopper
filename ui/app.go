@@ -14,7 +14,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.37.0"
+const Version = "0.38.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -109,6 +109,12 @@ type Settings struct {
 	RefreshPicked bool `json:"refreshPicked"`
 	// NoGPUPresent draws the play window with GDI instead of the graphics card
 	NoGPUPresent bool `json:"gpuPresentOff"`
+	// NoFastMode runs the LeapPad2, Didj and Leapster Explorer one
+	// instruction at a time instead of through the translator
+	NoFastMode bool `json:"fastModeOff"`
+	// GLThread fills the LeapPad2's, Didj's and Explorer's 3D graphics on a
+	// second core
+	GLThread bool `json:"drawOnSecondCore"`
 	// Updates
 	NoUpdateCheck   bool              `json:"noUpdateCheck"`
 	LastUpdateCheck time.Time         `json:"lastUpdateCheck"`
@@ -308,6 +314,8 @@ func NewApp(dir string, scale float64) *App {
 	}
 	a.Set.SmartSmooth = max(0, min(a.Set.SmartSmooth, 2))
 	emu.SmoothFrames = strconv.Itoa(a.Set.SmartSmooth)
+	emu.MMUTranslator = !a.Set.NoFastMode
+	emu.SetGLThread(a.Set.GLThread)
 	if !a.Set.RefreshPicked && a.Set.RefreshRate == 0 {
 		a.Set.RefreshRate = refreshOff // the default
 	}
@@ -888,6 +896,20 @@ func (a *App) Screenshot() {
 		a.toast("Power on first to take a screenshot")
 		return
 	}
+	png, console := a.screenshotPNG()
+	dir := filepath.Join(a.Dir, "Screenshots")
+	os.MkdirAll(dir, 0o755)
+	name := console + time.Now().Format(" 2006-01-02 15.04.05") + ".png"
+	if err := os.WriteFile(filepath.Join(dir, name), png, 0o644); err != nil {
+		a.fail("saving a screenshot", "Screenshot could not be saved: "+err.Error())
+		return
+	}
+	a.toast("Screenshot saved to Screenshots\\" + name)
+}
+
+// screenshotPNG is the running game's picture as a PNG, the way it is
+// shown (rotated, and enlarged when Enhanced is on), and the console's name.
+func (a *App) screenshotPNG() ([]byte, string) {
 	pix, w, h, _, gen := a.Sess.Frame()
 	// saved the way it is shown: rotated, and enlarged when Enhanced is on
 	var one scaler
@@ -902,18 +924,11 @@ func (a *App) Screenshot() {
 	img := one.render(pix, w, h, gen, a.viewRot(), a.Set.Filter, rw*k, rh*k)
 	c := NewCanvas(rw*k, rh*k)
 	c.blit32(img, rw*k, rh*k, 0, 0)
-	dir := filepath.Join(a.Dir, "Screenshots")
-	os.MkdirAll(dir, 0o755)
 	console := "LeapPad2"
 	if sys, ok := emu.SystemByID(a.runSys); ok && a.Sess.Upright() {
 		console = sys.Name
 	}
-	name := console + time.Now().Format(" 2006-01-02 15.04.05") + ".png"
-	if err := os.WriteFile(filepath.Join(dir, name), c.PNG(), 0o644); err != nil {
-		a.fail("saving a screenshot", "Screenshot could not be saved: "+err.Error())
-		return
-	}
-	a.toast("Screenshot saved to Screenshots\\" + name)
+	return c.PNG(), console
 }
 
 // ---- input ----
@@ -2014,6 +2029,9 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 			a.subtitleToolsLabel()
 		}
 	}
+	if len(bar) > 0 && bar[0].label != "Cancel" {
+		bar = append(bar, barButton{"Report", a.reportGame})
+	}
 	if a.runCart != "" && len(bar) > 0 && bar[0].label != "Cancel" {
 		lbl := "Reset progress"
 		if a.eraseArmedFor("play:" + a.runSys + ":" + a.runCart) {
@@ -2161,6 +2179,16 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	y += a.choice(c, x, y, w, "Monitor refresh rate", "Smart Cycle games keep step with it.", rates, a.Set.RefreshRate, func(i int) {
 		a.Set.RefreshRate, a.Set.RefreshPicked = i, true
 		a.applyRefresh()
+		a.save()
+	})
+	y += a.toggle(c, x, y, w, "Fast mode", "LeapPad2, Didj and Leapster Explorer games run about twice as fast. Turn off if one misbehaves. From the next game.", !a.Set.NoFastMode, func() {
+		a.Set.NoFastMode = !a.Set.NoFastMode
+		emu.MMUTranslator = !a.Set.NoFastMode
+		a.save()
+	})
+	y += a.toggle(c, x, y, w, "Draw 3D on a second core", "LeapPad2, Didj and Leapster Explorer games hand their 3D drawing to another core of the PC, so a slower PC keeps up. The picture is the same. From the next game.", a.Set.GLThread, func() {
+		a.Set.GLThread = !a.Set.GLThread
+		emu.SetGLThread(a.Set.GLThread)
 		a.save()
 	})
 	y += a.toggle(c, x, y, w, "Show games with the graphics card", "Puts each picture on the screen in step with the monitor. Turn off if the play window stays black.", !a.Set.NoGPUPresent, func() {

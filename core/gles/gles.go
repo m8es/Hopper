@@ -95,6 +95,7 @@ type GL struct {
 	va, ca, ta      array
 	warned          map[string]bool
 	vs              []vert
+	aq              *rastQueue // drawing on a second core (async.go); not part of a state
 }
 
 type vert struct {
@@ -248,7 +249,19 @@ func (g *GL) Call(id int, a *[4]uint32, sp uint32, m Mem) (ret uint32, handled b
 		return 0, true
 	}
 	c := &call{a: a, sp: sp, m: m, scratch: &g.scratch}
-	ret = g.dispatch(Names[id], c)
+	name := Names[id]
+	if q := g.aq; q != nil {
+		if asyncDraws[name] {
+			q.begin()
+			ret = g.dispatch(name, c)
+			q.end()
+			return ret, !c.bad
+		}
+		if !noWait[name] {
+			g.Flush()
+		}
+	}
+	ret = g.dispatch(name, c)
 	return ret, !c.bad
 }
 
@@ -273,6 +286,9 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 	case "eglCreateContext":
 		g.finishTarget()
 		delete(fboExts, g)
+		delete(culls, g)
+		delete(combines, g)
+		delete(primStates, g)
 		delete(palExts, g)
 		delete(texExts, g)
 		delete(lightExts, g)
@@ -417,15 +433,59 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			g.unpack = int(a1)
 		}
 	case "glTexEnvx", "glTexEnvi", "glTexEnvf":
-		if a1 == 0x2200 {
+		if a0 == 0x8861 { // GL_POINT_SPRITE_OES
+			v := float32(int32(a2))
+			if name == "glTexEnvf" {
+				v = fl(a2)
+			}
+			g.texEnvSprite(a1, v)
+		} else if a1 == 0x2200 {
 			v := a2
 			if name == "glTexEnvf" {
 				v = uint32(fl(a2))
 			}
-			switch v {
-			case 0x2100, 0x1E01, 0x2101, 0x0BE2, 0x0104, 0x8570:
-				g.texEnv = v
-			} // anything else is an error on the real driver and changes nothing
+			g.setTexEnvMode(v)
+		} else {
+			v := float32(int32(a2))
+			switch name {
+			case "glTexEnvf":
+				v = fl(a2)
+			case "glTexEnvx":
+				if a1 == 0x8573 || a1 == 0x0D1C { // scales are numbers; the rest are enums
+					v = fx(a2)
+				}
+			}
+			g.texEnvParam(a1, v)
+		}
+	case "glTexEnvfv":
+		if a0 == 0x8861 {
+			v := float32(int32(c.u32(a2)))
+			if 'f' == 'f' {
+				v = fl(c.u32(a2))
+			}
+			g.texEnvSprite(a1, v)
+		} else {
+			g.texEnvVector(c, 'f', a1, a2)
+		}
+	case "glTexEnvxv":
+		if a0 == 0x8861 {
+			v := float32(int32(c.u32(a2)))
+			if 'x' == 'f' {
+				v = fl(c.u32(a2))
+			}
+			g.texEnvSprite(a1, v)
+		} else {
+			g.texEnvVector(c, 'x', a1, a2)
+		}
+	case "glTexEnviv":
+		if a0 == 0x8861 {
+			v := float32(int32(c.u32(a2)))
+			if 'i' == 'f' {
+				v = fl(c.u32(a2))
+			}
+			g.texEnvSprite(a1, v)
+		} else {
+			g.texEnvVector(c, 'i', a1, a2)
 		}
 	case "glGetTexEnvxv", "glGetTexEnviv", "glGetTexEnvfv":
 		if a1 == 0x2200 {
@@ -438,6 +498,41 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 	case "glGetIntegerv", "glGetFixedv", "glGetFloatv", "glGetBooleanv":
 		// State queries. Games read blending and texture state back before
 		// drawing text and restore it afterwards, so these must be right.
+		// Matrices and the current colour are fractional: written here.
+		var fr []float32
+		switch a0 {
+		case 0x0BA6, 0x0BA7, 0x0BA8: // modelview, projection, texture matrix
+			m := g.stacks[a0-0x0BA6][len(g.stacks[a0-0x0BA6])-1]
+			fr = m[:]
+		case 0x0B00: // current colour
+			fr = g.cur[:]
+		}
+		if fr != nil {
+			for i, v := range fr {
+				var out uint32
+				switch name {
+				case "glGetFloatv":
+					out = math.Float32bits(v)
+				case "glGetFixedv":
+					out = uint32(int32(v * 65536))
+				case "glGetBooleanv":
+					b := uint32(0)
+					if v != 0 {
+						b = 1
+					}
+					c.put8(a1+uint32(i), b)
+					continue
+				default:
+					if a0 == 0x0B00 { // colours as integers span the whole range
+						out = uint32(int32(float64(v) * 2147483647))
+					} else {
+						out = uint32(int32(math.Round(float64(v))))
+					}
+				}
+				c.put32(a1+uint32(i)*4, out)
+			}
+			break
+		}
 		var vals []int
 		switch a0 {
 		case 0x0D33: // max texture size
@@ -694,14 +789,7 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			v = uint32(fl(a2))
 		}
 		if t := g.tex[g.bound]; t != nil {
-			switch a1 {
-			case 0x2800:
-				t.linear = v == 0x2601
-			case 0x2802:
-				t.clampS = v != 0x2901
-			case 0x2803:
-				t.clampT = v != 0x2901
-			}
+			t.setParam(a1, v)
 		}
 	case "glFogf", "glFogfv", "glFogx", "glFogxv":
 		g.fogCall(name, c)
@@ -736,13 +824,19 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 		if name == "glTexParameterfv" {
 			v = uint32(fl(v))
 		}
-		switch a1 {
-		case 0x2800:
-			t.linear = v == 0x2601
-		case 0x2802:
-			t.clampS = v != 0x2901
-		case 0x2803:
-			t.clampT = v != 0x2901
+		t.setParam(a1, v)
+	case "glGetTexParameteriv", "glGetTexParameterxv", "glGetTexParameterfv":
+		// Games save a filter or wrap mode, change it to draw text, and put
+		// back what they read (Clam Prix does this every frame).
+		t := g.tex[g.bound]
+		if t == nil {
+			return 0
+		}
+		if v, ok := t.param(a1); ok {
+			if name == "glGetTexParameterfv" {
+				v = math.Float32bits(float32(v))
+			}
+			c.put32(a2, v)
 		}
 	case "glDrawTexiOES", "glDrawTexsOES", "glDrawTexxOES", "glDrawTexfOES":
 		var v [5]float32
@@ -829,10 +923,13 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			}
 		}
 
+	case "glCullFace":
+		cullOf(g).mode = a0
+	case "glFrontFace":
+		cullOf(g).front = a0
 	case "glShadeModel", "glHint", "glFlush", "glFinish", "glDepthRangef", "glDepthRangex", "glClearDepthf", "glClearDepthx",
-		"glCullFace", "glFrontFace", "glLineWidthx", "glLineWidth",
 		"glStencilMask", "glStencilFunc", "glStencilOp", "glClearStencil", "glColorMask",
-		"glPointSizex", "glBlendEquationOES", "glGetTexParameteriv":
+		"glBlendEquationOES":
 		// accepted, no effect in this renderer
 	default:
 		if r, ok := g.fboCall(name, c); ok {
@@ -842,6 +939,9 @@ func (g *GL) dispatch(name string, c *call) uint32 {
 			return r
 		}
 		if r, ok := g.lightCall(name, c); ok {
+			return r
+		}
+		if r, ok := g.primCall(name, c); ok {
 			return r
 		}
 		g.warn(name)
@@ -1019,6 +1119,7 @@ func (g *GL) scaled(r [4]int) [4]int {
 // SetScale changes the internal resolution. Drawing state is kept; the
 // picture is black until the guest draws its next frame.
 func (g *GL) SetScale(n int) {
+	g.Flush()
 	if n < 1 {
 		n = 1
 	}
@@ -1042,6 +1143,7 @@ func (g *GL) SetScale(n int) {
 // SetSize changes the size of the surface the guest draws to. The default
 // viewport and scissor follow it, as they do for a newly made surface.
 func (g *GL) SetSize(w, h int) {
+	g.Flush()
 	if w < 16 || h < 16 || w > 1024 || h > 1024 || (w == g.LW && h == g.LH) {
 		return
 	}
@@ -1065,6 +1167,7 @@ func (g *GL) SetSize(w, h int) {
 
 // AfterRestore rebuilds buffers that are not part of a saved state.
 func (g *GL) AfterRestore() {
+	g.Flush()
 	if g.Scale < 1 {
 		g.Scale = 1
 	}

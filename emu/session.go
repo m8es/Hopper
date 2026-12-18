@@ -471,6 +471,9 @@ func (s *Session) boot(flash *lf2000.NAND, mode int, alive map[uint32]uint32) er
 			m.InsertCart(s.cart)
 		}
 	}
+	if s.m != nil && s.m.GL != nil {
+		s.m.GL.SetAsync(false) // the old tablet's drawing helper
+	}
 	s.m = m
 	return nil
 }
@@ -789,6 +792,9 @@ func (s *Session) Stop() {
 	}
 	close(s.stop)
 	<-s.done
+	if s.m != nil && s.m.GL != nil {
+		s.m.GL.SetAsync(false)
+	}
 	s.mu.Lock()
 	if s.m.Flash.Dirty || s.nor.Dirty {
 		s.save()
