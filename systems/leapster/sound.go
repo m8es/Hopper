@@ -338,7 +338,12 @@ func (m *Machine) mixTo(c uint64) {
 			if v.celp {
 				i8k := int(v.pos >> 16)
 				if i8k < len(v.pcm) {
-					x := int32(v.pcm[i8k]) * speechGain
+					// between the 8 kHz samples, a straight line
+					x := int32(v.pcm[i8k])
+					if i8k+1 < len(v.pcm) {
+						x += int32(int64(int32(v.pcm[i8k+1])-x) * int64(v.pos&0xFFFF) >> 16)
+					}
+					x *= speechGain
 					l += x * volL[i] >> 15
 					r += x * volR[i] >> 15
 					v.pos += v.step
@@ -354,6 +359,17 @@ func (m *Machine) mixTo(c uint64) {
 				a = v.loop
 			}
 			x := alaw[m.Read8(a)]
+			// between samples, a straight line to the next (the loop
+			// start after the end)
+			if f := int64(v.pos & 0xFFFF); f != 0 {
+				nx := a + 1
+				if nx >= v.end && v.looping {
+					nx = v.loop
+				}
+				if nx < v.end || v.looping {
+					x += int32(int64(alaw[m.Read8(nx)]-x) * f >> 16)
+				}
+			}
 			l += x * volL[i] >> 15
 			r += x * volR[i] >> 15
 			v.pos += v.step
