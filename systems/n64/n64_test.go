@@ -1,6 +1,7 @@
 package n64
 
 import (
+	"bytes"
 	"encoding/binary"
 	"testing"
 )
@@ -94,5 +95,29 @@ func TestRSPReciprocal(t *testing.T) {
 		if got := rcp(c.in); got != c.out {
 			t.Errorf("rcp(%d) = %#x, want %#x", c.in, got, c.out)
 		}
+	}
+}
+
+// TestStateRoundTrip: a state read back gives the same machine, which then
+// runs on exactly as the original.
+func TestStateRoundTrip(t *testing.T) {
+	m := run(t, []uint32{0x24080005, 0x25080001, 0x1000FFFE, 0x00000000}, 50)
+	var buf bytes.Buffer
+	if err := m.WriteState(&buf); err != nil {
+		t.Fatal(err)
+	}
+	m2, _ := New(testROM())
+	if err := m2.ReadState(bytes.NewReader(buf.Bytes())); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		m.CPU.Step()
+		m2.CPU.Step()
+	}
+	if m.CPU.R != m2.CPU.R || m.CPU.PC != m2.CPU.PC || m.CPU.Cycles != m2.CPU.Cycles {
+		t.Errorf("runs differ after restore: t0 %d vs %d", m.CPU.R[8], m2.CPU.R[8])
+	}
+	if m2.CPU.bus != m2 {
+		t.Error("the restored processor points at the wrong machine")
 	}
 }

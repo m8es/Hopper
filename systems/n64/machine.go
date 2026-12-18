@@ -81,9 +81,15 @@ type Pad struct {
 const OutRate = 32000
 
 type event struct {
-	at uint64
-	fn func()
+	at   uint64
+	kind int
 }
+
+// event kinds
+const (
+	evPIDone = iota
+	evSIDone
+)
 
 // New makes a Nintendo 64 with the cartridge rom (in any of the three byte
 // orders: .z64, .v64 or .n64).
@@ -205,16 +211,25 @@ func (m *Machine) Reset() {
 	m.vi[viVIntr] = 0x3FF
 }
 
-func (m *Machine) schedule(after int, fn func()) {
-	m.events = append(m.events, event{m.CPU.Cycles + uint64(after), fn})
+func (m *Machine) schedule(after int, kind int) {
+	m.events = append(m.events, event{m.CPU.Cycles + uint64(after), kind})
 }
 
 func (m *Machine) runEvents() {
 	for i := 0; i < len(m.events); {
 		if m.CPU.Cycles >= m.events[i].at {
-			fn := m.events[i].fn
+			k := m.events[i].kind
 			m.events = append(m.events[:i], m.events[i+1:]...)
-			fn()
+			switch k {
+			case evPIDone:
+				m.piStatus &^= 3
+				m.piStatus |= 8 // interrupt
+				m.raise(miPI)
+			case evSIDone:
+				m.siStatus &^= 3
+				m.siStatus |= 1 << 12
+				m.raise(miSI)
+			}
 			continue
 		}
 		i++
@@ -535,11 +550,7 @@ func (m *Machine) piWrite(n, v uint32) {
 
 func (m *Machine) piDone(ln uint32) {
 	m.piStatus |= 1 // busy
-	m.schedule(int(ln/8)+100, func() {
-		m.piStatus &^= 3
-		m.piStatus |= 8 // interrupt
-		m.raise(miPI)
-	})
+	m.schedule(int(ln/8)+100, evPIDone)
 }
 
 // --- SI and the PIF ---
@@ -572,11 +583,7 @@ func (m *Machine) siWrite(reg, v uint32) {
 
 func (m *Machine) siDone() {
 	m.siStatus |= 1 // busy
-	m.schedule(6000, func() {
-		m.siStatus &^= 3
-		m.siStatus |= 1 << 12
-		m.raise(miSI)
-	})
+	m.schedule(6000, evSIDone)
 }
 
 // pifControl acts on the PIF RAM's last byte.

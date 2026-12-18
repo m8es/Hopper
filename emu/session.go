@@ -1871,6 +1871,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 		return info, nil // an iQuest state
 	}
 	f.Seek(0, 0)
+	if info, ok := readN64StateInfo(f); ok {
+		return info, nil // a Nintendo 64 state
+	}
+	f.Seek(0, 0)
 	if dst, err := lf1000.ReadState(f, true); err == nil {
 		info := &StateInfo{} // a Didj or Leapster Explorer state
 		json.Unmarshal(dst.Meta, info)

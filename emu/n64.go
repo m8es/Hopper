@@ -1,7 +1,11 @@
 package emu
 
 import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -188,4 +192,59 @@ func (s *Session) N64Pad(on bool, buttons uint16, x, y int8) {
 	s.n64.padOn = on
 	s.n64.pad = n64.Pad{Connected: true, Buttons: buttons, X: x, Y: y}
 	s.n64.mu.Unlock()
+}
+
+// CaptureState takes the machine's state now (as bytes, written out later).
+func (c *n64Core) CaptureState(meta []byte) io.WriterTo {
+	var buf bytes.Buffer
+	var n [4]byte
+	binary.LittleEndian.PutUint32(n[:], uint32(len(meta)))
+	buf.Write(n[:])
+	buf.Write(meta)
+	c.m.WriteState(&buf)
+	return &buf
+}
+
+// ReadState reads what CaptureState wrote.
+func (c *n64Core) ReadState(r io.Reader) ([]byte, func() error, error) {
+	var n [4]byte
+	if _, err := io.ReadFull(r, n[:]); err != nil {
+		return nil, nil, err
+	}
+	ln := binary.LittleEndian.Uint32(n[:])
+	if ln > 1<<20 {
+		return nil, nil, errors.New("not a Nintendo 64 save state")
+	}
+	meta := make([]byte, ln)
+	if _, err := io.ReadFull(r, meta); err != nil {
+		return nil, nil, err
+	}
+	rest, err := io.ReadAll(r)
+	if err != nil {
+		return nil, nil, err
+	}
+	return meta, func() error { return c.m.ReadState(bytes.NewReader(rest)) }, nil
+}
+
+// readN64StateInfo reads a Nintendo 64 save state's description.
+func readN64StateInfo(f *os.File) (*StateInfo, bool) {
+	var n [4]byte
+	if _, err := io.ReadFull(f, n[:]); err != nil {
+		return nil, false
+	}
+	ln := binary.LittleEndian.Uint32(n[:])
+	if ln > 1<<20 {
+		return nil, false
+	}
+	meta := make([]byte, ln)
+	if _, err := io.ReadFull(f, meta); err != nil {
+		return nil, false
+	}
+	magic := make([]byte, len("HOPPER-N64-1"))
+	if _, err := io.ReadFull(f, magic); err != nil || string(magic) != "HOPPER-N64-1" {
+		return nil, false
+	}
+	info := &StateInfo{}
+	json.Unmarshal(meta, info)
+	return info, true
 }
