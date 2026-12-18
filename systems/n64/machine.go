@@ -48,6 +48,9 @@ type Machine struct {
 	aiFrac                              float64
 
 	piDRAM, piCart, piStatus uint32
+	romLatch                 uint32 // the word last written to the ROM's addresses
+	romLatched               bool   // and that the next ROM read returns it
+	romLatchEnd              uint64 // until this cycle
 	piDom                    [8]uint32
 
 	siDRAM, siStatus uint32
@@ -187,6 +190,7 @@ func (m *Machine) Reset() {
 	m.viHalf = 0
 	m.aiN, m.aiPos, m.aiCtrl, m.aiDac = 0, 0, 0, 0
 	m.piStatus, m.siStatus = 0, 0
+	m.romLatch, m.romLatched = 0, false
 	m.spStatus, m.spSema = 1, 0 // halted
 	m.dpStatus = 0x80           // ready
 	m.RSP.reset()
@@ -406,6 +410,10 @@ func (m *Machine) read32(p uint32) uint32 {
 	case p >= 0x08000000 && p < 0x10000000:
 		return m.Save.read32(p)
 	case p >= 0x10000000 && p < 0x1FC00000:
+		if m.romLatched && m.CPU.Cycles < m.romLatchEnd { // a write still going out
+			m.romLatched = false
+			return m.romLatch
+		}
 		o := p - 0x10000000
 		if int(o)+4 <= len(m.ROM) {
 			return binary.BigEndian.Uint32(m.ROM[o:])
@@ -452,6 +460,13 @@ func (m *Machine) write32(p uint32, v, mask uint32) {
 		m.siWrite(p&0x1F, v)
 	case p >= 0x08000000 && p < 0x10000000:
 		m.Save.write32(p, v)
+	case p >= 0x10000000 && p < 0x1FC00000:
+		// The ROM ignores the write, but while the PI is busy sending it
+		// (some 150 processor cycles) a read there returns the word
+		// written rather than the ROM's data. A Bug's Life counts on this
+		// when it sets up its sound.
+		m.romLatch, m.romLatched = v, true
+		m.romLatchEnd = m.CPU.Cycles + romWriteCycles
 	case p >= 0x1FC007C0 && p < 0x1FC00800:
 		o := binary.BigEndian.Uint32(m.PIF[p&0x3C:])
 		binary.BigEndian.PutUint32(m.PIF[p&0x3C:], o&^mask|v&mask)
@@ -460,6 +475,10 @@ func (m *Machine) write32(p uint32, v, mask uint32) {
 		}
 	}
 }
+
+// romWriteCycles is about how long the PI is busy with a word written to
+// the cartridge's ROM addresses.
+const romWriteCycles = 150
 
 // --- MI ---
 
