@@ -183,7 +183,7 @@ var saveTypes = map[string]string{
 	// more of the US cartridges, from the published lists of save chips
 	"TE": "sram", "B7": "eeprom16", "CW": "eeprom16", "MX": "eeprom16", "YW": "sram",
 	"JF": "flash", "M8": "eeprom16", "M6": "flash", "RI": "sram", "OB": "sram",
-	"PD": "eeprom16", "P3": "flash", "CC": "sram",
+	"PD": "eeprom16", "P3": "flash", "CC": "flash",
 }
 
 func (s *SaveData) init(h Header) {
@@ -301,6 +301,20 @@ func (s *SaveData) readByte(p uint32) byte {
 	return 0xFF
 }
 
+// dmaByte is byte i of a PI copy from the save memory that starts at
+// start. FlashRAM is addressed in 16-bit words: in read mode, the copy
+// starts at twice start's offset.
+func (s *SaveData) dmaByte(start, i uint32) byte {
+	if s.flash && s.fState.mode == 0 {
+		o := int(start-0x08000000)*2 + int(i)
+		if o >= 0 && o < len(s.sram) {
+			return s.sram[o]
+		}
+		return 0xFF
+	}
+	return s.readByte(start + i)
+}
+
 func (s *SaveData) writeByte(p uint32, v byte) {
 	if s.flash {
 		if s.fState.mode == 3 {
@@ -359,14 +373,34 @@ func (s *SaveData) flashRead(p uint32) uint32 {
 	return 0xFFFFFFFF
 }
 
+// flashErase runs the erase set up by 4B or 3C.
+func (s *SaveData) flashErase() {
+	f := &s.fState
+	if !f.erase {
+		return
+	}
+	if f.offset == 0xFFFFFFFF {
+		for i := range s.sram {
+			s.sram[i] = 0xFF
+		}
+	} else {
+		for i := uint32(0); i < 128*128 && int(f.offset+i) < len(s.sram); i++ {
+			s.sram[f.offset+i] = 0xFF
+		}
+	}
+	f.erase = false
+	s.Dirty = true
+}
+
 func (s *SaveData) flashCommand(v uint32) {
 	f := &s.fState
 	switch v >> 24 {
-	case 0x4B: // erase sector: the 16 KB sector holding this page
-		f.offset, f.erase = (v&0xFFFF)&^127*128, true
-	case 0x3C: // erase chip
+	case 0x4B: // set up a sector erase: the 16 KB sector holding this page
+		f.offset, f.erase = ((v&0xFFFF)&^127)*128, true
+	case 0x3C: // set up a chip erase
 		f.offset, f.erase = 0xFFFFFFFF, true
-	case 0x78: // erase mode: status
+	case 0x78: // run the erase set up, then report in status mode
+		s.flashErase()
 		f.mode, f.status = 1, 0x1111800800C2001E
 	case 0xA5: // program the page buffer at a page: done at once
 		f.offset = (v & 0xFFFF) * 128
@@ -380,21 +414,8 @@ func (s *SaveData) flashCommand(v uint32) {
 		for i := range f.page {
 			f.page[i] = 0xFF
 		}
-	case 0xD2: // execute the erase set up
-		if f.erase {
-			if f.offset == 0xFFFFFFFF {
-				for i := range s.sram {
-					s.sram[i] = 0xFF
-				}
-			} else {
-				for i := uint32(0); i < 128*128 && int(f.offset+i) < len(s.sram); i++ {
-					s.sram[f.offset+i] = 0xFF
-				}
-			}
-			f.erase = false
-			s.Dirty = true
-		}
-		f.mode = 1 // the chip stays in status mode: games poll it for done
+	case 0xD2: // status mode
+		f.mode = 1
 	case 0xE1: // status mode
 		f.mode, f.status = 1, 0x1111800100C2001E
 	case 0xF0: // read mode

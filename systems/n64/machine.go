@@ -591,7 +591,7 @@ func (m *Machine) piWrite(n, v uint32) {
 					m.RDRAM[a] = 0
 				}
 			case src >= 0x08000000 && src < 0x10000000:
-				m.RDRAM[a] = m.Save.readByte(src)
+				m.RDRAM[a] = m.Save.dmaByte(m.piCart, i)
 			}
 		}
 		m.piDone(ln)
