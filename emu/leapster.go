@@ -154,6 +154,7 @@ func StartLeapster(fwDir, storeDir, cart string) (*Session, error) {
 			os.MkdirAll(storeDir, 0o755)
 			c.save = filepath.Join(storeDir, strings.TrimSuffix(name, filepath.Ext(name))+".eeprom")
 			if b, err := os.ReadFile(c.save); err == nil && len(b) > 0 {
+				leapster.FixCalibration(b)
 				m.EEPROM = b
 				c.savedBytes = append([]byte(nil), b...)
 			}

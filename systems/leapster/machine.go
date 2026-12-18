@@ -457,6 +457,24 @@ func DefaultEEPROM() []byte {
 	return append([]byte(nil), defaultEEPROM...)
 }
 
+// FixCalibration puts the default touch calibration into a save EEPROM
+// that has no valid one (as early Hopper builds wrote them).
+func FixCalibration(e []byte) {
+	if len(e) < 96 {
+		return
+	}
+	ok := func(at int) bool {
+		var sum byte
+		for _, b := range e[at : at+40] {
+			sum += b
+		}
+		return e[at+40] == ^sum
+	}
+	if !ok(0) && !ok(48) {
+		copy(e[:96], defaultEEPROM[:96])
+	}
+}
+
 var defaultEEPROM = func() []byte {
 	e := make([]byte, eepromSize)
 	for i := range e {

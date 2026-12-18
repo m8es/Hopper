@@ -41,3 +41,26 @@ func TestStateRoundTrip(t *testing.T) {
 		t.Fatal("memory not restored")
 	}
 }
+
+// A save EEPROM without a touch calibration gets the default one; one
+// with a valid calibration is left alone.
+func TestFixCalibration(t *testing.T) {
+	e := make([]byte, eepromSize)
+	for i := range e {
+		e[i] = 0xFF
+	}
+	FixCalibration(e)
+	if !bytes.Equal(e[:96], defaultEEPROM[:96]) {
+		t.Fatal("calibration not added")
+	}
+	e[8] = 1 // change it, keeping it valid
+	var sum byte
+	for _, b := range e[:40] {
+		sum += b
+	}
+	e[40] = ^sum
+	FixCalibration(e)
+	if e[8] != 1 {
+		t.Fatal("a valid calibration was replaced")
+	}
+}
