@@ -871,7 +871,7 @@ func (d *RDP) triangle(c []uint64) {
 	persp := d.other>>51&1 != 0
 	// edges are given at the first whole scanline at or above yh
 	y0 := yh >> 2
-	ymid := ym >> 2
+	ytop := yh &^ 3
 	top, bottom := yh>>2, (yl+3)>>2
 	if top < d.syh>>2 {
 		top = d.syh >> 2
@@ -884,18 +884,26 @@ func (d *RDP) triangle(c []uint64) {
 			continue
 		}
 		dyH := y - y0
-		xH := xh + dxh*dyH
-		var xM int32
-		if y < ymid {
-			xM = xm + dxm*dyH
+		// Edges are walked in quarter lines: XH and XM start at the whole
+		// line at or above YH, XL at YM itself. Each row is sampled at
+		// its middle, so neighbouring triangles meet without gaps.
+		ys := y*4 + 2
+		if ys < yh || ys >= yl {
+			continue
+		}
+		eH := int32(int64(xh) + int64(dxh)*int64(ys-ytop)/4)
+		var eM int32
+		if ys < ym {
+			eM = int32(int64(xm) + int64(dxm)*int64(ys-ytop)/4)
 		} else {
-			xM = xl + dxl*(y-ymid)
+			eM = int32(int64(xl) + int64(dxl)*int64(ys-ym)/4)
 		}
-		left, right := xH, xM
+		xH := xh + dxh*dyH // the major edge at the line's top, for attributes
+		left, right := eH, eM
 		if !lft {
-			left, right = xM, xH
+			left, right = eM, eH
 		}
-		x0, x1 := (left+0x8000)>>16, (right+0x8000)>>16
+		x0, x1 := (left+0x7FFF)>>16, (right+0x7FFF)>>16
 		if x0 < d.sxh>>2 {
 			x0 = d.sxh >> 2
 		}
