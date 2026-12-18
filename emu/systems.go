@@ -112,7 +112,7 @@ var Systems = []System{
 		Dump: "Put cartridge images (.md or .bin, or a .zip holding one) in Cartridges\\Pico. They come from your own cartridges with a Mega Drive cartridge reader (Pico cartridges have the same connector inside)."},
 	{ID: "leapster", Name: "Leapster", Folder: "Leapster", Screen: "160 x 160", Chip: "ARCtangent-A5 (LeapFrog ASIC)", Supported: true,
 		Note: "Early work: LeapFrog's 2003 handheld. The BaseROM's start-up (the Leapster and LeapFrog logos) plays and cartridges start: Cars reaches its menu and studio logos. The screen, timers, save EEPROM (kept in Storage\\Leapster) and save states work. Not yet: sound (the sound unit's format is not decoded, so it is silent), the touch screen, and the exact button wiring (A, B, Hint and Home are a first guess). Keyboard: arrows the d-pad, X or Enter A, Z B, H Hint, Esc Home, P Pause, + and - volume; 1-7 press the inputs still being identified. It runs below full speed on slower PCs.",
-		Dump: "Put the Leapster's BaseROM (a 2 MB .bin file, such as 155-10072-a.bin) in Firmware\\Leapster and cartridge dumps (.bin) in Cartridges\\Leapster."},
+		Dump: "Put the Leapster's BaseROM (a 2 MB .bin file, such as 155-10072-a.bin) in Firmware\\Leapster and cartridge dumps (.bin, or a .zip holding one) in Cartridges\\Leapster."},
 	{ID: "leapstergs", Name: "LeapsterGS", Folder: "LeapsterGS", Screen: "320 x 240", Chip: "Nexell NXP3200",
 		Note: "Same chip and firmware family as the LeapPad2. Planned next."},
 	{ID: "leappadultra", Name: "LeapPad Ultra", Folder: "LeapPadUltra", Screen: "1024 x 600", Chip: "Nexell NXP4330",
