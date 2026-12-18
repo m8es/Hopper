@@ -255,7 +255,7 @@ func (m *Machine) RunFrame() {
 	per := CPUHz * 10 / cpi10 / FrameHz / lines
 	for l := 0; l < lines; l++ {
 		end := m.CPU.Cycles + uint64(per)
-		rspSteps := per * 2 / 3
+		rspSteps := per // 62.5 MHz: about as many steps a line as the processor's
 		for m.CPU.Cycles < end {
 			chunk := end - m.CPU.Cycles
 			if chunk > 64 {
