@@ -454,7 +454,8 @@ func (a *App) scanList(old map[string]*game, beenaJP bool) ([]*game, map[string]
 							return false
 						}
 						g.readable = true
-						if t := emu.N64CartTitle(p); t != "" {
+						// a .zip's own name is usually the better title
+						if t := emu.N64CartTitle(p); t != "" && ext != ".zip" {
 							g.title = t
 						}
 					} else if sys.ID == "clickstart" {

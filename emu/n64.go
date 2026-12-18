@@ -1,6 +1,7 @@
 package emu
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
@@ -26,20 +27,16 @@ type n64Core struct {
 	padOn bool
 }
 
-// N64CartOK checks that a file looks like a Nintendo 64 cartridge image.
+// N64CartOK checks that a file looks like a Nintendo 64 cartridge image
+// (or a .zip holding one).
 func N64CartOK(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".z64", ".n64", ".v64", ".rom":
+	case ".z64", ".n64", ".v64", ".rom", ".zip":
 	default:
 		return false
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	b := make([]byte, 4)
-	if _, err := f.Read(b); err != nil {
+	b, err := readN64Head(path, 4)
+	if err != nil || len(b) < 4 {
 		return false
 	}
 	switch uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]) {
@@ -49,15 +46,72 @@ func N64CartOK(path string) bool {
 	return false
 }
 
+// n64ZipEntry finds the cartridge image in a .zip: the largest entry
+// with a cartridge extension.
+func n64ZipEntry(z *zip.ReadCloser) *zip.File {
+	var best *zip.File
+	for _, f := range z.File {
+		switch strings.ToLower(filepath.Ext(f.Name)) {
+		case ".z64", ".n64", ".v64", ".rom":
+			if best == nil || f.UncompressedSize64 > best.UncompressedSize64 {
+				best = f
+			}
+		}
+	}
+	return best
+}
+
+// readN64Head reads the first n bytes of a cartridge image (n <= 0: all
+// of it), looking inside a .zip if that is what path is.
+func readN64Head(path string, n int) ([]byte, error) {
+	if strings.ToLower(filepath.Ext(path)) != ".zip" {
+		if n <= 0 {
+			return os.ReadFile(path)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		b := make([]byte, n)
+		k, err := io.ReadFull(f, b)
+		if err != nil && err != io.ErrUnexpectedEOF {
+			return nil, err
+		}
+		return b[:k], nil
+	}
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer z.Close()
+	e := n64ZipEntry(z)
+	if e == nil {
+		return nil, errors.New("no cartridge image in the zip")
+	}
+	r, err := e.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	if n <= 0 {
+		if e.UncompressedSize64 > 128<<20 {
+			return nil, errors.New("the image in the zip is too big for a cartridge")
+		}
+		return io.ReadAll(r)
+	}
+	b := make([]byte, n)
+	k, err := io.ReadFull(r, b)
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return nil, err
+	}
+	return b[:k], nil
+}
+
 // N64CartTitle is the name in a cartridge's header.
 func N64CartTitle(path string) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	b := make([]byte, 0x40)
-	if _, err := f.Read(b); err != nil {
+	b, err := readN64Head(path, 0x40)
+	if err != nil || len(b) < 0x40 {
 		return ""
 	}
 	norm, err := n64.NormalizeROM(append(b, make([]byte, 0x1000)...))
@@ -79,7 +133,7 @@ func StartN64(storeDir, cart string) (*Session, error) {
 	if cart == "" {
 		return nil, errors.New("choose a cartridge: the Nintendo 64 does nothing without one")
 	}
-	rom, err := os.ReadFile(cart)
+	rom, err := readN64Head(cart, 0)
 	if err != nil {
 		return nil, err
 	}

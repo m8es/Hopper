@@ -106,7 +106,7 @@ var Systems = []System{
 		Dump: "Put the Zippity's NAND dump (the whole MT29F2G08 chip with its spare bytes: a 276,824,064-byte .bin) in Firmware\\Zippity, and cartridge dumps (each 64 MB chip with its spare bytes: 69,206,016-byte .bin files) in Cartridges\\Zippity. The console changes its NAND when it copies a cartridge's files; Hopper keeps that copy in Storage\\Zippity and never changes your dump."},
 	{ID: "n64", Name: "Nintendo 64", Folder: "N64", Screen: "320 x 240 (TV)", Chip: "NEC VR4300 with the Reality Coprocessor", Supported: true,
 		Note: "Early work: the processor, the RSP and the RDP (drawn in software), sound, the first controller, cartridge saves (EEPROM, SRAM, FlashRAM) and save states. No BIOS is needed. Keyboard: arrows the stick, X A, C B, Z Z, Enter Start, Q L, E R, I J K L the C buttons, T F G H the d-pad.",
-		Dump: "Put cartridge images (.z64, .n64 or .v64: any byte order) in Cartridges\\N64. They come from your own cartridges with a cartridge reader."},
+		Dump: "Put cartridge images (.z64, .n64 or .v64: any byte order, or a .zip holding one) in Cartridges\\N64. They come from your own cartridges with a cartridge reader."},
 	{ID: "leapstergs", Name: "LeapsterGS", Folder: "LeapsterGS", Screen: "320 x 240", Chip: "Nexell NXP3200",
 		Note: "Same chip and firmware family as the LeapPad2. Planned next."},
 	{ID: "leappadultra", Name: "LeapPad Ultra", Folder: "LeapPadUltra", Screen: "1024 x 600", Chip: "Nexell NXP4330",
