@@ -67,6 +67,7 @@ type Machine struct {
 	dma              [8]DMAChannel
 	irqFired         bool // the H/V IRQ already fired this line
 	SRAMDirty        bool
+	nmiLate          int // instructions until an NMI enabled in vblank
 	frames           uint64
 }
 
@@ -355,7 +356,10 @@ func (m *Machine) writeCPUReg(off uint16, v byte) {
 	switch off {
 	case 0x4200:
 		if v&0x80 != 0 && m.nmitimen&0x80 == 0 && m.nmiFlag {
-			m.CPU.NMI = true
+			// an NMI enabled in vblank comes after the next instruction
+			// (The Terminator stores its copy of $4200 there, and its
+			// handler rewrites $4200 from that copy)
+			m.nmiLate = 2
 		}
 		m.nmitimen = v
 		if v&0x30 == 0 {
@@ -414,6 +418,11 @@ func (m *Machine) runCPU(t uint64) {
 	for m.clock < t {
 		m.checkIRQ()
 		before := m.clock
+		if m.nmiLate > 0 {
+			if m.nmiLate--; m.nmiLate == 0 {
+				m.CPU.NMI = true
+			}
+		}
 		m.CPU.Step()
 		if m.clock == before {
 			m.clock += 6
