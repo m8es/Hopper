@@ -25,7 +25,11 @@ type RSP struct {
 	divDP         bool
 
 	delay bool
+	stall int // extra steps the last instruction took
 }
+
+// semaReadSteps is how many steps a read of the semaphore costs the RSP.
+const semaReadSteps = 10
 
 func (r *RSP) reset() {
 	m := r.m
@@ -74,6 +78,8 @@ func (r *RSP) Run(n int) {
 		r.delay = false
 		r.exec(insn, pc)
 		r.R[0] = 0
+		i += r.stall
+		r.stall = 0
 		if m.spStatus&(1<<5) != 0 { // single step
 			m.spStatus |= 1
 		}
@@ -216,6 +222,12 @@ func (r *RSP) exec(insn, pc uint32) {
 
 func (r *RSP) cop0Read(n uint32) uint32 {
 	m := r.m
+	if n == 7 {
+		// A semaphore read goes out over the bus and takes the RSP many
+		// cycles. The 6105 boot's RSP program waits for the semaphore with
+		// a count that is only long enough because of this.
+		r.stall += semaReadSteps
+	}
 	if n < 8 {
 		return m.spRead(n)
 	}

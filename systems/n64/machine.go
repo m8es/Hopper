@@ -53,6 +53,7 @@ type Machine struct {
 	siDRAM, siStatus uint32
 
 	spMem, spDRAM, spStatus, spSema uint32
+	boot6105                        bool // the 6105 boot's RSP program is still to start
 	dpStart, dpEnd, dpCur, dpStatus uint32
 
 	ri [8]uint32
@@ -198,6 +199,7 @@ func (m *Machine) Reset() {
 	m.lineCycles = CPUHz * 10 / cpi10 / FrameHz / 263
 
 	copy(m.DMEM[:], m.ROM[:0x1000])
+	m.boot6105 = m.Header().CIC == 6105
 	c := &m.CPU
 	seed := map[int]uint64{6101: 0x3F, 6102: 0x3F, 6103: 0x78, 6105: 0x91, 6106: 0x85, 7102: 0x3F}[m.Header().CIC]
 	c.R[19] = 0                  // s3: the cartridge boots from the cartridge
@@ -917,7 +919,24 @@ func (m *Machine) spStatusWrite(v uint32) {
 			s |= 1 << (7 + i)
 		}
 	}
+	if m.boot6105 && s&1 == 0 && m.spStatus&1 != 0 {
+		m.boot6105 = false
+		m.start6105RSP()
+	}
 	m.spStatus = s
+}
+
+// start6105RSP does the work of the short RSP program that a CIC-NUS-6105
+// cartridge's boot code starts. That program is kept scrambled in the boot
+// code and is unscrambled with the console's own boot ROM, which Hopper
+// does not have, so its effect is done here: it copies 0x1F0 bytes from
+// RDRAM 0x1E8 (part of the boot code, which IPL3 has just put in RDRAM)
+// into IMEM at 0x120 and carries on there at 0x1B8. That code leaves
+// values in RDRAM that some games (Donkey Kong 64) check before they start.
+func (m *Machine) start6105RSP() {
+	m.spMem, m.spDRAM = 0x1120, 0x1E8
+	m.spDMA(0x1E8, false)
+	m.RSP.SetPC(0x1B8)
 }
 
 func (m *Machine) dpRead(n uint32) uint32 {

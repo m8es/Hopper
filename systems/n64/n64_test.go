@@ -157,7 +157,7 @@ func TestPakCRC(t *testing.T) {
 func TestTLBEvenOdd(t *testing.T) {
 	var c CPU
 	c.TLB[0].mask = 0
-	c.TLB[0].hi = 0               // vpn2 0, asid 0
+	c.TLB[0].hi = 0                 // vpn2 0, asid 0
 	c.TLB[0].lo0 = 0x100<<6 | 2 | 1 // pfn 0x100, valid, global
 	c.TLB[0].lo1 = 0x200<<6 | 2 | 1
 	if p, ok := c.translate(4, false); !ok || p != 0x100004 {
