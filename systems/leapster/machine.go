@@ -432,25 +432,55 @@ func (m *Machine) ioStore(a, v uint32, size int) {
 const eepromSize = 0x10000
 
 func (m *Machine) serialTransfer() {
-	cmd := (*m.reg(0x01800030))
+	cmd := *m.reg(0x01800030)
 	a := (cmd >> 16) % eepromSize
-	if (*m.reg(0x0180003C)) == 2 {
+	if *m.reg(0x0180003C) == 2 {
 		if m.EEPROM == nil {
-			m.EEPROM = make([]byte, eepromSize)
-			for i := range m.EEPROM {
-				m.EEPROM[i] = 0xFF
-			}
+			m.EEPROM = DefaultEEPROM()
 		}
 		m.EEPROM[a] = byte(cmd)
 	} else {
-		v := uint32(0xFF)
-		if m.EEPROM != nil {
-			v = uint32(m.EEPROM[a])
+		e := m.EEPROM
+		if e == nil {
+			e = defaultEEPROM
 		}
-		(*m.reg(0x01800038)) = v
+		*m.reg(0x01800038) = uint32(e[a])
 	}
-	(*m.reg(blk80)) |= 0x80 // done at once
+	*m.reg(blk80) |= 0x80 // done at once
 }
+
+// DefaultEEPROM is the save memory of a console that has been set up:
+// erased, but for the touch screen's calibration, which the BaseROM keeps
+// at 0 and again at 48 (40 bytes and a check byte, the complement of
+// their sum). Without it the BaseROM ignores the stylus.
+func DefaultEEPROM() []byte {
+	return append([]byte(nil), defaultEEPROM...)
+}
+
+var defaultEEPROM = func() []byte {
+	e := make([]byte, eepromSize)
+	for i := range e {
+		e[i] = 0xFF
+	}
+	// screen X = (A*x + B*y + C) / det for the readings x, y (halved):
+	// touchRaw puts the screen's 0..159 at 64..1984, so 32..992 halved
+	cal := make([]byte, 40)
+	binary.LittleEndian.PutUint16(cal[4:], LCDWidth)
+	binary.LittleEndian.PutUint16(cal[6:], LCDHeight)
+	for i, v := range []int32{960, 159, 0, -32 * 159, 0, 159, -32 * 159} {
+		binary.LittleEndian.PutUint32(cal[8+4*i:], uint32(v))
+	}
+	binary.LittleEndian.PutUint16(cal[36:], 1)
+	var sum byte
+	for _, b := range cal {
+		sum += b
+	}
+	for _, at := range []int{0, 48} {
+		copy(e[at:], cal)
+		e[at+40] = ^sum
+	}
+	return e
+}()
 
 // FrameCycles is one 60th of a second of the processor.
 const FrameCycles = CPUHz / 60

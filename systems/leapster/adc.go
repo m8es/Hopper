@@ -91,10 +91,11 @@ func (m *Machine) adcPop() uint32 {
 
 // touchValue is the touch channel's reading for the way the BaseROM is
 // driving the panel's lines (GPIO bits 20-23: output enables at
-// 0x01800048, levels at 0x01800040) now. With nothing touching the panel
-// the channel reads full scale (the BaseROM takes readings above 2032 as
-// "no pen"). Driving lines 22-23 measures one axis, 20-21 the other; the
-// other two patterns (20+22, 21+23) are the pressure checks.
+// 0x01800048, levels at 0x01800040) now. Lines 20 and 22 are the ends of
+// one layer, 21 and 23 of the other: driving 20-22 measures X on the
+// other layer, 21-23 measures Y. Driving 22-23 or 20-21 (across the
+// layers) checks for the pen: with nothing touching the reading is full
+// scale (the BaseROM takes readings above 2032 as no pen).
 func (m *Machine) touchValue() uint16 {
 	oe, lv := *m.reg(0x01800048)>>20&15, *m.reg(0x01800040)>>20&15
 	if m.TouchProbe != nil {
@@ -104,12 +105,12 @@ func (m *Machine) touchValue() uint16 {
 		return 2047
 	}
 	switch oe {
-	case 0xC:
+	case 0x5:
 		return touchRaw(m.Pen.X, LCDWidth, touchXInv)
-	case 0x3:
+	case 0xA:
 		return touchRaw(m.Pen.Y, LCDHeight, touchYInv)
 	}
-	return 1024
+	return 600 // pen on the panel
 }
 
 // touchRaw turns a screen position into a reading between 64 and 1984.
