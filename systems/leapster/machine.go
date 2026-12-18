@@ -25,6 +25,7 @@ type Machine struct {
 	cartTargets, biosTargets []uint32 // see tableTargets
 
 	changes uint64 // stores that changed memory, and device writes (see idle)
+	clocks  uint64 // reads of the counters that run with time (see idle)
 
 	regs  [0x10000]uint32    // 0x01800000-0x0180FFFF as last written (by byte address)
 	other map[uint32]*uint32 // registers elsewhere
@@ -301,6 +302,7 @@ func (m *Machine) ticks() uint64 { return m.CPU.Cycles / cpuPerTick }
 
 // tickValue is the tick counter now.
 func (m *Machine) tickValue() uint32 {
+	m.clocks++
 	if m.tickCtl&1 == 0 {
 		return m.tickLoad
 	}
@@ -568,17 +570,22 @@ const idleChunk = 2000
 // device, it will go round the same way until an interrupt (or a device
 // event) changes something. (A loop that reads a counter, or counts, comes
 // back with different registers.) The games' frameworks poll for events
-// in such loops, spending most of the processor's time.
+// in such loops, spending most of the processor's time. A loop that reads
+// a counter running with time is not idle even if it comes back the same:
+// the tick counter moves only every six processor cycles, so a short pass
+// can read the same count twice, and skipping ahead then overshoots the
+// moment it waits for by up to a whole tick period (Cosmic Math's Flash
+// player then broke off drawing and tripped its raster assertion).
 func (m *Machine) idle(until uint64) {
 	c := m.CPU
-	pc, r, st, ch := c.PC, c.R, c.Status32, m.changes
+	pc, r, st, ch, ck := c.PC, c.R, c.Status32, m.changes, m.clocks
 	for range idleSteps {
 		c.Step()
 		if c.PC == pc {
 			break
 		}
 	}
-	if c.PC == pc && c.R == r && c.Status32 == st && m.changes == ch && c.Cycles < until {
+	if c.PC == pc && c.R == r && c.Status32 == st && m.changes == ch && m.clocks == ck && c.Cycles < until {
 		c.Skip(uint32(until - c.Cycles))
 	}
 }

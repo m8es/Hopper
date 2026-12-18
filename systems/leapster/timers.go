@@ -47,6 +47,7 @@ func (m *Machine) timerFor(a uint32) *cmpTimer {
 func (m *Machine) timerRead(t *cmpTimer, a uint32) uint32 {
 	switch a - t.base {
 	case 0:
+		m.clocks++
 		return t.count(m.ticks())
 	case 4:
 		return t.ctrl
