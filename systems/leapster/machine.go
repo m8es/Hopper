@@ -19,6 +19,8 @@ type Machine struct {
 	RAM  []byte // 0x02000000-0x03FFFFFF (sized generously until known)
 	DRAM []byte // 0x3C000000: 2 MB
 
+	cartTargets, biosTargets []uint32 // see tableTargets
+
 	regs  [0x10000]uint32    // 0x01800000-0x0180FFFF as last written (by byte address)
 	other map[uint32]*uint32 // registers elsewhere
 

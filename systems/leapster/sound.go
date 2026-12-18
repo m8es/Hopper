@@ -1,6 +1,9 @@
 package leapster
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"sort"
+)
 
 // The sound processor has 8 voices, driven through a command byte at
 // 0x01802070; it reports in a halfword at 0x01802078: the low byte has a
@@ -19,9 +22,19 @@ import "encoding/binary"
 //	                    voices 5-7: the end address, high and low halves
 //	0x0180413C+4n       left volume (0x7FFF full)
 //	0x018041A4+4n       right volume
-//	0x01804184+4n       voices 0-4: pitch (0x400 plays at 8 kHz)
-//	0x0180415C+4n       voices 0-4: the note's length (taken to be in
-//	                    8 kHz samples)
+//	0x01804184+4n       voices 0-4: the instrument's sample rate (0x400
+//	                    is 8 kHz; the music writes the same value to
+//	                    0x01804170+4n)
+//	0x0180415C+4n       voices 0-4: the note's pitch against that rate
+//	                    (0x8000 plays it as recorded; equal-tempered
+//	                    ratios such as 0x8000·2^(4/12) = 0xA145)
+//
+// A note sounds until its sample ends or, for a looping instrument, until
+// the music stops the voice. Either way its playing bit clears (with
+// interrupt 21) when it first reaches the end of its sample: the music
+// waits on that bit before reusing a voice, and a looping note goes on
+// sounding from its loop point. (The BaseROM's instrument records all
+// give a loop; one-shot sounds loop over their last byte.)
 //
 // Voices 0-4 play the BaseROM's instruments for the music (8-bit A-law,
 // looping from the loop address); voices 5-7 play sound effects and
@@ -71,7 +84,11 @@ func (m *Machine) soundCommand(cmd uint32) {
 	case cmd&0x80 != 0:
 		m.startVoice(n)
 	case cmd&0xF0 == 0x10, cmd&0xF0 == 0x40:
-		if m.snd.v[n].on {
+		switch {
+		case !m.snd.v[n].on:
+		case *m.reg(sndStatus)&(1<<n) == 0: // already reported ended
+			m.snd.v[n].on = false
+		default:
 			m.endVoice(n)
 		}
 	}
@@ -87,13 +104,15 @@ func (m *Machine) startVoice(n int) {
 		v.end = hi | r(0x01804104+8*uint32(n))
 		v.loop = hi | r(0x01804108+8*uint32(n))
 		v.looping = v.loop < v.end && v.loop >= start
-		pitch := uint64(r(0x01804184 + 4*uint32(n)))
-		v.step = pitch * 8000 << 16 / 0x400 / SampleRate
-		// the note's length, in 8 kHz samples (taken to be: notes the
-		// music leaves running end by themselves)
-		if d := uint64(r(0x0180415C + 4*uint32(n))); d != 0 {
-			v.endAt = m.CPU.Cycles + d*CPUHz/8000
+		// the instrument's sample rate (0x400: 8 kHz), and the note's
+		// pitch relative to it (0x8000: as recorded; the music writes
+		// equal-tempered ratios, such as 0xA145 for four semitones up)
+		rate := uint64(r(0x01804184 + 4*uint32(n)))
+		ratio := uint64(r(0x0180415C + 4*uint32(n)))
+		if ratio == 0 {
+			ratio = 0x8000
 		}
+		v.step = rate * ratio * 8000 << 16 / 0x400 / 0x8000 / SampleRate
 	} else {
 		v.end = r(0x01804104+8*uint32(n))<<16 | r(0x01804108+8*uint32(n))
 		v.step = 8000 << 16 / SampleRate
@@ -106,7 +125,7 @@ func (m *Machine) startVoice(n int) {
 	if v.end <= start && !v.celp {
 		v.end = start + 1
 	}
-	if !v.looping && !v.celp {
+	if !v.celp { // the end of the first pass through the sample
 		samples := uint64(v.end-start) << 16 / max(v.step, 1)
 		if at := m.CPU.Cycles + samples*(CPUHz/SampleRate); v.endAt == 0 || at < v.endAt {
 			v.endAt = at
@@ -116,14 +135,22 @@ func (m *Machine) startVoice(n int) {
 	*m.reg(sndStatus) |= 1 << n
 }
 
-// speechLength guesses a coded speech clip's length in bytes (at 8 kbps,
-// one byte is a millisecond). A clip starts with a type (0 or 1) and a
-// 12-bit mask of the bands it codes (always odd, at least two bits); the
-// clip is taken to run to the next such header or A-law clip (D5 D5 D5 D5)
-// in the cartridge, which is right for three clips in four and short for
-// the rest.
+// speechLength gives a coded speech clip's length in bytes (at 8 kbps,
+// one byte is a millisecond). A clip is taken to run to the next clip
+// header (a type, 0 or 1, and an odd mask of at least two bits), A-law
+// clip (D5 D5 D5 D5) or address that a table of pointers in the
+// cartridge (or BaseROM) points at, whichever comes first. Clips lie end
+// to end, and while speech is not decoded a clip taken short only makes
+// the game go on a little early, where one taken long holds it up.
 func (m *Machine) speechLength(start uint32) uint32 {
-	for a := start + 4; a < start+60000; a += 2 {
+	most := uint32(60000)
+	if t := m.tableTargets(start); t != nil {
+		i := sort.Search(len(t), func(i int) bool { return t[i] > start })
+		if i < len(t) && t[i]-start < most {
+			most = t[i] - start
+		}
+	}
+	for a := start + 4; a < start+most; a += 2 {
 		t, k := m.Read16(a), m.Read16(a+2)
 		if t == 0xD5D5 && k == 0xD5D5 {
 			return a - start
@@ -132,11 +159,63 @@ func (m *Machine) speechLength(start uint32) uint32 {
 			return a - start
 		}
 	}
-	return 60000
+	return most
+}
+
+// tableTargets lists (sorted) the addresses in the image holding a that
+// tables in that image point at: words that hold an address in the image
+// next to another such word. It is worked out once per image.
+func (m *Machine) tableTargets(a uint32) []uint32 {
+	var img []byte
+	var base uint32
+	var cache *[]uint32
+	switch {
+	case a >= cartBase && a-cartBase < uint32(len(m.Cart)):
+		img, base, cache = m.Cart, cartBase, &m.cartTargets
+	case a >= biosBase && a-biosBase < uint32(len(m.BIOS)):
+		img, base, cache = m.BIOS, biosBase, &m.biosTargets
+	default:
+		return nil
+	}
+	if *cache != nil {
+		return *cache
+	}
+	in := func(o int) (uint32, bool) {
+		if o < 0 || o+4 > len(img) {
+			return 0, false
+		}
+		v := binary.LittleEndian.Uint32(img[o:])
+		return v, v >= base && v-base < uint32(len(img))
+	}
+	seen := map[uint32]bool{}
+	for o := 0; o+4 <= len(img); o += 4 {
+		v, ok := in(o)
+		if !ok {
+			continue
+		}
+		if _, p := in(o - 4); !p {
+			if _, n := in(o + 4); !n {
+				continue
+			}
+		}
+		seen[v] = true
+	}
+	t := make([]uint32, 0, len(seen))
+	for v := range seen {
+		t = append(t, v)
+	}
+	sort.Slice(t, func(i, j int) bool { return t[i] < t[j] })
+	*cache = t
+	return t
 }
 
 func (m *Machine) endVoice(n int) {
 	m.snd.v[n].on = false
+	m.reportEnd(n)
+}
+
+// reportEnd clears voice n's playing bit and raises the voice interrupt.
+func (m *Machine) reportEnd(n int) {
 	*m.reg(sndStatus) &^= 1 << n
 	*m.reg(blk80) |= 1 << 16
 	m.CPU.Raise(sndDoneIRQ, true)
@@ -162,6 +241,13 @@ func (m *Machine) updateSound() {
 	}
 	for n, v := range m.snd.v {
 		if v.on && v.endAt != 0 && now >= v.endAt {
+			if v.looping {
+				// a looping note goes on sounding until it is
+				// stopped, but reports the end of its first pass
+				m.snd.v[n].endAt = 0
+				m.reportEnd(n)
+				continue
+			}
 			m.endVoice(n)
 		}
 	}

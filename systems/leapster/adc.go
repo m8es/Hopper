@@ -104,22 +104,24 @@ func (m *Machine) touchValue() uint16 {
 	if !m.Pen.Down {
 		return 2047
 	}
+	// the BaseROM takes the reading with lines 0x5 driven as the
+	// screen's Y and the one with lines 0xA driven as its X
 	switch oe {
 	case 0x5:
-		return touchRaw(m.Pen.X, LCDWidth, touchXInv)
-	case 0xA:
 		return touchRaw(m.Pen.Y, LCDHeight, touchYInv)
+	case 0xA:
+		return touchRaw(m.Pen.X, LCDWidth, touchXInv)
 	}
 	return 600 // pen on the panel
 }
 
-// touchRaw turns a screen position into a reading between 64 and 1984.
+// touchRaw turns a screen position into a reading (64 to 1990).
 func touchRaw(p, size int, inv bool) uint16 {
 	p = max(0, min(size-1, p))
 	if inv {
 		p = size - 1 - p
 	}
-	return uint16(64 + p*1920/(size-1))
+	return uint16(64 + (2*p+1)*960/(size-1)) // the middle of the pixel
 }
 
 var touchXInv, touchYInv = false, false
