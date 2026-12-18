@@ -357,9 +357,15 @@ func (g *superFX) step() {
 	g.pipe = g.fetch()
 	alt := g.sfr >> 8 & 3
 	n := int(op & 15)
-	s := g.r[g.sreg]
+	// R15 reads as the address of the byte after this instruction, as
+	// a source or as an operand (Yoshi's Island jumps through tables with
+	// ADD R15)
+	s, rn := g.r[g.sreg], g.r[n]
 	if g.sreg == 15 {
-		s-- // R15 reads as the address of the instruction after this one
+		s--
+	}
+	if n == 15 {
+		rn--
 	}
 	switch op >> 4 {
 	case 0:
@@ -486,7 +492,7 @@ func (g *superFX) step() {
 		}
 		g.reset()
 	case 5: // ADD, ADC, ADD #, ADC #
-		var b uint16 = g.r[n]
+		var b uint16 = rn
 		if alt&2 != 0 {
 			b = uint16(n)
 		}
@@ -501,7 +507,7 @@ func (g *superFX) step() {
 		g.setSZ(uint16(r))
 		g.reset()
 	case 6: // SUB, SBC, SUB #, CMP
-		var b uint16 = g.r[n]
+		var b uint16 = rn
 		if alt == 2 {
 			b = uint16(n)
 		}
@@ -535,7 +541,7 @@ func (g *superFX) step() {
 				g.sfr |= sfrOV
 			}
 		} else { // AND, BIC, AND #, BIC #
-			b := g.r[n]
+			b := rn
 			if alt&2 != 0 {
 				b = uint16(n)
 			}
@@ -548,7 +554,7 @@ func (g *superFX) step() {
 		}
 		g.reset()
 	case 8: // MULT, UMULT (and #)
-		b := g.r[n]
+		b := rn
 		if alt&2 != 0 {
 			b = uint16(n)
 		}
@@ -620,14 +626,14 @@ func (g *superFX) step() {
 		case 1:
 			g.r[n] = g.readWord(uint16(k) << 1)
 		case 2:
-			g.writeWord(uint16(k)<<1, g.r[n])
+			g.writeWord(uint16(k)<<1, rn)
 		default:
 			g.r[n] = uint16(int16(int8(k)))
 		}
 		g.reset()
 	case 0xB: // FROM / MOVES
 		if g.flag(sfrB) {
-			v := g.r[n]
+			v := rn
 			g.setD(v)
 			g.setSZ(v)
 			g.setOV(v&0x80 != 0)
@@ -647,7 +653,7 @@ func (g *superFX) step() {
 				g.sfr |= sfrZ
 			}
 		} else { // OR, XOR, OR #, XOR #
-			b := g.r[n]
+			b := rn
 			if alt&2 != 0 {
 				b = uint16(n)
 			}
@@ -704,7 +710,7 @@ func (g *superFX) step() {
 		case 1:
 			g.r[n] = g.readWord(k)
 		case 2:
-			g.writeWord(k, g.r[n])
+			g.writeWord(k, rn)
 		default:
 			g.r[n] = k
 		}
