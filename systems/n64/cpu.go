@@ -85,7 +85,7 @@ type CPU struct {
 	FCR31 uint32
 
 	Cycles uint64 // instructions run
-	countH uint32 // half count: Count runs at half the processor clock
+	countH uint32 // Count's fraction, in twentieths (Count runs at half the clock)
 
 	tlbRefill bool // the TLB exception being raised is a refill (no entry matched)
 
@@ -331,8 +331,12 @@ func (c *CPU) store64(a uint64, v uint64) bool {
 // Step runs one instruction.
 func (c *CPU) Step() {
 	c.Cycles++
-	c.countH ^= 1
-	if c.countH == 0 {
+	// Count runs at half the 93.75 MHz clock; an instruction stands for
+	// cpi10/10 clocks, so it adds cpi10/20 (0.75) to Count, kept in
+	// twentieths.
+	c.countH += cpi10
+	if c.countH >= 20 {
+		c.countH -= 20
 		cnt := uint32(c.CP0[cp0Count]) + 1
 		c.CP0[cp0Count] = uint64(cnt)
 		if cnt == uint32(c.CP0[cp0Compare]) {
