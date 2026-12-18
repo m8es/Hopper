@@ -26,16 +26,38 @@ type Machine struct {
 	// Trace, if set, sees every access outside ROM and RAM.
 	Trace func(write bool, a, v uint32, size int)
 
-	timerZero, timer2Zero uint64
-	tickLoad              uint32
-	tickAt                uint64
-	tickFired             bool
+	timers    [2]cmpTimer
+	timerAt   uint64 // CPU cycle of the next timer match (0: none)
+	tickLoad  uint32
+	tickAt    uint64
+	tickFired bool
+
+	// Frame is the picture last sent to the LCD (0xRRGGBB, 160x160).
+	Frame      []uint32
+	FrameCount int
+	lcdBusy    bool
+	lcdAt      uint64
+
+	snd sound
+
+	// EEPROM is the save memory behind the serial controller
+	// (0x01800030); nil until first written: erased (0xFF).
+	EEPROM []byte
 }
 
 // Step runs one instruction and the devices.
 func (m *Machine) Step() int {
 	n := m.CPU.Step()
 	m.updateTick()
+	if m.lcdBusy {
+		m.updateLCD()
+	}
+	if m.snd.next != 0 && m.CPU.Cycles >= m.snd.next {
+		m.updateSound()
+	}
+	if m.timerAt != 0 && m.CPU.Cycles >= m.timerAt {
+		m.updateTimers()
+	}
 	return n
 }
 
@@ -54,6 +76,7 @@ func New(bios, cart []byte) (*Machine, error) {
 		return nil, errors.New("not a Leapster BaseROM")
 	}
 	m := &Machine{BIOS: bios, Cart: cart, RAM: make([]byte, ramSize), DRAM: make([]byte, dramSize), IO: map[uint32]uint32{}, Seen: map[uint32]int{}}
+	m.timers = [2]cmpTimer{{base: timerBase, irq: 30}, {base: timer2, irq: 26}}
 	m.CPU = arc.New(m)
 	m.CPU.Reset()
 	return m, nil
@@ -162,7 +185,7 @@ const (
 	cpuPerTick = CPUHz / TimerHz
 )
 
-// The free-running counters at 0x0180D800 and 0x0180D400 (count at +0).
+// The compare timers (timers.go).
 const (
 	timerBase = 0x0180D800
 	timer2    = 0x0180D400
@@ -216,11 +239,10 @@ func (m *Machine) ioRead(a uint32, size int) uint32 {
 }
 
 func (m *Machine) ioValue(a uint32) uint32 {
+	if t := m.timerFor(a); t != nil {
+		return m.timerRead(t, a)
+	}
 	switch a {
-	case timerBase:
-		return uint32(m.ticks() - m.timerZero)
-	case timer2:
-		return uint32(m.ticks() - m.timer2Zero)
 	case tickCount:
 		return m.tickValue()
 	case gpioIn:
@@ -234,8 +256,10 @@ func (m *Machine) ioValue(a uint32) uint32 {
 		return 0x60 // receive empty, transmitter empty
 	case 0x01800010, 0x01800014:
 		return 0 // delay counters: already run down
-	case 0x01800038:
-		return 0xFF // serial data: nothing answering yet
+	case 0x0180004C:
+		// GPIO inputs; bit 11 low asks the cartridge to power down (the
+		// power switch, or a low battery)
+		return m.IO[a] | 1<<11
 	case blk80 + 0x28:
 		return m.IO[a] | 0x100 // ready
 	}
@@ -243,23 +267,46 @@ func (m *Machine) ioValue(a uint32) uint32 {
 }
 
 func (m *Machine) ioWrite(a, v uint32, size int) {
+	if t := m.timerFor(a); t != nil {
+		m.timerWrite(t, a, v)
+	}
 	switch a {
-	case timerBase:
-		m.timerZero = m.ticks() - uint64(v)
-	case timer2:
-		m.timer2Zero = m.ticks() - uint64(v)
 	case tickCount:
 		m.tickLoad, m.tickAt, m.tickFired = v&0xFFFFFF, m.ticks(), false
+	case sndCmd:
+		m.soundCommand(v)
 	case blk80:
 		m.IO[a] &^= v // write 1 to clear
+		if v&(1<<16) != 0 {
+			m.CPU.Raise(sndDoneIRQ, false)
+		}
+		if v&(1<<18) != 0 {
+			m.CPU.Raise(sndCmdIRQ, false)
+		}
+		if v&(1<<14) != 0 {
+			m.CPU.Raise(lcdIRQ, false)
+		}
+		m.Seen[a|1<<31]++
+		if m.Trace != nil {
+			m.Trace(true, a, v, size)
+		}
+		return
+	case lcdDMA:
+		if v&1 != 0 {
+			m.IO[a] = v
+			m.startLCDDMA()
+		}
+	case lcdDMA + 0x18:
+		m.IO[a] = 0
+		m.CPU.Raise(lcdIRQ, false)
 		m.Seen[a|1<<31]++
 		if m.Trace != nil {
 			m.Trace(true, a, v, size)
 		}
 		return
 	case 0x01800034:
-		if v&1 != 0 {
-			m.IO[blk80] |= 0x80 // the transfer finishes at once
+		if v != 0 {
+			m.serialTransfer()
 		}
 	case tickCtrl:
 		if v&1 != 0 && m.IO[tickCtrl]&1 == 0 {
@@ -276,4 +323,36 @@ func (m *Machine) ioWrite(a, v uint32, size int) {
 	if m.Trace != nil {
 		m.Trace(true, a, v, size)
 	}
+}
+
+// The serial controller at 0x01800030 talks to the save EEPROM:
+//
+//	+0x30 command: the byte address in bits 16 up, the data byte to
+//	      write in bits 0-7, device and length bits in 8-15
+//	+0x34 start (the BaseROM writes 1 to read, 2 to write)
+//	+0x38 the byte read
+//	+0x3C mode: 3 read, 2 write
+//
+// Bit 7 of the pending register at 0x01800080 says the transfer is done.
+const eepromSize = 0x10000
+
+func (m *Machine) serialTransfer() {
+	cmd := m.IO[0x01800030]
+	a := (cmd >> 16) % eepromSize
+	if m.IO[0x0180003C] == 2 {
+		if m.EEPROM == nil {
+			m.EEPROM = make([]byte, eepromSize)
+			for i := range m.EEPROM {
+				m.EEPROM[i] = 0xFF
+			}
+		}
+		m.EEPROM[a] = byte(cmd)
+	} else {
+		v := uint32(0xFF)
+		if m.EEPROM != nil {
+			v = uint32(m.EEPROM[a])
+		}
+		m.IO[0x01800038] = v
+	}
+	m.IO[blk80] |= 0x80 // done at once
 }
