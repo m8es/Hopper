@@ -708,8 +708,8 @@ func (r *RSP) cop2(insn uint32) {
 		in := r.V[rt][ve]
 		d = r.V[vd]
 		switch insn & 63 {
-		case 0x33: // VMOV
-			d[de] = in
+		case 0x33: // VMOV: the lane of vt that e picks for lane de
+			d[de] = r.V[rt][elem(e, de)]
 		case 0x32, 0x36: // VRCPH, VRSQH
 			r.divIn = uint32(in) << 16
 			r.divDP = true
@@ -735,7 +735,11 @@ func (r *RSP) cop2(insn uint32) {
 	case 0x37, 0x3F: // VNOP, VNULL
 		return
 	default:
-		return
+		// The unused opcodes put vs+vt in the accumulator's low lanes and
+		// clear vd.
+		for i := 0; i < 8; i++ {
+			r.setLo(i, s[i]+t[i])
+		}
 	}
 	r.V[vd] = d
 }
@@ -972,6 +976,11 @@ func (r *RSP) swc2(insn uint32) {
 		for i := uint32(0); i < 4; i++ {
 			h := r.V[vt][(e>>1+i)&7]
 			r.sb(a&^7+(a&7+i*4)&15, uint8(h>>7))
+		}
+	case 10: // SWV: sixteen bytes from element e, wrapping in the 16-byte block
+		a := r.R[base] + off*16
+		for i := uint32(0); i < 16; i++ {
+			r.sb(a&^7+(a&7+i)&15, r.vbyte(vt, (e+i)&15))
 		}
 	case 11: // STV
 		a := r.R[base] + off*16
