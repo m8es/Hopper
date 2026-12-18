@@ -136,6 +136,10 @@ func (m *Machine) Write(a uint16, v byte) {
 	}
 }
 
+// PCHook, if set, sees the machine between runs of a few CPU cycles
+// (for debugging tools).
+var PCHook func(m *Machine)
+
 // --- running ---
 
 // runCPU runs the CPU (and the APU beside it) up to dot d of the frame.
@@ -152,6 +156,9 @@ func (m *Machine) runCPU(toDot uint64) {
 			n = 8 // keep the APU and IRQs in step
 		}
 		m.CPU.Run(n)
+		if PCHook != nil {
+			PCHook(m)
+		}
 		if m.stall > 0 {
 			m.CPU.Cycles += uint64(m.stall)
 			m.stall = 0
@@ -186,6 +193,15 @@ func (m *Machine) RunFrame() {
 			m.runCPU(start + 1)
 			p.Status |= 0x80
 			if p.Ctrl&0x80 != 0 {
+				// the NMI is taken after the instruction under way, which
+				// may be a read of $2002 that sees the flag first (games
+				// that wait for it in a loop while their NMI handler also
+				// reads it rely on this)
+				before := m.CPU.Cycles
+				m.CPU.Run(1)
+				for c := before; c < m.CPU.Cycles; c++ {
+					m.apuStep()
+				}
 				m.CPU.NMIPending = true
 			}
 		case line == 261:
