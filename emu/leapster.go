@@ -1,6 +1,7 @@
 package emu
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
@@ -61,13 +62,65 @@ func LeapsterFirmware(dir string) (string, error) {
 }
 
 // LeapsterCartOK checks that a file looks like a Leapster cartridge dump:
-// a .bin of 1 to 16 MB.
+// a .bin of 1 to 16 MB, or a .zip holding one.
 func LeapsterCartOK(path string) bool {
-	if !strings.EqualFold(filepath.Ext(path), ".bin") {
-		return false
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".bin":
+		fi, err := os.Stat(path)
+		return err == nil && fi.Size() >= 1<<20 && fi.Size() <= 16<<20
+	case ".zip":
+		_, err := leapsterZipEntry(path)
+		return err == nil
 	}
-	fi, err := os.Stat(path)
-	return err == nil && fi.Size() >= 1<<20 && fi.Size() <= 16<<20
+	return false
+}
+
+// leapsterZipEntry finds the cartridge image in a .zip: its biggest .bin
+// of 1 to 16 MB.
+func leapsterZipEntry(path string) (*zip.File, error) {
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer z.Close()
+	var e *zip.File
+	for _, f := range z.File {
+		n := f.UncompressedSize64
+		if strings.EqualFold(filepath.Ext(f.Name), ".bin") && n >= 1<<20 && n <= 16<<20 && (e == nil || n > e.UncompressedSize64) {
+			e = f
+		}
+	}
+	if e == nil {
+		return nil, errors.New("no Leapster cartridge image (.bin) in the zip")
+	}
+	return e, nil
+}
+
+// readLeapsterCart reads a cartridge image, from inside a .zip too.
+func readLeapsterCart(path string) ([]byte, error) {
+	if !strings.EqualFold(filepath.Ext(path), ".zip") {
+		return os.ReadFile(path)
+	}
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer z.Close()
+	e, err := leapsterZipEntry(path)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range z.File {
+		if f.Name == e.Name {
+			r, err := f.Open()
+			if err != nil {
+				return nil, err
+			}
+			defer r.Close()
+			return io.ReadAll(r)
+		}
+	}
+	return nil, errors.New("the zip changed while it was read")
 }
 
 // StartLeapster turns on a Leapster with the BaseROM in fwDir, saves kept
@@ -84,7 +137,7 @@ func StartLeapster(fwDir, storeDir, cart string) (*Session, error) {
 	}
 	var rom []byte
 	if cart != "" {
-		if rom, err = os.ReadFile(cart); err != nil {
+		if rom, err = readLeapsterCart(cart); err != nil {
 			return nil, err
 		}
 	}

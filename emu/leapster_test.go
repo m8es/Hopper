@@ -1,6 +1,7 @@
 package emu
 
 import (
+	"archive/zip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,5 +44,26 @@ func TestLeapsterSession(t *testing.T) {
 	pix, w, h := c.Screen(nil)
 	if w != 160 || h != 160 || len(pix) != 160*160*4 {
 		t.Fatalf("screen %dx%d", w, h)
+	}
+}
+
+// A cartridge in a .zip is read from inside it.
+func TestLeapsterZipCart(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "Game (USA).zip")
+	f, _ := os.Create(p)
+	z := zip.NewWriter(f)
+	w, _ := z.Create("Game (USA).bin")
+	img := make([]byte, 2<<20)
+	img[5] = 42
+	w.Write(img)
+	z.Close()
+	f.Close()
+	if !LeapsterCartOK(p) {
+		t.Fatal("zip not accepted")
+	}
+	b, err := readLeapsterCart(p)
+	if err != nil || len(b) != 2<<20 || b[5] != 42 {
+		t.Fatalf("read %d bytes, %v", len(b), err)
 	}
 }
