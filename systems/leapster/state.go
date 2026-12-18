@@ -18,6 +18,15 @@ type cmpTimerState struct {
 	Ctrl, Limit uint32
 }
 
+type voiceState struct {
+	On, CELP  bool
+	Pos       uint64
+	End, Loop uint32
+	Looping   bool
+	Step      uint64
+	EndAt     uint64
+}
+
 type machineState struct {
 	CPU        arc.State
 	DRAM       []byte
@@ -34,7 +43,7 @@ type machineState struct {
 	LCDBusy    bool
 	LCDAt      uint64
 	SndCmdAt   uint64
-	SndVoiceAt [8]uint64
+	SndVoices  [8]voiceState
 	EEPROM     []byte
 	Buttons    uint32
 }
@@ -47,7 +56,10 @@ func (m *Machine) WriteState(w io.Writer) error {
 	s := machineState{CPU: m.CPU.SaveState(), DRAM: m.DRAM, RAMUsed: map[uint32][]byte{}, IO: m.regMap(),
 		TimerAt: m.timerAt, TickLoad: m.tickLoad, TickAt: m.tickAt, TickFired: m.tickFired, TickCtl: m.tickCtl,
 		Frame: m.Frame, FrameCount: m.FrameCount, LCDBusy: m.lcdBusy, LCDAt: m.lcdAt,
-		SndCmdAt: m.snd.cmdAt, SndVoiceAt: m.snd.voiceAt, EEPROM: m.EEPROM, Buttons: m.Buttons}
+		SndCmdAt: m.snd.cmdAt, EEPROM: m.EEPROM, Buttons: m.Buttons}
+	for i, v := range m.snd.v {
+		s.SndVoices[i] = voiceState{v.on, v.celp, v.pos, v.end, v.loop, v.looping, v.step, v.endAt}
+	}
 	for i, t := range m.timers {
 		s.Timers[i] = cmpTimerState{t.zero, t.next, t.ctrl, t.limit}
 	}
@@ -101,7 +113,11 @@ func (m *Machine) ReadState(r io.Reader) error {
 	}
 	m.timerAt, m.tickLoad, m.tickAt, m.tickFired, m.tickCtl = s.TimerAt, s.TickLoad, s.TickAt, s.TickFired, s.TickCtl
 	m.Frame, m.FrameCount, m.lcdBusy, m.lcdAt = s.Frame, s.FrameCount, s.LCDBusy, s.LCDAt
-	m.snd.cmdAt, m.snd.voiceAt = s.SndCmdAt, s.SndVoiceAt
+	m.snd.cmdAt = s.SndCmdAt
+	for i, v := range s.SndVoices {
+		m.snd.v[i] = voice{on: v.On, celp: v.CELP, pos: v.Pos, end: v.End, loop: v.Loop, looping: v.Looping, step: v.Step, n: i, endAt: v.EndAt}
+	}
+	m.snd.mixedAt, m.snd.out = 0, nil
 	m.EEPROM, m.Buttons = s.EEPROM, s.Buttons
 	m.adc = adc{}
 	for ch := 0; ch < 4; ch++ {

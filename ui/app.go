@@ -851,7 +851,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		}
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
-		a.toast("Leapster: arrows the d-pad, X or Enter A, Z B, H Hint, Esc Home, P Pause; sound is still silent")
+		a.toast("Leapster: arrows the d-pad, X or Enter A, Z B, H Hint, Esc Home, P Pause; the mouse is the stylus. Speech is still silent")
 	case "n64":
 		s, err := emu.StartN64(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
 		if err != nil {

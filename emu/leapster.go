@@ -178,7 +178,8 @@ func (c *leapsterCore) RunFrame() {
 	c.m.RunFrame()
 }
 
-func (c *leapsterCore) TakeAudio() []byte { return nil } // the sound unit is not decoded yet
+// TakeAudio: the music and sound effects (speech is not decoded yet).
+func (c *leapsterCore) TakeAudio() []byte { return c.m.TakeAudio() }
 
 func (c *leapsterCore) Screen(dst []byte) ([]byte, int, int) {
 	w, h := leapster.LCDWidth, leapster.LCDHeight
