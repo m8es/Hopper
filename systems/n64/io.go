@@ -183,7 +183,7 @@ var saveTypes = map[string]string{
 	// more of the US cartridges, from the published lists of save chips
 	"TE": "sram", "B7": "eeprom16", "CW": "eeprom16", "MX": "eeprom16", "YW": "sram",
 	"JF": "flash", "M8": "eeprom16", "M6": "flash", "RI": "sram", "OB": "sram",
-	"PD": "eeprom16", "P3": "flash", "CC": "flash",
+	"PD": "eeprom16", "P3": "flash", "CC": "flash", "FU": "eeprom16",
 }
 
 func (s *SaveData) init(h Header) {
