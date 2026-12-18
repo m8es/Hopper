@@ -128,20 +128,70 @@ func (p *PSG) take() []int16 {
 	return s
 }
 
-// ADPCM is the Pico's speech chip (a uPD7759-type ADPCM decoder fed a
-// nibble stream through a FIFO). For now the data is accepted and the
-// chip reports itself idle; speech is silent.
+// ADPCM is the Pico's speech chip (a uPD7759-type ADPCM decoder) fed four
+// 4-bit samples a word through a FIFO at 0x800010. Reading 0x800010 gives
+// the room left in the FIFO (in words); the control word at 0x800012 starts it, and
+// with its interrupt bit set the chip raises level 3 while the FIFO runs
+// low so the game tops it up. The FIFO drains at the chip's rate; the
+// samples themselves are not decoded yet (speech is silent).
 type ADPCM struct {
 	ctrl    uint16
-	fifo    int
+	fifo    int   // words waiting
+	frac    int64 // drain accumulator (sample-clocks)
 	samples []int16
-	frac    int64
 }
 
-func (a *ADPCM) reset()           { *a = ADPCM{} }
-func (a *ADPCM) data(v uint16)    { a.fifo++ }
-func (a *ADPCM) control(v uint16) { a.ctrl = v; a.fifo = 0 }
-func (a *ADPCM) status() uint16   { return a.ctrl &^ 0x8000 }
-func (a *ADPCM) irq() bool        { return false }
-func (a *ADPCM) take() []int16    { s := a.samples; a.samples = nil; return s }
-func (a *ADPCM) run(clk int)      { a.fifo = 0 }
+const (
+	adpcmFIFO = 0x3F // words the FIFO holds
+	adpcmLow  = 8    // below this many words the chip asks for more
+	adpcmRate = 16000
+)
+
+func (a *ADPCM) reset() { *a = ADPCM{} }
+
+func (a *ADPCM) data(v uint16) {
+	if a.fifo < adpcmFIFO {
+		a.fifo++
+	}
+}
+
+func (a *ADPCM) control(v uint16) {
+	if v&0x8000 != 0 && a.ctrl&0x8000 == 0 {
+		a.fifo = 0 // starting afresh empties the FIFO
+	}
+	a.ctrl = v
+}
+
+// fill is what reading 0x800010 gives: the room left in the FIFO, in
+// words (games top it up by that much).
+func (a *ADPCM) fill() uint16 { return uint16(adpcmFIFO - a.fifo) }
+
+// status is what reading 0x800012 gives: the control bits, with bit 15
+// set while samples are still playing.
+func (a *ADPCM) status() uint16 {
+	s := a.ctrl &^ 0x8000
+	if a.fifo > 0 {
+		s |= 0x8000
+	}
+	return s
+}
+
+// irq is the level 3 request: enabled, and the FIFO running low.
+func (a *ADPCM) irq() bool { return a.ctrl&0x4000 != 0 && a.fifo < adpcmLow }
+
+func (a *ADPCM) take() []int16 { s := a.samples; a.samples = nil; return s }
+
+// run drains the FIFO for clk 68000 clocks: four samples a word.
+func (a *ADPCM) run(clk int) {
+	if a.fifo == 0 {
+		a.frac = 0
+		return
+	}
+	a.frac += int64(clk) * adpcmRate
+	words := a.frac / (CPUHz * 4)
+	a.frac %= CPUHz * 4
+	a.fifo -= int(words)
+	if a.fifo < 0 {
+		a.fifo = 0
+	}
+}

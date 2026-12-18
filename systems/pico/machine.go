@@ -52,6 +52,10 @@ type Machine struct {
 	fw    int
 
 	Unknown map[uint32]int // I/O addresses read or written that are not modelled
+
+	// TraceIO, when set, sees every access to the Pico's registers
+	// (debugging).
+	TraceIO func(write bool, a uint32, v uint16, size int)
 }
 
 // New makes a Pico with the cartridge image rom (raw .md/.bin; a .smd
@@ -189,6 +193,7 @@ func (m *Machine) RunFrame() {
 		}
 		m.PSG.run(LineClocks)
 		m.PCM.run(LineClocks)
+		m.updateIPL()
 	}
 }
 
@@ -244,7 +249,19 @@ func (m *Machine) Read8(a uint32) uint8 {
 	case a >= 0xE00000:
 		return m.RAM[a&0xFFFF]
 	case a>>16 == 0x80:
-		return m.ioRead(a & 0xFF)
+		var v uint8
+		switch a & 0xFF {
+		case 0x10, 0x11:
+			v = uint8(m.PCM.fill() >> (8 * (1 - a&1)))
+		case 0x12, 0x13:
+			v = uint8(m.PCM.status() >> (8 * (1 - a&1)))
+		default:
+			v = m.ioRead(a & 0xFF)
+		}
+		if m.TraceIO != nil {
+			m.TraceIO(false, a, uint16(v), 1)
+		}
+		return v
 	case a>>16 == 0xC0:
 		w := m.Read16(a &^ 1)
 		if a&1 == 0 {
@@ -266,8 +283,14 @@ func (m *Machine) Read16(a uint32) uint16 {
 		o := a & 0xFFFF
 		return uint16(m.RAM[o])<<8 | uint16(m.RAM[o|1])
 	case a>>16 == 0x80:
+		if m.TraceIO != nil {
+			defer func() { m.TraceIO(false, a, 0, 2) }()
+		}
 		if a&0xFF == 0x12 {
 			return m.PCM.status()
+		}
+		if a&0xFF == 0x10 {
+			return m.PCM.fill()
 		}
 		return uint16(m.ioRead(a&0xFF))<<8 | uint16(m.ioRead(a&0xFF|1))
 	case a>>16 == 0xC0:
@@ -288,6 +311,9 @@ func (m *Machine) Write8(a uint32, v uint8) {
 	case a >= 0xE00000:
 		m.RAM[a&0xFFFF] = v
 	case a>>16 == 0x80:
+		if m.TraceIO != nil {
+			m.TraceIO(true, a, uint16(v), 1)
+		}
 		m.ioWrite(a&0xFF, v)
 	case a>>16 == 0xC0:
 		switch a & 0x1F {
@@ -305,12 +331,17 @@ func (m *Machine) Write16(a uint32, v uint16) {
 		o := a & 0xFFFF
 		m.RAM[o], m.RAM[o|1] = uint8(v>>8), uint8(v)
 	case a>>16 == 0x80:
+		if m.TraceIO != nil {
+			m.TraceIO(true, a, v, 2)
+		}
 		if a&0xFF == 0x10 {
 			m.PCM.data(v)
+			m.updateIPL()
 			return
 		}
 		if a&0xFF == 0x12 {
 			m.PCM.control(v)
+			m.updateIPL()
 			return
 		}
 		m.ioWrite(a&0xFF, uint8(v>>8))
