@@ -82,3 +82,43 @@ func BenchmarkRastGeneral(b *testing.B) {
 		})
 	}
 }
+
+// TestBlendShortcutsSamePixels: the inline blends give exactly what the
+// general factors do, on both rasterisers.
+func TestBlendShortcutsSamePixels(t *testing.T) {
+	tris := spanTris(2000)
+	for _, bf := range [][2]uint32{{0x302, 0x303}, {1, 0x303}} {
+		for _, flatW := range []bool{false, true} {
+			draw := func() []byte {
+				g := New(160, 120)
+				g.caps[0x0BE2] = true
+				g.blendS, g.blendD = bf[0], bf[1]
+				g.vp = [4]int{0, 0, 160, 120}
+				g.scissor = g.vp
+				tex := &texture{w: 4, h: 4, pix: make([]byte, 64)}
+				for i := range tex.pix {
+					tex.pix[i] = byte(i * 37)
+				}
+				for i := 3; i < 64; i += 16 {
+					tex.pix[i] = 255 // some opaque texels
+				}
+				tex.pix[7], tex.pix[4], tex.pix[5], tex.pix[6] = 0, 0, 0, 0 // a clear one
+				for _, tr := range tris {
+					if flatW { // w = 1: the fast path
+						for k := range tr {
+							tr[k].x, tr[k].y, tr[k].z, tr[k].w = tr[k].x/tr[k].w, tr[k].y/tr[k].w, 0, 1
+						}
+					}
+					g.rastNow(tr[0], tr[1], tr[2], tex)
+				}
+				return append([]byte(nil), g.color...)
+			}
+			noBlendShortcut = true
+			want := draw()
+			noBlendShortcut = false
+			if got := draw(); !bytes.Equal(got, want) {
+				t.Errorf("blend %#x flat %v: pictures differ", bf, flatW)
+			}
+		}
+	}
+}

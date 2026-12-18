@@ -202,7 +202,7 @@ func (g *GL) rastFast(a, b, c *vert, area float32, x0, x1, y0, y1 int, tex *text
 			zb = g.depth[y*W+xs : y*W+xe]
 		}
 		for i := 0; i < len(d); i += 4 {
-			if dtest && !cmp(dfn, z, zb[i>>2]) {
+			if dtest && !depthPass(dfn, z, zb[i>>2]) {
 				s += ds
 				t += dt
 				if !flat {
@@ -266,11 +266,17 @@ func (g *GL) rastFast(a, b, c *vert, area float32, x0, x1, y0, y1 int, tex *text
 						d[i+3] = byte((sa*sa + int(d[i+3])*ia + 127) * 257 >> 16)
 					}
 				case blendPremul:
-					ia := 255 - sa
-					d[i] = sat8(sr + (int(d[i])*ia+127)*257>>16)
-					d[i+1] = sat8(sg + (int(d[i+1])*ia+127)*257>>16)
-					d[i+2] = sat8(sb + (int(d[i+2])*ia+127)*257>>16)
-					d[i+3] = sat8(sa + (int(d[i+3])*ia+127)*257>>16)
+					// opaque: the source alone; clear: nothing changes
+					// (the sums below give exactly these)
+					if sa >= 255 && !noBlendShortcut {
+						d[i], d[i+1], d[i+2], d[i+3] = byte(sr), byte(sg), byte(sb), 255
+					} else if sa > 0 || sr|sg|sb != 0 || noBlendShortcut {
+						ia := 255 - sa
+						d[i] = sat8(sr + (int(d[i])*ia+127)*257>>16)
+						d[i+1] = sat8(sg + (int(d[i+1])*ia+127)*257>>16)
+						d[i+2] = sat8(sb + (int(d[i+2])*ia+127)*257>>16)
+						d[i+3] = sat8(sa + (int(d[i+3])*ia+127)*257>>16)
+					}
 				case blendAdd:
 					d[i] = sat8(int(d[i]) + (sr*sa+127)*257>>16)
 					d[i+1] = sat8(int(d[i+1]) + (sg*sa+127)*257>>16)
