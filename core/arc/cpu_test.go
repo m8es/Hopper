@@ -61,3 +61,17 @@ func TestMul64LowInR58(t *testing.T) {
 		t.Fatalf("r58 %x r59 %x, want %x %x", c.R[58], c.R[59], uint32(p), uint32(p>>32))
 	}
 }
+
+// A context restore puts the multiplier's high word back through MULHI.
+func TestMulHiAux(t *testing.T) {
+	c := &CPU{}
+	c.setMul(0x12345678_9ABCDEF0)
+	if c.lr(AuxMulHi) != 0x12345678 {
+		t.Fatalf("MULHI reads %x", c.lr(AuxMulHi))
+	}
+	c.setMul(0x9ABCDEF0) // "mulu64 lo,1"
+	c.sr(AuxMulHi, 0x12345678)
+	if c.R[58] != 0x9ABCDEF0 || c.R[59] != 0x12345678 {
+		t.Fatalf("r58 %x r59 %x", c.R[58], c.R[59])
+	}
+}

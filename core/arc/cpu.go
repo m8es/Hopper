@@ -59,6 +59,7 @@ const (
 	AuxStatus32   = 0x0A
 	AuxStatus32L1 = 0x0B
 	AuxStatus32L2 = 0x0C
+	AuxMulHi      = 0x12 // the multiplier's high word (r59), for context restores
 	AuxCount0     = 0x21
 	AuxControl0   = 0x22
 	AuxLimit0     = 0x23
@@ -272,6 +273,8 @@ func (c *CPU) lr(r uint32) uint32 {
 		}
 	}
 	switch r {
+	case AuxMulHi:
+		return c.R[59]
 	case AuxStatus:
 		s := c.Status32
 		v := (c.PC >> 2) & 0x00FFFFFF
@@ -338,6 +341,9 @@ func (c *CPU) sr(r, v uint32) {
 		return
 	case AuxLPEnd:
 		c.LPEnd = v &^ 1
+		return
+	case AuxMulHi:
+		c.R[59] = v
 		return
 	case AuxStatus32L1:
 		c.status32L1 = v
@@ -1652,9 +1658,10 @@ func (c *CPU) gen16(insn, b, cc uint32) {
 }
 
 // setMul stores a 64-bit product. On the ARCtangent-A5 the compiler reads
-// the low word from r58 (MLO) and the high word from r59 (MHI), and a
-// context restore rebuilds them with "mulu64 x,1"; r57 keeps the low
-// word too for code written for the later cores.
+// the low word from r58 (MLO) and the high word from r59 (MHI). A context
+// restore rebuilds them with "mulu64 lo,1" and then writes the high word to
+// the MULHI auxiliary register (0x12); r57 keeps the low word too for code
+// written for the later cores.
 func (c *CPU) setMul(p uint64) {
 	c.R[57] = uint32(p)
 	c.R[58] = uint32(p)
