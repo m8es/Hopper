@@ -253,6 +253,9 @@ func (m *Machine) lower(bit uint32) {
 	m.CPU.setIP(2, m.miIntr&m.miMask != 0)
 }
 
+// piHook, when set, sees every cartridge-to-RDRAM DMA (debugging).
+var piHook func(dram, cart, n uint32)
+
 // dmaHook, when set, sees every RSP DMA (debugging).
 var dmaHook func(m *Machine, v uint32, toRDRAM bool)
 
@@ -542,6 +545,9 @@ func (m *Machine) piWrite(n, v uint32) {
 		m.piDone(ln)
 	case 3: // WR_LEN: the cartridge to RDRAM
 		ln := v&0xFFFFFF + 1
+		if piHook != nil {
+			piHook(m.piDRAM, m.piCart, ln)
+		}
 		for i := uint32(0); i < ln; i++ {
 			a := m.piDRAM + i
 			if a >= uint32(len(m.RDRAM)) {

@@ -198,7 +198,7 @@ func (c *CPU) translate(vaddr uint64, write bool) (uint32, bool) {
 			continue
 		}
 		lo := e.lo0
-		if v&(mask+1>>1) != 0 {
+		if v&((mask+1)>>1) != 0 { // the odd page of the pair
 			lo = e.lo1
 		}
 		if lo&2 == 0 { // invalid
