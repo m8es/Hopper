@@ -84,8 +84,16 @@ type CPU struct {
 	FPR   [32]uint64 // raw bits
 	FCR31 uint32
 
-	Cycles uint64 // instructions run
+	Cycles uint64 // instructions run (each standing for cpi10/10 clocks)
 	countH uint32 // Count's fraction, in twentieths (Count runs at half the clock)
+	stallC uint32 // stall clocks not yet turned into instructions' worth
+
+	// The caches' tags only (the data is always RDRAM's): enough to charge
+	// the time a miss costs. 16 KB of 32-byte lines for instructions, 8 KB
+	// of 16-byte lines for data.
+	iTag  [512]uint32
+	dTag  [512]uint32
+	dDirt [512]bool
 
 	tlbRefill bool // the TLB exception being raised is a refill (no entry matched)
 
@@ -244,6 +252,7 @@ func (c *CPU) load8(a uint64) (uint8, bool) {
 	if !ok {
 		return 0, false
 	}
+	c.dAccess(a, p, false)
 	return c.bus.read8(p), true
 }
 
@@ -256,6 +265,7 @@ func (c *CPU) load16(a uint64) (uint16, bool) {
 	if !ok {
 		return 0, false
 	}
+	c.dAccess(a, p, false)
 	return c.bus.read16(p), true
 }
 
@@ -268,6 +278,7 @@ func (c *CPU) load32(a uint64) (uint32, bool) {
 	if !ok {
 		return 0, false
 	}
+	c.dAccess(a, p, false)
 	return c.bus.read32(p), true
 }
 
@@ -280,12 +291,14 @@ func (c *CPU) load64(a uint64) (uint64, bool) {
 	if !ok {
 		return 0, false
 	}
+	c.dAccess(a, p, false)
 	return uint64(c.bus.read32(p))<<32 | uint64(c.bus.read32(p+4)), true
 }
 
 func (c *CPU) store8(a uint64, v uint8) bool {
 	p, ok := c.translate(a, true)
 	if ok {
+		c.dAccess(a, p, true)
 		c.bus.write8(p, v)
 	}
 	return ok
@@ -298,6 +311,7 @@ func (c *CPU) store16(a uint64, v uint16) bool {
 	}
 	p, ok := c.translate(a, true)
 	if ok {
+		c.dAccess(a, p, true)
 		c.bus.write16(p, v)
 	}
 	return ok
@@ -310,6 +324,7 @@ func (c *CPU) store32(a uint64, v uint32) bool {
 	}
 	p, ok := c.translate(a, true)
 	if ok {
+		c.dAccess(a, p, true)
 		c.bus.write32(p, v, 0xFFFFFFFF)
 	}
 	return ok
@@ -322,10 +337,85 @@ func (c *CPU) store64(a uint64, v uint64) bool {
 	}
 	p, ok := c.translate(a, true)
 	if ok {
+		c.dAccess(a, p, true)
 		c.bus.write32(p, uint32(v>>32), 0xFFFFFFFF)
 		c.bus.write32(p+4, uint32(v), 0xFFFFFFFF)
 	}
 	return ok
+}
+
+// tickCount moves Count on by the whole counts in countH.
+func (c *CPU) tickCount() {
+	for c.countH >= 20 {
+		c.countH -= 20
+		cnt := uint32(c.CP0[cp0Count]) + 1
+		c.CP0[cp0Count] = uint64(cnt)
+		if cnt == uint32(c.CP0[cp0Compare]) {
+			c.setIP(7, true)
+		}
+	}
+}
+
+// stall charges clk processor clocks of waiting (a cache miss, a slow
+// bus): the frame's instruction budget shrinks and Count runs on.
+func (c *CPU) stall(clk uint32) {
+	c.stallC += clk * 10
+	c.Cycles += uint64(c.stallC / cpi10)
+	c.stallC %= cpi10
+	c.countH += clk * 10
+	c.tickCount()
+}
+
+// Miss and bus costs, in processor clocks (approximate).
+const (
+	clkILine     = 48 // an instruction cache line fill
+	clkDLine     = 36 // a data cache line fill
+	clkWriteBack = 30 // a dirty data line written back
+	clkUncached  = 30 // an uncached RDRAM access
+	clkIO        = 16 // an uncached access to the RCP's registers or memories
+)
+
+// iAccess charges an instruction fetch.
+func (c *CPU) iAccess(v uint64, p uint32) {
+	if uint32(v)>>29 == 5 { // kseg1: uncached
+		if p < 0x00800000 {
+			c.stall(clkUncached)
+		} else {
+			c.stall(clkIO)
+		}
+		return
+	}
+	line := p >> 5
+	i := line & 511
+	if c.iTag[i] != line|1<<31 {
+		c.iTag[i] = line | 1<<31
+		c.stall(clkILine)
+	}
+}
+
+// dAccess charges a data access.
+func (c *CPU) dAccess(v uint64, p uint32, write bool) {
+	if uint32(v)>>29 == 5 || p >= 0x00800000 { // uncached, or not RDRAM
+		if p < 0x00800000 {
+			c.stall(clkUncached)
+		} else {
+			c.stall(clkIO)
+		}
+		return
+	}
+	line := p >> 4
+	i := line & 511
+	if c.dTag[i] != line|1<<31 {
+		if c.dDirt[i] {
+			c.stall(clkWriteBack)
+		}
+		c.dTag[i] = line | 1<<31
+		c.dDirt[i] = false
+		c.stall(clkDLine)
+	}
+	if write {
+		c.dDirt[i] = true
+	}
 }
 
 // Step runs one instruction.
@@ -336,12 +426,7 @@ func (c *CPU) Step() {
 	// twentieths.
 	c.countH += cpi10
 	if c.countH >= 20 {
-		c.countH -= 20
-		cnt := uint32(c.CP0[cp0Count]) + 1
-		c.CP0[cp0Count] = uint64(cnt)
-		if cnt == uint32(c.CP0[cp0Compare]) {
-			c.setIP(7, true)
-		}
+		c.tickCount()
 	}
 	if c.interrupts() {
 		c.cur = c.PC
@@ -360,6 +445,7 @@ func (c *CPU) Step() {
 	if !ok {
 		return
 	}
+	c.iAccess(c.PC, p)
 	insn := c.bus.fetch(p)
 	c.PC = c.NPC
 	c.NPC += 4

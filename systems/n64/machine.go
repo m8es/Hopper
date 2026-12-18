@@ -582,7 +582,9 @@ func (m *Machine) piWrite(n, v uint32) {
 
 func (m *Machine) piDone(ln uint32) {
 	m.piStatus |= 1 // busy
-	m.schedule(int(ln/8)+100, evPIDone)
+	// about 5.4 MB/s with the usual cartridge timings: some 11.6 bus
+	// clocks a byte, 12 instructions' worth
+	m.schedule(int(ln)*12+100, evPIDone)
 }
 
 // --- SI and the PIF ---
