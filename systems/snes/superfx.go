@@ -4,8 +4,10 @@ package snes
 // RISC processor with sixteen registers, its own RAM (game pak RAM, banks
 // $70-$71) and a plotter that draws pixels into SNES-format tiles in that
 // RAM. Written from the public documentation (nocash's fullsnes and the
-// instruction set as Nintendo's manual lists it). The code cache and the
-// pixel caches are not modelled: instructions come straight from memory.
+// instruction set as Nintendo's manual lists it). The 512-byte code cache
+// and the two pixel caches are modelled: games copy code into the first,
+// and rely on plots staying in the second until RPIX flushes them (STOP
+// does not), even across RAM writes made in between.
 
 type superFX struct {
 	m *Machine
@@ -19,6 +21,7 @@ type superFX struct {
 	por, colr  byte
 	cbr        uint16
 	cache      [0x200]byte
+	cacheOK    [32]bool // which 16-byte cache lines hold code
 
 	sreg, dreg int
 	pipe       byte // the next instruction, fetched (the delay slot)
@@ -26,7 +29,18 @@ type superFX struct {
 	clock      uint64
 	running    bool
 	latch      byte // low byte of a register write from the console
-	ramSize    uint32
+	pix        [2]pixRow // primary and secondary pixel caches
+	Steps      uint64
+	Plots      uint64
+}
+
+// pixRow is one pixel cache: eight pixels of one tile row waiting to be
+// written to RAM. pend marks the pixels plotted (bit 7 is the leftmost).
+type pixRow struct {
+	addr uint32 // the row's address in RAM
+	bpp  int
+	pend byte
+	c    [8]byte
 }
 
 const (
@@ -43,8 +57,17 @@ const (
 )
 
 func newSuperFX(m *Machine) *superFX {
-	if len(m.SRAM) < 0x20000 {
-		ram := make([]byte, 0x20000)
+	// The GSU's RAM size is in the extended header (1 KB << n); games
+	// without one have 32 KB. Smaller sizes mirror, which games rely on.
+	size := 0x8000
+	if r := m.Cart.ROM; len(r) > 0x7FDA {
+		const h = 0x7FC0 // Super FX boards are all LoROM
+		if r[h+0x1A] == 0x33 && r[h-3] >= 4 && r[h-3] <= 7 {
+			size = 1024 << r[h-3]
+		}
+	}
+	if len(m.SRAM) != size {
+		ram := make([]byte, size)
 		copy(ram, m.SRAM)
 		m.SRAM = ram
 		m.Cart.SRAM = ram
@@ -79,9 +102,25 @@ func (g *superFX) fetchAt(bank byte, off uint16) byte {
 }
 
 func (g *superFX) fetch() byte {
-	v := g.fetchAt(g.pbr, g.r[15])
+	a := g.r[15]
 	g.r[15]++
-	return v
+	if o := a - g.cbr; o < 0x200 {
+		if !g.cacheOK[o>>4] {
+			base := g.cbr + o&^15
+			for i := uint16(0); i < 16; i++ {
+				g.cache[o&^15+i] = g.fetchAt(g.pbr, base+i)
+			}
+			g.cacheOK[o>>4] = true
+		}
+		return g.cache[o]
+	}
+	return g.fetchAt(g.pbr, a)
+}
+
+// flushCache empties the code cache and moves it to base.
+func (g *superFX) flushCache(base uint16) {
+	g.cbr = base
+	g.cacheOK = [32]bool{}
 }
 
 func (g *superFX) ramAddr(a uint16) uint32 { return uint32(g.rambr&1)<<16 | uint32(a) }
@@ -188,7 +227,7 @@ func (g *superFX) readReg(off uint16) byte {
 	case off == 0x303F:
 		return byte(g.cbr >> 8)
 	case off >= 0x3100 && off < 0x3300:
-		return g.cache[off-0x3100]
+		return g.cache[(off-0x3100+g.cbr)&0x1FF]
 	}
 	return 0
 }
@@ -209,7 +248,7 @@ func (g *superFX) writeReg(off uint16, v byte) {
 		g.sfr = g.sfr&0xFF00 | uint16(v)
 		if v&sfrGO == 0 {
 			g.running = false
-			g.cbr = 0
+			g.flushCache(0)
 		} else {
 			g.start()
 		}
@@ -228,7 +267,11 @@ func (g *superFX) writeReg(off uint16, v byte) {
 	case off == 0x303C:
 		g.rambr = v
 	case off >= 0x3100 && off < 0x3300:
-		g.cache[off-0x3100] = v
+		i := (off - 0x3100 + g.cbr) & 0x1FF
+		g.cache[i] = v
+		if i&15 == 15 {
+			g.cacheOK[i>>4] = true
+		}
 	}
 }
 
@@ -309,6 +352,7 @@ func (g *superFX) imm() byte {
 }
 
 func (g *superFX) step() {
+	g.Steps++
 	op := g.pipe
 	g.pipe = g.fetch()
 	alt := g.sfr >> 8 & 3
@@ -328,7 +372,9 @@ func (g *superFX) step() {
 		case 0x01: // NOP
 			g.reset()
 		case 0x02: // CACHE
-			g.cbr = g.r[15] &^ 15
+			if b := (g.r[15] - 1) &^ 15; b != g.cbr {
+				g.flushCache(b)
+			}
 			g.reset()
 		case 0x03: // LSR
 			g.setCY(s&1 != 0)
@@ -542,7 +588,7 @@ func (g *superFX) step() {
 			if alt&1 != 0 {
 				g.pbr = byte(g.r[n])
 				g.r[15] = s
-				g.cbr = s &^ 15
+				g.flushCache(s &^ 15)
 				g.pipe = g.fetch()
 			} else {
 				g.r[15] = g.r[n]
@@ -722,23 +768,58 @@ func (g *superFX) plot() {
 	if bpp == 8 && g.por&8 != 0 {
 		transparent = c&0x0F == 0
 	}
-	if g.por&1 != 0 || !transparent {
-		a := g.pixelAddr(x, y)
-		bit := byte(0x80) >> (x & 7)
-		for p := 0; p < bpp; p++ {
-			q := g.ram(a + uint32(p>>1)*16 + uint32(p&1))
-			if c>>p&1 != 0 {
-				*q |= bit
-			} else {
-				*q &^= bit
+	g.Plots++
+	g.r[1]++
+	if g.por&1 == 0 && transparent {
+		return
+	}
+	a := g.pixelAddr(x, y)
+	p := &g.pix[0]
+	if p.pend != 0 && (p.addr != a || p.bpp != bpp) {
+		g.pushPix()
+	}
+	p.addr, p.bpp = a, bpp
+	p.c[x&7] = c
+	p.pend |= 0x80 >> (x & 7)
+	if p.pend == 0xFF {
+		g.pushPix()
+	}
+}
+
+// pushPix moves the primary pixel cache to the secondary one, writing out
+// what the secondary held.
+func (g *superFX) pushPix() {
+	g.writePix(&g.pix[1])
+	g.pix[1] = g.pix[0]
+	g.pix[0].pend = 0
+}
+
+// flushPix writes both pixel caches to RAM (RPIX does this).
+func (g *superFX) flushPix() {
+	g.pushPix()
+	g.writePix(&g.pix[1])
+}
+
+func (g *superFX) writePix(p *pixRow) {
+	if p.pend == 0 {
+		return
+	}
+	for n := 0; n < p.bpp; n++ {
+		q := g.ram(p.addr + uint32(n>>1)*16 + uint32(n&1))
+		v := *q &^ p.pend
+		for i := 0; i < 8; i++ {
+			if p.c[i]>>n&1 != 0 {
+				v |= 0x80 >> i & p.pend
 			}
 		}
-		g.m.SRAMDirty = true
+		*q = v
 	}
-	g.r[1]++
+	p.pend = 0
+	g.m.SRAMDirty = true
 }
 
 func (g *superFX) rpix() byte {
+	g.flushPix()
 	x, y := int(g.r[1]&0xFF), int(g.r[2]&0xFF)
 	a := g.pixelAddr(x, y)
 	bit := byte(0x80) >> (x & 7)
@@ -750,3 +831,4 @@ func (g *superFX) rpix() byte {
 	}
 	return c
 }
+
