@@ -70,6 +70,7 @@ type Machine struct {
 	nmiLate          int // instructions until an NMI enabled in vblank
 	isOBC1           bool
 	dsp              *dsp1 // the DSP-1, when the cartridge has one
+	sa1              *sa1  // the SA-1, when the cartridge has one
 	frames           uint64
 }
 
@@ -104,6 +105,13 @@ func NewWithCart(c *Cart) *Machine {
 	m := &Machine{Cart: c, SRAM: c.SRAM, isOBC1: c.Coprocessor() == "OBC1"}
 	if c.Coprocessor() == "DSP" {
 		m.dsp = &dsp1{}
+	}
+	if c.Coprocessor() == "SA-1" {
+		if len(m.SRAM) < 0x800 {
+			m.SRAM = make([]byte, 0x800)
+			c.SRAM = m.SRAM
+		}
+		m.sa1 = newSA1(m)
 	}
 	m.CPU = w65816.New(m)
 	m.APU.reset()
@@ -161,6 +169,19 @@ func (m *Machine) Read(a uint32) byte {
 }
 
 func (m *Machine) read(bank byte, off uint16) (byte, bool) {
+	if m.sa1 != nil {
+		if m.sa1.conv1 {
+			switch {
+			case bank&0x7F >= 0x40 && bank&0x7F < 0x50 && bank < 0x80:
+				return m.sa1.conv1Read(uint32(bank&0x0F)<<16 | uint32(off)), true
+			case bank&0x40 == 0 && off >= 0x6000 && off < 0x8000:
+				return m.sa1.conv1Read(uint32(m.sa1.sbm&0x1F)<<13 | uint32(off-0x6000)), true
+			}
+		}
+		if v, ok := m.sa1.snesRead(bank, off); ok {
+			return v, true
+		}
+	}
 	if m.dsp != nil {
 		if sr, ok := m.dspAt(bank, off); ok {
 			if sr {
@@ -237,6 +258,9 @@ func (m *Machine) Write(a uint32, v byte) {
 }
 
 func (m *Machine) write(bank byte, off uint16, v byte) {
+	if m.sa1 != nil && m.sa1.snesWrite(bank, off, v) {
+		return
+	}
 	if m.dsp != nil {
 		if sr, ok := m.dspAt(bank, off); ok {
 			if !sr {
@@ -449,6 +473,9 @@ func (m *Machine) runCPU(t uint64) {
 	for m.clock < t {
 		m.checkIRQ()
 		before := m.clock
+		if m.sa1 != nil {
+			m.CPU.IRQLine = m.irqFlag || m.sa1.snesIRQ()
+		}
 		if m.nmiLate > 0 {
 			if m.nmiLate--; m.nmiLate == 0 {
 				m.CPU.NMI = true
@@ -457,6 +484,9 @@ func (m *Machine) runCPU(t uint64) {
 		m.CPU.Step()
 		if m.clock == before {
 			m.clock += 6
+		}
+		if m.sa1 != nil {
+			m.sa1.runTo(m.clock)
 		}
 	}
 }
@@ -488,6 +518,9 @@ func (m *Machine) RunFrame() {
 	for line := 0; line < linesPerFrame; line++ {
 		m.line = line
 		m.lineStart = m.clock
+		if m.sa1 != nil {
+			m.sa1.line(line)
+		}
 		m.irqFired = false
 		if m.irqFlag {
 			m.CPU.IRQLine = true
