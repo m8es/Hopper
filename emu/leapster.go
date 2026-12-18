@@ -24,6 +24,7 @@ type leapsterCore struct {
 	mu   sync.Mutex
 	keys map[string]bool
 	pad  uint32 // buttons held on a PC controller (leapster.Btn* bits)
+	pen  leapster.Pen
 
 	save       string // where the cartridge's save EEPROM is kept
 	savedBytes []byte // what was last written there
@@ -172,6 +173,7 @@ func (c *leapsterCore) RunFrame() {
 		}
 	}
 	c.m.Buttons = b | c.pad
+	c.m.Pen = c.pen
 	c.mu.Unlock()
 	c.m.RunFrame()
 }
@@ -205,7 +207,12 @@ func (c *leapsterCore) Button(b lf2000.Button, down bool) {
 	}
 }
 
-func (c *leapsterCore) Touch(x, y int, down bool) {} // the touch screen is not wired up yet
+// Touch: the mouse is the stylus.
+func (c *leapsterCore) Touch(x, y int, down bool) {
+	c.mu.Lock()
+	c.pen = leapster.Pen{X: x, Y: y, Down: down}
+	c.mu.Unlock()
+}
 
 // Keep writes the cartridge's save EEPROM out when it has changed.
 func (c *leapsterCore) Keep() {

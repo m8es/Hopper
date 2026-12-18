@@ -103,6 +103,13 @@ func (m *Machine) ReadState(r io.Reader) error {
 	m.Frame, m.FrameCount, m.lcdBusy, m.lcdAt = s.Frame, s.FrameCount, s.LCDBusy, s.LCDAt
 	m.snd.cmdAt, m.snd.voiceAt = s.SndCmdAt, s.SndVoiceAt
 	m.EEPROM, m.Buttons = s.EEPROM, s.Buttons
+	m.adc = adc{}
+	for ch := 0; ch < 4; ch++ {
+		if v := *m.reg(adcBase + uint32(ch)*4); v&0x8000 != 0 {
+			m.adc.next[ch] = m.CPU.Cycles + adcPeriod(v&7)
+		}
+	}
+	m.planADC()
 	m.planSound()
 	m.plan()
 	return nil

@@ -46,6 +46,15 @@ type Machine struct {
 	lcdAt      uint64
 
 	snd sound
+	adc adc
+
+	// Pen is where the stylus is.
+	Pen Pen
+
+	// TouchProbe, if set, gives the touch channel's reading for the panel
+	// lines the BaseROM drives (output enables and levels of GPIO bits
+	// 20-23).
+	TouchProbe func(oe, level uint32) uint16
 
 	// Buttons are the GPIO input bits (at 0x0180004C) held low by
 	// pressed buttons.
@@ -80,6 +89,9 @@ func (m *Machine) events() {
 	if m.snd.next != 0 && now >= m.snd.next {
 		m.updateSound()
 	}
+	if m.adc.at != 0 && now >= m.adc.at {
+		m.updateADC()
+	}
 	if m.timerAt != 0 && now >= m.timerAt {
 		m.updateTimers()
 	}
@@ -93,7 +105,7 @@ func (m *Machine) plan() {
 		m.tickDue = (m.tickAt + uint64(0x1000000-m.tickLoad)) * cpuPerTick
 	}
 	next := uint64(0)
-	for _, t := range [...]uint64{m.tickDue, m.timerAt, m.snd.next} {
+	for _, t := range [...]uint64{m.tickDue, m.timerAt, m.snd.next, m.adc.at} {
 		if t != 0 && (next == 0 || t < next) {
 			next = t
 		}
@@ -240,7 +252,7 @@ const (
 // GPIO input pins and the two UARTs (data at +0x10, status at +0x14:
 // bit 5 receive empty, bit 7 ready to send).
 const (
-	blk80   = 0x01800080 // unknown block: the BIOS waits for bit 8 of +0x28
+	blk80   = 0x01800080 // the pending register (write 1 to clear); enables at +4
 	gpioIn2 = 0x0180004C // the buttons (polled on the tick)
 	gpioIn  = 0x01809004
 	uartIRQ = 27
@@ -311,8 +323,13 @@ func (m *Machine) ioValue(a uint32) uint32 {
 		// and bit 11 low asks the cartridge to power down (the power
 		// switch, or a low battery)
 		return 0xFFFFFFFF &^ m.Buttons
-	case blk80 + 0x28:
-		return (*m.reg(a)) | 0x100 // ready
+	case adcState:
+		if len(m.adc.fifo) == 0 {
+			return *m.reg(a) | 0x100 // FIFO empty
+		}
+		return *m.reg(a) &^ 0x100
+	case adcFIFO:
+		return m.adcPop()
 	}
 	return (*m.reg(a))
 }
@@ -331,6 +348,9 @@ func (m *Machine) ioStore(a, v uint32, size int) {
 		m.tickLoad, m.tickAt, m.tickFired = v&0xFFFFFF, m.ticks(), false
 	case sndCmd:
 		m.soundCommand(v)
+	case adcBase, adcBase + 4, adcBase + 8, adcBase + 12:
+		*m.reg(a) = v
+		m.adcWrite(int(a-adcBase)/4, v)
 	case uartA + 0x10, uartB + 0x10:
 		if len(m.Console) < 1<<20 {
 			m.Console = append(m.Console, byte(v))
@@ -350,6 +370,9 @@ func (m *Machine) ioStore(a, v uint32, size int) {
 		}
 		if v&(1<<14) != 0 {
 			m.CPU.Raise(lcdIRQ, false)
+		}
+		if v&(1<<8) != 0 && len(m.adc.fifo) == 0 {
+			m.CPU.Raise(adcIRQ, false)
 		}
 		if m.Seen != nil {
 			m.Seen[a|1<<31]++
