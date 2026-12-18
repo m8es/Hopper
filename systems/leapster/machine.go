@@ -40,6 +40,9 @@ type Machine struct {
 
 	snd sound
 
+	// Console collects what is sent out of the serial ports (debug text).
+	Console []byte
+
 	// EEPROM is the save memory behind the serial controller
 	// (0x01800030); nil until first written: erased (0xFF).
 	EEPROM []byte
@@ -192,12 +195,13 @@ const (
 )
 
 // GPIO input pins and the two UARTs (data at +0x10, status at +0x14:
-// bit 5 receive empty).
+// bit 5 receive empty, bit 7 ready to send).
 const (
-	blk80  = 0x01800080 // unknown block: the BIOS waits for bit 8 of +0x28
-	gpioIn = 0x01809004
-	uartA  = 0x0180D500
-	uartB  = 0x0180D600
+	blk80   = 0x01800080 // unknown block: the BIOS waits for bit 8 of +0x28
+	gpioIn  = 0x01809004
+	uartIRQ = 27
+	uartA   = 0x0180D500
+	uartB   = 0x0180D600
 )
 
 // The system tick: a 24-bit up-counter at 0x0180D084 (control at +4: bit
@@ -253,7 +257,7 @@ func (m *Machine) ioValue(a uint32) uint32 {
 		}
 		return v
 	case uartA + 0x14, uartB + 0x14:
-		return 0x60 // receive empty, transmitter empty
+		return 0xE0 // receive empty, transmitter empty and ready
 	case 0x01800010, 0x01800014:
 		return 0 // delay counters: already run down
 	case 0x0180004C:
@@ -275,6 +279,15 @@ func (m *Machine) ioWrite(a, v uint32, size int) {
 		m.tickLoad, m.tickAt, m.tickFired = v&0xFFFFFF, m.ticks(), false
 	case sndCmd:
 		m.soundCommand(v)
+	case uartA + 0x10, uartB + 0x10:
+		if len(m.Console) < 1<<20 {
+			m.Console = append(m.Console, byte(v))
+		}
+	case uartA + 0x14, uartB + 0x14:
+		// bit 6 asks for an interrupt while the transmitter is empty,
+		// which here it always is
+		m.IO[a] = v
+		m.CPU.Raise(uartIRQ, m.IO[uartA+0x14]&0x40 != 0 || m.IO[uartB+0x14]&0x40 != 0)
 	case blk80:
 		m.IO[a] &^= v // write 1 to clear
 		if v&(1<<16) != 0 {
