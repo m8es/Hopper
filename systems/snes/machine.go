@@ -558,7 +558,10 @@ func (m *Machine) RunFrame() {
 				m.PPU.oamaddr = m.PPU.oamReload
 			}
 			if m.nmitimen&0x80 != 0 {
-				m.CPU.NMI = true
+				// the NMI is taken after the next instruction, so a
+				// loop polling $4210 can see the flag before the
+				// handler reads it (Super Tennis waits that way)
+				m.nmiLate = 2
 			}
 			if m.nmitimen&1 != 0 {
 				m.autoJoy = m.Pads
