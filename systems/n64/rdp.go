@@ -641,6 +641,12 @@ func (d *RDP) shadePixel(x, y uint32, p *pixel) {
 			return
 		}
 	}
+	if o>>13&1 != 0 && o>>14&1 == 0 && c[3] < 32 {
+		// alpha as coverage, without forced blending: an alpha this low
+		// leaves the pixel no coverage at all, and an uncovered pixel is
+		// not written (Mario Kart 64's karts are cut out this way)
+		return
+	}
 	if o>>5&1 != 0 && d.zAddr != 0 {
 		d.wr16(d.zAddr+(y*d.colorWidth+x)*2, zCompress(p.z))
 	}

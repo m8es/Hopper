@@ -85,13 +85,14 @@ func TestCPUBasics(t *testing.T) {
 	}
 }
 
-// TestRSPReciprocal: VRCP's table and rounding for a few inputs (the values
-// the console gives, as checked with a hardware-verified test ROM).
+// TestRSPReciprocal: VRCP's table and rounding for a few inputs. Powers of
+// two use the table's entry 0, 0xFFFF; with 0 there, Kirby 64 and Command &
+// Conquer drew their sprites at half size.
 func TestRSPReciprocal(t *testing.T) {
 	for _, c := range []struct {
 		in  int32
 		out uint32
-	}{{0, 0x7FFFFFFF}, {1, 0x40000000}, {3, 0x2AAAA000}, {0x100, 0x00400000}, {-1, 0xBFFFFFFF}, {-32768, 0xFFFF0000}} {
+	}{{0, 0x7FFFFFFF}, {1, 0x7FFFC000}, {3, 0x2AAAA000}, {0x100, 0x007FFFC0}, {-1, 0x80003FFF}, {-32768, 0xFFFF0000}} {
 		if got := rcp(c.in); got != c.out {
 			t.Errorf("rcp(%d) = %#x, want %#x", c.in, got, c.out)
 		}
