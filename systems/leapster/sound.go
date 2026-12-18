@@ -8,7 +8,7 @@ import "encoding/binary"
 // being taken. It answers a command with interrupt 29 (bit 18 of the
 // pending register) and the end of a voice with interrupt 21 (bit 16).
 //
-// Commands: 0x80|n starts voice n, 0x10|n stops it; others are
+// Commands: 0x80|n starts voice n, 0x10|n and 0x40|n stop it; others are
 // taken without effect here.
 //
 // Voice n's registers:
@@ -70,7 +70,7 @@ func (m *Machine) soundCommand(cmd uint32) {
 	switch {
 	case cmd&0x80 != 0:
 		m.startVoice(n)
-	case cmd&0xF0 == 0x10:
+	case cmd&0xF0 == 0x10, cmd&0xF0 == 0x40:
 		if m.snd.v[n].on {
 			m.endVoice(n)
 		}
