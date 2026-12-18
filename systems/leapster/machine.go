@@ -24,9 +24,11 @@ type Machine struct {
 
 	cartTargets, biosTargets []uint32 // see tableTargets
 
-	changes  uint64 // stores that changed memory, and device writes (see idle)
-	clocks   uint64 // reads of the counters that run with time (see idle)
-	idleMiss uint   // idle's looks in a row that found the processor busy
+	changes  uint64            // stores that changed memory, and device writes (see idle)
+	clocks   uint64            // reads of the counters that run with time (see idle)
+	idleMiss uint              // idle's looks in a row that found the processor busy
+	watching bool              // idle is watching a pass round a loop
+	watched  map[uint32]uint32 // plain registers written in it, with their values before
 
 	regs  [0x10000]uint32    // 0x01800000-0x0180FFFF as last written (by byte address)
 	other map[uint32]*uint32 // registers elsewhere
@@ -367,9 +369,33 @@ func (m *Machine) ioValue(a uint32) uint32 {
 }
 
 func (m *Machine) ioWrite(a, v uint32, size int) {
-	m.changes++
+	if m.watching && m.plainReg(a) {
+		// a register with no side effects: idle looks at its value
+		// after the pass, not at the write
+		if _, seen := m.watched[a]; !seen {
+			m.watched[a] = *m.reg(a)
+		}
+	} else {
+		m.changes++
+	}
 	m.ioStore(a, v, size)
 	m.plan()
+}
+
+// plainReg reports whether writing register a only stores the value (no
+// device acts on the write itself). The games' event loops toggle one
+// such register (0x01809008) on every pass.
+func (m *Machine) plainReg(a uint32) bool {
+	if m.timerFor(a) != nil {
+		return false
+	}
+	switch a {
+	case tickCount, sndCmd, adcBase, adcBase + 4, adcBase + 8, adcBase + 12,
+		uartA + 0x10, uartB + 0x10, uartA + 0x14, uartB + 0x14, blk80,
+		lcdDMA, lcdDMA + 0x18, 0x01800034, tickCtrl:
+		return false
+	}
+	return true
 }
 
 func (m *Machine) ioStore(a, v uint32, size int) {
@@ -580,13 +606,26 @@ const idleChunk = 2000
 func (m *Machine) idle(until uint64) {
 	c := m.CPU
 	pc, r, st, ch, ck := c.PC, c.R, c.Status32, m.changes, m.clocks
+	if m.watched == nil {
+		m.watched = map[uint32]uint32{}
+	}
+	clear(m.watched)
+	m.watching = true
 	for range idleSteps {
 		c.Step()
 		if c.PC == pc {
 			break
 		}
 	}
-	if c.PC == pc && c.R == r && c.Status32 == st && m.changes == ch && m.clocks == ck && c.Cycles < until {
+	m.watching = false
+	same := true // plain registers written in the pass are back as they were
+	for a, v := range m.watched {
+		if *m.reg(a) != v {
+			same = false
+			m.changes++
+		}
+	}
+	if same && c.PC == pc && c.R == r && c.Status32 == st && m.changes == ch && m.clocks == ck && c.Cycles < until {
 		c.Skip(uint32(until - c.Cycles))
 		m.idleMiss = 0
 	} else {

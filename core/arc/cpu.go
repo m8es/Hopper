@@ -123,7 +123,7 @@ type CPU struct {
 	codeMem  []byte  // the region instructions were last fetched from
 	codeBase uint32
 	codeRO   bool
-	dcache   []decoded // dcacheSize entries
+	dcache   *[dcacheSize]decoded
 
 	// the instruction being run
 	cur     uint32 // its address
@@ -137,7 +137,7 @@ type CPU struct {
 
 // New makes a processor on bus.
 func New(bus Bus) *CPU {
-	c := &CPU{bus: bus, Aux: map[uint32]uint32{}, Enabled: 0xFFFFFFF8, dcache: make([]decoded, dcacheSize)}
+	c := &CPU{bus: bus, Aux: map[uint32]uint32{}, Enabled: 0xFFFFFFF8, dcache: new([dcacheSize]decoded)}
 	c.code, _ = bus.(CodeBus)
 	return c
 }
