@@ -949,8 +949,9 @@ func (m *Machine) dpWrite(n, v uint32) {
 		if v&2 != 0 {
 			s |= 1
 		}
-		if v&4 != 0 {
-			s &^= 2 // freeze
+		if v&4 != 0 && s&2 != 0 {
+			s &^= 2 // freeze off: the RDP takes up what was waiting
+			defer m.RDP.Run()
 		}
 		if v&8 != 0 {
 			s |= 2
