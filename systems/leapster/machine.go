@@ -147,6 +147,12 @@ func New(bios, cart []byte) (*Machine, error) {
 	m := &Machine{BIOS: bios, Cart: cart, RAM: make([]byte, ramSize), DRAM: make([]byte, dramSize), other: map[uint32]*uint32{}}
 	m.timers = [2]cmpTimer{{base: timerBase, irq: 30}, {base: timer2, irq: 26}}
 	m.CPU = arc.New(m)
+	// loads and stores in DRAM, and loads from the ROMs, skip the bus
+	m.CPU.FastRAM(dramBase, m.DRAM, &m.changes)
+	m.CPU.FastROM(biosBase, m.BIOS)
+	if len(cart) > 0 {
+		m.CPU.FastROM(cartBase, cart)
+	}
 	m.CPU.Reset()
 	return m, nil
 }

@@ -125,6 +125,11 @@ type CPU struct {
 	codeRO   bool
 	dcache   *[dcacheSize]decoded
 
+	ramBase    uint32 // see FastRAM
+	ram        []byte
+	ramChanged *uint64
+	rom        [2]window
+
 	// the instruction being run
 	cur     uint32 // its address
 	next    uint32 // the address after it (and its long immediate)
@@ -739,7 +744,37 @@ func (c *CPU) brcc(insn uint32) {
 }
 
 // load does a load of size zz (0 long, 1 byte, 2 halfword), x: sign-extend.
+// FastRAM lets loads and stores in [base, base+len(mem)) go straight to
+// mem, skipping the bus; each store that changes memory adds one to
+// *changed (the machine's count, for its idle detection). FastROM does
+// the same for loads from read-only memory.
+func (c *CPU) FastRAM(base uint32, mem []byte, changed *uint64) {
+	c.ramBase, c.ram, c.ramChanged = base, mem, changed
+}
+
+// FastROM adds a read-only window (up to two).
+func (c *CPU) FastROM(base uint32, mem []byte) {
+	if c.rom[0].mem == nil {
+		c.rom[0] = window{base, mem}
+	} else {
+		c.rom[1] = window{base, mem}
+	}
+}
+
+type window struct {
+	base uint32
+	mem  []byte
+}
+
 func (c *CPU) load(a, zz uint32, x bool) uint32 {
+	if o := a - c.ramBase; o < uint32(len(c.ram)) && c.ram != nil {
+		return loadFrom(c.ram, o, zz, x)
+	}
+	for i := range c.rom {
+		if w := &c.rom[i]; a-w.base < uint32(len(w.mem)) {
+			return loadFrom(w.mem, a-w.base, zz, x)
+		}
+	}
 	switch zz {
 	case 1:
 		v := uint32(c.bus.Read8(a))
@@ -757,7 +792,59 @@ func (c *CPU) load(a, zz uint32, x bool) uint32 {
 	return c.bus.Read32(a &^ 3)
 }
 
+func loadFrom(m []byte, o, zz uint32, x bool) uint32 {
+	switch zz {
+	case 1:
+		v := uint32(m[o])
+		if x {
+			v = sext(v, 8)
+		}
+		return v
+	case 2:
+		o &^= 1
+		if o+1 >= uint32(len(m)) {
+			return 0
+		}
+		v := uint32(m[o]) | uint32(m[o+1])<<8
+		if x {
+			v = sext(v, 16)
+		}
+		return v
+	}
+	o &^= 3
+	if o+3 >= uint32(len(m)) {
+		return 0
+	}
+	return uint32(m[o]) | uint32(m[o+1])<<8 | uint32(m[o+2])<<16 | uint32(m[o+3])<<24
+}
+
 func (c *CPU) store(a, zz, v uint32) {
+	if o := a - c.ramBase; o < uint32(len(c.ram)) && c.ram != nil {
+		m := c.ram
+		switch zz {
+		case 1:
+			if m[o] != byte(v) {
+				m[o] = byte(v)
+				*c.ramChanged++
+			}
+		case 2:
+			o &^= 1
+			if o+1 < uint32(len(m)) && (m[o] != byte(v) || m[o+1] != byte(v>>8)) {
+				m[o], m[o+1] = byte(v), byte(v>>8)
+				*c.ramChanged++
+			}
+		default:
+			o &^= 3
+			if o+3 < uint32(len(m)) {
+				w := uint32(m[o]) | uint32(m[o+1])<<8 | uint32(m[o+2])<<16 | uint32(m[o+3])<<24
+				if w != v {
+					m[o], m[o+1], m[o+2], m[o+3] = byte(v), byte(v>>8), byte(v>>16), byte(v>>24)
+					*c.ramChanged++
+				}
+			}
+		}
+		return
+	}
 	switch zz {
 	case 1:
 		c.bus.Write8(a, uint8(v))
