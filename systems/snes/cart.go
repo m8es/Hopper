@@ -25,6 +25,7 @@ func ParseROM(b []byte) (*Cart, error) {
 	if len(b) < 0x8000 {
 		return nil, errors.New("too small for a cartridge image")
 	}
+	b = deinterleave(b)
 	c := &Cart{ROM: b}
 	best, at := -1, 0
 	for _, h := range []int{0x7FC0, 0xFFC0, 0x40FFC0} {
@@ -84,6 +85,27 @@ func (c *Cart) Coprocessor() string {
 		return "a custom chip (Cx4, SPC7110, ST010 or similar)"
 	}
 	return ""
+}
+
+// deinterleave undoes the "interleaved" layout some old copiers saved
+// HiROM games in: the upper halves of the 64 KB banks first, then the
+// lower halves, which puts the header at 0x7FC0 with HiROM's map mode
+// in it. Other images come back as they are.
+func deinterleave(b []byte) []byte {
+	if len(b) < 0x20000 || len(b)%0x10000 != 0 {
+		return b
+	}
+	lo, hi := headerScore(b, 0x7FC0), headerScore(b, 0xFFC0)
+	if mode := b[0x7FC0+0x15]; mode&0x0F != 0x01 || lo < 6 || hi >= lo {
+		return b
+	}
+	n := len(b) / 0x8000
+	out := make([]byte, len(b))
+	for i := 0; i < n/2; i++ {
+		copy(out[i*0x10000+0x8000:], b[i*0x8000:(i+1)*0x8000])
+		copy(out[i*0x10000:], b[(n/2+i)*0x8000:(n/2+i+1)*0x8000])
+	}
+	return out
 }
 
 // headerScore rates how much the bytes at h look like a header.

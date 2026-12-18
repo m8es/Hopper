@@ -37,6 +37,7 @@ type PPU struct {
 	latchH, latchV uint16
 	counterLatched bool
 	mpy            int32
+	mdr2           byte // PPU2's bus: the last value read from $213B-$213F
 	obsRange       bool // STAT77 flags
 	obsTime        bool
 
@@ -191,6 +192,19 @@ func (p *PPU) write(r byte, v byte) {
 func sext13(v uint16) int16 { return int16(v<<3) >> 3 }
 
 func (p *PPU) read(r byte, open byte) byte {
+	v := p.read2(r, open)
+	if r >= 0x3B && r <= 0x3F {
+		p.mdr2 = v
+	}
+	return v
+}
+
+// read2 reads a PPU register. The bits $213B-$213F do not drive come from
+// PPU2's own bus, which holds the last value read from it (not the CPU's
+// open bus): a second read of $213D gives the low byte's top seven bits
+// with bit 8 of the line, so a game comparing both bytes with 128 waits
+// for line 0 or 1 (Natsume Championship Wrestling does).
+func (p *PPU) read2(r byte, open byte) byte {
 	switch r {
 	case 0x34:
 		return byte(p.mpy)
@@ -223,7 +237,7 @@ func (p *PPU) read(r byte, open byte) byte {
 		if p.cgaddr&1 == 0 {
 			v = byte(c)
 		} else {
-			v = byte(c>>8)&0x7F | open&0x80
+			v = byte(c>>8)&0x7F | p.mdr2&0x80
 		}
 		p.cgaddr = (p.cgaddr + 1) & 0x1FF
 		return v
@@ -232,13 +246,13 @@ func (p *PPU) read(r byte, open byte) byte {
 		if p.hLatch == 1 {
 			return byte(p.latchH)
 		}
-		return byte(p.latchH>>8)&1 | open&0xFE
+		return byte(p.latchH>>8)&1 | p.mdr2&0xFE
 	case 0x3D:
 		p.vLatch ^= 1
 		if p.vLatch == 1 {
 			return byte(p.latchV)
 		}
-		return byte(p.latchV>>8)&1 | open&0xFE
+		return byte(p.latchV>>8)&1 | p.mdr2&0xFE
 	case 0x3E:
 		v := byte(1) // 5C77 version
 		if p.obsTime {
