@@ -33,6 +33,10 @@ type RDP struct {
 	tiles [8]tile
 
 	cmdBuf []uint64
+
+	mux    [2]combMux // the combine mode decoded (for muxFor)
+	muxFor uint64
+	muxOK  bool
 }
 
 type tile struct {
@@ -444,92 +448,143 @@ func clamp8(v int32) int32 {
 	return v
 }
 
-// combineCycle runs one cycle of the colour combiner.
-func (d *RDP) combineCycle(p *pixel, comb [4]int32, cycle int) [4]int32 {
-	w := d.combine
-	var aR, cR, bR, dR, aA, cA, bA, dA uint64
-	if cycle == 0 {
-		aR, cR, aA, cA = w>>52&15, w>>47&31, w>>44&7, w>>41&7
-		bR, dR, bA, dA = w>>28&15, w>>15&7, w>>12&7, w>>9&7
-	} else {
-		aR, cR, aA, cA = w>>37&15, w>>32&31, w>>21&7, w>>18&7
-		bR, dR, bA, dA = w>>24&15, w>>6&7, w>>3&7, w&7
+// Combiner inputs, as indices into the table combineCycle fills: the
+// numbers the hardware's mux fields name are turned into these once, when
+// a combine mode is set.
+const (
+	ciComb = iota
+	ciTex0
+	ciTex1
+	ciPrim
+	ciShade
+	ciEnv
+	ciOne
+	ciZero
+	ciKeyCenter
+	ciKeyScale
+	ciCombA // a colour of one input's alpha, five of them
+	ciTex0A
+	ciTex1A
+	ciPrimA
+	ciShadeA
+	ciEnvA
+	ciPrimLOD
+	ciCount
+)
+
+type combMux struct{ a, b, c, d, aa, ba, ca, da uint8 }
+
+func muxRGB(n uint64, which int) uint8 {
+	if n < 6 {
+		return uint8(n)
 	}
-	src := func(n uint64) [4]int32 {
-		switch n {
-		case 0:
-			return comb
-		case 1:
-			return p.tex0
-		case 2:
-			return p.tex1
-		case 3:
-			return d.primColor
-		case 4:
-			return p.shade
-		case 5:
-			return d.envColor
+	switch which {
+	case 0: // A
+		if n == 6 {
+			return ciOne
 		}
+	case 1: // B
+		if n == 6 {
+			return ciKeyCenter
+		}
+	case 2: // C
+		switch {
+		case n == 6:
+			return ciKeyScale
+		case n >= 7 && n <= 12:
+			return uint8(ciCombA + (n - 7))
+		case n == 13:
+			return ciOne // LOD fraction: no mipmaps
+		case n == 14:
+			return ciPrimLOD
+		}
+	case 3: // D
+		if n == 6 {
+			return ciOne
+		}
+	}
+	return ciZero
+}
+
+func muxA(n uint64, isC bool) uint8 {
+	switch {
+	case n == 0 && isC:
+		return ciOne // LOD fraction
+	case n == 0:
+		return ciComb
+	case n < 6:
+		return uint8(n)
+	case n == 6 && isC:
+		return ciPrimLOD
+	case n == 6:
+		return ciOne
+	}
+	return ciZero
+}
+
+// muxes decodes the combine mode for both cycles.
+func (d *RDP) muxes() [2]combMux {
+	w := d.combine
+	if d.muxFor == w && d.muxOK {
+		return d.mux
+	}
+	dec := func(aR, cR, aA, cA, bR, dR, bA, dA uint64) combMux {
+		return combMux{muxRGB(aR, 0), muxRGB(bR, 1), muxRGB(cR, 2), muxRGB(dR, 3),
+			muxA(aA, false), muxA(bA, false), muxA(cA, true), muxA(dA, false)}
+	}
+	d.mux = [2]combMux{
+		dec(w>>52&15, w>>47&31, w>>44&7, w>>41&7, w>>28&15, w>>15&7, w>>12&7, w>>9&7),
+		dec(w>>37&15, w>>32&31, w>>21&7, w>>18&7, w>>24&15, w>>6&7, w>>3&7, w&7),
+	}
+	d.muxFor, d.muxOK = w, true
+	return d.mux
+}
+
+// combInput is one combiner input.
+func (d *RDP) combInput(n uint8, p *pixel, comb *[4]int32) [4]int32 {
+	switch n {
+	case ciComb:
+		return *comb
+	case ciTex0:
+		return p.tex0
+	case ciTex1:
+		return p.tex1
+	case ciPrim:
+		return d.primColor
+	case ciShade:
+		return p.shade
+	case ciEnv:
+		return d.envColor
+	case ciOne:
+		return [4]int32{255, 255, 255, 255}
+	case ciKeyCenter:
+		return [4]int32{d.keyCenter[0], d.keyCenter[1], d.keyCenter[2], 0}
+	case ciKeyScale:
+		return [4]int32{d.keyScale[0], d.keyScale[1], d.keyScale[2], 0}
+	case ciPrimLOD:
+		l := d.primLOD
+		return [4]int32{l, l, l, l}
+	case ciZero:
 		return [4]int32{}
 	}
-	var a, b, c, dd [4]int32
-	switch {
-	case aR < 6:
-		a = src(aR)
-	case aR == 6:
-		a = [4]int32{255, 255, 255, 255}
+	x := d.combInput(n-ciCombA, p, comb)[3] // an input's alpha
+	return [4]int32{x, x, x, x}
+}
+
+// combineCycle runs one cycle of the colour combiner: (A - B) * C + D.
+func (d *RDP) combineCycle(p *pixel, comb [4]int32, cycle int) [4]int32 {
+	mx := &d.mux[cycle]
+	if d.muxFor != d.combine || !d.muxOK {
+		d.muxes()
 	}
-	switch {
-	case bR < 6:
-		b = src(bR)
-	case bR == 6:
-		b = [4]int32{d.keyCenter[0], d.keyCenter[1], d.keyCenter[2], 0}
-	}
-	switch {
-	case cR < 6:
-		c = src(cR)
-	case cR == 6:
-		c = [4]int32{d.keyScale[0], d.keyScale[1], d.keyScale[2], 0}
-	case cR == 7:
-		x := comb[3]
-		c = [4]int32{x, x, x, x}
-	case cR >= 8 && cR <= 12:
-		x := src(cR - 7)[3]
-		c = [4]int32{x, x, x, x}
-	case cR == 13:
-		c = [4]int32{255, 255, 255, 255} // LOD fraction
-	case cR == 14:
-		c = [4]int32{d.primLOD, d.primLOD, d.primLOD, d.primLOD}
-	}
-	switch {
-	case dR < 6:
-		dd = src(dR)
-	case dR == 6:
-		dd = [4]int32{255, 255, 255, 255}
-	}
-	asrc := func(n uint64, isC bool) int32 {
-		switch n {
-		case 0:
-			if isC {
-				return 255 // LOD fraction (no mipmaps: the full texel)
-			}
-			return comb[3]
-		case 6:
-			if isC {
-				return d.primLOD
-			}
-			return 255
-		case 7:
-			return 0
-		}
-		return src(n)[3]
-	}
+	a, b := d.combInput(mx.a, p, &comb), d.combInput(mx.b, p, &comb)
+	c, e := d.combInput(mx.c, p, &comb), d.combInput(mx.d, p, &comb)
 	var out [4]int32
 	for i := 0; i < 3; i++ {
-		out[i] = clamp8((a[i]-b[i])*(c[i]+c[i]>>7)/256 + dd[i])
+		out[i] = clamp8((a[i]-b[i])*(c[i]+c[i]>>7)>>8 + e[i])
 	}
-	ca := asrc(cA, true)
-	out[3] = clamp8((asrc(aA, false)-asrc(bA, false))*(ca+ca>>7)/256 + asrc(dA, false))
+	ca := d.combInput(mx.ca, p, &comb)[3]
+	out[3] = clamp8((d.combInput(mx.aa, p, &comb)[3]-d.combInput(mx.ba, p, &comb)[3])*(ca+ca>>7)>>8 + d.combInput(mx.da, p, &comb)[3])
 	return out
 }
 
@@ -643,8 +698,14 @@ func (d *RDP) blend(x, y uint32, in [4]int32, p *pixel, cycle int) [4]int32 {
 		return P
 	}
 	var out [4]int32
-	for i := 0; i < 3; i++ {
-		out[i] = clamp8((P[i]*a + M[i]*b) / sum)
+	if sum == 255 { // the usual a and 1-a: /255 as a multiply
+		for i := 0; i < 3; i++ {
+			out[i] = clamp8(((P[i]*a+M[i]*b)*257 + 0x8000) >> 16)
+		}
+	} else {
+		for i := 0; i < 3; i++ {
+			out[i] = clamp8((P[i]*a + M[i]*b) / sum)
+		}
 	}
 	out[3] = in[3]
 	return out
