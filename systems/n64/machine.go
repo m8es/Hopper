@@ -57,6 +57,7 @@ type Machine struct {
 
 	spMem, spDRAM, spStatus, spSema uint32
 	spLen                           uint32 // RD_LEN/WR_LEN as read back
+	pifAnswered                     bool   // PIF RAM holds a 6105 answer to read back
 	boot6105                        bool   // the 6105 boot's RSP program is still to start
 	dpStart, dpEnd, dpCur, dpStatus uint32
 
@@ -641,7 +642,9 @@ func (m *Machine) siWrite(reg, v uint32) {
 	case 0x00:
 		m.siDRAM = v & 0xFFFFF8
 	case 0x04: // PIF_ADDR_RD64B: PIF RAM to RDRAM
-		m.joybus()
+		if !m.pifAnswered {
+			m.joybus()
+		}
 		for i := 0; i < 64; i++ {
 			if a := int(m.siDRAM) + i; a < len(m.RDRAM) {
 				m.RDRAM[a] = m.PIF[i]
@@ -649,6 +652,7 @@ func (m *Machine) siWrite(reg, v uint32) {
 		}
 		m.siDone()
 	case 0x10: // PIF_ADDR_WR64B: RDRAM to PIF RAM
+		m.pifAnswered = false
 		for i := 0; i < 64; i++ {
 			if a := int(m.siDRAM) + i; a < len(m.RDRAM) {
 				m.PIF[i] = m.RDRAM[a]
@@ -684,6 +688,11 @@ func (m *Machine) pifControl() {
 			m.PIF[48+i] = rsp[i*2]<<4 | rsp[i*2+1]
 		}
 		m.PIF[63] &^= 0x02
+		// The answer is read back as it is: PIF RAM holds no joybus
+		// commands now, and walking it as if it did marks "no device"
+		// bits in the answer (Banjo-Tooie then decrypts its files with a
+		// wrong key and hangs on a black screen).
+		m.pifAnswered = true
 	}
 	if c&0x08 != 0 { // end of boot
 		m.PIF[63] &^= 0x08
