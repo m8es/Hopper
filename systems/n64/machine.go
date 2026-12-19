@@ -1023,12 +1023,21 @@ func (m *Machine) dpRead(n uint32) uint32 {
 func (m *Machine) dpWrite(n, v uint32) {
 	switch n {
 	case 0:
+		// The start waits (START_VALID) until the next write to the end:
+		// only then does the RDP take it as its current address. A game
+		// that freezes the RDP, sets a new start and unfreezes it before
+		// writing the end (Donkey Kong 64) must not have the old end run
+		// from the new start.
 		if m.dpStatus&0x400 == 0 { // start not already pending
 			m.dpStart = v & 0xFFFFF8
-			m.dpCur = m.dpStart
+			m.dpStatus |= 0x400
 		}
 	case 1:
 		m.dpEnd = v & 0xFFFFF8
+		if m.dpStatus&0x400 != 0 {
+			m.dpCur = m.dpStart
+			m.dpStatus &^= 0x400
+		}
 		m.RDP.Run()
 	case 3:
 		s := m.dpStatus
