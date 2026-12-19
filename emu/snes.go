@@ -25,6 +25,7 @@ type snesCore struct {
 	keys  map[string]bool // keyboard
 	pad   uint16          // the PC controller's buttons
 	padOn bool
+	pad2  uint16 // a second PC controller: player 2
 }
 
 // snesButtons are the controller's buttons by name.
@@ -129,16 +130,12 @@ func (c *snesCore) RunFrame() {
 			b |= snesButtons[k]
 		}
 	}
+	b2 := c.pad2
 	c.mu.Unlock()
 	// a real pad cannot press opposite directions at once; some games
 	// misbehave if both arrive
-	if b&(snes.BtnLeft|snes.BtnRight) == snes.BtnLeft|snes.BtnRight {
-		b &^= snes.BtnLeft | snes.BtnRight
-	}
-	if b&(snes.BtnUp|snes.BtnDown) == snes.BtnUp|snes.BtnDown {
-		b &^= snes.BtnUp | snes.BtnDown
-	}
-	c.m.Pads[0] = b
+	c.m.Pads[0] = snesNoOpposites(b)
+	c.m.Pads[1] = snesNoOpposites(b2)
 	c.m.RunFrame()
 }
 
@@ -178,6 +175,27 @@ func (s *Session) SNESKey(name string, down bool) {
 	}
 	s.snes.mu.Lock()
 	s.snes.keys[name] = down
+	s.snes.mu.Unlock()
+}
+
+// snesNoOpposites lets go of both of a pair of opposite directions.
+func snesNoOpposites(b uint16) uint16 {
+	if b&(snes.BtnLeft|snes.BtnRight) == snes.BtnLeft|snes.BtnRight {
+		b &^= snes.BtnLeft | snes.BtnRight
+	}
+	if b&(snes.BtnUp|snes.BtnDown) == snes.BtnUp|snes.BtnDown {
+		b &^= snes.BtnUp | snes.BtnDown
+	}
+	return b
+}
+
+// SNESPad2 sets the second controller from another of the PC's controllers.
+func (s *Session) SNESPad2(buttons uint16) {
+	if s.snes == nil {
+		return
+	}
+	s.snes.mu.Lock()
+	s.snes.pad2 = buttons
 	s.snes.mu.Unlock()
 }
 

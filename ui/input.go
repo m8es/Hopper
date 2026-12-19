@@ -656,6 +656,35 @@ type PadInput struct {
 	LX, LY, RX, RY int16 // sticks; up is positive Y
 }
 
+// PlayerPadState takes a reading of another controller, for player 2, 3 or
+// 4 (player 1..3), called from the controller thread like PadState. Only
+// the consoles with more than one controller port use it: the Nintendo 64
+// (players 2 to 4), the Super Nintendo and the NES (player 2). Menus and
+// shortcuts stay on the first controller.
+func (a *App) PlayerPadState(player int, in PadInput) {
+	if player < 1 || player > 3 {
+		return
+	}
+	a.padMu.Lock()
+	defer a.padMu.Unlock()
+	s := a.Sess
+	if s == nil {
+		return
+	}
+	if !a.PlayOpen {
+		// the controller stays plugged in, with nothing held
+		in = PadInput{Connected: in.Connected}
+	}
+	switch {
+	case s.IsN64():
+		s.N64PlayerPad(player, in.Connected, n64PadButtons(in), stick80(in.LX), stick80(in.LY))
+	case player == 1 && s.IsSNES():
+		s.SNESPad2(snesPadButtons(in))
+	case player == 1 && s.IsNES():
+		s.NESPad2(nesPadButtons(in))
+	}
+}
+
 // PadState takes a controller reading. It is called every few milliseconds
 // from the controller thread.
 func (a *App) PadState(in PadInput) {

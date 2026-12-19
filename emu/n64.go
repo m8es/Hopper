@@ -25,6 +25,7 @@ type n64Core struct {
 	keys  map[string]bool // keyboard
 	pad   n64.Pad         // the PC controller
 	padOn bool
+	more  [3]n64.Pad // more PC controllers: players 2 to 4 (Connected when plugged in)
 }
 
 // N64CartOK checks that a file looks like a Nintendo 64 cartridge image
@@ -157,6 +158,9 @@ func StartN64(storeDir, cart string) (*Session, error) {
 func (c *n64Core) RunFrame() {
 	c.mu.Lock()
 	c.m.Pads[0] = c.input()
+	for i, p := range c.more {
+		c.m.Pads[1+i] = p
+	}
 	c.mu.Unlock()
 	c.m.RunFrame()
 }
@@ -245,6 +249,21 @@ func (s *Session) N64Pad(on bool, buttons uint16, x, y int8) {
 	s.n64.mu.Lock()
 	s.n64.padOn = on
 	s.n64.pad = n64.Pad{Connected: true, Buttons: buttons, X: x, Y: y}
+	s.n64.mu.Unlock()
+}
+
+// N64PlayerPad sets controller 2, 3 or 4 (player 1..3) from another of the
+// PC's controllers; on false, that controller is unplugged.
+func (s *Session) N64PlayerPad(player int, on bool, buttons uint16, x, y int8) {
+	if s.n64 == nil || player < 1 || player > 3 {
+		return
+	}
+	s.n64.mu.Lock()
+	if on {
+		s.n64.more[player-1] = n64.Pad{Connected: true, Buttons: buttons, X: x, Y: y}
+	} else {
+		s.n64.more[player-1] = n64.Pad{}
+	}
 	s.n64.mu.Unlock()
 }
 
