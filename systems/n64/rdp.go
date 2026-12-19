@@ -840,8 +840,8 @@ func (d *RDP) fillRect(w uint64) {
 				d.fillPixel(uint32(x), uint32(y))
 				continue
 			}
-			// rectangles have no shade: the shade input is 0
-			p := pixel{z: d.primZ << 3 & 0x3FFFF}
+			// rectangles have no shade colour: it reads black, opaque
+			p := pixel{shade: rectShade, z: d.primZ << 3 & 0x3FFFF}
 			d.shadePixel(uint32(x), uint32(y), &p)
 			if PixHook != nil {
 				PixHook(d, &p, uint32(x), uint32(y))
@@ -849,6 +849,12 @@ func (d *RDP) fillRect(w uint64) {
 		}
 	}
 }
+
+// rectShade is the shade input of rectangles. Their colour is black
+// (Duke Nukem 64 mixes prim and shade by the texel for its menus and HUD)
+// but their alpha full (Bio F.R.E.A.K.S. copies its last frame under the
+// pause menu with the shade's alpha as coverage).
+var rectShade = [4]int32{0, 0, 0, 255}
 
 func (d *RDP) texRect(w0, w1 uint64, flip bool) {
 	xl, yl := int32(w0>>44&0xFFF), int32(w0>>32&0xFFF)
@@ -886,8 +892,8 @@ func (d *RDP) texRect(w0, w1 uint64, flip bool) {
 				d.writeColor(uint32(x), uint32(y), tex)
 				continue
 			}
-			// rectangles have no shade: the shade input is 0
-			p := pixel{tex0: tex, tex1: d.sample(tn+1, ss, tt), z: d.primZ << 3 & 0x3FFFF}
+			// rectangles have no shade colour: it reads black, opaque
+			p := pixel{shade: rectShade, tex0: tex, tex1: d.sample(tn+1, ss, tt), z: d.primZ << 3 & 0x3FFFF}
 			d.shadePixel(uint32(x), uint32(y), &p)
 			if PixHook != nil {
 				PixHook(d, &p, uint32(x), uint32(y))
