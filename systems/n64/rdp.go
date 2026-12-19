@@ -345,7 +345,7 @@ func (d *RDP) texel(tn uint32, s, t int32) [4]int32 {
 	case 2: // 16-bit
 		o := (base + uint32(s)*2) ^ odd
 		v := uint16(d.tmem[o&0xFFF])<<8 | uint16(d.tmem[(o+1)&0xFFF])
-		if tlut && tl.fmt == 2 {
+		if tlut { // any format: the high byte is a palette index
 			return d.palette(uint32(v >> 8))
 		}
 		if tl.fmt == 3 { // IA16
@@ -448,10 +448,11 @@ func shiftCoord(v int32, sh uint32) int32 {
 // --- the pixel pipeline ---
 
 type pixel struct {
-	shade [4]int32
-	tex0  [4]int32
-	tex1  [4]int32
-	z     uint32
+	shade   [4]int32
+	tex0    [4]int32
+	tex1    [4]int32
+	z       uint32
+	lodFrac int32 // with texture LOD on, the LOD fraction + 1 (1..256); 0: off (the input reads 255)
 }
 
 func clamp8(v int32) int32 {
@@ -485,6 +486,7 @@ const (
 	ciShadeA
 	ciEnvA
 	ciPrimLOD
+	ciLODFrac
 	ciCount
 )
 
@@ -510,7 +512,7 @@ func muxRGB(n uint64, which int) uint8 {
 		case n >= 7 && n <= 12:
 			return uint8(ciCombA + (n - 7))
 		case n == 13:
-			return ciOne // LOD fraction: no mipmaps
+			return ciLODFrac
 		case n == 14:
 			return ciPrimLOD
 		}
@@ -525,7 +527,7 @@ func muxRGB(n uint64, which int) uint8 {
 func muxA(n uint64, isC bool) uint8 {
 	switch {
 	case n == 0 && isC:
-		return ciOne // LOD fraction
+		return ciLODFrac
 	case n == 0:
 		return ciComb
 	case n < 6:
@@ -556,6 +558,54 @@ func (d *RDP) muxes() [2]combMux {
 	return d.mux
 }
 
+// lodTiles picks the two tiles a pixel samples with texture LOD on, and
+// the fraction between them, from the texel step lod (10.5) and the
+// primitive's base tile tn and maximum level.
+func (d *RDP) lodTiles(tn, maxLevel uint32, lod int32) (t0, t1 uint32, frac int32) {
+	detail := d.other>>50&1 != 0
+	sharpen := d.other>>49&1 != 0
+	if lod > 0x7FFF {
+		lod = 0x7FFF
+	}
+	magnify := lod < 32
+	var level uint32
+	distant := false
+	if magnify {
+		if detail || sharpen {
+			frac = lod << 3 & 0xFF
+		}
+	} else {
+		for l := lod >> 6; l > 0; l >>= 1 {
+			level++
+		}
+		if level >= maxLevel {
+			level, distant, frac = maxLevel, true, 0xFF
+		} else {
+			frac = (lod << 3 >> level) & 0xFF
+		}
+	}
+	if detail {
+		if magnify {
+			return tn & 7, (tn + 1) & 7, frac
+		}
+		t0 = (tn + level + 1) & 7
+	} else {
+		t0 = (tn + level) & 7
+	}
+	t1 = (t0 + 1) & 7
+	if distant || magnify && !detail {
+		t1 = t0
+	}
+	return t0, t1, frac
+}
+
+func abs32(v int32) int32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
 // combInput is one combiner input.
 func (d *RDP) combInput(n uint8, p *pixel, comb *[4]int32) [4]int32 {
 	switch n {
@@ -577,6 +627,12 @@ func (d *RDP) combInput(n uint8, p *pixel, comb *[4]int32) [4]int32 {
 		return [4]int32{d.keyCenter[0], d.keyCenter[1], d.keyCenter[2], 0}
 	case ciKeyScale:
 		return [4]int32{d.keyScale[0], d.keyScale[1], d.keyScale[2], 0}
+	case ciLODFrac:
+		f := p.lodFrac - 1
+		if p.lodFrac == 0 {
+			f = 255
+		}
+		return [4]int32{f, f, f, f}
 	case ciPrimLOD:
 		l := d.primLOD
 		return [4]int32{l, l, l, l}
@@ -895,13 +951,13 @@ func (d *RDP) triangle(c []uint64) {
 	xm, dxm := s32(c[3]>>32), s32(c[3])
 	n := 4
 	var sh, sdx, sde [4]int32
-	var th, tdx, tde [4]int32
+	var th, tdx, tde, tdy [4]int32
 	if kind&4 != 0 {
 		sh, sdx, sde, _ = attrs(c[n : n+8])
 		n += 8
 	}
 	if kind&2 != 0 {
-		th, tdx, tde, _ = attrs(c[n : n+8])
+		th, tdx, tde, tdy = attrs(c[n : n+8])
 		n += 8
 	}
 	var z, zdx, zde int32
@@ -910,6 +966,8 @@ func (d *RDP) triangle(c []uint64) {
 		zde = s32(c[n+1] >> 32)
 	}
 	persp := d.other>>51&1 != 0
+	lodOn := d.other>>48&1 != 0 && kind&2 != 0
+	maxLevel := uint32(w >> 51 & 7)
 	// edges are given at the first whole scanline at or above yh
 	y0 := yh >> 2
 	ytop := yh &^ 3
@@ -978,16 +1036,27 @@ func (d *RDP) triangle(c []uint64) {
 				S := int64(tl[0]) + int64(tdx[0])*int64(dx)>>8
 				T := int64(tl[1]) + int64(tdx[1])*int64(dx)>>8
 				W := int64(tl[2]) + int64(tdx[2])*int64(dx)>>8
-				var ss, tt int32
-				if persp && W != 0 {
-					ss = int32(S * 0x8000 / W)
-					tt = int32(T * 0x8000 / W)
-				} else {
-					ss, tt = int32(S>>16), int32(T>>16)
+				proj := func(S, T, W int64) (int32, int32) {
+					if persp && W != 0 {
+						return int32(S * 0x8000 / W), int32(T * 0x8000 / W)
+					}
+					return int32(S >> 16), int32(T >> 16)
 				}
-				p.tex0 = d.sample(tn, ss, tt)
+				ss, tt := proj(S, T, W)
+				t0, t1 := tn, tn+1
+				if lodOn {
+					// the level of detail: the larger texel step to the
+					// next pixel across or down
+					sx, tx := proj(S+int64(tdx[0]), T+int64(tdx[1]), W+int64(tdx[2]))
+					sy, ty := proj(S+int64(tdy[0]), T+int64(tdy[1]), W+int64(tdy[2]))
+					lod := max(abs32(sx-ss), abs32(tx-tt), abs32(sy-ss), abs32(ty-tt))
+					var frac int32
+					t0, t1, frac = d.lodTiles(tn, maxLevel, lod)
+					p.lodFrac = frac + 1
+				}
+				p.tex0 = d.sample(t0, ss, tt)
 				if d.cycleType() == 1 {
-					p.tex1 = d.sample(tn+1, ss, tt)
+					p.tex1 = d.sample(t1, ss, tt)
 				}
 			}
 			if kind&1 != 0 {
