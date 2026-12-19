@@ -726,10 +726,13 @@ func (d *RDP) shadePixel(x, y uint32, p *pixel) {
 			return
 		}
 	}
-	if o>>13&1 != 0 && o>>14&1 == 0 && c[3] < 32 {
-		// alpha as coverage, without forced blending: an alpha this low
-		// leaves the pixel no coverage at all, and an uncovered pixel is
-		// not written (Mario Kart 64's karts are cut out this way)
+	if o>>12&1 != 0 && o>>14&1 == 0 && c[3] < 32 {
+		// coverage times alpha (cvg_times_alpha), without forced
+		// blending: an alpha this low leaves the pixel no coverage at
+		// all, and an uncovered pixel is not written (Mario Kart 64's
+		// karts, Paper Mario's characters). alpha_cvg_select alone only
+		// makes the blender take coverage as its alpha: GoldenEye draws
+		// its levels that way with the fog amount in the shade alpha.
 		return
 	}
 	if o>>5&1 != 0 && d.zAddr != 0 {
