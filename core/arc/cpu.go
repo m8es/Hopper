@@ -499,6 +499,35 @@ func (c *CPU) Run() {
 		if c.Sleeping || c.Status32&FlagH != 0 {
 			return
 		}
+		// one(), for an instruction decoded before and not in a delay slot
+		if e := &c.dcache[c.PC>>1&(dcacheSize-1)]; e.pc == c.PC && e.size != 0 && !c.delay {
+			c.cur = c.PC
+			c.inDelay = false
+			next := c.PC + uint32(e.size)
+			c.hasLimm = e.hasLimm
+			if e.hasLimm {
+				c.limm = e.limm
+				next += 4
+			}
+			c.next, c.PC = next, next
+			if e.size == 4 {
+				c.exec32(e.insn)
+			} else {
+				c.exec16(e.insn)
+			}
+			if c.PC == c.LPEnd && c.Status32&FlagL == 0 && !c.delay && c.PC == c.next {
+				cnt := c.R[RLPCnt] - 1
+				c.R[RLPCnt] = cnt
+				if cnt != 0 {
+					c.PC = c.LPStart
+				}
+			}
+			c.Cycles++
+			if timers {
+				c.tick(1)
+			}
+			continue
+		}
 		n := c.one()
 		c.Cycles += uint64(n)
 		if timers {
