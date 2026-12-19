@@ -1013,4 +1013,4 @@ func (m *Machine) dpWrite(n, v uint32) {
 // some schedulers before they have taken in the task's start (Hydro
 // Thunder then asks a finished task to yield and waits forever, and
 // Banjo-Kazooie stalls after its first frames).
-const spDoneDelay = 3000
+const spDoneDelay = 100
