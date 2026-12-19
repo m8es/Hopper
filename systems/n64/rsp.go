@@ -568,13 +568,12 @@ func (r *RSP) cop2(insn uint32) {
 			var v uint16
 			if r.vcoC&bit != 0 { // signs differed
 				if r.vcoN&bit == 0 {
-					sum := a + b
-					zero := sum&0xFFFF == 0
-					carry := sum > 0xFFFF
-					if r.vce&bit != 0 { // high halves summed to -1
-						le = zero || !carry
-					} else { // high halves summed to 0
-						le = zero && !carry
+					// unsigned 16-bit compares against -vt
+					neg := (0x10000 - b) & 0xFFFF
+					if r.vce&bit != 0 { // high halves summed to -1: vs <= -vt
+						le = a <= neg
+					} else { // high halves summed to 0: vs == -vt
+						le = a == neg
 					}
 				}
 				if le {

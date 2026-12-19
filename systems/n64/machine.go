@@ -322,11 +322,11 @@ func (m *Machine) RunFrame() {
 }
 
 // rspSlice is how many steps the RSP runs at a time, between the CPU's
-// (a line is about 3960). Running it once a line, after the CPU's whole
-// line, made NBA Showtime and Ogre Battle 64 lose track of their RSP
-// tasks; slices of 2000 steps or fewer made Donkey Kong 64's title
-// picture striped. 3000 suits all three and the other games checked.
-var rspSlice = 3000
+// (a line is about 3960, and the RSP always catches up at a line's end).
+// Slices of 3000 steps or fewer stripe Donkey Kong 64's title picture
+// (its TV frame copies a picture the RSP has not finished); 4000, in
+// effect once a line, suits it, NBA Showtime and Ogre Battle 64.
+var rspSlice = 4000
 
 // --- the bus ---
 
