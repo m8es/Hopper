@@ -784,7 +784,8 @@ func (d *RDP) fillRect(w uint64) {
 				d.fillPixel(uint32(x), uint32(y))
 				continue
 			}
-			p := pixel{shade: [4]int32{255, 255, 255, 255}, z: d.primZ << 3 & 0x3FFFF}
+			// rectangles have no shade: the shade input is 0
+			p := pixel{z: d.primZ << 3 & 0x3FFFF}
 			d.shadePixel(uint32(x), uint32(y), &p)
 			if PixHook != nil {
 				PixHook(d, &p, uint32(x), uint32(y))
@@ -829,7 +830,8 @@ func (d *RDP) texRect(w0, w1 uint64, flip bool) {
 				d.writeColor(uint32(x), uint32(y), tex)
 				continue
 			}
-			p := pixel{shade: [4]int32{255, 255, 255, 255}, tex0: tex, tex1: d.sample(tn+1, ss, tt), z: d.primZ << 3 & 0x3FFFF}
+			// rectangles have no shade: the shade input is 0
+			p := pixel{tex0: tex, tex1: d.sample(tn+1, ss, tt), z: d.primZ << 3 & 0x3FFFF}
 			d.shadePixel(uint32(x), uint32(y), &p)
 			if PixHook != nil {
 				PixHook(d, &p, uint32(x), uint32(y))
