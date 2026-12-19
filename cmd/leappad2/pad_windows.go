@@ -23,13 +23,16 @@ type xinputState struct {
 // the other connected controllers are players 2 to 4.
 // Without XInput on the system it does nothing.
 func startPad() {
-	var get *syscall.LazyProc
+	var get, set *syscall.LazyProc
 	for _, name := range []string{"xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"} {
 		dll := syscall.NewLazyDLL(name)
 		if dll.Load() == nil {
 			p := dll.NewProc("XInputGetState")
 			if p.Find() == nil {
 				get = p
+				if q := dll.NewProc("XInputSetState"); q.Find() == nil {
+					set = q
+				}
 				break
 			}
 		}
@@ -39,7 +42,8 @@ func startPad() {
 	}
 	go func() {
 		user := -1
-		var others []int // the other connected controllers: players 2, 3, 4
+		var vibL, vibR uint16 // what the first controller's motors were last told
+		var others []int      // the other connected controllers: players 2, 3, 4
 		var scanned time.Time
 		for {
 			if user < 0 {
@@ -68,6 +72,13 @@ func startPad() {
 				continue
 			}
 			app.PadState(ui.PadInput{Connected: true, Buttons: st.buttons, LT: st.lt, RT: st.rt, LX: st.lx, LY: st.ly, RX: st.rx, RY: st.ry})
+			if set != nil {
+				if l, r := app.Vibration(); l != vibL || r != vibR {
+					vib := [2]uint16{l, r}
+					set.Call(uintptr(user), uintptr(unsafe.Pointer(&vib)))
+					vibL, vibR = l, r
+				}
+			}
 			// the other ports, in port order, are players 2 to 4; which
 			// are plugged in is looked at again every two seconds
 			if time.Since(scanned) > 2*time.Second {

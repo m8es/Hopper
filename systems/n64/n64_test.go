@@ -168,3 +168,37 @@ func TestTLBEvenOdd(t *testing.T) {
 		t.Fatalf("odd page: %x %v", p, ok)
 	}
 }
+
+// TestRumblePak: with a Rumble Pak in controller 1, its ID area reads
+// 0x80, the Controller Pak is out of reach, and writes at 0xC000 run the
+// motor.
+func TestRumblePak(t *testing.T) {
+	m, err := New(testROM())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Pads[0].Connected = true
+	m.RumblePak = true
+	resp := make([]byte, 33)
+	m.device(0, []byte{0x02, 0x80, 0x01}, resp)
+	if resp[0] != 0x80 || resp[31] != 0x80 {
+		t.Fatalf("ID area read %x", resp[:4])
+	}
+	m.device(0, []byte{0x02, 0x00, 0x00}, resp)
+	if resp[0] != 0 {
+		t.Fatalf("low area read %x", resp[:4])
+	}
+	on := append([]byte{0x03, 0xC0, 0x1B}, make([]byte, 32)...)
+	for i := 3; i < 35; i++ {
+		on[i] = 1
+	}
+	m.device(0, on, resp)
+	if !m.Motor {
+		t.Fatal("motor did not start")
+	}
+	off := append([]byte{0x03, 0xC0, 0x1B}, make([]byte, 32)...)
+	m.device(0, off, resp)
+	if m.Motor {
+		t.Fatal("motor did not stop")
+	}
+}

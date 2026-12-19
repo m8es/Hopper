@@ -67,6 +67,11 @@ type Machine struct {
 	Save SaveData
 	Pads [4]Pad
 
+	// RumblePak puts a Rumble Pak in controller 1 in place of its
+	// Controller Pak; Motor is that pak's motor, on or off.
+	RumblePak bool
+	Motor     bool
+
 	events []event
 
 	lineCycles int // processor instructions a line
@@ -769,10 +774,11 @@ func (m *Machine) device(ch int, cmd, resp []byte) bool {
 		if !p.Connected {
 			return false
 		}
-		pak := ch == 0 && m.Save.pak != nil
+		rumble := ch == 0 && m.RumblePak
+		pak := ch == 0 && m.Save.pak != nil && !rumble
 		switch cmd[0] {
 		case 0x00, 0xFF:
-			if pak {
+			if pak || rumble {
 				copy(resp, []byte{0x05, 0x00, 0x01}) // a controller with a pak
 			} else {
 				copy(resp, []byte{0x05, 0x00, 0x02}) // a controller, no pak
@@ -780,6 +786,19 @@ func (m *Machine) device(ch int, cmd, resp []byte) bool {
 		case 0x01:
 			copy(resp, []byte{byte(p.Buttons >> 8), byte(p.Buttons), byte(p.X), byte(p.Y)})
 		case 0x02: // read 32 bytes of the pak
+			if rumble && len(cmd) >= 3 && len(resp) >= 33 {
+				// the Rumble Pak answers 0x80 in its ID area (0x8000-0x8FFF)
+				a := int(cmd[1])<<8 | int(cmd[2])&^31
+				var d [32]byte
+				if a >= 0x8000 && a < 0x9000 {
+					for i := range d {
+						d[i] = 0x80
+					}
+				}
+				copy(resp, d[:])
+				resp[32] = pakCRC(d[:])
+				return true
+			}
 			if !pak || len(cmd) < 3 || len(resp) < 33 {
 				return false
 			}
@@ -791,6 +810,14 @@ func (m *Machine) device(ch int, cmd, resp []byte) bool {
 			copy(resp, d[:])
 			resp[32] = pakCRC(d[:])
 		case 0x03: // write 32 bytes
+			if rumble && len(cmd) >= 35 && len(resp) >= 1 {
+				// writes at 0xC000 and up drive the motor
+				if a := int(cmd[1])<<8 | int(cmd[2])&^31; a >= 0xC000 {
+					m.Motor = cmd[34]&1 != 0
+				}
+				resp[0] = pakCRC(cmd[3:35])
+				return true
+			}
 			if !pak || len(cmd) < 35 || len(resp) < 1 {
 				return false
 			}

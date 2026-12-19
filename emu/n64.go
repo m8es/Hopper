@@ -252,6 +252,33 @@ func (s *Session) N64Pad(on bool, buttons uint16, x, y int8) {
 	s.n64.mu.Unlock()
 }
 
+// N64RumblePak puts a Rumble Pak (true) or the Controller Pak (false) in
+// controller 1, and reports which is in.
+func (s *Session) N64RumblePak(set, on bool) bool {
+	if s.n64 == nil {
+		return false
+	}
+	s.n64.mu.Lock()
+	defer s.n64.mu.Unlock()
+	if set {
+		s.n64.m.RumblePak = on
+		if !on {
+			s.n64.m.Motor = false
+		}
+	}
+	return s.n64.m.RumblePak
+}
+
+// N64Motor reports whether controller 1's Rumble Pak is shaking.
+func (s *Session) N64Motor() bool {
+	if s.n64 == nil {
+		return false
+	}
+	s.n64.mu.Lock()
+	defer s.n64.mu.Unlock()
+	return s.n64.m.RumblePak && s.n64.m.Motor && !s.Paused()
+}
+
 // N64PlayerPad sets controller 2, 3 or 4 (player 1..3) from another of the
 // PC's controllers; on false, that controller is unplugged.
 func (s *Session) N64PlayerPad(player int, on bool, buttons uint16, x, y int8) {

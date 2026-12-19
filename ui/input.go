@@ -656,6 +656,18 @@ type PadInput struct {
 	LX, LY, RX, RY int16 // sticks; up is positive Y
 }
 
+// Vibration is how hard the first controller's motors should run (0 to
+// 65535, left and right): a Nintendo 64 game's Rumble Pak while it plays.
+func (a *App) Vibration() (left, right uint16) {
+	a.padMu.Lock()
+	s, open := a.Sess, a.PlayOpen
+	a.padMu.Unlock()
+	if s != nil && open && s.IsN64() && s.N64Motor() {
+		return 0xC000, 0xC000
+	}
+	return 0, 0
+}
+
 // PlayerPadState takes a reading of another controller, for player 2, 3 or
 // 4 (player 1..3), called from the controller thread like PadState. Only
 // the consoles with more than one controller port use it: the Nintendo 64
