@@ -694,9 +694,10 @@ func (m *Machine) pifControl() {
 }
 
 // cic6105 answers the challenge games with the CIC-NUS-6105 boot chip
-// send through the PIF, a nibble at a time, as the chip's documented
-// algorithm does: each answer nibble mixes the challenge nibble with a key
-// that one of two tables gives from the previous answer.
+// send through the PIF, a nibble at a time: each answer nibble mixes the
+// challenge nibble with a key that one of two tables gives from the
+// previous answer. This is X-Scale's algorithm (BSD-2-Clause; see the
+// README's credits).
 func cic6105(chl, rsp []byte) {
 	lut0 := [16]byte{0x4, 0x7, 0xA, 0x7, 0xE, 0x5, 0xE, 0x1, 0xC, 0xF, 0x8, 0xF, 0x6, 0x3, 0x6, 0x9}
 	lut1 := [16]byte{0x4, 0x1, 0xA, 0x7, 0xE, 0x5, 0xE, 0x1, 0xC, 0x9, 0x8, 0x5, 0x6, 0x3, 0xC, 0x9}
