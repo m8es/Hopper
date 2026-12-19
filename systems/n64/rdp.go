@@ -652,7 +652,12 @@ func (d *RDP) shadePixel(x, y uint32, p *pixel) {
 	// one-cycle mode uses the second cycle's combiner settings
 	var c [4]int32
 	if two {
-		c = d.combineCycle(p, d.combineCycle(p, [4]int32{}, 0), 1)
+		// In the second cycle the texel inputs move along one: TEXEL0
+		// reads the first cycle's texel 1, and TEXEL1 the next pixel's
+		// texel 0 (taken here as this pixel's).
+		q := *p
+		q.tex0, q.tex1 = p.tex1, p.tex0
+		c = d.combineCycle(&q, d.combineCycle(p, [4]int32{}, 0), 1)
 	} else {
 		c = d.combineCycle(p, [4]int32{}, 1)
 	}
