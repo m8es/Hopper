@@ -284,9 +284,9 @@ func (m *Machine) RunFrame() {
 		lines = 263
 	}
 	per := CPUHz * 10 / cpi10 / FrameHz / lines
+	rspDue := 0
 	for l := 0; l < lines; l++ {
 		end := m.CPU.Cycles + uint64(per)
-		rspSteps := per * rspSpeed // 62.5 MHz: about as many steps a line as the processor's
 		for m.CPU.Cycles < end {
 			chunk := end - m.CPU.Cycles
 			if chunk > 64 {
@@ -302,12 +302,16 @@ func (m *Machine) RunFrame() {
 					m.CPU.Step()
 				}
 			}
+			rspDue += int(chunk) * rspSpeed
+			if rspDue >= rspSlice || m.CPU.Cycles >= end {
+				if m.spStatus&1 == 0 { // the RSP runs alongside, a slice at a time
+					m.RSP.Run(rspDue)
+				}
+				rspDue = 0
+			}
 			if len(m.events) > 0 {
 				m.runEvents()
 			}
-		}
-		if m.spStatus&1 == 0 {
-			m.RSP.Run(rspSteps)
 		}
 		m.audioLine(lines)
 		m.viHalf = uint32(l * 2)
@@ -316,6 +320,13 @@ func (m *Machine) RunFrame() {
 		}
 	}
 }
+
+// rspSlice is how many steps the RSP runs at a time, between the CPU's
+// (a line is about 3960). Running it once a line, after the CPU's whole
+// line, made NBA Showtime and Ogre Battle 64 lose track of their RSP
+// tasks; slices of 2000 steps or fewer made Donkey Kong 64's title
+// picture striped. 3000 suits all three and the other games checked.
+var rspSlice = 3000
 
 // --- the bus ---
 
