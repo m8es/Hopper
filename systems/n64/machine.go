@@ -57,7 +57,7 @@ type Machine struct {
 
 	spMem, spDRAM, spStatus, spSema uint32
 	spLen                           uint32 // RD_LEN/WR_LEN as read back
-	boot6105                        bool // the 6105 boot's RSP program is still to start
+	boot6105                        bool   // the 6105 boot's RSP program is still to start
 	dpStart, dpEnd, dpCur, dpStatus uint32
 
 	ri [8]uint32
