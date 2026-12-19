@@ -202,3 +202,25 @@ func TestRumblePak(t *testing.T) {
 		t.Fatal("motor did not stop")
 	}
 }
+
+// After an SP DMA the address registers point past the last byte moved (no
+// skip after the last row) and the length registers read 0xFF8 with the
+// count cleared and the skip kept.
+func TestSPDMAReadBack(t *testing.T) {
+	m, err := New(testROM())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.spWrite(0, 0x0010)
+	m.spWrite(1, 0x20400)
+	m.spWrite(2, 16<<20|1<<12|7) // 2 rows of 8 bytes, skip 16
+	if got := m.spRead(0); got != 0x20 {
+		t.Errorf("mem address %x, want 20", got)
+	}
+	if got := m.spRead(1); got != 0x20420 {
+		t.Errorf("RDRAM address %x, want 20420", got)
+	}
+	if got, got2 := m.spRead(2), m.spRead(3); got != 0x01000FF8 || got2 != got {
+		t.Errorf("lengths %x %x, want 1000ff8", got, got2)
+	}
+}

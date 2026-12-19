@@ -56,6 +56,7 @@ type Machine struct {
 	siDRAM, siStatus uint32
 
 	spMem, spDRAM, spStatus, spSema uint32
+	spLen                           uint32 // RD_LEN/WR_LEN as read back
 	boot6105                        bool // the 6105 boot's RSP program is still to start
 	dpStart, dpEnd, dpCur, dpStatus uint32
 
@@ -872,6 +873,8 @@ func (m *Machine) spRead(n uint32) uint32 {
 		return m.spDRAM
 	case 4:
 		return m.spStatus
+	case 2, 3:
+		return m.spLen
 	case 5, 6:
 		return 0 // DMA full, busy
 	case 7:
@@ -934,10 +937,16 @@ func (m *Machine) spDMA(v uint32, toRDRAM bool) {
 			i += n
 		}
 		off = (off + ln) & 0xFFF
-		dram += ln + skip
+		dram += ln
+		if r+1 < count {
+			dram += skip // the address read back is the one after the last written
+		}
 	}
 	m.spMem = m.spMem&0x1000 | off
 	m.spDRAM = dram
+	// The length counts down by 8 a word and ends at -8 (0xFF8); the count
+	// ends at 0 and the skip is kept. Both registers read the same.
+	m.spLen = v&0xFF800000 | 0xFF8
 }
 
 func (m *Machine) spStatusWrite(v uint32) {
