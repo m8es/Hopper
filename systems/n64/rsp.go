@@ -571,10 +571,10 @@ func (r *RSP) cop2(insn uint32) {
 					sum := a + b
 					zero := sum&0xFFFF == 0
 					carry := sum > 0xFFFF
-					if r.vce&bit != 0 {
-						le = zero || carry
-					} else {
-						le = zero && carry
+					if r.vce&bit != 0 { // high halves summed to -1
+						le = zero || !carry
+					} else { // high halves summed to 0
+						le = zero && !carry
 					}
 				}
 				if le {
