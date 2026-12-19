@@ -1782,7 +1782,7 @@ func (a *App) picoKey(vk uint32, down bool) bool {
 
 // lstKey passes the PC keyboard to a Leapster: arrows are the d-pad, X
 // and Enter A, Z and Backspace B, H Hint, Esc Home, P Pause, + and -
-// the volume, and 1-3 the inputs whose button is not known yet.
+// the volume, 1 brightness, and 2 and 3 the contrast down and up.
 func (a *App) lstKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsLeapster() || !a.PlayOpen {
 		return false
@@ -1790,7 +1790,7 @@ func (a *App) lstKey(vk uint32, down bool) bool {
 	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
 		'X': "a", 0x0d: "a", 0x20: "a", 'Z': "b", 0x08: "b", 'H': "hint", 0x1b: "home", 'P': "pause",
 		0xBB: "volup", 0x6B: "volup", 0xBD: "voldown", 0x6D: "voldown",
-		'1': "bit1", '2': "bit2", '3': "bit3"}[vk]
+		'1': "bright", '2': "contrastdown", '3': "contrastup"}[vk]
 	if name == "" {
 		return false
 	}
