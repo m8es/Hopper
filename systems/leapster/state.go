@@ -30,24 +30,25 @@ type voiceState struct {
 }
 
 type machineState struct {
-	CPU        arc.State
-	DRAM       []byte
-	RAMUsed    map[uint32][]byte // the 64 KB blocks of RAM that are not all zero
-	IO         map[uint32]uint32
-	Timers     [2]cmpTimerState
-	TimerAt    uint64
-	TickLoad   uint32
-	TickAt     uint64
-	TickFired  bool
-	TickCtl    uint32
-	Frame      []uint32
-	FrameCount int
-	LCDBusy    bool
-	LCDAt      uint64
-	SndCmdAt   uint64
-	SndVoices  [8]voiceState
-	EEPROM     []byte
-	Buttons    uint32
+	CPU           arc.State
+	DRAM          []byte
+	RAMUsed       map[uint32][]byte // the 64 KB blocks of RAM that are not all zero
+	IO            map[uint32]uint32
+	Timers        [2]cmpTimerState
+	TimerAt       uint64
+	TickLoad      uint32
+	TickAt        uint64
+	TickFired     bool
+	TickCtl       uint32
+	Frame         []uint32
+	FrameCount    int
+	LCDBusy       bool
+	LCDAt         uint64
+	SndCmdAt      uint64
+	SndVoices     [8]voiceState
+	EEPROM        []byte
+	Buttons       uint32
+	ConsoleEEPROM []byte
 }
 
 const ramBlock = 0x10000
@@ -58,7 +59,7 @@ func (m *Machine) WriteState(w io.Writer) error {
 	s := machineState{CPU: m.CPU.SaveState(), DRAM: m.DRAM, RAMUsed: map[uint32][]byte{}, IO: m.regMap(),
 		TimerAt: m.timerAt, TickLoad: m.tickLoad, TickAt: m.tickAt, TickFired: m.tickFired, TickCtl: m.tickCtl,
 		Frame: m.Frame, FrameCount: m.FrameCount, LCDBusy: m.lcdBusy, LCDAt: m.lcdAt,
-		SndCmdAt: m.snd.cmdAt, EEPROM: m.EEPROM, Buttons: m.Buttons}
+		SndCmdAt: m.snd.cmdAt, EEPROM: m.EEPROM, Buttons: m.Buttons, ConsoleEEPROM: m.ConsoleEEPROM}
 	for i, v := range m.snd.v {
 		s.SndVoices[i] = voiceState{v.on, v.celp, v.pos, v.end, v.loop, v.looping, v.step, v.endAt, v.timed, v.clip}
 	}
@@ -123,7 +124,7 @@ func (m *Machine) ReadState(r io.Reader) error {
 		}
 	}
 	m.snd.mixedAt, m.snd.out = 0, nil
-	m.EEPROM, m.Buttons = s.EEPROM, s.Buttons
+	m.EEPROM, m.Buttons, m.ConsoleEEPROM = s.EEPROM, s.Buttons, s.ConsoleEEPROM
 	m.adc = adc{}
 	for ch := 0; ch < 4; ch++ {
 		if v := *m.reg(adcBase + uint32(ch)*4); v&0x8000 != 0 {

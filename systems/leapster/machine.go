@@ -74,9 +74,13 @@ type Machine struct {
 	// Console collects what is sent out of the serial ports (debug text).
 	Console []byte
 
-	// EEPROM is the save memory behind the serial controller
+	// EEPROM is the cartridge's save memory behind the serial controller
 	// (0x01800030); nil until first written: erased (0xFF).
 	EEPROM []byte
+	// ConsoleEEPROM is the console's own save memory (device bits 0x06
+	// set): the touch calibration and the first-time set-up. Nil until
+	// first written: DefaultEEPROM.
+	ConsoleEEPROM []byte
 }
 
 // Step runs one instruction and the devices.
@@ -488,7 +492,8 @@ func (m *Machine) ioStore(a, v uint32, size int) {
 // The serial controller at 0x01800030 talks to the save EEPROM:
 //
 //	+0x30 command: the byte address in bits 16 up, the data byte to
-//	      write in bits 0-7, device and length bits in 8-15
+//	      write in bits 0-7, device bits in 8-15 (0x26 the console's
+//	      chip, which the BaseROM uses; 0x20 the cartridge's)
 //	+0x34 start (the BaseROM writes 1 to read, 2 to write)
 //	+0x38 the byte read
 //	+0x3C mode: 3 read, 2 write
@@ -499,22 +504,47 @@ const eepromSize = 0x10000
 func (m *Machine) serialTransfer() {
 	cmd := *m.reg(0x01800030)
 	a := (cmd >> 16) % eepromSize
+	console := cmd>>8&0x06 == 0x06
 	if *m.reg(0x0180003C) == 2 {
-		if m.EEPROM == nil {
-			m.EEPROM = DefaultEEPROM()
+		if console {
+			if m.ConsoleEEPROM == nil {
+				m.ConsoleEEPROM = DefaultEEPROM()
+			}
+			m.ConsoleEEPROM[a] = byte(cmd)
+		} else {
+			if m.EEPROM == nil {
+				m.EEPROM = BlankEEPROM()
+			}
+			m.EEPROM[a] = byte(cmd)
 		}
-		m.EEPROM[a] = byte(cmd)
 	} else {
-		e := m.EEPROM
-		if e == nil {
-			e = defaultEEPROM
+		v := byte(0xFF)
+		switch {
+		case console && m.ConsoleEEPROM != nil:
+			v = m.ConsoleEEPROM[a]
+		case console:
+			v = defaultEEPROM[a]
+		case m.EEPROM != nil:
+			v = m.EEPROM[a]
 		}
-		*m.reg(0x01800038) = uint32(e[a])
+		*m.reg(0x01800038) = uint32(v)
 	}
 	*m.reg(blk80) |= 0x80 // done at once
 }
 
-// DefaultEEPROM is the save memory of a console that has been set up:
+// BlankEEPROM is an erased cartridge save memory.
+func BlankEEPROM() []byte {
+	e := make([]byte, eepromSize)
+	for i := range e {
+		e[i] = 0xFF
+	}
+	return e
+}
+
+// EEPROMSize is the size of each save memory.
+const EEPROMSize = eepromSize
+
+// DefaultEEPROM is the console's save memory once it has been set up:
 // erased, but for the touch screen's calibration, which the BaseROM keeps
 // at 0 and again at 48 (40 bytes and a check byte, the complement of
 // their sum). Without it the BaseROM ignores the stylus.

@@ -154,8 +154,7 @@ func StartLeapster(fwDir, storeDir, cart string) (*Session, error) {
 			os.MkdirAll(storeDir, 0o755)
 			c.save = filepath.Join(storeDir, strings.TrimSuffix(name, filepath.Ext(name))+".eeprom")
 			if b, err := os.ReadFile(c.save); err == nil && len(b) > 0 {
-				leapster.FixCalibration(b)
-				m.EEPROM = b
+				m.EEPROM, m.ConsoleEEPROM = splitLeapsterSave(b)
 				c.savedBytes = append([]byte(nil), b...)
 			}
 		}
@@ -216,15 +215,49 @@ func (c *leapsterCore) Touch(x, y int, down bool) {
 	c.mu.Unlock()
 }
 
-// Keep writes the cartridge's save EEPROM out when it has changed.
+// Keep writes the save file out when the cartridge's or the console's
+// save EEPROM has changed: the cartridge's 64 KB, then the console's.
 func (c *leapsterCore) Keep() {
-	if c.save == "" || c.m.EEPROM == nil || bytes.Equal(c.m.EEPROM, c.savedBytes) {
+	if c.save == "" || c.m.EEPROM == nil && c.m.ConsoleEEPROM == nil {
 		return
 	}
-	b := append([]byte(nil), c.m.EEPROM...)
+	cart, cons := c.m.EEPROM, c.m.ConsoleEEPROM
+	if cart == nil {
+		cart = leapster.BlankEEPROM()
+	}
+	if cons == nil {
+		cons = leapster.DefaultEEPROM()
+	}
+	b := append(append([]byte(nil), cart...), cons...)
+	if bytes.Equal(b, c.savedBytes) {
+		return
+	}
 	if writeStateFile(c.save, func(f *os.File) error { _, err := f.Write(b); return err }) == nil {
 		c.savedBytes = b
 	}
+}
+
+// splitLeapsterSave reads a save file: the cartridge's EEPROM and then
+// the console's. Files from before the two were kept apart hold one
+// memory with both mixed: it becomes the console's (with a calibration
+// put back if it has none) and, with the calibration areas erased, the
+// cartridge's.
+func splitLeapsterSave(b []byte) (cart, cons []byte) {
+	n := leapster.EEPROMSize
+	if len(b) == 2*n {
+		cart = append([]byte(nil), b[:n]...)
+		cons = append([]byte(nil), b[n:]...)
+		leapster.FixCalibration(cons)
+		return
+	}
+	cons = leapster.DefaultEEPROM()
+	copy(cons, b)
+	leapster.FixCalibration(cons)
+	cart = leapster.BlankEEPROM()
+	if len(b) > 96 {
+		copy(cart[96:], b[96:])
+	}
+	return
 }
 
 // IsLeapster reports whether this session is a Leapster.

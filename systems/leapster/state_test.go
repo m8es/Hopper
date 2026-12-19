@@ -64,3 +64,41 @@ func TestFixCalibration(t *testing.T) {
 		t.Fatal("a valid calibration was replaced")
 	}
 }
+
+// The console's save chip (device bits 0x06, the BaseROM's) and the
+// cartridge's are separate: a game writing its own address 0 leaves the
+// touch calibration alone, and an unwritten cartridge chip reads erased.
+func TestTwoEEPROMs(t *testing.T) {
+	m, err := New(make([]byte, 0x2000), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xfer := func(write bool, dev, a uint32, v byte) byte {
+		*m.reg(0x01800030) = a<<16 | dev<<8 | uint32(v)
+		mode := uint32(3)
+		if write {
+			mode = 2
+		}
+		*m.reg(0x0180003C) = mode
+		m.serialTransfer()
+		return byte(*m.reg(0x01800038))
+	}
+	if got := xfer(false, 0x20, 0, 0); got != 0xFF {
+		t.Fatalf("blank cartridge chip read %#x", got)
+	}
+	cal := xfer(false, 0x26, 4, 0)
+	if cal != defaultEEPROM[4] {
+		t.Fatalf("console calibration read %#x", cal)
+	}
+	xfer(true, 0x20, 4, 0x5A)
+	if got := xfer(false, 0x26, 4, 0); got != cal {
+		t.Fatalf("cartridge write reached the console chip: %#x", got)
+	}
+	if got := xfer(false, 0x20, 4, 0); got != 0x5A {
+		t.Fatalf("cartridge chip read back %#x", got)
+	}
+	xfer(true, 0x26, 0x80, 1)
+	if m.ConsoleEEPROM == nil || m.ConsoleEEPROM[0x80] != 1 || m.EEPROM[0x80] != 0xFF {
+		t.Fatal("console write went astray")
+	}
+}
