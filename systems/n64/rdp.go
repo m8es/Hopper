@@ -417,13 +417,20 @@ func (d *RDP) sample(tn uint32, s, t int32) [4]int32 {
 	t -= 16
 	s0, t0 := s>>5, t>>5
 	fs, ft := s&31, t&31
-	a, b := d.texel(tn, s0, t0), d.texel(tn, s0+1, t0)
-	c, e := d.texel(tn, s0, t0+1), d.texel(tn, s0+1, t0+1)
+	// The RDP filters from three texels, not four: the triangle of the
+	// 2x2 square that the sample point falls in.
+	b, c := d.texel(tn, s0+1, t0), d.texel(tn, s0, t0+1)
 	var out [4]int32
-	for i := 0; i < 4; i++ {
-		top := a[i]*(32-fs) + b[i]*fs
-		bot := c[i]*(32-fs) + e[i]*fs
-		out[i] = (top*(32-ft) + bot*ft) >> 10
+	if fs+ft < 32 {
+		a := d.texel(tn, s0, t0)
+		for i := 0; i < 4; i++ {
+			out[i] = a[i] + (fs*(b[i]-a[i])+ft*(c[i]-a[i])+16)>>5
+		}
+	} else {
+		e := d.texel(tn, s0+1, t0+1)
+		for i := 0; i < 4; i++ {
+			out[i] = e[i] + ((32-fs)*(c[i]-e[i])+(32-ft)*(b[i]-e[i])+16)>>5
+		}
 	}
 	return out
 }
