@@ -848,7 +848,8 @@ func (d *RDP) fillRect(w uint64) {
 			p = pixel{shade: rectShade, z: d.primZ << 3 & 0x3FFFF}
 			d.shadePixel(uint32(x), uint32(y), &p)
 			if PixHook != nil {
-				PixHook(d, &p, uint32(x), uint32(y))
+				q := p
+				PixHook(d, &q, uint32(x), uint32(y))
 			}
 		}
 	}
@@ -901,7 +902,8 @@ func (d *RDP) texRect(w0, w1 uint64, flip bool) {
 			p = pixel{shade: rectShade, tex0: tex, tex1: d.sample(tn+1, ss, tt), z: d.primZ << 3 & 0x3FFFF}
 			d.shadePixel(uint32(x), uint32(y), &p)
 			if PixHook != nil {
-				PixHook(d, &p, uint32(x), uint32(y))
+				q := p
+				PixHook(d, &q, uint32(x), uint32(y))
 			}
 		}
 	}
@@ -947,6 +949,7 @@ func attrs(c []uint64) (v, dx, de, dy [4]int32) {
 var TriHook func(d *RDP, c []uint64)
 
 func (d *RDP) triangle(c []uint64) {
+	var p pixel // reused for every pixel (its address is passed on, so it lives on the heap)
 	if TriHook != nil {
 		TriHook(d, c)
 	}
@@ -1035,7 +1038,7 @@ func (d *RDP) triangle(c []uint64) {
 				continue
 			}
 			dx := (x<<16 - xH) >> 8 // 8.8 pixels from the major edge
-			var p pixel
+			p = pixel{}
 			if kind&4 != 0 {
 				for i := 0; i < 4; i++ {
 					p.shade[i] = clamp8((sl[i] + int32(int64(sdx[i])*int64(dx)>>8)) >> 16)
@@ -1085,7 +1088,8 @@ func (d *RDP) triangle(c []uint64) {
 			}
 			d.shadePixel(uint32(x), uint32(y), &p)
 			if PixHook != nil {
-				PixHook(d, &p, uint32(x), uint32(y))
+				q := p
+				PixHook(d, &q, uint32(x), uint32(y))
 			}
 		}
 	}
