@@ -317,28 +317,28 @@ func (d *RDP) texel(tn uint32, s, t int32) [4]int32 {
 		if s&1 != 0 {
 			v = b & 15
 		}
-		if tlut || tl.fmt == 2 {
+		if tlut {
 			return d.palette(tl.pal<<4 | uint32(v))
 		}
 		switch tl.fmt {
 		case 3: // IA4
 			i := int32(v>>1) * 255 / 7
 			return [4]int32{i, i, i, int32(v&1) * 255}
-		default: // I4
+		default: // I4, and CI4 without the palette
 			i := int32(v) * 17
 			return [4]int32{i, i, i, i}
 		}
 	case 1: // 8-bit
 		o := (base + uint32(s)) ^ odd
 		v := d.tmem[o&0xFFF]
-		if tlut || tl.fmt == 2 {
+		if tlut {
 			return d.palette(uint32(v))
 		}
 		switch tl.fmt {
 		case 3: // IA8
 			i := int32(v>>4) * 17
 			return [4]int32{i, i, i, int32(v&15) * 17}
-		default: // I8
+		default: // I8, and CI8 without the palette: the index as it is
 			i := int32(v)
 			return [4]int32{i, i, i, i}
 		}
