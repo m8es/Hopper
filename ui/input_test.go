@@ -59,3 +59,12 @@ func TestRebinding(t *testing.T) {
 		t.Error("an unbound key was reported as used")
 	}
 }
+
+// TestPlayerPadNoSession: readings for players 2 to 4 with nothing
+// running, or for a player out of range, are ignored.
+func TestPlayerPadNoSession(t *testing.T) {
+	b := NewApp(t.TempDir(), 1)
+	b.PlayerPadState(1, PadInput{Connected: true, Buttons: 1 << padA})
+	b.PlayerPadState(0, PadInput{Connected: true})
+	b.PlayerPadState(4, PadInput{Connected: true})
+}

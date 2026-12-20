@@ -14,7 +14,7 @@ import (
 	"leapemu/firmware"
 )
 
-const Version = "0.38.0"
+const Version = "0.39.0"
 
 // AppName is what the emulator is called everywhere a person sees it.
 const AppName = "Hopper"
@@ -93,7 +93,10 @@ type Settings struct {
 	BeenaVoice bool `json:"beenaEnglishVoice"`
 	// BeenaSubsAll makes every Beena game's subtitles in the background
 	BeenaSubsAll bool `json:"beenaSubtitlesAll"`
-	SignInSlot   int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
+	// N64Rumble puts a Rumble Pak in the Nintendo 64's first controller
+	// in place of its Controller Pak (memory card).
+	N64Rumble  bool `json:"n64RumblePak"`
+	SignInSlot int  `json:"signInProfile"` // 1-4: sign-in column last chosen; 0 = not yet
 	// LeapPad without its base ROM: play the books' speech with Hopper's
 	// stand-in codebook (0 off, 1 on)
 	PadVoice int `json:"leappadVoice"`
@@ -829,6 +832,57 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
 		a.toast("Pixter: the mouse is the stylus; the dark strip under the screen is the row of printed buttons")
+	case "pico":
+		s, err := emu.StartPico(filepath.Join(a.cartDirOf(sys), cart))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("Sega Pico: the mouse is the pen (hold Shift for the book's page), Page Up/Down turn pages, arrows and X the buttons")
+	case "leapster":
+		path := ""
+		if cart != "" {
+			path = filepath.Join(a.cartDirOf(sys), cart)
+		}
+		s, err := emu.StartLeapster(filepath.Join(a.Dir, "Firmware", sys.Folder), filepath.Join(a.Dir, "Storage", sys.Folder), path)
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			a.page = pgFirmware
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("Leapster: arrows the d-pad, X or Enter A, Z B, H Hint, Esc Home, P Pause; the mouse is the stylus")
+	case "nes":
+		s, err := emu.StartNES(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("NES: arrows the d-pad, X A, Z B, Enter Start, Shift Select; a controller plays as an NES pad")
+	case "snes":
+		s, err := emu.StartSNES(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("Super Nintendo: arrows the d-pad, X A, Z B, S X, A Y, Q L, W R, Enter Start, Shift Select; a controller plays as a Super Nintendo pad")
+	case "n64":
+		s, err := emu.StartN64(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		s.N64RumblePak(true, a.Set.N64Rumble)
+		a.Sess = s
+		a.toast("Nintendo 64: arrows are the stick, X A, C B, Z Z, Enter Start, Q L, E R, I J K L the C buttons; a controller plays as an N64 pad")
 	case "iquest":
 		path := ""
 		if cart != "" {
@@ -1915,6 +1969,23 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 	}
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+		if a.Sess.IsN64() { // the first controller's pak: memory card or rumble
+			pak := "Pak: memory"
+			if a.Sess.N64RumblePak(false, false) {
+				pak = "Pak: rumble"
+			}
+			bar = append(bar, barButton{pak, func() {
+				on := !a.Sess.N64RumblePak(false, false)
+				a.Sess.N64RumblePak(true, on)
+				a.Set.N64Rumble = on
+				a.save()
+				if on {
+					a.toast("Controller 1 now has a Rumble Pak (a PC controller shakes with it); games look for it when they start or ask for it")
+				} else {
+					a.toast("Controller 1 now has its Controller Pak (memory card) again")
+				}
+			}})
+		}
 		if a.Sess.IsMobiGo() { // back to the console's menu: it starts again, the cartridge still in
 			sess := a.Sess
 			exit := func() { // the console's Exit key: out of an activity, back to the game's menu

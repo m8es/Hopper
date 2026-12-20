@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.39.0 (19 December 2026)
+- **Five new consoles:** the Nintendo 64, the Super Nintendo, the NES, LeapFrog's Leapster and
+  Sega's Pico. None needs a BIOS except the Leapster (its BaseROM, like the other LeapFrog
+  consoles). Cartridges go in Cartridges\N64, \SNES, \NES, \Leapster and \Pico.
+- **More controllers:** extra Xbox-style controllers plugged into the PC become players 2 to 4
+  on the Nintendo 64, and player 2 on the Super Nintendo and NES. The first one still runs the
+  menus.
+- **Nintendo 64 (early work):** the processor, the RSP and the RDP (drawn in software), sound,
+  up to four controllers, the Controller Pak, the Rumble Pak, cartridge saves and save states.
+  - All 197 cartridges from the owner's collection were tried and nearly all reach their menus
+    or play. About 40 were also played past the menus, among them Mario Kart 64, Ocarina of
+    Time, Majora's Mask, GoldenEye, Perfect Dark, Banjo-Kazooie, Banjo-Tooie, Donkey Kong 64,
+    Diddy Kong Racing, Paper Mario, Kirby 64, Jet Force Gemini and Pokemon Stadium 2.
+  - Rumble Pak: the "Pak" button on the play bar swaps the first controller's Controller Pak
+    for a Rumble Pak, and a PC controller shakes when the game rumbles. Choose it before
+    loading a game.
+  - Games with the CIC-NUS-6105 security chip (Banjo-Tooie, Jet Force Gemini, Perfect Dark,
+    Donkey Kong 64) start and play; Banjo-Tooie's files that are decrypted with the chip's
+    answer now load.
+  - Drawing: GoldenEye's levels, Paper Mario's characters, Mario Kart 64's karts, Mario
+    Tennis's panels, Duke Nukem 64's menus, Beetle Adventure Racing's menu, Harvest Moon 64's
+    town, Banjo-Tooie's shadows, high-colour and palette textures and mipmaps all draw as on
+    the console.
+  - Donkey Kong 64 no longer freezes after a minute of play; Banjo-Kazooie, Hydro Thunder,
+    Conker, Ogre Battle 64, NBA Showtime, F-Zero X, Hercules and A Bug's Life no longer stall.
+  - Flash-memory saves (Pokemon Stadium 2, Command & Conquer) and the save chips of about a
+    dozen more games work.
+- **Super Nintendo (early work):** all eight background modes, sound, battery saves and save
+  states, with the Super FX (Star Fox, Yoshi's Island), SA-1 (Super Mario RPG, Kirby Super
+  Star), DSP-1 (Super Mario Kart, Pilotwings) and OBC1 chips. All 113 cartridges tried start.
+  Keyboard: arrows, X A, Z B, S X, A Y, Q L, W R, Enter Start, Shift Select.
+- **NES:** pictures, sound, battery saves and save states, with the common boards (NROM, MMC1-4,
+  UxROM, CNROM, AxROM, Color Dreams, BNROM, GxROM, Camerica). Keyboard: arrows, X A, Z B, Enter
+  Start, Shift Select.
+- **Leapster:** all 73 USA cartridges start and play; each ran eight minutes of random play
+  without a crash.
+  - Speech, music and sound effects play; the mouse is the stylus.
+  - Buttons: the d-pad, A, B, Hint, Home, Pause, volume, and keys 1, 2 and 3 for brightness and
+    contrast down and up.
+  - The console's own memory (touch calibration) and the cartridge's save are kept apart, as
+    on the real Leapster; older save files are split automatically.
+  - The busiest games run at about twice real speed or more on a fast PC.
+- **Sega Pico (early work):** the Storyware book's pages, the pen, the buttons and the ADPCM
+  speech chip. All 14 cartridges tried reach their titles or menus.
+- **Credits:** the README credits X-Scale's CIC-NUS-6105 algorithm (BSD-2-Clause).
+
 ## 0.38.0 (17 December 2026)
 - **Fast mode is on by default** for the LeapPad2, Didj and Leapster Explorer: the translator
   that made 0.37.0's try-out about twice as fast now runs unless you switch it off in Settings

@@ -2,6 +2,9 @@ package ui
 
 import (
 	"fmt"
+	"leapemu/systems/leapster"
+	"leapemu/systems/nes"
+	"leapemu/systems/snes"
 	"math"
 	"os"
 	"path/filepath"
@@ -224,6 +227,21 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 		return true
 	}
 	if a.vfKey(vk, down) {
+		return true
+	}
+	if a.picoKey(vk, down) {
+		return true
+	}
+	if a.lstKey(vk, down) {
+		return true
+	}
+	if a.n64Key(vk, down) {
+		return true
+	}
+	if a.nesKey(vk, down) {
+		return true
+	}
+	if a.snesKey(vk, down) {
 		return true
 	}
 	if a.scKey(vk, down) {
@@ -638,6 +656,47 @@ type PadInput struct {
 	LX, LY, RX, RY int16 // sticks; up is positive Y
 }
 
+// Vibration is how hard the first controller's motors should run (0 to
+// 65535, left and right): a Nintendo 64 game's Rumble Pak while it plays.
+func (a *App) Vibration() (left, right uint16) {
+	a.padMu.Lock()
+	s, open := a.Sess, a.PlayOpen
+	a.padMu.Unlock()
+	if s != nil && open && s.IsN64() && s.N64Motor() {
+		return 0xC000, 0xC000
+	}
+	return 0, 0
+}
+
+// PlayerPadState takes a reading of another controller, for player 2, 3 or
+// 4 (player 1..3), called from the controller thread like PadState. Only
+// the consoles with more than one controller port use it: the Nintendo 64
+// (players 2 to 4), the Super Nintendo and the NES (player 2). Menus and
+// shortcuts stay on the first controller.
+func (a *App) PlayerPadState(player int, in PadInput) {
+	if player < 1 || player > 3 {
+		return
+	}
+	a.padMu.Lock()
+	defer a.padMu.Unlock()
+	s := a.Sess
+	if s == nil {
+		return
+	}
+	if !a.PlayOpen {
+		// the controller stays plugged in, with nothing held
+		in = PadInput{Connected: in.Connected}
+	}
+	switch {
+	case s.IsN64():
+		s.N64PlayerPad(player, in.Connected, n64PadButtons(in), stick80(in.LX), stick80(in.LY))
+	case player == 1 && s.IsSNES():
+		s.SNESPad2(snesPadButtons(in))
+	case player == 1 && s.IsNES():
+		s.NESPad2(nesPadButtons(in))
+	}
+}
+
 // PadState takes a controller reading. It is called every few milliseconds
 // from the controller thread.
 func (a *App) PadState(in PadInput) {
@@ -673,6 +732,54 @@ func (a *App) PadState(in PadInput) {
 		}
 		a.padBits = bits
 		return
+	}
+	if s := a.Sess; s != nil && s.IsNES() {
+		// the controller is the NES's: it plays the game directly
+		if a.PlayOpen {
+			s.NESPad(in.Connected, nesPadButtons(in))
+		} else {
+			s.NESPad(false, 0)
+		}
+		a.padBits = bits &^ (1<<padLT | 1<<padRT)
+		if in.Buttons&0x0020 == 0 { // Back still opens the menu
+			return
+		}
+	}
+	if s := a.Sess; s != nil && s.IsSNES() {
+		// the controller is the Super Nintendo's: it plays the game directly
+		if a.PlayOpen {
+			s.SNESPad(in.Connected, snesPadButtons(in))
+		} else {
+			s.SNESPad(false, 0)
+		}
+		a.padBits = bits &^ (1<<padLT | 1<<padRT)
+		if in.Buttons&0x0020 == 0 { // Back still opens the menu
+			return
+		}
+	}
+	if s := a.Sess; s != nil && s.IsN64() {
+		// the controller is the N64's: it plays the game directly
+		if a.PlayOpen {
+			s.N64Pad(in.Connected, n64PadButtons(in), stick80(in.LX), stick80(in.LY))
+		} else {
+			s.N64Pad(false, 0, 0, 0)
+		}
+		a.padBits = bits &^ (1<<padLT | 1<<padRT)
+		if in.Buttons&0x0020 == 0 { // Back still opens the menu
+			return
+		}
+	}
+	if s := a.Sess; s != nil && s.IsLeapster() {
+		// the controller is the Leapster's buttons
+		if a.PlayOpen {
+			s.LeapsterPad(lstPadButtons(in))
+		} else {
+			s.LeapsterPad(0)
+		}
+		a.padBits = bits &^ (1<<padLT | 1<<padRT)
+		if in.Buttons&0x0020 == 0 { // Back still opens the menu
+			return
+		}
 	}
 	if s := a.Sess; s != nil && s.IsSmartCycle() {
 		// a racing game's controls: the right trigger pedals, the left
@@ -1632,6 +1739,246 @@ func (a *App) vfKey(vk uint32, down bool) bool {
 	a.testKeySent("V.Flash", name, down)
 	a.Sess.VFlashButton(name, down)
 	return true
+}
+
+// picoKey passes the PC keyboard to a Sega Pico: arrows are the
+// direction buttons, X, Space and Enter the red button, Page Up/Down and
+// 0-6 turn the Storyware book's pages, and Shift puts the pen over the
+// page instead of the drawing pad.
+func (a *App) picoKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsPico() || !a.PlayOpen {
+		return false
+	}
+	switch {
+	case vk >= '0' && vk <= '6':
+		a.Sess.PicoKey("page", down, int(vk-'0'))
+		if down {
+			a.toast(picoPageName(int(vk - '0')))
+		}
+		return true
+	case vk == 0x21 || vk == 0x22: // Page Up / Page Down
+		name := "pageprev"
+		if vk == 0x22 {
+			name = "pagenext"
+		}
+		a.Sess.PicoKey(name, down, 0)
+		if down {
+			a.toast(picoPageName(a.Sess.PicoPage()))
+		}
+		return true
+	case vk == 0x10 || vk == 0xA0 || vk == 0xA1: // Shift
+		a.Sess.PicoKey("onpage", down, 0)
+		return true
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		'X': "red", 0x20: "red", 0x0d: "red"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Sega Pico", name, down)
+	a.Sess.PicoKey(name, down, 0)
+	return true
+}
+
+// lstKey passes the PC keyboard to a Leapster: arrows are the d-pad, X
+// and Enter A, Z and Backspace B, H Hint, Esc Home, P Pause, + and -
+// the volume, 1 brightness, and 2 and 3 the contrast down and up.
+func (a *App) lstKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsLeapster() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		'X': "a", 0x0d: "a", 0x20: "a", 'Z': "b", 0x08: "b", 'H': "hint", 0x1b: "home", 'P': "pause",
+		0xBB: "volup", 0x6B: "volup", 0xBD: "voldown", 0x6D: "voldown",
+		'1': "bright", '2': "contrastdown", '3': "contrastup"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Leapster", name, down)
+	a.Sess.LeapsterKey(name, down)
+	return true
+}
+
+func picoPageName(n int) string {
+	if n == 0 {
+		return "Pico: the book is closed"
+	}
+	return "Pico: page " + string(rune('0'+n)) + " of the book"
+}
+
+// n64Key passes the PC keyboard to a Nintendo 64 game: arrows lean the
+// stick, X is A, C B, Z Z, Enter Start, Q L, E R, I J K L the C buttons
+// and T F G H the d-pad.
+func (a *App) n64Key(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsN64() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		'X': "a", 'C': "b", 'Z': "z", 0x0d: "start", 'Q': "l", 'E': "r",
+		'I': "cup", 'K': "cdown", 'J': "cleft", 'L': "cright",
+		'T': "dup", 'G': "ddown", 'F': "dleft", 'H': "dright"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Nintendo 64", name, down)
+	a.Sess.N64Key(name, down)
+	return true
+}
+
+// nesKey passes the PC keyboard to an NES game: arrows the d-pad, X A, Z
+// B, Enter Start and Shift Select.
+func (a *App) nesKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsNES() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		'X': "a", 'Z': "b", 0x0d: "start", 0x10: "select", 0xA0: "select", 0xA1: "select"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("NES", name, down)
+	a.Sess.NESKey(name, down)
+	return true
+}
+
+// snesKey passes the PC keyboard to a Super Nintendo game: arrows the
+// d-pad, X A, Z B, S X, A Y, Q L, W R, Enter Start and Shift Select.
+func (a *App) snesKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsSNES() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		'X': "a", 'Z': "b", 'S': "x", 'A': "y", 'Q': "l", 'W': "r",
+		0x0d: "start", 0x10: "select", 0xA0: "select", 0xA1: "select"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Super Nintendo", name, down)
+	a.Sess.SNESKey(name, down)
+	return true
+}
+
+// snesPadButtons maps a PC controller to the Super Nintendo's buttons by
+// where they sit: the face buttons as on the Super Nintendo's pad (the
+// bottom one B, the right one A, the left one Y, the top one X), the
+// bumpers L and R, either trigger Select and Start Start (Back stays
+// Hopper's menu).
+func snesPadButtons(in PadInput) uint16 {
+	var b uint16
+	set := func(on bool, v uint16) {
+		if on {
+			b |= v
+		}
+	}
+	x := in.Buttons
+	const dead = 16000
+	set(x&0x0001 != 0 || in.LY > dead, snes.BtnUp)
+	set(x&0x0002 != 0 || in.LY < -dead, snes.BtnDown)
+	set(x&0x0004 != 0 || in.LX < -dead, snes.BtnLeft)
+	set(x&0x0008 != 0 || in.LX > dead, snes.BtnRight)
+	set(x&0x1000 != 0, snes.BtnB)
+	set(x&0x2000 != 0, snes.BtnA)
+	set(x&0x4000 != 0, snes.BtnY)
+	set(x&0x8000 != 0, snes.BtnX)
+	set(x&0x0100 != 0, snes.BtnL)
+	set(x&0x0200 != 0, snes.BtnR)
+	set(in.LT > 100 || in.RT > 100, snes.BtnSelect)
+	set(x&0x0010 != 0, snes.BtnStart)
+	return b
+}
+
+// nesPadButtons maps a PC controller to the NES's buttons: the d-pad or
+// left stick the d-pad, A A, B or X B, Y Select and Start Start (Back
+// stays Hopper's menu).
+func nesPadButtons(in PadInput) byte {
+	var b byte
+	set := func(on bool, v byte) {
+		if on {
+			b |= v
+		}
+	}
+	x := in.Buttons
+	const dead = 16000
+	set(x&0x0001 != 0 || in.LY > dead, nes.BtnUp)
+	set(x&0x0002 != 0 || in.LY < -dead, nes.BtnDown)
+	set(x&0x0004 != 0 || in.LX < -dead, nes.BtnLeft)
+	set(x&0x0008 != 0 || in.LX > dead, nes.BtnRight)
+	set(x&0x1000 != 0, nes.BtnA)
+	set(x&0x2000 != 0 || x&0x4000 != 0, nes.BtnB)
+	set(x&0x8000 != 0, nes.BtnSelect)
+	set(x&0x0010 != 0, nes.BtnStart)
+	return b
+}
+
+// n64PadButtons maps a PC controller to the N64's buttons: A A, X B, B C
+// down, Y C left, the triggers Z, the bumpers L and R, Start Start, the
+// right stick the C buttons and the d-pad the d-pad.
+// lstPadButtons maps a PC controller onto the Leapster's buttons: the
+// d-pad or left stick the d-pad, A A, B B, X Hint, Y Home, Start Pause,
+// the shoulder buttons the volume.
+func lstPadButtons(in PadInput) uint32 {
+	var b uint32
+	set := func(on bool, name string) {
+		if on {
+			b |= leapster.ButtonBits[name]
+		}
+	}
+	x := in.Buttons
+	const dead = 16000
+	set(x&0x0001 != 0 || in.LY > dead, "up")
+	set(x&0x0002 != 0 || in.LY < -dead, "down")
+	set(x&0x0004 != 0 || in.LX < -dead, "left")
+	set(x&0x0008 != 0 || in.LX > dead, "right")
+	set(x&0x1000 != 0, "a")
+	set(x&0x2000 != 0, "b")
+	set(x&0x4000 != 0, "hint")
+	set(x&0x8000 != 0, "home")
+	set(x&0x0010 != 0, "pause")
+	set(x&0x0200 != 0, "volup")
+	set(x&0x0100 != 0, "voldown")
+	return b
+}
+
+func n64PadButtons(in PadInput) uint16 {
+	var b uint16
+	set := func(on bool, v uint16) {
+		if on {
+			b |= v
+		}
+	}
+	x := in.Buttons
+	set(x&0x1000 != 0, 0x8000)            // A
+	set(x&0x4000 != 0, 0x4000)            // X: B
+	set(x&0x2000 != 0, 0x0004)            // B: C down
+	set(x&0x8000 != 0, 0x0002)            // Y: C left
+	set(in.LT > 60 || in.RT > 60, 0x2000) // Z
+	set(x&0x0010 != 0, 0x1000)            // Start
+	set(x&0x0100 != 0, 0x0020)            // LB: L
+	set(x&0x0200 != 0, 0x0010)            // RB: R
+	set(x&0x0001 != 0, 0x0800)            // d-pad
+	set(x&0x0002 != 0, 0x0400)
+	set(x&0x0004 != 0, 0x0200)
+	set(x&0x0008 != 0, 0x0100)
+	const dead = 16000
+	set(in.RY > dead, 0x0008)
+	set(in.RY < -dead, 0x0004)
+	set(in.RX < -dead, 0x0002)
+	set(in.RX > dead, 0x0001)
+	return b
+}
+
+// stick80 turns an XInput stick axis into the N64's range (about ±80).
+func stick80(v int16) int8 {
+	f := float64(v) / 32767 * 85
+	if f > 80 {
+		f = 80
+	} else if f < -80 {
+		f = -80
+	}
+	if f > -6 && f < 6 { // the dead zone
+		f = 0
+	}
+	return int8(f)
 }
 
 // scKey passes the PC keyboard to a Smart Cycle game as the bike: Up

@@ -55,7 +55,9 @@ import (
 //	                   (LeapPad2), random presses of A and the arrows (Didj,
 //	                   Explorer and Explorer games on the LeapPad2), the same
 //	                   for every run of a game; HOPPER_SWEEP_PLAYSHOT=n saves
-//	                   a picture every n seconds of it to HOPPER_SWEEP_SHOTS
+//	                   a picture every n seconds of it to HOPPER_SWEEP_SHOTS;
+//	                   HOPPER_SWEEP_KEYS=Up,Up,A,… are pressed first, 1.5 s
+//	                   apart (a fixed way through a console's menus)
 //	HOPPER_SWEEP_NOTAP no taps (by default the middle of the screen is
 //	                   tapped every half second, so tablets don't switch
 //	                   off for want of input); HOPPER_SWEEP_TAPAT=x,y taps
@@ -389,9 +391,16 @@ func sweepPlay(s *emu.Session, key string, d time.Duration, shotEvery float64) {
 	}
 	buttons := []string{"A", "A", "A", "A", "Left", "Right", "Up", "Down", "Right", "Up"}
 	shotDir := os.Getenv("HOPPER_SWEEP_SHOTS")
-	t0, nextShot, n := time.Now(), shotEvery, 0
 	s.SetTurbo(true)
 	defer s.SetTurbo(false)
+	// a fixed way into a game first (the Didj's menus), at a calm pace
+	if keys := os.Getenv("HOPPER_SWEEP_KEYS"); keys != "" {
+		for _, k := range strings.Split(keys, ",") {
+			press(strings.TrimSpace(k))
+			time.Sleep(1500 * time.Millisecond)
+		}
+	}
+	t0, nextShot, n := time.Now(), shotEvery, 0
 	for time.Since(t0) < d && s.Crash() == "" && !s.PoweredOff() {
 		// buttons where there are any, and taps too (Explorer games on the
 		// LeapPad2 take both)

@@ -8,6 +8,9 @@ import (
 // noSpanClip turns off the row clipping in rastNow (tests compare both).
 var noSpanClip bool
 
+// noBlendShortcut makes rastNow blend the long way (tests compare both).
+var noBlendShortcut bool
+
 func (g *GL) fetch(c *call, arr *array, idx int, n int, def [4]float32) [4]float32 {
 	out := def
 	if !arr.on {
@@ -290,6 +293,17 @@ func clamp8(v float32) float32 {
 	return v
 }
 
+// depthPass is cmp with the usual depth tests first, small enough to inline.
+func depthPass(fn uint32, a, b float32) bool {
+	if fn == 0x201 {
+		return a < b
+	}
+	if fn == 0x203 {
+		return a <= b
+	}
+	return cmp(fn, a, b)
+}
+
 func cmp(fn uint32, a, b float32) bool {
 	switch fn {
 	case 0x200:
@@ -513,7 +527,7 @@ func (g *GL) rastNowOpt(a, b, c vert, tex *texture, nocull bool) {
 			if !flatZ {
 				z = w0*a.z + w1*b.z + w2*c.z
 			}
-			if dtest && !cmp(g.depthFn, z, g.depth[off]) {
+			if dtest && !depthPass(g.depthFn, z, g.depth[off]) {
 				continue
 			}
 			q0, q1, q2 := w0, w1, w2
@@ -549,9 +563,27 @@ func (g *GL) rastNowOpt(a, b, c vert, tex *texture, nocull bool) {
 				for i := range src {
 					src[i] = clamp8(src[i])
 				}
-				sf, df := factor(g.blendS, &src, &dst), factor(g.blendD, &src, &dst)
-				for i := 0; i < 4; i++ {
-					src[i] = src[i]*sf[i] + dst[i]*df[i]
+				switch {
+				case noBlendShortcut:
+					sf, df := factor(g.blendS, &src, &dst), factor(g.blendD, &src, &dst)
+					for i := 0; i < 4; i++ {
+						src[i] = src[i]*sf[i] + dst[i]*df[i]
+					}
+				case g.blendS == 0x302 && g.blendD == 0x303: // the usual alpha blend, inline
+					sa, da := src[3], 1-src[3]
+					for i := 0; i < 4; i++ {
+						src[i] = src[i]*sa + dst[i]*da
+					}
+				case g.blendS == 1 && g.blendD == 0x303: // premultiplied
+					da := 1 - src[3]
+					for i := 0; i < 4; i++ {
+						src[i] = src[i]*1 + dst[i]*da
+					}
+				default:
+					sf, df := factor(g.blendS, &src, &dst), factor(g.blendD, &src, &dst)
+					for i := 0; i < 4; i++ {
+						src[i] = src[i]*sf[i] + dst[i]*df[i]
+					}
 				}
 			}
 			d[0], d[1], d[2], d[3] = byte(clamp8(src[0])*255+0.5), byte(clamp8(src[1])*255+0.5), byte(clamp8(src[2])*255+0.5), byte(clamp8(src[3])*255+0.5)

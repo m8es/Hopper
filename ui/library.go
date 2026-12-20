@@ -449,6 +449,35 @@ func (a *App) scanList(old map[string]*game, beenaJP bool) ([]*game, map[string]
 							return false
 						}
 						g.readable = true
+					} else if sys.ID == "leapster" {
+						if !emu.LeapsterCartOK(p) {
+							return false
+						}
+						g.readable = true
+					} else if sys.ID == "pico" {
+						if !emu.PicoCartOK(p) {
+							return false
+						}
+						g.readable = true
+					} else if sys.ID == "nes" {
+						if !emu.NESCartOK(p) {
+							return false
+						}
+						g.readable = true
+					} else if sys.ID == "snes" {
+						if !emu.SNESCartOK(p) {
+							return false
+						}
+						g.readable = true
+					} else if sys.ID == "n64" {
+						if !emu.N64CartOK(p) {
+							return false
+						}
+						g.readable = true
+						// a .zip's own name is usually the better title
+						if t := emu.N64CartTitle(p); t != "" && ext != ".zip" {
+							g.title = t
+						}
 					} else if sys.ID == "clickstart" {
 						if ext != ".zip" && ext != ".bin" {
 							return false
@@ -1218,6 +1247,15 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
+	case "leapster":
+		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
+			_, err := emu.LeapsterFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
+			if a.mgFwAt == nil {
+				a.mgFwAt, a.mgFwOK = map[string]time.Time{}, map[string]bool{}
+			}
+			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = err == nil, time.Now()
+		}
+		return a.mgFwOK[sys.ID]
 	case "iquest":
 		if a.mgFwAt[sys.ID].IsZero() || time.Since(a.mgFwAt[sys.ID]) > 3*time.Second {
 			_, err := emu.IQuestFirmware(filepath.Join(a.Dir, "Firmware", sys.Folder))
@@ -1290,7 +1328,7 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = ok, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
-	case "ios", "smartcycle", "leapfrogapps", "innotabapps", "leappad1", "plugnplay", "telestory", "smartv":
+	case "ios", "smartcycle", "leapfrogapps", "innotabapps", "leappad1", "plugnplay", "telestory", "smartv", "n64", "pico", "nes", "snes":
 		return true // no firmware: Hopper supplies iOS itself; LeapPad books carry their own
 	case "vsmile", "vsmilemotion":
 		_, err := emu.FindVSmileBIOS(filepath.Join(a.Dir, "Firmware", sys.Folder))

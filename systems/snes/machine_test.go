@@ -1,0 +1,95 @@
+package snes
+
+import (
+	"bytes"
+	"testing"
+)
+
+// testROM is a 32 KB LoROM image whose program uploads a few bytes to the
+// sound processor through the boot loader's protocol, then loops.
+func testROM(prog []byte) []byte {
+	rom := make([]byte, 0x8000)
+	copy(rom, prog)
+	copy(rom[0x7FC0:], "HOPPER TEST          ")
+	rom[0x7FD5] = 0x20
+	rom[0x7FD7] = 0x08
+	rom[0x7FFC], rom[0x7FFD] = 0x00, 0x80
+	return rom
+}
+
+func TestIPLUpload(t *testing.T) {
+	var a APU
+	a.reset()
+	clock := uint64(0)
+	run := func() { clock += 40000; a.runTo(clock) }
+	run()
+	if a.port[0] != 0xAA || a.port[1] != 0xBB {
+		t.Fatalf("ready signal %X %X", a.port[0], a.port[1])
+	}
+	a.in[2], a.in[3], a.in[1], a.in[0] = 0x00, 0x02, 1, 0xCC
+	run()
+	if a.port[0] != 0xCC {
+		t.Fatalf("no echo of $CC: %X", a.port[0])
+	}
+	prog := []byte{0x8F, 0x5A, 0xF4, 0x2F, 0xFE} // MOV $F4,#$5A; BRA -2
+	for i, b := range prog {
+		a.in[1], a.in[0] = b, byte(i)
+		run()
+		if a.port[0] != byte(i) {
+			t.Fatalf("byte %d not echoed: %X", i, a.port[0])
+		}
+	}
+	a.in[2], a.in[3], a.in[1] = 0x00, 0x02, 0
+	a.in[0] = byte(len(prog)) + 2
+	run()
+	run()
+	if !bytes.Equal(a.ram[0x200:0x205], prog) {
+		t.Fatalf("RAM % X", a.ram[0x200:0x205])
+	}
+	if a.port[0] != 0x5A {
+		t.Fatalf("program did not run: port0 %X pc %04X", a.port[0], a.cpu.PC)
+	}
+}
+
+func TestSPCArithmetic(t *testing.T) {
+	var a APU
+	a.reset()
+	a.ctrl = 0 // boot area off
+	// MOV A,#$70; MOV Y,#$02; MOV X,#$10; DIV YA,X; MOV $10,A; MOV $11,Y; ADC A,#$F0; STOP
+	copy(a.ram[0x300:], []byte{0xE8, 0x70, 0x8D, 0x02, 0xCD, 0x10, 0x9E, 0xC4, 0x10, 0xCB, 0x11, 0x60, 0x88, 0xF0, 0xFF})
+	a.cpu.PC = 0x300
+	for i := 0; i < 20 && !a.cpu.Sleep; i++ {
+		a.step()
+	}
+	if a.ram[0x10] != 0x27 || a.ram[0x11] != 0 {
+		t.Fatalf("DIV: %X r %X", a.ram[0x10], a.ram[0x11])
+	}
+	if a.cpu.A != 0x17 || a.cpu.PSW&fC == 0 {
+		t.Fatalf("ADC: A=%X PSW=%X", a.cpu.A, a.cpu.PSW)
+	}
+}
+
+func TestStateRoundTrip(t *testing.T) {
+	// LDA #$81; STA $4200 (NMI on); loop: INC $10; BRA loop
+	m, err := New(testROM([]byte{0xA9, 0x81, 0x8D, 0x00, 0x42, 0xE6, 0x10, 0x80, 0xFC}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		m.RunFrame()
+	}
+	var buf bytes.Buffer
+	if err := m.WriteState(&buf); err != nil {
+		t.Fatal(err)
+	}
+	saved := buf.Bytes()
+	m.RunFrame()
+	want := m.WRAM[0x10]
+	if err := m.ReadState(bytes.NewReader(saved)); err != nil {
+		t.Fatal(err)
+	}
+	m.RunFrame()
+	if m.WRAM[0x10] != want {
+		t.Fatalf("after restoring: %X, want %X", m.WRAM[0x10], want)
+	}
+}

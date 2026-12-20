@@ -120,6 +120,11 @@ type Session struct {
 	core     *frameCoreRun // set when the session runs a FrameCore (console.go)
 	cdisp    consoleDisp   // how evenly the pictures reach the screen (display.go)
 	iq       *iquestCore   // set when the session is an iQuest
+	n64      *n64Core      // set when the session is a Nintendo 64
+	nes      *nesCore      // set when the session is an NES
+	snes     *snesCore     // set when the session is a Super Nintendo
+	pico     *picoCore     // set when the session is a Sega Pico
+	lst      *leapsterCore // set when the session is a Leapster
 	zp       *zippityCore  // set when the session is a Zippity
 	offWhy   string        // why the console stopped by itself, when it says more than "switched itself off"
 	offFine  bool          // and that stop was a normal one (a game that closed itself): not a problem
@@ -1868,6 +1873,26 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 	f.Seek(0, 0)
 	if info, ok := readIQuestStateInfo(f); ok {
 		return info, nil // an iQuest state
+	}
+	f.Seek(0, 0)
+	if info, ok := readN64StateInfo(f); ok {
+		return info, nil // a Nintendo 64 state
+	}
+	f.Seek(0, 0)
+	if info, ok := readNESStateInfo(f); ok {
+		return info, nil // an NES state
+	}
+	f.Seek(0, 0)
+	if info, ok := readSNESStateInfo(f); ok {
+		return info, nil // a Super Nintendo state
+	}
+	f.Seek(0, 0)
+	if info, ok := readPicoStateInfo(f); ok {
+		return info, nil // a Sega Pico state
+	}
+	f.Seek(0, 0)
+	if info, ok := readLeapsterStateInfo(f); ok {
+		return info, nil // a Leapster state
 	}
 	f.Seek(0, 0)
 	if dst, err := lf1000.ReadState(f, true); err == nil {
