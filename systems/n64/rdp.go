@@ -834,6 +834,7 @@ func (d *RDP) fillRect(w uint64) {
 		yl += 4
 	}
 	xh, yh, xl, yl = d.scissor(xh, yh, xl, yl)
+	var p pixel // one for the whole rectangle: a pixel a time on the heap was slow
 	for y := yh >> 2; y < yl>>2; y++ {
 		for x := xh >> 2; x < xl>>2; x++ {
 			if x < 0 || y < 0 || uint32(x) >= d.colorWidth {
@@ -844,7 +845,7 @@ func (d *RDP) fillRect(w uint64) {
 				continue
 			}
 			// rectangles have no shade colour: it reads black, opaque
-			p := pixel{shade: rectShade, z: d.primZ << 3 & 0x3FFFF}
+			p = pixel{shade: rectShade, z: d.primZ << 3 & 0x3FFFF}
 			d.shadePixel(uint32(x), uint32(y), &p)
 			if PixHook != nil {
 				PixHook(d, &p, uint32(x), uint32(y))
@@ -874,6 +875,7 @@ func (d *RDP) texRect(w0, w1 uint64, flip bool) {
 		}
 	}
 	x0, y0, x1, y1 := d.scissor(xh, yh, xl, yl)
+	var p pixel
 	for y := y0 >> 2; y < y1>>2; y++ {
 		for x := x0 >> 2; x < x1>>2; x++ {
 			if x < 0 || y < 0 || uint32(x) >= d.colorWidth {
@@ -896,7 +898,7 @@ func (d *RDP) texRect(w0, w1 uint64, flip bool) {
 				continue
 			}
 			// rectangles have no shade colour: it reads black, opaque
-			p := pixel{shade: rectShade, tex0: tex, tex1: d.sample(tn+1, ss, tt), z: d.primZ << 3 & 0x3FFFF}
+			p = pixel{shade: rectShade, tex0: tex, tex1: d.sample(tn+1, ss, tt), z: d.primZ << 3 & 0x3FFFF}
 			d.shadePixel(uint32(x), uint32(y), &p)
 			if PixHook != nil {
 				PixHook(d, &p, uint32(x), uint32(y))
