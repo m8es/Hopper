@@ -26,6 +26,8 @@ type RSP struct {
 
 	delay bool
 	stall int // extra steps the last instruction took
+
+	half, lastVec bool // the last instruction may pair with the next; it was a vector one
 }
 
 // semaReadSteps is how many steps a read of the semaphore costs the RSP.
@@ -73,6 +75,16 @@ func (r *RSP) Run(n int) {
 	for i := 0; i < n && m.spStatus&1 == 0; i++ {
 		pc := r.PC & 0xFFC
 		insn := binary.BigEndian.Uint32(m.IMEM[pc:])
+		// The RSP issues a scalar and a vector instruction together:
+		// the second of such a pair takes no cycle of its own.
+		vec := insn>>26 == 0x12 && insn&(1<<25) != 0
+		if rspPair && r.half && vec != r.lastVec {
+			i--
+			r.half = false
+		} else {
+			r.half = true
+		}
+		r.lastVec = vec
 		r.PC = r.npc
 		r.npc = (r.npc + 4) & 0xFFC
 		r.delay = false
@@ -85,6 +97,9 @@ func (r *RSP) Run(n int) {
 		}
 	}
 }
+
+// rspPair: count dual-issued scalar and vector instructions as one cycle.
+var rspPair = true
 
 func (r *RSP) branch(taken bool, target uint32) {
 	r.delay = true
