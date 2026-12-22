@@ -28,7 +28,6 @@ type real3d struct {
 	tex      []uint16 // texture RAM, row-major, sheet 1 below sheet 0
 	fifo     []uint32
 	port     [2]uint32
-	portN    int
 	cmd      bool // the command port was written this frame
 	frameBuf []uint32
 	depth    []float32
@@ -156,7 +155,16 @@ func (r *real3d) storeTexture(x0, y0, w, h int, src func(i int) uint16, sixteen,
 }
 
 // upload stores a texture (and its mipmaps) described by header.
+// texLog, if set, sees each texture upload (debugging).
+var (
+	texLog func(header uint32)
+	texSrc string
+)
+
 func (r *real3d) upload(header uint32, src func(i int) uint16) {
+	if texLog != nil {
+		texLog(header)
+	}
 	x := 32 * int(header&0x3F)
 	y := 32 * int(header>>7&0x1F)
 	page := int(header >> 20 & 1)
@@ -195,6 +203,7 @@ func (r *real3d) flushFIFO() {
 			break
 		}
 		base := i + 2
+		texSrc = "fifo"
 		r.upload(f[i+1], func(k int) uint16 {
 			j := base + k/2
 			if j >= len(f) {
@@ -207,21 +216,22 @@ func (r *real3d) flushFIFO() {
 	r.fifo = r.fifo[:0]
 }
 
-// texturePort takes the VROM texture port's two words: a word address
-// (in polygon RAM below 100000, else VROM) and the texture header.
-func (g *model3) texturePort(v uint32) {
+// texturePort takes a write to the VROM texture port: register 0 is a
+// word address (in polygon RAM below 100000, else VROM), register 4 the
+// texture header, which starts the upload; register 8 is not needed.
+func (g *model3) texturePort(reg, v uint32) {
 	r := g.r3d
-	r.port[r.portN] = v
-	r.portN++
-	if r.portN < 2 {
-		return
+	switch reg {
+	case 0:
+		r.port[0] = v
+	case 4:
+		addr := r.port[0] & 0xFFFFFF
+		texSrc = "port"
+		r.upload(v, func(k int) uint16 {
+			w := g.modelWord(addr + uint32(k/2))
+			return uint16(w >> (16 * (k & 1)))
+		})
 	}
-	r.portN = 0
-	addr := r.port[0] & 0xFFFFFF
-	r.upload(r.port[1], func(k int) uint16 {
-		w := g.modelWord(addr + uint32(k/2))
-		return uint16(w >> (16 * (k & 1)))
-	})
 }
 
 // Scene graph traversal and drawing.
@@ -263,6 +273,7 @@ type r3dView struct {
 	l, r, t, b             float32
 	sun                    [3]float32
 	sunI, amb              float32
+	sunClamp               bool
 	planes                 [8]float32
 	matBase                uint32
 	lod                    uint32
@@ -368,6 +379,8 @@ func (g *model3) drawViewport(addr uint32) {
 	vp.sun = [3]float32{cf(5), -cf(6), -cf(4)}
 	vp.sunI = min(max(cf(7), 0), 1)
 	vp.amb = float32(cw(0x24)>>8&0xFF) / 255
+	// the Mars chips' mode word bit 18 lets the sun's light go negative
+	vp.sunClamp = g.jtag == nil || g.jtag.devs[5].mode&0x40000 == 0
 	vp.matBase = cw(0x16) & 0xFFFFFF
 	vp.lod = cw(0x17) & 0xFFFFFF
 	vp.minX = max(0, int(vp.x))
@@ -764,7 +777,7 @@ func (r *real3d) drawPoly(vp *r3dView, p *r3dPoly) {
 				sf = vp.sun[0]*nx + vp.sun[1]*ny + vp.sun[2]*nz
 			}
 			sf = min(max(sf, -1), 1)
-			if p.col[3] < 0.999 {
+			if vp.sunClamp || p.col[3] < 0.999 {
 				sf = max(sf, 0)
 			}
 			l = sf*vp.sunI + vp.amb

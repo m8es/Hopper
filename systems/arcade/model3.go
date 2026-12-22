@@ -370,7 +370,7 @@ func (g *model3) Write32(a uint32, v uint32) {
 		g.r3d.flushFIFO()
 		return
 	case a>>24 == 0x90:
-		g.texturePort(bits.ReverseBytes32(v))
+		g.texturePort(a&0xC, bits.ReverseBytes32(v))
 		return
 	case a >= 0x94000000 && a < 0x94100000:
 		if len(g.r3d.fifo) < 0x40000 {
