@@ -82,6 +82,7 @@ func init() {
 			g, err := newModel3(rs, 0)
 			if err == nil {
 				g.(*model3).driving = true
+				g.(*model3).wheel, g.(*model3).gas, g.(*model3).brake = 0x80, 0x30, 0x30
 			}
 			return g, err
 		}})
@@ -160,6 +161,10 @@ type model3 struct {
 	pix []byte
 
 	driving bool // a racing cabinet: wheel, pedals and shifter
+
+	wheel, gas, brake uint8 // the ADC readings (0x80 the wheel's centre)
+	gear              int   // 1 to 4
+	prevP1            uint32
 }
 
 func newModel3(rs Regions, key uint32) (Game, error) {
@@ -303,6 +308,11 @@ func (g *model3) Read8(a uint32) uint8 {
 	case a >= 0x98000000 && a < 0x98400000:
 		return g.poly[a&0x3FFFFF]
 	case m3io(a, 0x04): // controls (also mirrored at FE)
+		if m3InHook != nil {
+			if m, ok := m3InHook(a & 0x3F); ok {
+				return g.readInput(a&0x3F) & m
+			}
+		}
 		return g.readInput(a & 0x3F)
 	case m3io(a, 0x0C) || m3io(a, 0x0D):
 		return g.backup[a&0x1FFFF]
@@ -617,6 +627,9 @@ func (g *model3) writeSys(r uint32, v uint8) {
 // readInput: register 4 is the bank chosen by register 0 (coins, test,
 // service and starts; or service/test B and the EEPROM's data bit), 8
 // and C the game's own buttons, all active low.
+// m3InHook can hold bits of an input register low (debugging).
+var m3InHook func(r uint32) (uint8, bool)
+
 func (g *model3) readInput(r uint32) uint8 {
 	in := g.in
 	clr := func(b *uint8, on bool, bit uint) {
@@ -653,6 +666,17 @@ func (g *model3) readInput(r uint32) uint8 {
 		x, y := in.Analog()
 		ch := g.adcCh & 7
 		g.adcCh++
+		if g.driving { // the wheel, the gas pedal, the brake pedal
+			switch ch {
+			case 0:
+				return g.wheel
+			case 1:
+				return g.gas
+			case 2:
+				return g.brake
+			}
+			return 0
+		}
 		switch ch {
 		case 0:
 			return y
@@ -661,8 +685,19 @@ func (g *model3) readInput(r uint32) uint8 {
 		}
 		return 0
 	case 0x08:
-		// Star Wars Trilogy: event button G20, trigger G25
 		d := uint8(0xFF)
+		if g.driving {
+			clr(&d, in.P1&InB4 != 0, 0) // view change
+			clr(&d, in.P1&InB3 != 0, 1) // hand brake
+			// the H-pattern shifter: up (1, 3) or down (2, 4), left (1,
+			// 2) or right (3, 4)
+			clr(&d, g.gear == 1 || g.gear == 3, 4)
+			clr(&d, g.gear == 2 || g.gear == 4, 5)
+			clr(&d, g.gear == 1 || g.gear == 2, 6)
+			clr(&d, g.gear == 3 || g.gear == 4, 7)
+			return d
+		}
+		// Star Wars Trilogy: event button G20, trigger G25
 		clr(&d, in.P1&InB1 != 0, 5) // trigger 1
 		clr(&d, in.P1&InB3 != 0, 4) // trigger 2
 		clr(&d, in.P1&InB2 != 0, 0) // event 1
@@ -672,10 +707,71 @@ func (g *model3) readInput(r uint32) uint8 {
 	return 0xFF
 }
 
+// drive turns player 1's controls into a racing cabinet's: the stick or
+// left and right steer (keys turn the wheel gradually), button 1 is the
+// gas and button 2 the brake (or the stick up and down), and up and down
+// shift gears one at a time.
+func (g *model3) drive(in Input) {
+	const lo, hi = 0x30, 0xD0
+	target := 0x80
+	if in.Stick {
+		target = 0x80 + int(in.StickX)*0x50/32768
+	} else if in.P1&InLeft != 0 {
+		target = lo
+	} else if in.P1&InRight != 0 {
+		target = hi
+	}
+	w := int(g.wheel)
+	if in.Stick {
+		w = target
+	} else {
+		step := 10
+		if target == 0x80 {
+			step = 16 // let go: the wheel springs back faster
+		}
+		switch {
+		case w < target:
+			w = min(w+step, target)
+		case w > target:
+			w = max(w-step, target)
+		}
+	}
+	g.wheel = uint8(min(max(w, lo), hi))
+
+	pedal := func(on bool, amount int) uint8 {
+		if on {
+			return 0xCD
+		}
+		return uint8(0x30 + max(0, min(amount, 0x9D)))
+	}
+	up, down := 0, 0
+	if in.Stick {
+		up = int(in.StickY) * 0x9D / 32767
+		down = -int(in.StickY) * 0x9D / 32768
+	}
+	g.gas = pedal(in.P1&InB1 != 0, up)
+	g.brake = pedal(in.P1&InB2 != 0, down)
+
+	pressed := in.P1 &^ g.prevP1
+	g.prevP1 = in.P1
+	if g.gear == 0 {
+		g.gear = 1
+	}
+	if pressed&InUp != 0 && !in.Stick && g.gear < 4 {
+		g.gear++
+	}
+	if pressed&InDown != 0 && !in.Stick && g.gear > 1 {
+		g.gear--
+	}
+}
+
 // --- running ---
 
 func (g *model3) RunFrame(in Input) {
 	g.in = in
+	if g.driving {
+		g.drive(in)
+	}
 	per := int(m3Clock / 2 / 57) // the 603e retires about an instruction every other clock here
 	flip := per * 2 / 3
 	for i := 0; i < per; {
