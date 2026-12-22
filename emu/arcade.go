@@ -2,6 +2,7 @@ package emu
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ type arcadeCore struct {
 	pad2  uint32   // a second PC controller: player 2
 	stick [2]int16 // the PC controller's left stick (x, y up)
 	coin  int      // frames the coin switch stays closed
+	save  string   // where the board's NVRAM is kept, if it has any
 }
 
 // arcadeControls are the controls by name: joystick, buttons 1-6, start,
@@ -48,8 +50,9 @@ func ArcadeTitle(path string) string {
 	return ""
 }
 
-// StartArcade turns on the board for the ROM set at path.
-func StartArcade(path string) (*Session, error) {
+// StartArcade turns on the board for the ROM set at path; a board's
+// battery-backed memory is kept in storeDir (game.nv).
+func StartArcade(storeDir, path string) (*Session, error) {
 	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	set := arcade.Lookup(name)
 	if set == nil {
@@ -64,6 +67,13 @@ func StartArcade(path string) (*Session, error) {
 		return nil, err
 	}
 	core := &arcadeCore{g: g, keys: map[string]bool{}}
+	if nv, ok := g.(arcade.NVRAM); ok && storeDir != "" {
+		os.MkdirAll(storeDir, 0o755)
+		core.save = filepath.Join(storeDir, name+".nv")
+		if b, err := os.ReadFile(core.save); err == nil {
+			nv.SetNVRAM(b)
+		}
+	}
 	s := StartFrameCore(core, set.Title)
 	s.arcade = core
 	return s, nil
@@ -114,7 +124,18 @@ func (c *arcadeCore) RunFrame() {
 func (c *arcadeCore) TakeAudio() []byte                    { return c.g.TakeAudio() }
 func (c *arcadeCore) Screen(dst []byte) ([]byte, int, int) { return c.g.Screen(dst) }
 func (c *arcadeCore) Touch(x, y int, down bool)            {}
-func (c *arcadeCore) Keep()                                {}
+
+// Keep writes the board's NVRAM when it changed.
+func (c *arcadeCore) Keep() {
+	nv, ok := c.g.(arcade.NVRAM)
+	if !ok || c.save == "" {
+		return
+	}
+	b, dirty := nv.NVRAM()
+	if dirty {
+		writeStateFile(c.save, func(f *os.File) error { _, err := f.Write(b); return err })
+	}
+}
 
 // Button: the play bar's arrows are the joystick, and Home inserts a coin.
 func (c *arcadeCore) Button(b lf2000.Button, down bool) {

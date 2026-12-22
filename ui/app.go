@@ -856,7 +856,7 @@ func (a *App) Launch(sysID, cart, title string) {
 		a.Sess = s
 		a.toast("Leapster: arrows the d-pad, X or Enter A, Z B, H Hint, Esc Home, P Pause; the mouse is the stylus")
 	case "arcade":
-		s, err := emu.StartArcade(filepath.Join(a.cartDirOf(sys), cart))
+		s, err := emu.StartArcade(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
 		if err != nil {
 			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
 			return

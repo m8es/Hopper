@@ -114,6 +114,7 @@ type model3 struct {
 
 	idleLoops, notIdle []uint32
 	adcCh              uint8
+	backupDirty        bool
 	eeprom             *eeprom93c46
 
 	pingPong bool // the Real3D's double-buffer bit, flipped every frame
@@ -177,6 +178,28 @@ func (g *model3) Page(pa uint32) []byte {
 		return g.bank[o : o+4096]
 	}
 	return nil
+}
+
+// NVRAM is the backup RAM followed by the EEPROM's words (big-endian).
+func (g *model3) NVRAM() ([]byte, bool) {
+	dirty := g.backupDirty || g.eeprom.Dirty
+	g.backupDirty, g.eeprom.Dirty = false, false
+	b := append([]byte(nil), g.backup[:]...)
+	for _, w := range g.eeprom.Mem {
+		b = append(b, byte(w>>8), byte(w))
+	}
+	return b, dirty
+}
+
+func (g *model3) SetNVRAM(b []byte) {
+	if len(b) != len(g.backup)+2*len(g.eeprom.Mem) {
+		return
+	}
+	copy(g.backup[:], b)
+	for i := range g.eeprom.Mem {
+		o := len(g.backup) + 2*i
+		g.eeprom.Mem[i] = uint16(b[o])<<8 | uint16(b[o+1])
+	}
 }
 
 func (g *model3) FrameRate() float64 { return m3FPS }
@@ -338,7 +361,10 @@ func (g *model3) Write8(a uint32, v uint8) {
 			g.soundIRQ()
 		}
 	case m3io(a, 0x0C) || m3io(a, 0x0D):
-		g.backup[a&0x1FFFF] = v
+		if g.backup[a&0x1FFFF] != v {
+			g.backup[a&0x1FFFF] = v
+			g.backupDirty = true
+		}
 	case m3io(a, 0x18) || m3io(a, 0x19):
 		g.secRAM[a&0x1FFFF] = v
 	case m3io(a, 0x10):

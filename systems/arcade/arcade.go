@@ -80,6 +80,16 @@ type Game interface {
 	FrameRate() float64
 }
 
+// NVRAM is a Game whose board keeps memory with the power off (backup RAM,
+// an EEPROM: settings, bookkeeping, high scores).
+type NVRAM interface {
+	// NVRAM is the memory's contents, and whether it changed since the
+	// last call.
+	NVRAM() ([]byte, bool)
+	// SetNVRAM restores the contents (before the first frame).
+	SetNVRAM(b []byte)
+}
+
 // ROM is one chip of a set: its file name in the zip, its size, and
 // where it goes in its region. A chip on a wide bus is interleaved: Chunk
 // bytes of it every Stride bytes of the region (Swap reverses each chunk,
