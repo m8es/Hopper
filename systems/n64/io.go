@@ -184,6 +184,7 @@ var saveTypes = map[string]string{
 	"TE": "sram", "B7": "eeprom16", "CW": "eeprom16", "MX": "eeprom16", "YW": "sram",
 	"JF": "flash", "M8": "eeprom16", "M6": "flash", "RI": "sram", "OB": "sram",
 	"PD": "eeprom16", "P3": "flash", "CC": "flash", "FU": "eeprom16",
+	"KJ": "flash",
 }
 
 func (s *SaveData) init(h Header) {
