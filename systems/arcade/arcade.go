@@ -52,12 +52,45 @@ type Game interface {
 }
 
 // ROM is one chip of a set: its file name in the zip, its size, and
-// where it goes in its region.
+// where it goes in its region. A chip on a wide bus is interleaved: Chunk
+// bytes of it every Stride bytes of the region (Swap reverses each chunk,
+// for 16-bit chips dumped low byte first).
 type ROM struct {
 	Name   string
 	Size   int
 	Region string
 	Offset int
+	Stride int
+	Chunk  int
+	Swap   bool
+}
+
+// end is where the chip's last byte lands in its region, plus one.
+func (r ROM) end() int {
+	if r.Stride == 0 {
+		return r.Offset + r.Size
+	}
+	return r.Offset + (r.Size/r.Chunk-1)*r.Stride + r.Chunk
+}
+
+// place copies the chip's bytes b into region dst.
+func (r ROM) place(dst, b []byte) {
+	if r.Stride == 0 {
+		copy(dst[r.Offset:], b)
+		return
+	}
+	n := r.Size / r.Chunk
+	for k := 0; k < n; k++ {
+		src := b[k*r.Chunk : (k+1)*r.Chunk]
+		d := dst[r.Offset+k*r.Stride:]
+		for j := 0; j < r.Chunk; j++ {
+			if r.Swap {
+				d[j] = src[r.Chunk-1-j]
+			} else {
+				d[j] = src[j]
+			}
+		}
+	}
 }
 
 // Set describes a game: its zip name, title, the parent set whose zip can
@@ -99,6 +132,10 @@ func Sets() []*Set {
 // folder, for files it doesn't hold). Files are found by name.
 func (s *Set) Load(dir string) (Regions, error) {
 	files := map[string][]byte{}
+	wanted := map[string]bool{}
+	for _, r := range s.ROMs {
+		wanted[strings.ToLower(r.Name)] = true
+	}
 	read := func(name string) error {
 		z, err := zip.OpenReader(filepath.Join(dir, name+".zip"))
 		if err != nil {
@@ -106,7 +143,7 @@ func (s *Set) Load(dir string) (Regions, error) {
 		}
 		defer z.Close()
 		for _, f := range z.File {
-			if f.UncompressedSize64 > 64<<20 {
+			if f.UncompressedSize64 > 64<<20 || !wanted[strings.ToLower(filepath.Base(f.Name))] {
 				continue
 			}
 			k := strings.ToLower(filepath.Base(f.Name))
@@ -134,7 +171,7 @@ func (s *Set) Load(dir string) (Regions, error) {
 	}
 	sizes := map[string]int{}
 	for _, r := range s.ROMs {
-		if e := r.Offset + r.Size; e > sizes[r.Region] {
+		if e := r.end(); e > sizes[r.Region] {
 			sizes[r.Region] = e
 		}
 	}
@@ -149,7 +186,7 @@ func (s *Set) Load(dir string) (Regions, error) {
 			missing = append(missing, r.Name)
 			continue
 		}
-		copy(rs[r.Region][r.Offset:], b)
+		r.place(rs[r.Region], b)
 	}
 	if len(missing) > 0 {
 		return nil, errors.New("the ROM set is missing " + strings.Join(missing, ", "))

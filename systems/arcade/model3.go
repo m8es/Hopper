@@ -1,0 +1,640 @@
+package arcade
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math/bits"
+	"time"
+
+	"leapemu/core/ppc"
+)
+
+// Sega Model 3 (1996-1999): a PowerPC 603e main processor, Lockheed
+// Martin's Real3D Pro-1000 3D pipeline, a 2D tile generator, and a 68000
+// with two SCSP sound chips (plus an MPEG music board). Written from the
+// public descriptions of the board: its address map, system registers and
+// controls, and the ROM layouts of the published set lists.
+
+func m3crom(names [4]string, size, off int) []ROM {
+	var l []ROM
+	for i, n := range names { // the program is four 16-bit chips side by side
+		l = append(l, ROM{Name: n, Size: size, Region: "crom", Offset: off + i*2, Stride: 8, Chunk: 2, Swap: true})
+	}
+	return l
+}
+
+func init() {
+	common := []ROM{}
+	for i, n := range [][4]string{
+		{"mpr-21342.04", "mpr-21341.03", "mpr-21340.02", "mpr-21339.01"},
+		{"mpr-21346.08", "mpr-21345.07", "mpr-21344.06", "mpr-21343.05"},
+		{"mpr-21350.12", "mpr-21349.11", "mpr-21348.10", "mpr-21347.09"},
+	} {
+		common = append(common, m3crom(n, 0x400000, 0x800000+i*0x1000000)...)
+	}
+	for i := 0; i < 16; i++ {
+		common = append(common, ROM{Name: fmt.Sprintf("mpr-%d.%d", 21359+i, 26+i), Size: 0x400000, Region: "vrom", Offset: i * 2, Stride: 32, Chunk: 2})
+	}
+	common = append(common,
+		ROM{Name: "epr-21383.21", Size: 0x80000, Region: "sndcpu", Swap: true, Stride: 2, Chunk: 2},
+		ROM{Name: "mpr-21355.22", Size: 0x400000, Region: "samples", Swap: true, Stride: 2, Chunk: 2},
+		ROM{Name: "mpr-21357.24", Size: 0x400000, Region: "samples", Offset: 0x400000, Swap: true, Stride: 2, Chunk: 2},
+		ROM{Name: "epr-21384.2", Size: 0x20000, Region: "mpegcpu", Swap: true, Stride: 2, Chunk: 2},
+		ROM{Name: "mpr-21375.18", Size: 0x400000, Region: "mpeg"},
+		ROM{Name: "mpr-21376.20", Size: 0x400000, Region: "mpeg", Offset: 0x400000},
+		ROM{Name: "mpr-21377.22", Size: 0x400000, Region: "mpeg", Offset: 0x800000},
+		ROM{Name: "mpr-21378.24", Size: 0x400000, Region: "mpeg", Offset: 0xC00000},
+	)
+	sw := func(name, title string, prog [4]string, parent string) {
+		roms := append(m3crom(prog, 0x200000, 0), common...)
+		register(&Set{Name: name, Title: title, Year: "1998", Maker: "Sega, LucasArts", Parent: parent,
+			ROMs: roms, Board: "Model 3 (Step 2.1)", New: func(rs Regions, dips uint32) (Game, error) {
+				return newModel3(rs, 0x31272A01) // the security chip's key
+			}})
+	}
+	sw("swtrilgy", "Star Wars Trilogy Arcade (Export, Rev A)", [4]string{"epr-21382a.20", "epr-21381a.19", "epr-21380a.18", "epr-21379a.17"}, "")
+	sw("swtrilgya", "Star Wars Trilogy Arcade (Export)", [4]string{"epr-21382.20", "epr-21381.19", "epr-21380.18", "epr-21379.17"}, "swtrilgy")
+}
+
+const (
+	m3Clock = 166000000 // Step 2.x
+	m3FPS   = 57.524
+	m3W     = 496
+	m3H     = 384
+)
+
+// IRQ bits of the system registers.
+const (
+	m3IrqVBL = 0x02
+	m3IrqSnd = 0x40
+)
+
+type model3 struct {
+	cpu   *ppc.CPU
+	ram   []byte // 8 MB
+	crom  []byte // fixed 8 MB, then the banks
+	bank  []byte
+	bankR byte
+	vrom  []byte
+
+	irqEn, irqSt byte
+
+	inBank byte
+
+	// the force-feedback joystick board, simulated: it reports ready, and
+	// its forces are not played
+	driveOut   byte
+	driveReady bool
+	in         Input
+
+	backup [0x20000]byte
+	secRAM [0x20000]byte
+
+	// tile generator: a little-endian device; its memories are kept as the
+	// 32-bit words it sees
+	tgVRAM [0x40000]uint32
+	tgPal  [0x8000]uint32
+	tgReg  [0x40]uint32
+
+	// Real3D memories (kept for the renderer to come)
+	cullLo [0x400000]byte
+	cullHi [0x100000]byte
+	poly   [0x100000]byte
+
+	pciAddr uint32
+	jtag    *jtag
+	crypt   *crypt5881
+	eeprom  *eeprom93c46
+
+	pingPong bool // the Real3D's double-buffer bit, flipped every frame
+
+	stepHook func() // debugging: called before every instruction
+
+	// Real3D DMA device (C2000000): little-endian registers
+	dmaSrc, dmaDst, dmaData uint32
+	dmaStat, dmaCfg         byte
+	frames                  int
+
+	pix []byte
+}
+
+func newModel3(rs Regions, key uint32) (Game, error) {
+	g := &model3{ram: make([]byte, 8<<20), crom: rs["crom"], vrom: rs["vrom"]}
+	g.crypt = &crypt5881{key: key, read: func(a uint32) uint16 {
+		if a < 0x8000 {
+			return uint16(binary.BigEndian.Uint32(g.secRAM[a*4:]) >> 16)
+		}
+		return 0
+	}}
+	g.setBank(0xFF)
+	g.jtag = newJTAGStep21()
+	g.eeprom = newEEPROM93C46()
+	g.cpu = ppc.New(g, 0x00081203) // 603e (stretch)
+	g.cpu.TBDiv = 16
+	return g, nil
+}
+
+func (g *model3) setBank(v byte) {
+	g.bankR = v
+	idx := int(^v & 0xF)
+	off := 0x800000 + idx*0x800000
+	if off+0x800000 <= len(g.crom) {
+		g.bank = g.crom[off : off+0x800000]
+	} else {
+		g.bank = nil
+	}
+}
+
+func (g *model3) FrameRate() float64 { return m3FPS }
+
+func (g *model3) updateIRQ() { g.cpu.IRQ = g.irqSt&g.irqEn != 0 }
+
+// --- the bus (big-endian) ---
+
+func (g *model3) Read32(a uint32) uint32 {
+	switch {
+	case a < 0x800000:
+		return binary.BigEndian.Uint32(g.ram[a:])
+	case a >= 0xFF800000:
+		return binary.BigEndian.Uint32(g.crom[a&0x7FFFFF:])
+	case a >= 0xFF000000:
+		if g.bank == nil {
+			return 0xFFFFFFFF
+		}
+		return binary.BigEndian.Uint32(g.bank[a&0x7FFFFF:])
+	case a >= 0xFEE00000: // MPC106 CONFIG_DATA (a little-endian bus)
+		return bits.ReverseBytes32(g.pciRead())
+	case a >= 0xC2000000 && a < 0xC2000100:
+		if a&0xFF == 0x14 {
+			return bits.ReverseBytes32(g.dmaData)
+		}
+	case a >= 0xF1000000 && a < 0xF1200000:
+		if w := g.tgWord(a); w != nil {
+			return bits.ReverseBytes32(*w)
+		}
+	case m3io(a, 0x1A) && a&0x3F == 0x1C: // security: the decrypted stream
+		if g.crypt.firstRead {
+			g.crypt.firstRead = false
+			return 0xFFFF0000
+		}
+		return uint32(g.crypt.decrypt()) << 16
+	}
+	return uint32(g.Read8(a))<<24 | uint32(g.Read8(a+1))<<16 | uint32(g.Read8(a+2))<<8 | uint32(g.Read8(a+3))
+}
+
+func (g *model3) Read64(a uint32) uint64 {
+	return uint64(g.Read32(a))<<32 | uint64(g.Read32(a+4))
+}
+
+func (g *model3) Read16(a uint32) uint16 {
+	return uint16(g.Read8(a))<<8 | uint16(g.Read8(a+1))
+}
+
+func (g *model3) Read8(a uint32) uint8 {
+	switch {
+	case a < 0x800000:
+		return g.ram[a]
+	case a >= 0xFF800000:
+		return g.crom[a&0x7FFFFF]
+	case a >= 0xFF000000:
+		if g.bank == nil {
+			return 0xFF
+		}
+		return g.bank[a&0x7FFFFF]
+	case a >= 0xF1000000 && a < 0xF1200000:
+		if w := g.tgWord(a); w != nil {
+			return uint8(*w >> (8 * (a & 3)))
+		}
+		return 0xFF
+	case a >= 0x8C000000 && a < 0x8C400000:
+		return g.cullLo[a&0x3FFFFF]
+	case a >= 0x8E000000 && a < 0x8E100000:
+		return g.cullHi[a&0xFFFFF]
+	case a >= 0x98000000 && a < 0x98100000:
+		return g.poly[a&0xFFFFF]
+	case m3io(a, 0x04): // controls (also mirrored at FE)
+		return g.readInput(a & 0x3F)
+	case m3io(a, 0x0C) || m3io(a, 0x0D):
+		return g.backup[a&0x1FFFF]
+	case m3io(a, 0x10):
+		return g.readSys(a & 0x3F)
+	case m3io(a, 0x1A): // security board registers: never busy
+		if a&0x3F == 0x1C {
+			return 0xFF // data (the decryption is not modelled)
+		}
+		return 0
+	case m3io(a, 0x18) || m3io(a, 0x19): // security board RAM
+		return g.secRAM[a&0x1FFFF]
+	case m3io(a, 0x14): // real-time clock
+		return g.rtc(a >> 2 & 0xF)
+	case m3io(a, 0x08): // sound board: the command FIFO is always ready
+		if a&7 == 4 {
+			return 0x80
+		}
+		return 0
+	case a >= 0x84000000 && a < 0x84000040: // Real3D status
+		return 0
+	case a >= 0xC2000000 && a < 0xC2000100:
+		switch a & 0xFF {
+		case 0x0C:
+			return g.dmaStat
+		case 0x0E:
+			return g.dmaCfg
+		}
+		return 0
+	}
+	return 0xFF
+}
+
+func (g *model3) Write8(a uint32, v uint8) {
+	switch {
+	case a < 0x800000:
+		g.ram[a] = v
+	case a >= 0xF1000000 && a < 0xF1200000:
+		if w := g.tgWord(a); w != nil {
+			sh := 8 * (a & 3)
+			g.tgWrite(a, *w&^(0xFF<<sh)|uint32(v)<<sh)
+		}
+	case a >= 0x8C000000 && a < 0x8C400000:
+		g.cullLo[a&0x3FFFFF] = v
+	case a >= 0x8E000000 && a < 0x8E100000:
+		g.cullHi[a&0xFFFFF] = v
+	case a >= 0x98000000 && a < 0x98100000:
+		g.poly[a&0xFFFFF] = v
+	case a >= 0xC2000000 && a < 0xC2000100:
+		switch a & 0xFF {
+		case 0x0D:
+			if v&1 != 0 {
+				g.dmaStat &^= 1
+			}
+		case 0x0E:
+			g.dmaCfg = v
+		}
+	case m3io(a, 0x04):
+		switch a & 0x3F {
+		case 0:
+			g.inBank = v
+			g.eeprom.write(v&0x40 != 0, v&0x80 != 0, v&0x20 != 0)
+		case 0x10: // commands to the force-feedback board
+			g.driveOut = v
+			if v == 0xC0 {
+				g.driveReady = true
+			}
+		}
+	case m3io(a, 0x0C) || m3io(a, 0x0D):
+		g.backup[a&0x1FFFF] = v
+	case m3io(a, 0x18) || m3io(a, 0x19):
+		g.secRAM[a&0x1FFFF] = v
+	case m3io(a, 0x10):
+		g.writeSys(a&0x3F, v)
+	}
+}
+
+func (g *model3) Write16(a uint32, v uint16) {
+	g.Write8(a, uint8(v>>8))
+	g.Write8(a+1, uint8(v))
+}
+
+func (g *model3) Write32(a uint32, v uint32) {
+	if a < 0x800000 {
+		binary.BigEndian.PutUint32(g.ram[a:], v)
+		return
+	}
+	switch {
+	case a >= 0xFEC00000 && a < 0xFEE00000: // MPC106 CONFIG_ADDR
+		g.pciAddr = bits.ReverseBytes32(v)
+		return
+	case a >= 0xFEE00000 && a < 0xFF000000: // MPC106 CONFIG_DATA
+		return
+	case a >= 0xC2000000 && a < 0xC2000100:
+		g.dmaWrite32(a&0xFF, bits.ReverseBytes32(v))
+		return
+	case a >= 0xF1000000 && a < 0xF1200000:
+		if g.tgWord(a) != nil {
+			g.tgWrite(a, bits.ReverseBytes32(v))
+		}
+		return
+	case m3io(a, 0x1A):
+		switch a & 0x3F {
+		case 0x10, 0x14: // the stream's address
+			g.crypt.setAddrLow(0)
+			g.crypt.setAddrHigh(0)
+			g.crypt.firstRead = true
+		case 0x18: // the sub-key, byte-swapped
+			k := uint16(v >> 16)
+			g.crypt.setSubkey(k>>8 | k<<8)
+		}
+		return
+	}
+	g.Write8(a, uint8(v>>24))
+	g.Write8(a+1, uint8(v>>16))
+	g.Write8(a+2, uint8(v>>8))
+	g.Write8(a+3, uint8(v))
+}
+
+func (g *model3) Write64(a uint32, v uint64) {
+	g.Write32(a, uint32(v>>32))
+	g.Write32(a+4, uint32(v))
+}
+
+// dmaWrite32 is a 32-bit write to the Real3D DMA device: source,
+// destination, then the length in words, which copies at once (bytes
+// reversed in each word when configuration bit 7 is set); register 10 is a
+// command (bit 29: the ID, which reads as the Step 1 Real3D's).
+func (g *model3) dmaWrite32(r, v uint32) {
+	switch r {
+	case 0x00:
+		g.dmaSrc = v
+	case 0x04:
+		g.dmaDst = v
+	case 0x08:
+		for ; v != 0; v-- {
+			w := g.Read32(g.dmaSrc)
+			if g.dmaCfg&0x80 != 0 {
+				w = bits.ReverseBytes32(w)
+			}
+			g.Write32(g.dmaDst, w)
+			g.dmaSrc += 4
+			g.dmaDst += 4
+		}
+		if g.dmaCfg&1 != 0 {
+			g.dmaStat |= 1
+		}
+	case 0x10:
+		switch {
+		case v&0x20000000 != 0:
+			g.dmaData = 0x16C311DB
+		case v&0x80000000 != 0: // read a Real3D register
+			g.dmaData = 0xFFFFFFFF
+			if v&0x3F == 0 { // status: bit 25 is the frame's ping-pong buffer
+				g.dmaData = 0xFDFFFFFF
+				if g.pingPong {
+					g.dmaData |= 0x02000000
+				}
+			}
+		}
+	case 0x14:
+		g.dmaData = 0xFFFFFFFF
+	}
+}
+
+// pciRead answers a PCI configuration read: the MPC106 bridge is device
+// 0, the Real3D Pro-1000 (Step 2.x) device 13; no other device answers.
+func (g *model3) pciRead() uint32 {
+	dev := g.pciAddr >> 11 & 31
+	reg := g.pciAddr & 0xFC
+	if g.pciAddr>>16&0xFF != 0 || reg != 0 {
+		return 0xFFFFFFFF
+	}
+	switch dev {
+	case 0:
+		return 0x00021057
+	case 13:
+		return 0x178611DB
+	}
+	return 0xFFFFFFFF
+}
+
+// tgWord is the tile generator word at bus address a (VRAM, palette or
+// registers), or nil.
+func (g *model3) tgWord(a uint32) *uint32 {
+	switch {
+	case a < 0xF1100000:
+		return &g.tgVRAM[a>>2&0x3FFFF]
+	case a < 0xF1120000:
+		return &g.tgPal[a>>2&0x7FFF]
+	case a >= 0xF1180000 && a < 0xF1180100:
+		return &g.tgReg[a>>2&0x3F]
+	}
+	return nil
+}
+
+// tgWrite stores a tile generator word; register 10 acknowledges
+// interrupts.
+func (g *model3) tgWrite(a uint32, v uint32) {
+	*g.tgWord(a) = v
+	if a >= 0xF1180000 && a&0xFC == 0x10 {
+		g.irqSt &^= uint8(v)
+		g.updateIRQ()
+	}
+}
+
+// rtc reads the real-time clock's 4-bit registers (seconds, minutes,
+// hours, day, month and year as BCD digits, then the weekday). It keeps
+// emulated time from 1 January 2000, so a run repeats exactly.
+func (g *model3) rtc(r uint32) uint8 {
+	t := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(float64(g.cpu.Cycles) / (m3Clock / 2) * float64(time.Second)))
+	d := func(v, tens int) uint8 {
+		if tens == 1 {
+			return uint8(v / 10)
+		}
+		return uint8(v % 10)
+	}
+	switch r {
+	case 0, 1:
+		return d(t.Second(), int(r))
+	case 2, 3:
+		return d(t.Minute(), int(r-2))
+	case 4, 5:
+		return d(t.Hour(), int(r-4))
+	case 6, 7:
+		return d(t.Day(), int(r-6))
+	case 8, 9:
+		return d(int(t.Month()), int(r-8))
+	case 10, 11:
+		return d(t.Year()%100, int(r-10))
+	case 12:
+		return uint8(t.Weekday())
+	}
+	return 0
+}
+
+// m3io reports whether a is in the F0 or FE (mirror) device area at
+// F0xx0000 with xx = blk.
+func m3io(a uint32, blk uint32) bool {
+	return (a>>24 == 0xF0 || a>>24 == 0xFE) && a>>16&0xFF == blk
+}
+
+func (g *model3) readSys(r uint32) uint8 {
+	switch r {
+	case 0x08:
+		return g.bankR
+	case 0x14:
+		return g.irqEn
+	case 0x18:
+		return g.irqSt
+	case 0x10: // JTAG TDO
+		if g.jtag.tdo {
+			return 0x20
+		}
+		return 0
+	}
+	return 0xFF
+}
+
+func (g *model3) writeSys(r uint32, v uint8) {
+	switch r {
+	case 0x08:
+		g.setBank(v)
+	case 0x14:
+		g.irqEn = v
+		g.updateIRQ()
+	case 0x18:
+		g.irqSt &^= v
+		g.updateIRQ()
+	case 0x0C:
+		g.jtag.write(v)
+	}
+}
+
+// readInput: register 4 is the bank chosen by register 0 (coins, test,
+// service and starts; or service/test B and the EEPROM's data bit), 8
+// and C the game's own buttons, all active low.
+func (g *model3) readInput(r uint32) uint8 {
+	in := g.in
+	clr := func(b *uint8, on bool, bit uint) {
+		if on {
+			*b &^= 1 << bit
+		}
+	}
+	switch r {
+	case 0x00:
+		return g.inBank
+	case 0x04:
+		d := uint8(0xFF)
+		if g.inBank&1 == 0 {
+			clr(&d, in.Coin1, 0)
+			clr(&d, in.Coin2, 1)
+			clr(&d, in.Svc, 3)
+			clr(&d, in.P1&InStart != 0, 4)
+			clr(&d, in.P2&InStart != 0, 5)
+		} else if !g.eeprom.do {
+			d &^= 0x20 // bank 1 bit 5: the EEPROM's data out
+		}
+		return d
+	case 0x0C: // the force-feedback joystick board's reply
+		if !g.driveReady {
+			return 0xCB // ready: the board has finished its start-up
+		}
+		return 0xFF
+	case 0x10:
+		return g.driveOut
+	case 0x18:
+		return 0x7F
+	case 0x08:
+		// Star Wars Trilogy: event button G20, trigger G25
+		d := uint8(0xFF)
+		clr(&d, in.P1&InB2 != 0, 0)
+		clr(&d, in.P1&InB1 != 0, 5)
+		return d
+	}
+	return 0xFF
+}
+
+// --- running ---
+
+func (g *model3) RunFrame(in Input) {
+	g.in = in
+	per := int(m3Clock / 2 / 57) // the 603e retires about an instruction every other clock here
+	for i := 0; i < per; i++ {
+		if g.stepHook != nil {
+			g.stepHook()
+		}
+		g.cpu.Step()
+		if i == per*2/3 {
+			g.pingPong = !g.pingPong
+		}
+	}
+	g.irqSt |= m3IrqVBL
+	g.updateIRQ()
+	g.frames++
+}
+
+func (g *model3) TakeAudio() []byte { return nil }
+
+// Screen draws the tile generator's four layers (the 3D is still to
+// come): each pair (A/A', B/B') chosen per 32 pixels by the stencil mask,
+// B under A.
+func (g *model3) Screen(dst []byte) ([]byte, int, int) {
+	n := m3W * m3H * 4
+	if cap(dst) < n {
+		dst = make([]byte, n)
+	}
+	dst = dst[:n]
+	for i := 0; i < n; i += 4 {
+		dst[i], dst[i+1], dst[i+2], dst[i+3] = 0, 0, 0, 255
+	}
+	ctl := g.tgReg[0x20/4]
+	for pair := 1; pair >= 0; pair-- { // B/B', then A/A' on top
+		for y := 0; y < m3H; y++ {
+			mask := g.tgVRAM[0xF7000/4+y]
+			if pair == 1 {
+				mask &= 0xFFFF
+			} else {
+				mask >>= 16
+			}
+			for x := 0; x < m3W; x++ {
+				// the mask's first bit covers the 16 overscan pixels and 16
+				// visible ones
+				bit := (x + 16) / 32
+				layer := pair*2 + 1 // the alternate
+				if mask>>(15-bit)&1 != 0 {
+					layer = pair * 2
+				}
+				c, ok := g.tgPixel(layer, x, y, ctl)
+				if !ok {
+					continue
+				}
+				o := (y*m3W + x) * 4
+				dst[o], dst[o+1], dst[o+2] = c[0], c[1], c[2]
+			}
+		}
+	}
+	return dst, m3W, m3H
+}
+
+// tgPixel is layer l's colour at screen (x, y), or false if transparent
+// or the layer is off.
+func (g *model3) tgPixel(l, x, y int, ctl uint32) ([3]byte, bool) {
+	sc := g.tgReg[0x60/4+l]
+	if sc&0x80000000 == 0 {
+		return [3]byte{}, false
+	}
+	ys := int(sc >> 16 & 0x1FF)
+	xs := int(sc & 0x3FF)
+	if sc&0x8000 != 0 { // per-line scroll from the table
+		w := g.tgVRAM[(0xF6000+l*0x400)/4+((y+ys)&511)/2]
+		if (y+ys)&1 == 0 {
+			xs = int(w & 0xFFFF)
+		} else {
+			xs = int(w >> 16)
+		}
+	}
+	mx := (x + xs) & 511
+	my := (y + ys) & 511
+	nt := (0xF8000 + l*0x2000) / 4
+	w := g.tgVRAM[nt+(my/8)*32+(mx/8)/2]
+	e := w & 0xFFFF
+	if (mx/8)&1 == 0 {
+		e = w >> 16
+	}
+	px, py := mx&7, my&7
+	var pal uint32
+	if ctl&(1<<(12+l)) != 0 { // 4-bit
+		idx := (e&0x3FFF)<<1 | e>>15
+		row := g.tgVRAM[(idx*32/4+uint32(py))&0x3FFFF]
+		pix := row >> (28 - 4*px) & 0xF
+		pal = e&0x7FF0 | pix
+	} else { // 8-bit
+		idx := e & 0x7FFF
+		row := g.tgVRAM[(idx*64/4+uint32(py)*2+uint32(px)/4)&0x3FFFF]
+		pix := row >> (24 - 8*(px&3)) & 0xFF
+		pal = e&0x7F00 | pix
+	}
+	c := g.tgPal[pal&0x7FFF]
+	if c&0x8000 != 0 {
+		return [3]byte{}, false
+	}
+	r, gr, b := c&31, c>>5&31, c>>10&31
+	return [3]byte{byte(r<<3 | r>>2), byte(gr<<3 | gr>>2), byte(b<<3 | b>>2)}, true
+}
