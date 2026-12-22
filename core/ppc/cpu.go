@@ -341,20 +341,29 @@ func (c *CPU) exception(vec uint32) {
 // program is in a wait loop), stopping early when the decrementer passes
 // zero; it returns how many it skipped.
 func (c *CPU) Idle(n int) int {
-	for i := 0; i < n; i++ {
-		c.Cycles++
-		c.tbAcc++
-		if c.tbAcc >= c.TBDiv {
-			c.tbAcc = 0
-			c.TB++
-			old := c.DEC
-			c.DEC--
-			if old&0x80000000 == 0 && c.DEC&0x80000000 != 0 {
-				c.decPending = true
-				return i + 1
-			}
-		}
+	if n <= 0 {
+		return 0
 	}
+	div := uint64(c.TBDiv)
+	if div == 0 {
+		div = 1
+	}
+	acc := uint64(c.tbAcc) + uint64(n)
+	ticks := acc / div
+	if c.DEC&0x80000000 == 0 && ticks >= uint64(c.DEC)+1 {
+		t := uint64(c.DEC) + 1
+		used := int(t*div - uint64(c.tbAcc))
+		c.Cycles += uint64(used)
+		c.TB += t
+		c.DEC -= uint32(t)
+		c.tbAcc = 0
+		c.decPending = true
+		return used
+	}
+	c.Cycles += uint64(n)
+	c.TB += ticks
+	c.DEC -= uint32(ticks)
+	c.tbAcc = uint32(acc % div)
 	return n
 }
 

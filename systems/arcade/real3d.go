@@ -3,6 +3,8 @@ package arcade
 import (
 	"encoding/binary"
 	"math"
+	"runtime"
+	"sync"
 )
 
 // The Real3D Pro-1000 (Model 3 Step 2.x), drawn in software. The games
@@ -31,6 +33,8 @@ type real3d struct {
 	frameBuf []uint32
 	depth    []float32
 	cover    []bool // pixels the 3D drew
+	polys    []r3dPoly
+	tris     []r3dTri
 }
 
 func newReal3D() *real3d {
@@ -299,14 +303,10 @@ type r3dPoly struct {
 // render3D draws the scene into r.frameBuf (cover marks drawn pixels).
 func (g *model3) render3D() {
 	r := g.r3d
-	for i := range r.cover {
-		r.cover[i] = false
-		r.frameBuf[i] = 0
-	}
+	clear(r.cover)
+	clear(r.frameBuf)
 	for pri := 0; pri < 4; pri++ {
-		for i := range r.depth {
-			r.depth[i] = 0
-		}
+		r.polys, r.tris = r.polys[:0], r.tris[:0]
 		addr := uint32(0x800000)
 		for n := 0; n < 64 && addr&0xFFFFFF != 0; n++ {
 			w0, ok := g.cullWord(addr)
@@ -322,6 +322,27 @@ func (g *model3) render3D() {
 			}
 			addr = next
 		}
+		if len(r.tris) == 0 {
+			continue
+		}
+		// fill in horizontal bands, one per processor
+		bands := min(runtime.NumCPU(), 8)
+		var wg sync.WaitGroup
+		for k := 0; k < bands; k++ {
+			y0, y1 := m3H*k/bands, m3H*(k+1)/bands
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				clear(r.depth[y0*m3W : y1*m3W])
+				for i := range r.tris {
+					t := &r.tris[i]
+					if t.maxY >= y0 && t.minY < y1 {
+						r.raster(t, y0, y1)
+					}
+				}
+			}()
+		}
+		wg.Wait()
 	}
 }
 
@@ -813,6 +834,15 @@ func (r *real3d) clipTri(vp *r3dView, p *r3dPoly, v [3]r3dVert, c [3][3]float32)
 	}
 }
 
+// r3dTri is a screen triangle waiting to be filled.
+type r3dTri struct {
+	poly                   int32 // in real3d.polys
+	a, b, c                r3dScr
+	minX, maxX, minY, maxY int
+	inv                    float32
+}
+
+// fill queues a triangle (with its polygon's mipmap level for it).
 func (r *real3d) fill(vp *r3dView, p *r3dPoly, a, b, c r3dScr) {
 	area := (b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x)
 	if area == 0 || math.IsNaN(float64(area)) {
@@ -826,6 +856,7 @@ func (r *real3d) fill(vp *r3dView, p *r3dPoly, a, b, c r3dScr) {
 		return
 	}
 	inv := 1 / area
+	q := *p
 	if p.tex {
 		// the mipmap level from texels per pixel over the triangle
 		ua, va := a.uw/a.iw, a.vw/a.iw
@@ -840,8 +871,19 @@ func (r *real3d) fill(vp *r3dView, p *r3dPoly, a, b, c r3dScr) {
 		for (p.tw>>maxLv) > 1 && (p.th>>maxLv) > 1 && maxLv < 10 {
 			maxLv++
 		}
-		p.level = min(lv, maxLv-1)
+		q.level = min(lv, maxLv-1)
 	}
+	r.polys = append(r.polys, q)
+	r.tris = append(r.tris, r3dTri{poly: int32(len(r.polys) - 1), a: a, b: b, c: c,
+		minX: minX, maxX: maxX, minY: minY, maxY: maxY, inv: inv})
+}
+
+// raster fills triangle t's rows y0 to y1-1.
+func (r *real3d) raster(t *r3dTri, y0, y1 int) {
+	p := &r.polys[t.poly]
+	a, b, c := t.a, t.b, t.c
+	minX, maxX, inv := t.minX, t.maxX, t.inv
+	minY, maxY := max(t.minY, y0), min(t.maxY, y1-1)
 	for y := minY; y <= maxY; y++ {
 		py := float32(y) + 0.5
 		for x := minX; x <= maxX; x++ {
@@ -936,7 +978,7 @@ func wrapCoord(c, size, mode int) int {
 
 // texel samples the texture bilinearly at (u, v) in level-0 texels, on
 // the triangle's mipmap level.
-func (r *real3d) texel(p *r3dPoly, u, v float32) [4]float32 {
+func (r *real3d) texel(p *r3dPoly, u, v float32) [4]float32 { // p.level: set per triangle
 	lv := p.level
 	sc := float32(int(1) << lv)
 	u, v = u/sc-0.5, v/sc-0.5

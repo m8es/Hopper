@@ -144,6 +144,8 @@ func (s *m3sound) run(n int) {
 			s.chip[0].stepSlot(sl, &fl, &fr)
 			s.chip[1].stepSlot(sl, &rl, &rr)
 		}
+		s.chip[0].effects(&fl, &fr)
+		s.chip[1].effects(&rl, &rr)
 		fl, fr = s.chip[0].finish(fl, fr)
 		rl, rr = s.chip[1].finish(rl, rr)
 		// front and rear mixed, at half (the 18-bit DAC level runs hot)

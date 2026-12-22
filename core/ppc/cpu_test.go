@@ -51,3 +51,35 @@ func TestLoop(t *testing.T) {
 		t.Fatalf("pc %08x", c.PC)
 	}
 }
+
+// TestIdle checks that skipping time matches running it tick by tick.
+func TestIdle(t *testing.T) {
+	for _, dec := range []uint32{5, 1000, 0x80000005, 0} {
+		for _, n := range []int{1, 3, 17, 5000, 40000} {
+			a := New(&flatBus{}, 0)
+			b := New(&flatBus{}, 0)
+			a.DEC, b.DEC = dec, dec
+			a.tbAcc, b.tbAcc = 2, 2
+			got := a.Idle(n)
+			want := 0
+			for want < n {
+				want++
+				b.Cycles++
+				b.tbAcc++
+				if b.tbAcc >= b.TBDiv {
+					b.tbAcc = 0
+					b.TB++
+					old := b.DEC
+					b.DEC--
+					if old&0x80000000 == 0 && b.DEC&0x80000000 != 0 {
+						b.decPending = true
+						break
+					}
+				}
+			}
+			if got != want || a.DEC != b.DEC || a.TB != b.TB || a.tbAcc != b.tbAcc || a.decPending != b.decPending || a.Cycles != b.Cycles {
+				t.Fatalf("dec %x n %d: got %d %x %d %d %v, want %d %x %d %d %v", dec, n, got, a.DEC, a.TB, a.tbAcc, a.decPending, want, b.DEC, b.TB, b.tbAcc, b.decPending)
+			}
+		}
+	}
+}

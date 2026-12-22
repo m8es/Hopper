@@ -49,6 +49,7 @@ type scsp struct {
 	ram    []byte
 	master bool
 	lfsr   uint32
+	dsp    scspDSP
 
 	// master only: MIDI in, timers
 	midi          []byte
@@ -117,6 +118,8 @@ func newSCSP(ram []byte, master bool, sc *uint32) *scsp {
 		c.slot[i].lfoTime = 1
 	}
 	c.timReload = [3]int{-1, -1, -1}
+	c.dsp.stopped = true
+	c.dsp.rbl = 8 * 1024
 	return c
 }
 
@@ -338,6 +341,8 @@ func (c *scsp) read16(a uint32) uint16 {
 		return c.readCommon(a&0x3E, true)
 	case a >= 0x600 && a < 0x680:
 		return uint16(c.ring[(a-0x600)>>1])
+	case a >= 0x700:
+		return c.dsp.read(a &^ 1)
 	}
 	return 0
 }
@@ -407,6 +412,8 @@ func (c *scsp) write16(a uint32, v uint16) {
 		c.updateCommon(reg)
 	case a >= 0x600 && a < 0x680:
 		c.ring[(a-0x600)>>1] = int16(v)
+	case a >= 0x700:
+		c.dsp.write(a&^1, v)
 	}
 }
 
@@ -441,6 +448,8 @@ func (c *scsp) rawWord(a uint32) uint16 {
 		return c.r[(a&0x3E)>>1]
 	case a >= 0x600 && a < 0x680:
 		return uint16(c.ring[(a-0x600)>>1])
+	case a >= 0x700:
+		return c.dsp.read(a)
 	}
 	return 0
 }
@@ -456,6 +465,9 @@ func (c *scsp) fixPending(reg uint32, oldSC, oldMC uint16) {
 
 func (c *scsp) updateCommon(reg uint32) {
 	switch reg {
+	case 0x02:
+		c.dsp.rbl = 8 * 1024 << (c.r[1] >> 7 & 3)
+		c.dsp.rbp = uint32(c.r[1] & 0x7F)
 	case 0x08:
 		c.r[4] &= 0xF800
 	case 0x16:
@@ -675,6 +687,7 @@ func (c *scsp) stepSlot(i int, outL, outR *int32) {
 		if s.sdir() {
 			tl = 0
 		}
+		c.dsp.mixs[s.r[10]>>3&0xF] += smp * scspLPan[tl|int(s.r[10]&7)<<13] >> (scspShift - 2)
 		enc := tl | s.dipan()<<8 | s.disdl()<<13
 		*outL += smp * scspLPan[enc] >> scspShift
 		*outR += smp * scspRPan[enc] >> scspShift
@@ -687,6 +700,26 @@ func (c *scsp) stepSlot(i int, outL, outR *int32) {
 	}
 	c.dPtr = (c.dPtr + 1) % scspFMDelay
 	c.bufPtr = (c.bufPtr + 1) & 63
+}
+
+// effects runs the DSP for the sample and adds its outputs (mixed by
+// slots 0-15's EFSDL and EFPAN).
+func (c *scsp) effects(outL, outR *int32) {
+	if c.dsp.stopped {
+		c.dsp.mixs = [16]int32{}
+		return
+	}
+	c.dsp.step(c.ram)
+	for i := 0; i < 16; i++ {
+		s := &c.slot[i]
+		sdl := int(s.r[11] >> 5 & 7)
+		if sdl == 0 {
+			continue
+		}
+		enc := int(s.r[11]&0x1F)<<8 | sdl<<13
+		*outL += int32(c.dsp.efreg[i]) * scspLPan[enc] >> scspShift
+		*outR += int32(c.dsp.efreg[i]) * scspRPan[enc] >> scspShift
+	}
 }
 
 // finish clips a chip's sample sums to the DAC: 18 bits (four times the
