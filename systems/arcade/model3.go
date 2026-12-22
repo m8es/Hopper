@@ -647,13 +647,17 @@ func (g *model3) RunFrame(in Input) {
 		g.cpu.Step()
 		if i == flip {
 			g.pingPong = !g.pingPong
+			// the frame's scene is complete: draw it now, before the game
+			// starts on the next one
+			g.r3d.flushFIFO()
+			g.render3D()
+			g.drawn = true
 		}
 		i++
 	}
 	g.irqSt |= m3IrqVBL
 	g.updateIRQ()
 	g.r3d.flushFIFO()
-	g.drawn = false
 	g.sndFrac += m3SndRate / m3FPS
 	n := int(g.sndFrac)
 	g.sndFrac -= float64(n)
@@ -709,7 +713,7 @@ func (g *model3) Screen(dst []byte) ([]byte, int, int) {
 	for i := 0; i < n; i += 4 {
 		dst[i], dst[i+1], dst[i+2], dst[i+3] = 0, 0, 0, 255
 	}
-	if !g.drawn {
+	if !g.drawn { // before the first frame's ping-pong flip
 		g.render3D()
 		g.drawn = true
 	}
