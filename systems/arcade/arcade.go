@@ -170,13 +170,51 @@ func Sets() []*Set {
 // Load reads a set's ROMs from its zip (and its parent's zip, in the same
 // folder, for files it doesn't hold). Files are found by name.
 func (s *Set) Load(dir string) (Regions, error) {
+	return s.LoadZip(filepath.Join(dir, s.Name+".zip"))
+}
+
+// Identify finds the set a zip holds by the names of the files in it, for
+// a zip that was renamed (srally2_1.zip, say). Of the sets with files in
+// the zip, it takes the one with the most of its own ROMs there; a tie
+// goes to the set with every ROM there, then to the larger set.
+func Identify(path string) *Set {
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		return nil
+	}
+	defer z.Close()
+	have := map[string]bool{}
+	for _, f := range z.File {
+		have[strings.ToLower(filepath.Base(f.Name))] = true
+	}
+	var best *Set
+	bestN, bestAll := 0, false
+	for _, st := range Sets() {
+		n := 0
+		for _, r := range st.ROMs {
+			if have[strings.ToLower(r.Name)] {
+				n++
+			}
+		}
+		all := n == len(st.ROMs)
+		if n > bestN || n == bestN && n > 0 && all && !bestAll {
+			best, bestN, bestAll = st, n, all
+		}
+	}
+	return best
+}
+
+// LoadZip is Load from a zip at path (its parent's zip, if needed, is
+// looked for in the same folder under the parent's name).
+func (s *Set) LoadZip(path string) (Regions, error) {
+	dir := filepath.Dir(path)
 	files := map[string][]byte{}
 	wanted := map[string]bool{}
 	for _, r := range s.ROMs {
 		wanted[strings.ToLower(r.Name)] = true
 	}
-	read := func(name string) error {
-		z, err := zip.OpenReader(filepath.Join(dir, name+".zip"))
+	read := func(zp string) error {
+		z, err := zip.OpenReader(zp)
 		if err != nil {
 			return err
 		}
@@ -202,11 +240,11 @@ func (s *Set) Load(dir string) (Regions, error) {
 		}
 		return nil
 	}
-	if err := read(s.Name); err != nil {
-		return nil, fmt.Errorf("can't read %s.zip: %w", s.Name, err)
+	if err := read(path); err != nil {
+		return nil, fmt.Errorf("can't read %s: %w", filepath.Base(path), err)
 	}
 	if s.Parent != "" {
-		read(s.Parent) // optional: the set may hold everything itself
+		read(filepath.Join(dir, s.Parent+".zip")) // optional: the set may hold everything itself
 	}
 	sizes := map[string]int{}
 	for _, r := range s.ROMs {

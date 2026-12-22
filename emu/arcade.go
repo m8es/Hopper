@@ -34,17 +34,26 @@ var arcadeControls = map[string]uint32{
 }
 
 // ArcadeGameOK reports whether path is a ROM set Hopper knows (a .zip
-// named after the game, as in the public ROM set lists).
+// named after the game, as in the public ROM set lists, or a renamed one
+// known by the files in it).
 func ArcadeGameOK(path string) bool {
 	if !strings.EqualFold(filepath.Ext(path), ".zip") {
 		return false
 	}
-	return arcade.Lookup(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))) != nil
+	return arcadeSet(path) != nil
+}
+
+// arcadeSet is the set a zip holds: by its name, else by its files.
+func arcadeSet(path string) *arcade.Set {
+	if s := arcade.Lookup(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))); s != nil {
+		return s
+	}
+	return arcade.Identify(path)
 }
 
 // ArcadeTitle is the game's name for a ROM set's zip, or "".
 func ArcadeTitle(path string) string {
-	if s := arcade.Lookup(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))); s != nil {
+	if s := arcadeSet(path); s != nil {
 		return s.Title + " (" + s.Year + ")"
 	}
 	return ""
@@ -54,11 +63,12 @@ func ArcadeTitle(path string) string {
 // battery-backed memory is kept in storeDir (game.nv).
 func StartArcade(storeDir, path string) (*Session, error) {
 	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	set := arcade.Lookup(name)
+	set := arcadeSet(path)
 	if set == nil {
 		return nil, errors.New(name + ".zip is not an arcade game Hopper knows yet")
 	}
-	rs, err := set.Load(filepath.Dir(path))
+	name = set.Name
+	rs, err := set.LoadZip(path)
 	if err != nil {
 		return nil, err
 	}
