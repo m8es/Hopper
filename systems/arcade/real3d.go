@@ -813,7 +813,10 @@ func (r *real3d) drawPoly(vp *r3dView, p *r3dPoly) {
 	}
 }
 
-const r3dNear = 1e-3
+const (
+	r3dNear    = 1e-3
+	r3dEdgeEps = 1e-4
+)
 
 type r3dScr struct {
 	x, y, iw float32 // screen position, 1/w
@@ -924,7 +927,7 @@ func (r *real3d) raster(t *r3dTri, y0, y1 int) {
 			w0 := ((b.x-px)*(c.y-py) - (b.y-py)*(c.x-px)) * inv
 			w1 := ((c.x-px)*(a.y-py) - (c.y-py)*(a.x-px)) * inv
 			w2 := 1 - w0 - w1
-			if w0 < 0 || w1 < 0 || w2 < 0 {
+			if w0 < -r3dEdgeEps || w1 < -r3dEdgeEps || w2 < -r3dEdgeEps { // a hair of overlap: no cracks between neighbours
 				continue
 			}
 			iw := w0*a.iw + w1*b.iw + w2*c.iw
