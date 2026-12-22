@@ -630,10 +630,29 @@ func (g *model3) cullNode(vp *r3dView, addr uint32, m mat4, at r3dAttr) {
 				break
 			}
 		}
-		if child&0x01000000 == 0 {
-			g.cullNode(vp, list[sel]&0xFFFFFF, m, at)
-		} else {
-			g.drawModel(vp, list[sel]&0xFFFFFF, &m, at)
+		// the chosen level fades into the next as it shrinks
+		d, bl := lod(sel)
+		na := min(max(bl*(scale-d), 0), 1)
+		if na > 31.0/32 {
+			na = 1
+		} else if na < 1.0/32 {
+			na = 0
+		}
+		draw := func(k int, a float32) {
+			if a <= 0 {
+				return
+			}
+			at2 := at
+			at2.alpha *= a
+			if child&0x01000000 == 0 {
+				g.cullNode(vp, list[k]&0xFFFFFF, m, at2)
+			} else {
+				g.drawModel(vp, list[k]&0xFFFFFF, &m, at2)
+			}
+		}
+		draw(sel, na)
+		if na < 1 && sel != 3 {
+			draw(sel+1, 1-na)
 		}
 		return
 	}
