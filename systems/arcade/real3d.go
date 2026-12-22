@@ -315,6 +315,7 @@ type r3dPoly struct {
 	fogI, fogStart, fogDens float32 // fog: intensity (per polygon), start and density
 	fogCol                  [3]float32
 	spot                    *r3dSpot
+	over                    bool // high priority: over the rest of the layer
 }
 
 // render3D draws the scene into r.frameBuf (cover marks drawn pixels).
@@ -350,11 +351,23 @@ func (g *model3) render3D() {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				clear(r.depth[y0*m3W : y1*m3W])
-				for i := range r.tris {
-					t := &r.tris[i]
-					if t.maxY >= y0 && t.minY < y1 {
-						r.raster(t, y0, y1)
+				// high-priority polygons go over everything else in the
+				// layer: drawn after it, on a cleared depth buffer
+				overlay := false
+				for pass := 0; pass < 2; pass++ {
+					clear(r.depth[y0*m3W : y1*m3W])
+					for i := range r.tris {
+						t := &r.tris[i]
+						if r.polys[t.poly].over != (pass == 1) {
+							overlay = overlay || pass == 0
+							continue
+						}
+						if t.maxY >= y0 && t.minY < y1 {
+							r.raster(t, y0, y1)
+						}
+					}
+					if !overlay {
+						break
 					}
 				}
 			}()
@@ -702,6 +715,7 @@ func (g *model3) drawModel(vp *r3dView, addr uint32, m *mat4, at r3dAttr) {
 		p.col[3] = min(tr, 1) * at.alpha
 		p.opaque = p.col[3] >= 0.999 && !p.texA && !p.alphaT
 		p.fogI = float32(h6>>11&0x1F) / 16
+		p.over = h6&0x10 != 0
 		p.fogCol, p.fogStart, p.fogDens = vp.fogCol, vp.fogStart, vp.fogDens
 		p.spot = vp.spot
 
