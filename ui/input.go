@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"leapemu/systems/arcade"
 	"leapemu/systems/leapster"
 	"leapemu/systems/nes"
 	"leapemu/systems/snes"
@@ -236,6 +237,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 		return true
 	}
 	if a.n64Key(vk, down) {
+		return true
+	}
+	if a.arcadeKey(vk, down) {
 		return true
 	}
 	if a.nesKey(vk, down) {
@@ -694,6 +698,8 @@ func (a *App) PlayerPadState(player int, in PadInput) {
 		s.SNESPad2(snesPadButtons(in))
 	case player == 1 && s.IsNES():
 		s.NESPad2(nesPadButtons(in))
+	case player == 1 && s.IsArcade():
+		s.ArcadePad2(arcadePadButtons(in))
 	}
 }
 
@@ -732,6 +738,18 @@ func (a *App) PadState(in PadInput) {
 		}
 		a.padBits = bits
 		return
+	}
+	if s := a.Sess; s != nil && s.IsArcade() {
+		// the controller is the cabinet's: it plays the game directly
+		if a.PlayOpen {
+			s.ArcadePad(in.Connected, arcadePadButtons(in))
+		} else {
+			s.ArcadePad(false, 0)
+		}
+		a.padBits = bits &^ (1<<padLT | 1<<padRT)
+		if in.Buttons&0x0020 == 0 { // Back still opens the menu
+			return
+		}
 	}
 	if s := a.Sess; s != nil && s.IsNES() {
 		// the controller is the NES's: it plays the game directly
@@ -1823,6 +1841,52 @@ func (a *App) n64Key(vk uint32, down bool) bool {
 	a.testKeySent("Nintendo 64", name, down)
 	a.Sess.N64Key(name, down)
 	return true
+}
+
+// arcadeKey passes the PC keyboard to an arcade game: arrows the
+// joystick, Z X C A S D buttons 1-6, 1 or Enter Start, 2 player 2's
+// Start, 5 or Backspace a coin, 6 a coin in the second slot, 9 the
+// service switch.
+func (a *App) arcadeKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsArcade() || !a.PlayOpen {
+		return false
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		'Z': "b1", 'X': "b2", 'C': "b3", 'A': "b4", 'S': "b5", 'D': "b6",
+		'1': "start", 0x0d: "start", '2': "start2", '5': "coin", 0x08: "coin", '6': "coin2", '9': "service"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Arcade", name, down)
+	a.Sess.ArcadeKey(name, down)
+	return true
+}
+
+// arcadePadButtons maps a PC controller to an arcade player's controls:
+// the d-pad or left stick the joystick, A B X Y and the bumpers buttons
+// 1-6, Start Start and either trigger a coin (bit 31).
+func arcadePadButtons(in PadInput) uint32 {
+	var b uint32
+	set := func(on bool, v uint32) {
+		if on {
+			b |= v
+		}
+	}
+	x := in.Buttons
+	const dead = 16000
+	set(x&0x0001 != 0 || in.LY > dead, arcade.InUp)
+	set(x&0x0002 != 0 || in.LY < -dead, arcade.InDown)
+	set(x&0x0004 != 0 || in.LX < -dead, arcade.InLeft)
+	set(x&0x0008 != 0 || in.LX > dead, arcade.InRight)
+	set(x&0x1000 != 0, arcade.InB1)
+	set(x&0x2000 != 0, arcade.InB2)
+	set(x&0x4000 != 0, arcade.InB3)
+	set(x&0x8000 != 0, arcade.InB4)
+	set(x&0x0100 != 0, arcade.InB5)
+	set(x&0x0200 != 0, arcade.InB6)
+	set(x&0x0010 != 0, arcade.InStart)
+	set(in.LT > 100 || in.RT > 100, 1<<31)
+	return b
 }
 
 // nesKey passes the PC keyboard to an NES game: arrows the d-pad, X A, Z

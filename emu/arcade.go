@@ -1,0 +1,157 @@
+package emu
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"leapemu/systems/arcade"
+	"leapemu/systems/lf2000"
+)
+
+// arcadeCore is a running arcade board on emu.FrameCore.
+type arcadeCore struct {
+	g arcade.Game
+
+	mu    sync.Mutex
+	keys  map[string]bool // keyboard, by control name
+	pad   uint32          // the PC controller (player 1)
+	padOn bool
+	pad2  uint32 // a second PC controller: player 2
+	coin  int    // frames the coin switch stays closed
+}
+
+// arcadeControls are the controls by name: joystick, buttons 1-6, start,
+// and the coin and service switches.
+var arcadeControls = map[string]uint32{
+	"up": arcade.InUp, "down": arcade.InDown, "left": arcade.InLeft, "right": arcade.InRight,
+	"b1": arcade.InB1, "b2": arcade.InB2, "b3": arcade.InB3, "b4": arcade.InB4,
+	"b5": arcade.InB5, "b6": arcade.InB6, "start": arcade.InStart,
+}
+
+// ArcadeGameOK reports whether path is a ROM set Hopper knows (a .zip
+// named after the game, as in the public ROM set lists).
+func ArcadeGameOK(path string) bool {
+	if !strings.EqualFold(filepath.Ext(path), ".zip") {
+		return false
+	}
+	return arcade.Lookup(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))) != nil
+}
+
+// ArcadeTitle is the game's name for a ROM set's zip, or "".
+func ArcadeTitle(path string) string {
+	if s := arcade.Lookup(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))); s != nil {
+		return s.Title + " (" + s.Year + ")"
+	}
+	return ""
+}
+
+// StartArcade turns on the board for the ROM set at path.
+func StartArcade(path string) (*Session, error) {
+	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	set := arcade.Lookup(name)
+	if set == nil {
+		return nil, errors.New(name + ".zip is not an arcade game Hopper knows yet")
+	}
+	rs, err := set.Load(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	g, err := set.New(rs, set.Dips)
+	if err != nil {
+		return nil, err
+	}
+	core := &arcadeCore{g: g, keys: map[string]bool{}}
+	s := StartFrameCore(core, set.Title)
+	s.arcade = core
+	return s, nil
+}
+
+func (c *arcadeCore) RunFrame() {
+	c.mu.Lock()
+	var in arcade.Input
+	for k, on := range c.keys {
+		if !on {
+			continue
+		}
+		switch k {
+		case "coin":
+			c.coin = 6
+		case "coin2":
+			in.Coin2 = true
+		case "service":
+			in.Svc = true
+		case "start2":
+			in.P2 |= arcade.InStart
+		default:
+			in.P1 |= arcadeControls[k]
+		}
+	}
+	if c.padOn {
+		in.P1 |= c.pad &^ (1 << 31)
+		if c.pad&(1<<31) != 0 {
+			c.coin = 6
+		}
+	}
+	in.P2 |= c.pad2 &^ (1 << 31)
+	if c.coin > 0 {
+		// a coin closes the switch for a few frames, as a real one falls
+		in.Coin1 = true
+		c.coin--
+	}
+	c.mu.Unlock()
+	c.g.RunFrame(in)
+}
+
+func (c *arcadeCore) TakeAudio() []byte                    { return c.g.TakeAudio() }
+func (c *arcadeCore) Screen(dst []byte) ([]byte, int, int) { return c.g.Screen(dst) }
+func (c *arcadeCore) Touch(x, y int, down bool)            {}
+func (c *arcadeCore) Keep()                                {}
+
+// Button: the play bar's arrows are the joystick, and Home inserts a coin.
+func (c *arcadeCore) Button(b lf2000.Button, down bool) {
+	n := map[lf2000.Button]string{lf2000.BtnUp: "up", lf2000.BtnDown: "down", lf2000.BtnLeft: "left",
+		lf2000.BtnRight: "right", lf2000.BtnHome: "coin"}[b]
+	if n != "" {
+		c.mu.Lock()
+		c.keys[n] = down
+		c.mu.Unlock()
+	}
+}
+
+// IsArcade reports whether this session is an arcade board.
+func (s *Session) IsArcade() bool { return s.arcade != nil }
+
+// ArcadeKey presses or lets go of a control by name: "up", "down",
+// "left", "right", "b1"-"b6", "start", "start2", "coin", "coin2",
+// "service".
+func (s *Session) ArcadeKey(name string, down bool) {
+	if s.arcade == nil {
+		return
+	}
+	s.arcade.mu.Lock()
+	s.arcade.keys[name] = down
+	s.arcade.mu.Unlock()
+}
+
+// ArcadePad sets player 1's controls from the PC controller (arcade.In*
+// bits; bit 31 is the coin).
+func (s *Session) ArcadePad(on bool, bits uint32) {
+	if s.arcade == nil {
+		return
+	}
+	s.arcade.mu.Lock()
+	s.arcade.padOn, s.arcade.pad = on, bits
+	s.arcade.mu.Unlock()
+}
+
+// ArcadePad2 sets player 2's controls from another PC controller.
+func (s *Session) ArcadePad2(bits uint32) {
+	if s.arcade == nil {
+		return
+	}
+	s.arcade.mu.Lock()
+	s.arcade.pad2 = bits
+	s.arcade.mu.Unlock()
+}

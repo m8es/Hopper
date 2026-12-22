@@ -123,6 +123,7 @@ type Session struct {
 	n64      *n64Core      // set when the session is a Nintendo 64
 	nes      *nesCore      // set when the session is an NES
 	snes     *snesCore     // set when the session is a Super Nintendo
+	arcade   *arcadeCore   // set when the session is an arcade board
 	pico     *picoCore     // set when the session is a Sega Pico
 	lst      *leapsterCore // set when the session is a Leapster
 	zp       *zippityCore  // set when the session is a Zippity
