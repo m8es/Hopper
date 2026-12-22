@@ -276,6 +276,7 @@ type r3dView struct {
 	sunClamp               bool
 	fogCol                 [3]float32 // the fog colour times its ambient level
 	fogStart, fogDens      float32
+	spot                   *r3dSpot
 	planes                 [8]float32
 	matBase                uint32
 	lod                    uint32
@@ -313,6 +314,7 @@ type r3dPoly struct {
 	level                   int
 	fogI, fogStart, fogDens float32 // fog: intensity (per polygon), start and density
 	fogCol                  [3]float32
+	spot                    *r3dSpot
 }
 
 // render3D draws the scene into r.frameBuf (cover marks drawn pixels).
@@ -383,7 +385,26 @@ func (g *model3) drawViewport(addr uint32) {
 	vp.sun = [3]float32{cf(5), -cf(6), -cf(4)}
 	vp.sunI = min(max(cf(7), 0), 1)
 	vp.amb = float32(cw(0x24)>>8&0xFF) / 255
+	spotCols := [8][3]float32{{0, 0, 0}, {0, 0, 1}, {0, 1, 0}, {0, 1, 1}, {1, 0, 0}, {1, 0, 1}, {1, 1, 0}, {1, 1, 1}}
+	vp.spot = &r3dSpot{
+		col:    spotCols[cw(0x20)>>11&7],
+		fogCol: spotCols[cw(0x20)>>8&7],
+		cx:     float32(int16(cw(0x1E))) / 8,
+		cy:     float32(int16(cw(0x1D))) / 8,
+		rx:     float32(math.Round(2047 / float64(max(1, cw(0x1E)>>16)))),
+		ry:     float32(math.Round(2047 / float64(max(1, cw(0x1D)>>16)))),
+		start:  1 / cf(0x21),
+		extent: cf(0x1F),
+		fogAtt: float32(cw(0x24)>>16&0xFF) / 255,
+		fogRaw: [3]float32{},
+	}
+	if vp.spot.col == [3]float32{} && vp.spot.fogCol == [3]float32{} {
+		vp.spot = nil
+	}
 	fc := cw(0x22)
+	if vp.spot != nil {
+		vp.spot.fogRaw = [3]float32{float32(fc>>16&0xFF) / 255, float32(fc>>8&0xFF) / 255, float32(fc&0xFF) / 255}
+	}
 	fa := float32(cw(0x25)>>16&0xFF) / 255
 	vp.fogCol = [3]float32{float32(fc>>16&0xFF) / 255 * fa, float32(fc>>8&0xFF) / 255 * fa, float32(fc&0xFF) / 255 * fa}
 	vp.fogDens = float32(math.Abs(float64(cf(0x23))))
@@ -396,7 +417,7 @@ func (g *model3) drawViewport(addr uint32) {
 	vp.matBase = cw(0x16) & 0xFFFFFF
 	vp.lod = cw(0x17) & 0xFFFFFF
 	if r3dVPLog != nil {
-		r3dVPLog(addr, cw(0), vp.x, vp.y, vp.w, vp.h, vp.l, vp.r, vp.t, vp.b)
+		r3dVPLog(addr, cw(0x20), vp.x, vp.y, vp.w, vp.h, vp.l, vp.r, vp.t, vp.b)
 	}
 	vp.minX = max(0, int(vp.x))
 	vp.minY = max(0, int(vp.y))
@@ -682,6 +703,7 @@ func (g *model3) drawModel(vp *r3dView, addr uint32, m *mat4, at r3dAttr) {
 		p.opaque = p.col[3] >= 0.999 && !p.texA && !p.alphaT
 		p.fogI = float32(h6>>11&0x1F) / 16
 		p.fogCol, p.fogStart, p.fogDens = vp.fogCol, vp.fogStart, vp.fogDens
+		p.spot = vp.spot
 
 		fn := [3]float32{
 			float32(int32(h1)>>8) / 4194304,
@@ -940,6 +962,16 @@ func (r *real3d) raster(t *r3dTri, y0, y1 int) {
 			cg := (w0*a.g + w1*b.g + w2*c.g) * z
 			cb := (w0*a.b + w1*b.b + w2*c.b) * z
 			ca := p.col[3]
+			var fogLobe float32
+			if sp := p.spot; sp != nil {
+				var lobe float32
+				lobe, fogLobe = sp.lobe(float32(x)+0.5, float32(y)+0.5, z)
+				if p.light && lobe > 0 {
+					cr += p.col[0] * sp.col[0] * lobe
+					cg += p.col[1] * sp.col[1] * lobe
+					cb += p.col[2] * sp.col[2] * lobe
+				}
+			}
 			if p.tex {
 				u := (w0*a.uw + w1*b.uw + w2*c.uw) * z
 				v := (w0*a.vw + w1*b.vw + w2*c.vw) * z
@@ -964,9 +996,15 @@ func (r *real3d) raster(t *r3dTri, y0, y1 int) {
 			cr, cg, cb = min(max(cr, 0), 1), min(max(cg, 0), 1), min(max(cb, 0), 1)
 			if p.fogI > 0 {
 				f := p.fogI * min(max(p.fogStart+z*p.fogDens, 0), 1)
-				cr += (p.fogCol[0] - cr) * f
-				cg += (p.fogCol[1] - cg) * f
-				cb += (p.fogCol[2] - cb) * f
+				fc := p.fogCol
+				if sp := p.spot; sp != nil && fogLobe > 0 { // the spotlight on the fog
+					for k := range fc {
+						fc[k] += sp.fogCol[k] * sp.fogAtt * sp.fogRaw[k] * fogLobe
+					}
+				}
+				cr += (fc[0] - cr) * f
+				cg += (fc[1] - cg) * f
+				cb += (fc[2] - cb) * f
 			}
 			if ca < 0.999 && r.cover[o] {
 				old := r.frameBuf[o]
@@ -986,6 +1024,33 @@ func (r *real3d) raster(t *r3dTri, y0, y1 int) {
 			r.cover[o] = true
 		}
 	}
+}
+
+// r3dSpot is a viewport's spotlight: an ellipse on the screen (centre and
+// radii in pixels), lit from start on with an inverse-square falloff over
+// extent, in a colour; it also lights the fog.
+type r3dSpot struct {
+	col, fogCol, fogRaw [3]float32
+	cx, cy, rx, ry      float32
+	start, extent       float32
+	fogAtt              float32
+}
+
+// lobe is the spotlight's strength at screen (x, y) and distance z, for
+// light and for fog.
+func (sp *r3dSpot) lobe(x, y, z float32) (light, fog float32) {
+	dx, dy := (x-sp.cx)/sp.rx, (y-sp.cy)/sp.ry
+	e := max(0, 1-(dx*dx+dy*dy))
+	if e == 0 || z < sp.start {
+		return 0, 0
+	}
+	if sp.extent != 0 {
+		ext := float32(math.Abs(float64(sp.extent)))
+		d := min(sp.start+ext-z, 0)
+		q := d/(1+ext) - 1
+		light = e / (q * q)
+	}
+	return light, e
 }
 
 // r3dVPLog sees each viewport drawn (debugging).
