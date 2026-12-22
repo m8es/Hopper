@@ -101,11 +101,16 @@ type model3 struct {
 	cullHi [0x100000]byte
 	poly   [0x400000]byte
 
-	pciAddr uint32
-	jtag    *jtag
-	crypt   *crypt5881
-	r3d     *real3d
-	drawn   bool // the 3D of this frame is drawn
+	pciAddr  uint32
+	jtag     *jtag
+	crypt    *crypt5881
+	r3d      *real3d
+	snd      *m3sound
+	sndFrac  float64
+	sndHold  uint64 // the sound interrupt stays off until this instruction count
+	uartMode bool   // the USART's next control write is a mode byte
+	uartTx   bool
+	drawn    bool // the 3D of this frame is drawn
 
 	idleLoops, notIdle []uint32
 	adcCh              uint8
@@ -125,7 +130,12 @@ type model3 struct {
 
 func newModel3(rs Regions, key uint32) (Game, error) {
 	g := &model3{ram: make([]byte, 8<<20), crom: rs["crom"], vrom: rs["vrom"]}
+	g.uartMode = true
 	g.r3d = newReal3D()
+	g.snd = newM3Sound(rs["sndcpu"], rs["samples"])
+	if len(rs["mpegcpu"]) > 0 {
+		g.snd.dsb = newM3DSB(rs["mpegcpu"], rs["mpeg"])
+	}
 	g.crypt = &crypt5881{key: key, read: func(a uint32) uint16 {
 		if a < 0x8000 {
 			return uint16(binary.BigEndian.Uint32(g.secRAM[a*4:]) >> 16)
@@ -251,8 +261,11 @@ func (g *model3) Read8(a uint32) uint8 {
 		return g.secRAM[a&0x1FFFF]
 	case m3io(a, 0x14): // real-time clock
 		return g.rtc(a >> 2 & 0xF)
-	case m3io(a, 0x08): // sound board: the command FIFO is always ready
+	case m3io(a, 0x08): // sound board USART: status (DSR, TxEMPTY, TxRDY)
 		if a&7 == 4 {
+			if g.sndHold == 0 {
+				return 0x85
+			}
 			return 0x80
 		}
 		return 0
@@ -306,6 +319,23 @@ func (g *model3) Write8(a uint32, v uint8) {
 			if v == 0xC0 {
 				g.driveReady = true
 			}
+		}
+	case m3io(a, 0x08): // the sound board's MIDI port: an i8251 USART
+		switch a & 0xF {
+		case 0: // data: straight to the sound board; the USART is ready
+			// again (the sound interrupt) shortly after
+			g.snd.midi(v)
+			g.sndHold = g.cpu.Cycles + 500
+			g.soundIRQ()
+		case 4: // mode, then commands (bit 0 transmit enable, bit 6 reset)
+			if g.uartMode {
+				g.uartMode = false
+			} else if v&0x40 != 0 {
+				g.uartMode = true
+			} else {
+				g.uartTx = v&1 != 0
+			}
+			g.soundIRQ()
 		}
 	case m3io(a, 0x0C) || m3io(a, 0x0D):
 		g.backup[a&0x1FFFF] = v
@@ -592,14 +622,24 @@ func (g *model3) RunFrame(in Input) {
 	for i := 0; i < per; {
 		if g.stepHook != nil {
 			g.stepHook()
-		} else if i&255 == 0 && g.cpu.MSR&0x8000 != 0 && !g.cpu.IRQ && g.idle(g.cpu.PC) {
-			// a poll loop with interrupts on: nothing changes until the
-			// next interrupt or the ping-pong flip
-			next := per
-			if i <= flip {
-				next = flip
+		} else if i&255 == 0 {
+			if g.sndHold > 0 && g.cpu.Cycles >= g.sndHold {
+				g.sndHold = 0
+				g.soundIRQ()
 			}
-			i += g.cpu.Idle(next - i)
+			if g.cpu.MSR&0x8000 != 0 && !g.cpu.IRQ && g.idle(g.cpu.PC) {
+				// a poll loop with interrupts on: nothing changes until
+				// the next interrupt, the ping-pong flip or the sound
+				// port's ready
+				next := per
+				if i <= flip {
+					next = flip
+				}
+				if g.sndHold > 0 {
+					next = min(next, i+int(g.sndHold-g.cpu.Cycles)+1)
+				}
+				i += g.cpu.Idle(max(next-i, 0))
+			}
 		}
 		if i >= per {
 			break
@@ -614,7 +654,21 @@ func (g *model3) RunFrame(in Input) {
 	g.updateIRQ()
 	g.r3d.flushFIFO()
 	g.drawn = false
+	g.sndFrac += m3SndRate / m3FPS
+	n := int(g.sndFrac)
+	g.sndFrac -= float64(n)
+	g.snd.run(n)
 	g.frames++
+}
+
+// soundIRQ: the sound interrupt is the USART ready to transmit.
+func (g *model3) soundIRQ() {
+	if g.uartTx && g.sndHold == 0 {
+		g.irqSt |= m3IrqSnd
+	} else {
+		g.irqSt &^= m3IrqSnd
+	}
+	g.updateIRQ()
 }
 
 // idle reports whether pc is in a poll loop (remembering the loops seen).
@@ -641,7 +695,7 @@ func (g *model3) idle(pc uint32) bool {
 	return false
 }
 
-func (g *model3) TakeAudio() []byte { return nil }
+func (g *model3) TakeAudio() []byte { return g.snd.take() }
 
 // Screen draws the tile generator's four layers (the 3D is still to
 // come): each pair (A/A', B/B') chosen per 32 pixels by the stencil mask,

@@ -120,3 +120,6 @@ Haywood (BSD-3-Clause). Its licence:
 > SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
 > ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 > ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The MPEG-1 audio Layer I/II decoder for Model 3 music (systems/arcade/mp2.go) follows the method and tables of
+minimp3 by lieff (https://github.com/lieff/minimp3), which its authors dedicated to the public domain (CC0).
