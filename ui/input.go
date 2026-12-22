@@ -743,6 +743,7 @@ func (a *App) PadState(in PadInput) {
 		// the controller is the cabinet's: it plays the game directly
 		if a.PlayOpen {
 			s.ArcadePad(in.Connected, arcadePadButtons(in))
+			s.ArcadeStick(in.LX, in.LY)
 		} else {
 			s.ArcadePad(false, 0)
 		}
@@ -1853,7 +1854,7 @@ func (a *App) arcadeKey(vk uint32, down bool) bool {
 	}
 	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
 		'Z': "b1", 'X': "b2", 'C': "b3", 'A': "b4", 'S': "b5", 'D': "b6",
-		'1': "start", 0x0d: "start", '2': "start2", '5': "coin", 0x08: "coin", '6': "coin2", '9': "service"}[vk]
+		'1': "start", 0x0d: "start", '2': "start2", '5': "coin", 0x08: "coin", '6': "coin2", '9': "service", 0x71: "test"}[vk]
 	if name == "" {
 		return false
 	}

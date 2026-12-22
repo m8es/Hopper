@@ -99,12 +99,17 @@ type model3 struct {
 	// Real3D memories (kept for the renderer to come)
 	cullLo [0x400000]byte
 	cullHi [0x100000]byte
-	poly   [0x100000]byte
+	poly   [0x400000]byte
 
 	pciAddr uint32
 	jtag    *jtag
 	crypt   *crypt5881
-	eeprom  *eeprom93c46
+	r3d     *real3d
+	drawn   bool // the 3D of this frame is drawn
+
+	idleLoops, notIdle []uint32
+	adcCh              uint8
+	eeprom             *eeprom93c46
 
 	pingPong bool // the Real3D's double-buffer bit, flipped every frame
 
@@ -120,6 +125,7 @@ type model3 struct {
 
 func newModel3(rs Regions, key uint32) (Game, error) {
 	g := &model3{ram: make([]byte, 8<<20), crom: rs["crom"], vrom: rs["vrom"]}
+	g.r3d = newReal3D()
 	g.crypt = &crypt5881{key: key, read: func(a uint32) uint16 {
 		if a < 0x8000 {
 			return uint16(binary.BigEndian.Uint32(g.secRAM[a*4:]) >> 16)
@@ -143,6 +149,24 @@ func (g *model3) setBank(v byte) {
 	} else {
 		g.bank = nil
 	}
+	if g.cpu != nil {
+		g.cpu.FlushPages()
+	}
+}
+
+// Page gives the PowerPC plain memory pages: RAM and the program ROM.
+func (g *model3) Page(pa uint32) []byte {
+	switch {
+	case pa < 0x800000:
+		return g.ram[pa : pa+4096]
+	case pa >= 0xFF800000:
+		o := pa & 0x7FFFFF
+		return g.crom[o : o+4096]
+	case pa >= 0xFF000000 && g.bank != nil:
+		o := pa & 0x7FFFFF
+		return g.bank[o : o+4096]
+	}
+	return nil
 }
 
 func (g *model3) FrameRate() float64 { return m3FPS }
@@ -210,8 +234,8 @@ func (g *model3) Read8(a uint32) uint8 {
 		return g.cullLo[a&0x3FFFFF]
 	case a >= 0x8E000000 && a < 0x8E100000:
 		return g.cullHi[a&0xFFFFF]
-	case a >= 0x98000000 && a < 0x98100000:
-		return g.poly[a&0xFFFFF]
+	case a >= 0x98000000 && a < 0x98400000:
+		return g.poly[a&0x3FFFFF]
 	case m3io(a, 0x04): // controls (also mirrored at FE)
 		return g.readInput(a & 0x3F)
 	case m3io(a, 0x0C) || m3io(a, 0x0D):
@@ -259,8 +283,8 @@ func (g *model3) Write8(a uint32, v uint8) {
 		g.cullLo[a&0x3FFFFF] = v
 	case a >= 0x8E000000 && a < 0x8E100000:
 		g.cullHi[a&0xFFFFF] = v
-	case a >= 0x98000000 && a < 0x98100000:
-		g.poly[a&0xFFFFF] = v
+	case a >= 0x98000000 && a < 0x98400000:
+		g.poly[a&0x3FFFFF] = v
 	case a >= 0xC2000000 && a < 0xC2000100:
 		switch a & 0xFF {
 		case 0x0D:
@@ -275,6 +299,8 @@ func (g *model3) Write8(a uint32, v uint8) {
 		case 0:
 			g.inBank = v
 			g.eeprom.write(v&0x40 != 0, v&0x80 != 0, v&0x20 != 0)
+		case 0x3C:
+			g.adcCh = v & 7
 		case 0x10: // commands to the force-feedback board
 			g.driveOut = v
 			if v == 0xC0 {
@@ -308,6 +334,18 @@ func (g *model3) Write32(a uint32, v uint32) {
 		return
 	case a >= 0xC2000000 && a < 0xC2000100:
 		g.dmaWrite32(a&0xFF, bits.ReverseBytes32(v))
+		return
+	case a>>24 == 0x88: // the Real3D command port: the frame is ready
+		g.r3d.cmd = true
+		g.r3d.flushFIFO()
+		return
+	case a>>24 == 0x90:
+		g.texturePort(bits.ReverseBytes32(v))
+		return
+	case a >= 0x94000000 && a < 0x94100000:
+		if len(g.r3d.fifo) < 0x40000 {
+			g.r3d.fifo = append(g.r3d.fifo, bits.ReverseBytes32(v))
+		}
 		return
 	case a >= 0xF1000000 && a < 0xF1200000:
 		if g.tgWord(a) != nil {
@@ -505,6 +543,7 @@ func (g *model3) readInput(r uint32) uint8 {
 		if g.inBank&1 == 0 {
 			clr(&d, in.Coin1, 0)
 			clr(&d, in.Coin2, 1)
+			clr(&d, in.Test, 2)
 			clr(&d, in.Svc, 3)
 			clr(&d, in.P1&InStart != 0, 4)
 			clr(&d, in.P2&InStart != 0, 5)
@@ -521,11 +560,24 @@ func (g *model3) readInput(r uint32) uint8 {
 		return g.driveOut
 	case 0x18:
 		return 0x7F
+	case 0x3C: // the ADC: channel 0 the stick's Y, 1 its X, in turn
+		x, y := in.Analog()
+		ch := g.adcCh & 7
+		g.adcCh++
+		switch ch {
+		case 0:
+			return y
+		case 1:
+			return x
+		}
+		return 0
 	case 0x08:
 		// Star Wars Trilogy: event button G20, trigger G25
 		d := uint8(0xFF)
-		clr(&d, in.P1&InB2 != 0, 0)
-		clr(&d, in.P1&InB1 != 0, 5)
+		clr(&d, in.P1&InB1 != 0, 5) // trigger 1
+		clr(&d, in.P1&InB3 != 0, 4) // trigger 2
+		clr(&d, in.P1&InB2 != 0, 0) // event 1
+		clr(&d, in.P1&InB4 != 0, 1) // event 2
 		return d
 	}
 	return 0xFF
@@ -536,18 +588,57 @@ func (g *model3) readInput(r uint32) uint8 {
 func (g *model3) RunFrame(in Input) {
 	g.in = in
 	per := int(m3Clock / 2 / 57) // the 603e retires about an instruction every other clock here
-	for i := 0; i < per; i++ {
+	flip := per * 2 / 3
+	for i := 0; i < per; {
 		if g.stepHook != nil {
 			g.stepHook()
+		} else if i&255 == 0 && g.cpu.MSR&0x8000 != 0 && !g.cpu.IRQ && g.idle(g.cpu.PC) {
+			// a poll loop with interrupts on: nothing changes until the
+			// next interrupt or the ping-pong flip
+			next := per
+			if i <= flip {
+				next = flip
+			}
+			i += g.cpu.Idle(next - i)
+		}
+		if i >= per {
+			break
 		}
 		g.cpu.Step()
-		if i == per*2/3 {
+		if i == flip {
 			g.pingPong = !g.pingPong
 		}
+		i++
 	}
 	g.irqSt |= m3IrqVBL
 	g.updateIRQ()
+	g.r3d.flushFIFO()
+	g.drawn = false
 	g.frames++
+}
+
+// idle reports whether pc is in a poll loop (remembering the loops seen).
+func (g *model3) idle(pc uint32) bool {
+	for _, l := range g.idleLoops {
+		if pc-l <= 8 {
+			return true
+		}
+	}
+	for _, l := range g.notIdle {
+		if pc == l {
+			return false
+		}
+	}
+	for _, start := range []uint32{pc, pc - 4, pc - 8} {
+		if g.cpu.WaitLoop(start) {
+			g.idleLoops = append(g.idleLoops, start)
+			return true
+		}
+	}
+	if len(g.notIdle) < 256 {
+		g.notIdle = append(g.notIdle, pc)
+	}
+	return false
 }
 
 func (g *model3) TakeAudio() []byte { return nil }
@@ -564,8 +655,28 @@ func (g *model3) Screen(dst []byte) ([]byte, int, int) {
 	for i := 0; i < n; i += 4 {
 		dst[i], dst[i+1], dst[i+2], dst[i+3] = 0, 0, 0, 255
 	}
+	if !g.drawn {
+		g.render3D()
+		g.drawn = true
+	}
 	ctl := g.tgReg[0x20/4]
-	for pair := 1; pair >= 0; pair-- { // B/B', then A/A' on top
+	g.drawLayers(dst, ctl, false)
+	r := g.r3d
+	for i, c := range r.cover {
+		if c {
+			v := r.frameBuf[i]
+			dst[i*4], dst[i*4+1], dst[i*4+2] = byte(v), byte(v>>8), byte(v>>16)
+		}
+	}
+	g.drawLayers(dst, ctl, true)
+	return dst, m3W, m3H
+}
+
+// drawLayers draws the tile generator layers below (or above) the 3D: each
+// pair (A/A', B/B') chosen per 32 pixels by the stencil mask, B under A.
+// Register 20 bits 8-11 put layers A, A', B and B' above the 3D.
+func (g *model3) drawLayers(dst []byte, ctl uint32, above bool) {
+	for pair := 1; pair >= 0; pair-- {
 		for y := 0; y < m3H; y++ {
 			mask := g.tgVRAM[0xF7000/4+y]
 			if pair == 1 {
@@ -581,6 +692,9 @@ func (g *model3) Screen(dst []byte) ([]byte, int, int) {
 				if mask>>(15-bit)&1 != 0 {
 					layer = pair * 2
 				}
+				if (ctl>>(8+layer)&1 != 0) != above {
+					continue
+				}
 				c, ok := g.tgPixel(layer, x, y, ctl)
 				if !ok {
 					continue
@@ -590,7 +704,6 @@ func (g *model3) Screen(dst []byte) ([]byte, int, int) {
 			}
 		}
 	}
-	return dst, m3W, m3H
 }
 
 // tgPixel is layer l's colour at screen (x, y), or false if transparent

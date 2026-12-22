@@ -18,8 +18,9 @@ type arcadeCore struct {
 	keys  map[string]bool // keyboard, by control name
 	pad   uint32          // the PC controller (player 1)
 	padOn bool
-	pad2  uint32 // a second PC controller: player 2
-	coin  int    // frames the coin switch stays closed
+	pad2  uint32   // a second PC controller: player 2
+	stick [2]int16 // the PC controller's left stick (x, y up)
+	coin  int      // frames the coin switch stays closed
 }
 
 // arcadeControls are the controls by name: joystick, buttons 1-6, start,
@@ -82,6 +83,8 @@ func (c *arcadeCore) RunFrame() {
 			in.Coin2 = true
 		case "service":
 			in.Svc = true
+		case "test":
+			in.Test = true
 		case "start2":
 			in.P2 |= arcade.InStart
 		default:
@@ -89,6 +92,10 @@ func (c *arcadeCore) RunFrame() {
 		}
 	}
 	if c.padOn {
+		const dead = 3000
+		if x, y := c.stick[0], c.stick[1]; x > dead || x < -dead || y > dead || y < -dead {
+			in.Stick, in.StickX, in.StickY = true, x, y
+		}
 		in.P1 |= c.pad &^ (1 << 31)
 		if c.pad&(1<<31) != 0 {
 			c.coin = 6
@@ -143,6 +150,17 @@ func (s *Session) ArcadePad(on bool, bits uint32) {
 	}
 	s.arcade.mu.Lock()
 	s.arcade.padOn, s.arcade.pad = on, bits
+	s.arcade.mu.Unlock()
+}
+
+// ArcadeStick passes the PC controller's left stick (up is positive y) to
+// games with an analog stick.
+func (s *Session) ArcadeStick(x, y int16) {
+	if s.arcade == nil {
+		return
+	}
+	s.arcade.mu.Lock()
+	s.arcade.stick = [2]int16{x, y}
 	s.arcade.mu.Unlock()
 }
 

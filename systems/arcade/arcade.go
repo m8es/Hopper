@@ -21,6 +21,35 @@ type Input struct {
 	Coin1  bool
 	Coin2  bool
 	Svc    bool // the service (free credit) button
+	Test   bool // the test (operator menu) button
+
+	// Stick is player 1's analog stick when one is held (StickX right,
+	// StickY up, -32768..32767); otherwise games with an analog stick
+	// read the joystick directions as full deflection.
+	Stick          bool
+	StickX, StickY int16
+}
+
+// Analog is player 1's stick as two 8-bit readings centred on 0x80 (x
+// right, y up), from the analog stick or the joystick directions.
+func (in Input) Analog() (x, y uint8) {
+	if in.Stick {
+		return uint8((int(in.StickX) + 32768) >> 8), uint8((int(in.StickY) + 32768) >> 8)
+	}
+	x, y = 0x80, 0x80
+	switch {
+	case in.P1&InLeft != 0:
+		x = 0x00
+	case in.P1&InRight != 0:
+		x = 0xFF
+	}
+	switch {
+	case in.P1&InDown != 0:
+		y = 0x00
+	case in.P1&InUp != 0:
+		y = 0xFF
+	}
+	return
 }
 
 // Player control bits.

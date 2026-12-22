@@ -299,8 +299,10 @@ func (c *CPU) op31(insn, cur uint32) {
 		c.R[rd] = c.SR[b>>28]
 	case 210: // mtsr
 		c.SR[ra&15] = c.R[rd]
+		c.gen++
 	case 242: // mtsrin
 		c.SR[b>>28] = c.R[rd]
+		c.gen++
 	case 1014: // dcbz: zeroes the 32-byte cache block
 		ea := idx() &^ 31
 		for i := uint32(0); i < 32; i += 8 {
@@ -310,7 +312,8 @@ func (c *CPU) op31(insn, cur uint32) {
 		}
 	case 54, 86, 246, 278, 470, 982, 598, 854, 306, 370, 978, 1010, 566:
 		// dcbst dcbf dcbtst dcbt dcbi icbi sync eieio tlbie tlbia tlbld
-		// tlbli tlbsync: no caches or TLB to keep
+		// tlbli tlbsync: no caches to keep; the translation caches go
+		c.gen++
 	case 310, 438: // eciwx, ecowx: external control, not wired
 	default:
 		c.illegal(cur)
@@ -448,6 +451,9 @@ func (c *CPU) mtspr(n, v uint32) {
 	case sprPVR:
 	default:
 		c.SPR[n&1023] = v
+		if n >= 528 && n <= 543 || n == 25 { // BATs, SDR1
+			c.gen++
+		}
 	}
 }
 

@@ -1,0 +1,1009 @@
+package arcade
+
+import (
+	"encoding/binary"
+	"math"
+)
+
+// The Real3D Pro-1000 (Model 3 Step 2.x), drawn in software. The games
+// build a scene graph in culling RAM: viewport nodes (from culling address
+// 800000) link culling nodes, which carry a matrix or translation and link
+// further nodes, pointer lists or models; models are lists of polygons in
+// polygon RAM or VROM. Textures sit in an 8 MB texture RAM of two
+// 2048x1024 16-bit sheets, uploaded through the texture FIFO (94000000) or
+// from VROM through the texture port (90000000).
+//
+// Memory words are kept as the Real3D sees them: the PowerPC's words with
+// their bytes reversed, so culling and polygon RAM (stored as written) and
+// VROM are read little-endian.
+
+const (
+	r3dTexW = 2048
+	r3dTexH = 2048 // two 1024-line sheets
+)
+
+type real3d struct {
+	tex      []uint16 // texture RAM, row-major, sheet 1 below sheet 0
+	fifo     []uint32
+	port     [2]uint32
+	portN    int
+	cmd      bool // the command port was written this frame
+	frameBuf []uint32
+	depth    []float32
+	cover    []bool // pixels the 3D drew
+}
+
+func newReal3D() *real3d {
+	return &real3d{
+		tex:      make([]uint16, r3dTexW*r3dTexH),
+		frameBuf: make([]uint32, m3W*m3H),
+		depth:    make([]float32, m3W*m3H),
+		cover:    make([]bool, m3W*m3H),
+	}
+}
+
+// Words of the Real3D memories by word address.
+
+func (g *model3) cullWord(a uint32) (uint32, bool) {
+	a &= 0xFFFFFF
+	switch {
+	case a >= 0x800000 && a < 0x840000:
+		return binary.LittleEndian.Uint32(g.cullHi[(a&0x3FFFF)*4:]), true
+	case a < 0x100000:
+		return binary.LittleEndian.Uint32(g.cullLo[a*4:]), true
+	}
+	return 0, false
+}
+
+func (g *model3) cullFloat(a uint32) float32 {
+	w, _ := g.cullWord(a)
+	return math.Float32frombits(w)
+}
+
+func (g *model3) modelWord(a uint32) uint32 {
+	a &= 0xFFFFFF
+	if a < 0x100000 {
+		return binary.LittleEndian.Uint32(g.poly[a*4:])
+	}
+	if o := int(a) * 4; o+4 <= len(g.vrom) {
+		return binary.LittleEndian.Uint32(g.vrom[o:])
+	}
+	return 0
+}
+
+// Textures.
+
+var (
+	mipXBase   = []int{0, 1024, 1536, 1792, 1920, 1984, 2016, 2032, 2040, 2044, 2046, 2047}
+	mipYBase   = []int{0, 512, 768, 896, 960, 992, 1008, 1016, 1020, 1022, 1023}
+	mipDivisor = []int{1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024}
+)
+
+// The texel order within an 8x8, 8x4 or 8x2 tile.
+var (
+	decode8x8 = []int{
+		1, 0, 5, 4, 9, 8, 13, 12, 3, 2, 7, 6, 11, 10, 15, 14,
+		17, 16, 21, 20, 25, 24, 29, 28, 19, 18, 23, 22, 27, 26, 31, 30,
+		33, 32, 37, 36, 41, 40, 45, 44, 35, 34, 39, 38, 43, 42, 47, 46,
+		49, 48, 53, 52, 57, 56, 61, 60, 51, 50, 55, 54, 59, 58, 63, 62}
+	decode8x4 = []int{1, 0, 5, 4, 3, 2, 7, 6, 9, 8, 13, 12, 11, 10, 15, 14,
+		17, 16, 21, 20, 19, 18, 23, 22, 25, 24, 29, 28, 27, 26, 31, 30}
+	decode8x2 = []int{1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14}
+)
+
+// storeTexture writes one level of a texture from src (16-bit words) and
+// returns how many words it used.
+func (r *real3d) storeTexture(x0, y0, w, h int, src func(i int) uint16, sixteen, lsb, msb bool) int {
+	tx, ty := min(8, w), min(8, h)
+	var dec []int
+	switch tx {
+	case 8:
+		dec = decode8x8
+	case 4:
+		dec = decode8x4
+	case 2:
+		dec = decode8x2
+	default:
+		return 0
+	}
+	used := 0
+	if sixteen {
+		for y := y0; y < y0+h; y += ty {
+			for x := x0; x < x0+w; x += tx {
+				for yy := 0; yy < ty; yy++ {
+					row := ((y + yy) & (r3dTexH - 1)) * r3dTexW
+					for xx := 0; xx < tx; xx++ {
+						r.tex[row+(x+xx)&(r3dTexW-1)] = src(used + dec[yy*tx+xx])
+					}
+				}
+				used += tx * ty
+			}
+		}
+		return used
+	}
+	sel := 0
+	if lsb {
+		sel |= 1
+	}
+	if msb {
+		sel |= 2
+	}
+	keep := [4]uint16{0xFFFF, 0xFF00, 0x00FF, 0}[sel]
+	step := max(1, tx*ty/2)
+	for y := y0; y < y0+h; y += ty {
+		for x := x0; x < x0+w; x += tx {
+			if sel != 0 {
+				for yy := 0; yy < ty; yy++ {
+					row := ((y + yy) & (r3dTexH - 1)) * r3dTexW
+					for xx := 0; xx < tx; xx++ {
+						i := row + (x+xx)&(r3dTexW-1)
+						shift := 8 * ((xx & 1) ^ 1)
+						idx := (yy^1)*tx + (xx ^ 1) - (tx & 1)
+						t := src(used+dec[idx]/2) >> shift & 0xFF
+						t |= t << 8
+						r.tex[i] = r.tex[i]&keep | t&^keep
+					}
+				}
+			}
+			used += step
+		}
+	}
+	return used
+}
+
+// upload stores a texture (and its mipmaps) described by header.
+func (r *real3d) upload(header uint32, src func(i int) uint16) {
+	x := 32 * int(header&0x3F)
+	y := 32 * int(header>>7&0x1F)
+	page := int(header >> 20 & 1)
+	w := 32 << (header >> 14 & 7)
+	h := 32 << (header >> 17 & 7)
+	typ := header >> 24 & 0xFF
+	sixteen := header>>23&1 != 0
+	msb := header>>22&1 != 0
+	lsb := header>>21&1 != 0
+	off := 0
+	at := func(i int) uint16 { return src(off + i) }
+	switch typ {
+	case 0, 1:
+		off += r.storeTexture(x, y+page*1024, w, h, at, sixteen, lsb, msb)
+		if typ == 1 {
+			return
+		}
+		fallthrough
+	case 2:
+		for i := 1; w >= 4 && h >= 4 && i < len(mipDivisor); i++ {
+			xp := mipXBase[i] + x/mipDivisor[i]
+			yp := mipYBase[i] + y/mipDivisor[i]
+			w /= 2
+			h /= 2
+			off += r.storeTexture(xp, yp+page*1024, w, h, at, sixteen, lsb, msb)
+		}
+	}
+}
+
+// flushFIFO uploads the textures queued in the texture FIFO.
+func (r *real3d) flushFIFO() {
+	f := r.fifo
+	for i := 0; i+2 < len(f); {
+		size := (2 + int(f[i])/2) / 4
+		if size == 0 {
+			break
+		}
+		base := i + 2
+		r.upload(f[i+1], func(k int) uint16 {
+			j := base + k/2
+			if j >= len(f) {
+				return 0
+			}
+			return uint16(f[j] >> (16 * (k & 1)))
+		})
+		i += size
+	}
+	r.fifo = r.fifo[:0]
+}
+
+// texturePort takes the VROM texture port's two words: a word address
+// (in polygon RAM below 100000, else VROM) and the texture header.
+func (g *model3) texturePort(v uint32) {
+	r := g.r3d
+	r.port[r.portN] = v
+	r.portN++
+	if r.portN < 2 {
+		return
+	}
+	r.portN = 0
+	addr := r.port[0] & 0xFFFFFF
+	r.upload(r.port[1], func(k int) uint16 {
+		w := g.modelWord(addr + uint32(k/2))
+		return uint16(w >> (16 * (k & 1)))
+	})
+}
+
+// Scene graph traversal and drawing.
+
+type mat4 [16]float32 // column-major
+
+func (m *mat4) mul(n *mat4) { // m = m * n
+	var r mat4
+	for c := 0; c < 4; c++ {
+		for rr := 0; rr < 4; rr++ {
+			var s float32
+			for k := 0; k < 4; k++ {
+				s += m[k*4+rr] * n[c*4+k]
+			}
+			r[c*4+rr] = s
+		}
+	}
+	*m = r
+}
+
+func (m *mat4) apply(x, y, z float32) (float32, float32, float32) {
+	return m[0]*x + m[4]*y + m[8]*z + m[12],
+		m[1]*x + m[5]*y + m[9]*z + m[13],
+		m[2]*x + m[6]*y + m[10]*z + m[14]
+}
+
+func (m *mat4) rotate(x, y, z float32) (float32, float32, float32) {
+	return m[0]*x + m[4]*y + m[8]*z, m[1]*x + m[5]*y + m[9]*z, m[2]*x + m[6]*y + m[10]*z
+}
+
+type r3dAttr struct {
+	texX, texY, page int
+	alpha            float32
+	noCull           bool
+}
+
+type r3dView struct {
+	x, y, w, h             float32
+	l, r, t, b             float32
+	sun                    [3]float32
+	sunI, amb              float32
+	planes                 [8]float32
+	matBase                uint32
+	lod                    uint32
+	coordSys               mat4
+	colorTable             uint32
+	deferred               []r3dPoly
+	stack                  int
+	minX, minY, maxX, maxY int
+}
+
+type r3dVert struct {
+	x, y, z    float32 // view space
+	nx, ny, nz float32
+	u, v       float32 // texels
+	shade      float32
+}
+
+type r3dPoly struct {
+	v      [4]r3dVert
+	n      int
+	col    [4]float32
+	tex    bool
+	fmt    int
+	tx, ty int
+	tw, th int
+	page   int
+	wrapU  int // 0 repeat, 1 clamp, 2 mirror, 3 mirror clamp
+	wrapV  int
+	alphaT bool
+	texA   bool
+	light  bool
+	fixed  bool
+	invert bool
+	opaque bool
+	level  int
+}
+
+// render3D draws the scene into r.frameBuf (cover marks drawn pixels).
+func (g *model3) render3D() {
+	r := g.r3d
+	for i := range r.cover {
+		r.cover[i] = false
+		r.frameBuf[i] = 0
+	}
+	for pri := 0; pri < 4; pri++ {
+		for i := range r.depth {
+			r.depth[i] = 0
+		}
+		addr := uint32(0x800000)
+		for n := 0; n < 64 && addr&0xFFFFFF != 0; n++ {
+			w0, ok := g.cullWord(addr)
+			if !ok {
+				break
+			}
+			if int(w0>>3&3) == pri && w0&0x20 == 0 {
+				g.drawViewport(addr)
+			}
+			next, _ := g.cullWord(addr + 1)
+			if next == 0x01000000 {
+				break
+			}
+			addr = next
+		}
+	}
+}
+
+func (g *model3) drawViewport(addr uint32) {
+	cw := func(i uint32) uint32 { w, _ := g.cullWord(addr + i); return w }
+	cf := func(i uint32) float32 { return math.Float32frombits(cw(i)) }
+	vp := &r3dView{}
+	vp.x = float32(cw(0x1A)&0xFFFF) / 16
+	vp.y = float32(cw(0x1A)>>16) / 16
+	vp.w = float32(cw(0x14)&0xFFFF) / 4
+	vp.h = float32(cw(0x14)>>16) / 4
+	cv, cwv, io, jo := cf(8), cf(9), cf(10), cf(11)
+	if cv == 0 || cwv == 0 {
+		return
+	}
+	vp.l = (0 - jo) / cv
+	vp.r = (1 - jo) / cv
+	vp.b = -(1 - io) / cwv
+	vp.t = -(0 - io) / cwv
+	for i := range vp.planes {
+		vp.planes[i] = cf(0x0C + uint32(i))
+	}
+	vp.sun = [3]float32{cf(5), -cf(6), -cf(4)}
+	vp.sunI = min(max(cf(7), 0), 1)
+	vp.amb = float32(cw(0x24)>>8&0xFF) / 255
+	vp.matBase = cw(0x16) & 0xFFFFFF
+	vp.lod = cw(0x17) & 0xFFFFFF
+	vp.minX = max(0, int(vp.x))
+	vp.minY = max(0, int(vp.y))
+	vp.maxX = min(m3W, int(vp.x+vp.w))
+	vp.maxY = min(m3H, int(vp.y+vp.h))
+	if vp.minX >= vp.maxX || vp.minY >= vp.maxY {
+		return
+	}
+
+	// The Real3D's axes (Z, X, Y) to view space, then the coordinate
+	// system matrix (or the inverse of the camera's).
+	m := mat4{0, 0, -1, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0, 1}
+	env := cw(0x15) & 0xFFF
+	if env == 0 {
+		mm := g.r3dMatrix(vp.matBase, 0)
+		m.mul(&mm)
+		vp.coordSys = m
+	} else {
+		vp.coordSys = m
+		inv := g.r3dInverse(vp.matBase, env)
+		m.mul(&inv)
+	}
+	vp.coordSys[12], vp.coordSys[13], vp.coordSys[14], vp.coordSys[15] = 0, 0, 0, 1
+	if isSub(m[0]) && isSub(m[1]) && isSub(m[2]) {
+		return
+	}
+	g.descendPtr(vp, cw(2), m, r3dAttr{alpha: 1})
+	for i := range vp.deferred {
+		g.r3d.drawPoly(vp, &vp.deferred[i])
+	}
+}
+
+func isSub(f float32) bool {
+	b := math.Float32bits(f) & 0x7FFFFFFF
+	return b != 0 && b < 0x00800000
+}
+
+// r3dMatrix is matrix i of the matrix table (12 floats: translation,
+// then the 3x3 rows).
+func (g *model3) r3dMatrix(base, i uint32) mat4 {
+	s := func(k uint32) float32 { return g.cullFloat(base + i*12 + k) }
+	return mat4{
+		s(3), s(6), s(9), 0,
+		s(4), s(7), s(10), 0,
+		s(5), s(8), s(11), 0,
+		s(0), s(1), s(2), 1,
+	}
+}
+
+func (g *model3) r3dInverse(base, i uint32) mat4 {
+	s := func(k uint32) float32 { return g.cullFloat(base + i*12 + k) }
+	var inv mat4
+	for r := 0; r < 3; r++ {
+		for c := 0; c < 3; c++ {
+			inv[c*4+r] = s(uint32(3 + c*3 + r))
+		}
+	}
+	for r := 0; r < 3; r++ {
+		inv[12+r] = -(s(uint32(3+r))*s(0) + s(uint32(6+r))*s(1) + s(uint32(9+r))*s(2))
+	}
+	inv[15] = 1
+	return inv
+}
+
+func (g *model3) descendPtr(vp *r3dView, p uint32, m mat4, at r3dAttr) {
+	if p&0xFFFFFF == 0 {
+		return
+	}
+	switch p >> 24 & 5 {
+	case 0:
+		g.cullNode(vp, p&0xFFFFFF, m, at)
+	case 1:
+		g.drawModel(vp, p&0xFFFFFF, &m, at)
+	case 4:
+		for i := uint32(0); i < 4096; i++ {
+			w, ok := g.cullWord((p & 0xFFFFFF) + i)
+			if !ok {
+				return
+			}
+			if w&0x01000000 == 0 {
+				g.cullNode(vp, w&0xFFFFFF, m, at)
+			}
+			if w&0x02000000 != 0 {
+				return
+			}
+		}
+	}
+}
+
+func float16(u uint16) float32 {
+	a := uint32(u) << 15
+	e := (a & 0x7E000000) >> 25
+	if e <= 31 {
+		e += 127
+	} else {
+		e += 127 - 64
+	}
+	return math.Float32frombits(a&0x80000000 | e<<23 | (a&0x1FFFFFF)>>2)
+}
+
+func (g *model3) cullNode(vp *r3dView, addr uint32, m mat4, at r3dAttr) {
+	vp.stack++
+	defer func() { vp.stack-- }()
+	if vp.stack > 64 {
+		return
+	}
+	w := func(i uint32) uint32 { v, _ := g.cullWord(addr + i); return v }
+	if _, ok := g.cullWord(addr); !ok {
+		return
+	}
+	n0 := w(0)
+	if n0&3 == 0 || n0&0x300 == 0x300 {
+		return
+	}
+	child := w(7) & 0x7FFFFFF
+	sib := w(8) & 0x1FFFFFF
+	matOff := w(3) & 0xFFF
+	lodPtr := w(3) >> 12 & 0x7F
+
+	colourNode := n0&7 == 6
+	if !colourNode || n0&0x10000000 != 0 {
+		if sib&0x1000000 == 0 && sib != 0 {
+			g.cullNode(vp, sib, m, at)
+		}
+	}
+	if n0&4 != 0 {
+		vp.colorTable = (w(3)>>19 | (w(7)>>28)<<13 | (w(8)>>25)<<17) & 0xFFFFF
+	}
+	if n2 := w(2); n2&0x8000 != 0 {
+		at.texX = 32 * int(n2>>7&0x3F)
+		at.texY = 32 * int(n2&0x1F)
+		at.page = int(n2 & 0x4000 >> 14)
+	}
+	if w(1)&2 != 0 {
+		at.noCull = true
+	}
+	if n0&0x10 != 0 {
+		t := mat4{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0,
+			math.Float32frombits(w(4)), math.Float32frombits(w(5)), math.Float32frombits(w(6)), 1}
+		m.mul(&t)
+	} else if matOff != 0 {
+		mm := g.r3dMatrix(vp.matBase, matOff)
+		m.mul(&mm)
+	}
+	if n0&0x80 != 0 { // reset the rotation, keeping position and scale
+		var t mat4 = m
+		t[1], t[4] = t[4], t[1]
+		t[2], t[8] = t[8], t[2]
+		t[6], t[9] = t[9], t[6]
+		t[12], t[13], t[14], t[15] = 0, 0, 0, 1
+		for c := 0; c < 3; c++ {
+			s := float32(math.Sqrt(float64(t[c*4]*t[c*4] + t[c*4+1]*t[c*4+1] + t[c*4+2]*t[c*4+2])))
+			if s != 0 {
+				t[c*4] /= s
+				t[c*4+1] /= s
+				t[c*4+2] /= s
+			}
+		}
+		m.mul(&t)
+		cs := vp.coordSys
+		m.mul(&cs)
+	}
+	x, y, z := m[12], m[13], m[14]
+	cull := float16(uint16(w(9)))
+	blendR := float16(uint16(w(9) >> 16))
+	p := &vp.planes
+	outside := z*p[0]-x*p[1] > cull || z*p[2]+y*p[3] > cull ||
+		z*p[4]-x*p[5] > cull || z*p[6]+y*p[7] > cull
+	noLod := lodPtr == 0x7F
+	scale := float32(math.MaxFloat32)
+	if !at.noCull && !noLod {
+		if d := float32(math.Sqrt(float64(x*x + y*y + z*z))); d > 0 {
+			scale = blendR / d
+		}
+	}
+	lod := func(i int) (del, blend float32) {
+		b := vp.lod + lodPtr*8 + uint32(i)*2
+		return g.cullFloat(b), g.cullFloat(b + 1)
+	}
+	del3, _ := lod(3)
+	if !at.noCull && (outside || !noLod && scale < del3) {
+		return
+	}
+	if n0&8 != 0 { // a four-entry LOD table
+		ptrs := child
+		var sel int
+		var list [4]uint32
+		for i := range list {
+			list[i], _ = g.cullWord(ptrs + uint32(i))
+		}
+		for sel = 0; sel < 3; sel++ {
+			d, _ := lod(sel)
+			if scale >= d && list[sel]&0x1000000 != 0 {
+				break
+			}
+		}
+		if child&0x01000000 == 0 {
+			g.cullNode(vp, list[sel]&0xFFFFFF, m, at)
+		} else {
+			g.drawModel(vp, list[sel]&0xFFFFFF, &m, at)
+		}
+		return
+	}
+	if !noLod {
+		d, bl := lod(3)
+		at.alpha *= min(max(bl*(scale-d), 0), 1)
+		if at.alpha < 1.0/32 {
+			return
+		}
+	}
+	g.descendPtr(vp, child, m, at)
+}
+
+// drawModel decodes a model's polygons and draws them.
+func (g *model3) drawModel(vp *r3dView, addr uint32, m *mat4, at r3dAttr) {
+	var prev [4]r3dVert
+	var prevUV [4][2]uint16
+	for n := 0; n < 65536; n++ {
+		h := func(i uint32) uint32 { return g.modelWord(addr + i) }
+		h0, h1, h2, h3, h4, h5, h6 := h(0), h(1), h(2), h(3), h(4), h(5), h(6)
+		if h6 == 0 {
+			return
+		}
+		nv := 3
+		if h0&0x40 != 0 {
+			nv = 4
+		}
+		var p r3dPoly
+		p.n = nv
+		uvScale := float32(1.0 / 8)
+		if h1&0x40 != 0 {
+			uvScale = 1
+		}
+		p.tex = h6&0x400 != 0
+		p.alphaT = h6&0x80000000 != 0
+		p.texA = h6&7 != 0
+		p.light = h6&0x10000 == 0
+		smooth := h1&8 != 0
+		p.fixed = h1&0x20 != 0 && !smooth
+		p.fmt = int(h6 >> 7 & 7)
+		if p.alphaT && p.fmt >= 1 && p.fmt <= 4 {
+			p.fmt += 7
+		}
+		if p.fmt == 7 {
+			p.alphaT = false
+		}
+		tw, th := int(h3>>3&7), int(h3&7)
+		if tw >= 6 {
+			tw = 0
+		}
+		if th >= 6 {
+			th = 0
+		}
+		p.tw, p.th = 32<<tw, 32<<th
+		p.tx = int(32*((h4&0x1F)<<1|h5>>7&1))&2047 + at.texX
+		p.ty = int(32*(h5&0x1F))&2047 + at.texY
+		p.page = int(h4&0x40>>6) ^ at.page
+		p.invert = h6>>24&0x7F == 2
+		smU, smV := h3&0x80 != 0, h3&0x40 != 0
+		if p.alphaT {
+			smU, smV = false, false
+		}
+		p.wrapU = wrapMode(h2&2 != 0, smU)
+		p.wrapV = wrapMode(h2&1 != 0, smV)
+
+		if h1&2 == 0 {
+			c := binary.LittleEndian.Uint32(g.poly[((vp.colorTable+h4>>8&0xFFF)&0xFFFFF)*4:])
+			p.col = [4]float32{float32(c>>16&0xFF) / 255, float32(c>>8&0xFF) / 255, float32(c&0xFF) / 255, 0}
+		} else {
+			p.col = [4]float32{float32(h4>>24) / 255, float32(h4>>16&0xFF) / 255, float32(h4>>8&0xFF) / 255, 0}
+		}
+		tr := float32(1)
+		if h6&0x800000 == 0 {
+			tr = float32(h6>>18&0x3F) / 32
+		}
+		if h0&0x200 != 0 && h0&0x100 == 0 {
+			tr /= 2
+		}
+		p.col[3] = min(tr, 1) * at.alpha
+		p.opaque = p.col[3] >= 0.999 && !p.texA && !p.alphaT
+
+		fn := [3]float32{
+			float32(int32(h1)>>8) / 4194304,
+			float32(int32(h2)>>8) / 4194304,
+			float32(int32(h3)>>8) / 4194304,
+		}
+		j := 0
+		var uv [4][2]uint16
+		for i := 0; i < 4; i++ {
+			if h0&(1<<i) != 0 && j < 4 {
+				p.v[j] = prev[i]
+				uv[j] = prevUV[i]
+				j++
+			}
+		}
+		data := addr + 7
+		for ; j < nv; j++ {
+			ix, iy, iz, it := g.modelWord(data), g.modelWord(data+1), g.modelWord(data+2), g.modelWord(data+3)
+			data += 4
+			mx := float32(int32(ix)>>8) / 2048
+			my := float32(int32(iy)>>8) / 2048
+			mz := float32(int32(iz)>>8) / 2048
+			v := &p.v[j]
+			v.x, v.y, v.z = m.apply(mx, my, mz)
+			if smooth {
+				v.nx, v.ny, v.nz = m.rotate(b2f(ix), b2f(iy), b2f(iz))
+			}
+			if p.fixed {
+				if h0&0x80 != 0 {
+					v.shade = float32(ix&0xFF) / 255
+				} else {
+					v.shade = b2f(ix)
+				}
+			}
+			uv[j] = [2]uint16{uint16(it >> 16), uint16(it)}
+		}
+		for i := 0; i < 4; i++ {
+			p.v[i].u = float32(uv[i][0]) * uvScale
+			p.v[i].v = float32(uv[i][1]) * uvScale
+		}
+		if !smooth {
+			nx, ny, nz := m.rotate(fn[0], fn[1], fn[2])
+			for i := 0; i < nv; i++ {
+				p.v[i].nx, p.v[i].ny, p.v[i].nz = nx, ny, nz
+			}
+		}
+		discard := h0&0x300 == 0x300
+		if !discard && p.col[3] > 0 {
+			fnx, fny, fnz := m.rotate(fn[0], fn[1], fn[2])
+			back := p.v[0].x*fnx+p.v[0].y*fny+p.v[0].z*fnz > 0
+			if back && h1&0x10 != 0 { // double-sided: the back face, normals flipped
+				q := p
+				for i := 0; i < nv; i++ {
+					q.v[i].nx, q.v[i].ny, q.v[i].nz = -q.v[i].nx, -q.v[i].ny, -q.v[i].nz
+				}
+				g.queuePoly(vp, &q)
+			} else if !back {
+				g.queuePoly(vp, &p)
+			}
+		}
+		prev = p.v
+		prevUV = uv
+		if h1&4 != 0 {
+			return
+		}
+		addr += 7 + uint32(nv-popcount4(h0&0xF))*4
+	}
+}
+
+func popcount4(v uint32) int {
+	return int(v&1 + v>>1&1 + v>>2&1 + v>>3&1)
+}
+
+func b2f(v uint32) float32 { return (2*float32(int8(v)) + 1) / 255 }
+
+func wrapMode(mirror, smooth bool) int {
+	switch {
+	case mirror && smooth:
+		return 2
+	case mirror:
+		return 3
+	case smooth:
+		return 0
+	}
+	return 1
+}
+
+func (g *model3) queuePoly(vp *r3dView, p *r3dPoly) {
+	if p.opaque {
+		g.r3d.drawPoly(vp, p)
+		return
+	}
+	vp.deferred = append(vp.deferred, *p)
+}
+
+// drawPoly shades the vertices, clips to the near plane and fills the
+// triangles.
+func (r *real3d) drawPoly(vp *r3dView, p *r3dPoly) {
+	var vs [4]r3dVert
+	var lit [4][3]float32
+	for i := 0; i < p.n; i++ {
+		vs[i] = p.v[i]
+		l := float32(1)
+		if p.light {
+			var sf float32
+			if p.fixed {
+				sf = vs[i].shade
+			} else {
+				nx, ny, nz := vs[i].nx, vs[i].ny, vs[i].nz
+				if d := float32(math.Sqrt(float64(nx*nx + ny*ny + nz*nz))); d > 0 {
+					nx, ny, nz = nx/d, ny/d, nz/d
+				}
+				sf = vp.sun[0]*nx + vp.sun[1]*ny + vp.sun[2]*nz
+			}
+			sf = min(max(sf, -1), 1)
+			if p.col[3] < 0.999 {
+				sf = max(sf, 0)
+			}
+			l = sf*vp.sunI + vp.amb
+		}
+		lit[i] = [3]float32{p.col[0] * l, p.col[1] * l, p.col[2] * l}
+	}
+	tri := func(a, b, c int) {
+		r.clipTri(vp, p, [3]r3dVert{vs[a], vs[b], vs[c]}, [3][3]float32{lit[a], lit[b], lit[c]})
+	}
+	tri(0, 1, 2)
+	if p.n == 4 {
+		tri(0, 2, 3)
+	}
+}
+
+const r3dNear = 1e-3
+
+type r3dScr struct {
+	x, y, iw float32 // screen position, 1/w
+	uw, vw   float32 // u/w, v/w
+	r, g, b  float32 // colour/w
+}
+
+func (r *real3d) clipTri(vp *r3dView, p *r3dPoly, v [3]r3dVert, c [3][3]float32) {
+	type cv struct {
+		v r3dVert
+		c [3]float32
+	}
+	in := []cv{{v[0], c[0]}, {v[1], c[1]}, {v[2], c[2]}}
+	var out []cv
+	for i := range in {
+		a, b := in[i], in[(i+1)%len(in)]
+		ain, bin := -a.v.z >= r3dNear, -b.v.z >= r3dNear
+		if ain {
+			out = append(out, a)
+		}
+		if ain != bin {
+			t := (-r3dNear - a.v.z) / (b.v.z - a.v.z)
+			lerp := func(x, y float32) float32 { return x + (y-x)*t }
+			n := cv{}
+			n.v.x, n.v.y, n.v.z = lerp(a.v.x, b.v.x), lerp(a.v.y, b.v.y), -r3dNear
+			n.v.u, n.v.v = lerp(a.v.u, b.v.u), lerp(a.v.v, b.v.v)
+			for k := 0; k < 3; k++ {
+				n.c[k] = lerp(a.c[k], b.c[k])
+			}
+			out = append(out, n)
+		}
+	}
+	if len(out) < 3 {
+		return
+	}
+	s := make([]r3dScr, len(out))
+	for i, q := range out {
+		iw := 1 / -q.v.z
+		sx := q.v.x * iw
+		sy := q.v.y * iw
+		s[i] = r3dScr{
+			x:  vp.x + (sx-vp.l)/(vp.r-vp.l)*vp.w,
+			y:  vp.y + (vp.t-sy)/(vp.t-vp.b)*vp.h,
+			iw: iw,
+			uw: q.v.u * iw, vw: q.v.v * iw,
+			r: q.c[0] * iw, g: q.c[1] * iw, b: q.c[2] * iw,
+		}
+	}
+	for i := 1; i+1 < len(s); i++ {
+		r.fill(vp, p, s[0], s[i], s[i+1])
+	}
+}
+
+func (r *real3d) fill(vp *r3dView, p *r3dPoly, a, b, c r3dScr) {
+	area := (b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x)
+	if area == 0 || math.IsNaN(float64(area)) {
+		return
+	}
+	minX := max(vp.minX, int(math.Floor(float64(min(a.x, b.x, c.x)))))
+	maxX := min(vp.maxX-1, int(math.Ceil(float64(max(a.x, b.x, c.x)))))
+	minY := max(vp.minY, int(math.Floor(float64(min(a.y, b.y, c.y)))))
+	maxY := min(vp.maxY-1, int(math.Ceil(float64(max(a.y, b.y, c.y)))))
+	if minX > maxX || minY > maxY {
+		return
+	}
+	inv := 1 / area
+	if p.tex {
+		// the mipmap level from texels per pixel over the triangle
+		ua, va := a.uw/a.iw, a.vw/a.iw
+		ub, vb := b.uw/b.iw, b.vw/b.iw
+		uc, vc := c.uw/c.iw, c.vw/c.iw
+		tarea := math.Abs(float64((ub-ua)*(vc-va) - (vb-va)*(uc-ua)))
+		lv := 0
+		if ratio := tarea / math.Abs(float64(area)); ratio > 1 {
+			lv = int(0.5 * math.Log2(ratio))
+		}
+		maxLv := 0
+		for (p.tw>>maxLv) > 1 && (p.th>>maxLv) > 1 && maxLv < 10 {
+			maxLv++
+		}
+		p.level = min(lv, maxLv-1)
+	}
+	for y := minY; y <= maxY; y++ {
+		py := float32(y) + 0.5
+		for x := minX; x <= maxX; x++ {
+			px := float32(x) + 0.5
+			w0 := ((b.x-px)*(c.y-py) - (b.y-py)*(c.x-px)) * inv
+			w1 := ((c.x-px)*(a.y-py) - (c.y-py)*(a.x-px)) * inv
+			w2 := 1 - w0 - w1
+			if w0 < 0 || w1 < 0 || w2 < 0 {
+				continue
+			}
+			iw := w0*a.iw + w1*b.iw + w2*c.iw
+			o := y*m3W + x
+			if iw <= r.depth[o] {
+				continue
+			}
+			z := 1 / iw
+			cr := (w0*a.r + w1*b.r + w2*c.r) * z
+			cg := (w0*a.g + w1*b.g + w2*c.g) * z
+			cb := (w0*a.b + w1*b.b + w2*c.b) * z
+			ca := p.col[3]
+			if p.tex {
+				u := (w0*a.uw + w1*b.uw + w2*c.uw) * z
+				v := (w0*a.vw + w1*b.vw + w2*c.vw) * z
+				t := r.texel(p, u, v)
+				if p.alphaT {
+					if t[3] < 32.0/255 {
+						continue
+					}
+					t[3] = 1
+				}
+				if !p.texA && !p.alphaT {
+					t[3] = 1
+				}
+				if p.invert {
+					t[0], t[1], t[2] = 1-t[0], 1-t[1], 1-t[2]
+				}
+				cr, cg, cb, ca = cr*t[0], cg*t[1], cb*t[2], ca*t[3]
+			}
+			if ca < 1.0/32 {
+				continue
+			}
+			cr, cg, cb = min(max(cr, 0), 1), min(max(cg, 0), 1), min(max(cb, 0), 1)
+			if ca < 0.999 && r.cover[o] {
+				old := r.frameBuf[o]
+				or := float32(old&0xFF) / 255
+				og := float32(old>>8&0xFF) / 255
+				ob := float32(old>>16&0xFF) / 255
+				cr = cr*ca + or*(1-ca)
+				cg = cg*ca + og*(1-ca)
+				cb = cb*ca + ob*(1-ca)
+			} else {
+				r.depth[o] = iw
+			}
+			if r3dProbe != nil && x == r3dProbe[0] && y == r3dProbe[1] {
+				r3dProbeLog(p, cr, cg, cb, ca)
+			}
+			r.frameBuf[o] = uint32(cr*255) | uint32(cg*255)<<8 | uint32(cb*255)<<16
+			r.cover[o] = true
+		}
+	}
+}
+
+// Debugging: r3dProbe is a pixel whose writes go to r3dProbeLog.
+var (
+	r3dProbe    *[2]int
+	r3dProbeLog func(p *r3dPoly, r, g, b, a float32)
+)
+
+func wrapCoord(c, size, mode int) int {
+	switch mode {
+	case 0: // repeat
+		return c & (size - 1)
+	case 1: // clamp
+		return min(max(c, 0), size-1)
+	case 2: // mirror
+		if c&size != 0 {
+			return size - 1 - c&(size-1)
+		}
+		return c & (size - 1)
+	}
+	if c < 0 { // mirror once, then clamp
+		c = -c - 1
+	}
+	if c >= 2*size {
+		c = 2*size - 1
+	}
+	if c >= size {
+		return 2*size - 1 - c
+	}
+	return c
+}
+
+// texel samples the texture bilinearly at (u, v) in level-0 texels, on
+// the triangle's mipmap level.
+func (r *real3d) texel(p *r3dPoly, u, v float32) [4]float32 {
+	lv := p.level
+	sc := float32(int(1) << lv)
+	u, v = u/sc-0.5, v/sc-0.5
+	tw, th := max(p.tw>>lv, 1), max(p.th>>lv, 1)
+	fu, fv := float32(math.Floor(float64(u))), float32(math.Floor(float64(v)))
+	x0, y0 := int(fu), int(fv)
+	ax, ay := u-fu, v-fv
+	bx := mipXBase[lv] + p.tx>>lv
+	by := mipYBase[lv] + p.ty>>lv
+	at := func(x, y int) [4]float32 {
+		x = wrapCoord(x, tw, p.wrapU)
+		y = wrapCoord(y, th, p.wrapV)
+		tx := (bx + x) & (2047 >> lv)
+		if lv > 0 {
+			tx = (bx + x) & 2047
+		}
+		ty := (by + y) & 1023
+		return texColour(p.fmt, uint32(r.tex[(ty+p.page*1024)*r3dTexW+tx]))
+	}
+	c00 := at(x0, y0)
+	if ax == 0 && ay == 0 {
+		return c00
+	}
+	c10, c01, c11 := at(x0+1, y0), at(x0, y0+1), at(x0+1, y0+1)
+	var o [4]float32
+	for k := 0; k < 4; k++ {
+		top := c00[k] + (c10[k]-c00[k])*ax
+		bot := c01[k] + (c11[k]-c01[k])*ax
+		o[k] = top + (bot-top)*ay
+	}
+	return o
+}
+
+func texColour(f int, v uint32) [4]float32 {
+	n4 := func(s uint) float32 { return float32(v>>s&0xF) / 15 }
+	lum := func(x float32) [4]float32 {
+		a := float32(1)
+		if x == 1 {
+			a = 0
+		}
+		return [4]float32{x, x, x, a}
+	}
+	switch f {
+	case 0:
+		return [4]float32{float32(v>>10&0x1F) / 31, float32(v>>5&0x1F) / 31, float32(v&0x1F) / 31, float32(1 - v>>15&1)}
+	case 1:
+		return [4]float32{n4(0), n4(0), n4(0), n4(4)}
+	case 2:
+		return [4]float32{n4(4), n4(4), n4(4), n4(0)}
+	case 3:
+		return [4]float32{n4(8), n4(8), n4(8), n4(12)}
+	case 4:
+		return [4]float32{n4(12), n4(12), n4(12), n4(8)}
+	case 5:
+		return lum(float32(v&0xFF) / 255)
+	case 6:
+		return lum(float32(v>>8&0xFF) / 255)
+	case 7:
+		return [4]float32{n4(12), n4(8), n4(4), n4(0)}
+	case 8:
+		return lum(n4(0))
+	case 9:
+		return lum(n4(4))
+	case 10:
+		return lum(n4(8))
+	case 11:
+		return lum(n4(12))
+	}
+	return [4]float32{1, 1, 1, 1}
+}

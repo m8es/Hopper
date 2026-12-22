@@ -112,19 +112,50 @@ type CPU struct {
 	// Bad counts instructions the core doesn't know (run as illegal).
 	Bad uint64
 
-	bus Bus
-	exc bool // an exception was taken during this instruction
+	bus  Bus
+	page Pager // the bus's plain memory pages, or nil
+	exc  bool  // an exception was taken during this instruction
+
+	// Translation caches: entries are good while gen and the MSR's
+	// translation bits match.
+	gen   uint32
+	ifc   xlat
+	ifMem []byte // the fetch page's memory, if plain memory
+	dc    [64]xlat
 }
+
+type xlat struct {
+	gen, msr, page, pa uint32
+	ok                 bool
+}
+
+// Pager is an optional Bus extension: the 4 KB page of plain memory (RAM
+// or ROM) at physical address pa (a multiple of 4096), or nil. A bus whose
+// pages move (a bank switch) calls FlushPages.
+type Pager interface {
+	Page(pa uint32) []byte
+}
+
+// FlushPages drops cached translations and memory pages (after the MMU
+// set-up or a memory bank changes).
+func (c *CPU) FlushPages() { c.gen++ }
+
+const msrXlat = msrIR | msrDR | msrPR
 
 // New makes a processor on bus, reset.
 func New(bus Bus, pvr uint32) *CPU {
 	c := &CPU{bus: bus, PVR: pvr, TBDiv: 4}
+	c.page, _ = bus.(Pager)
 	c.Reset()
 	return c
 }
 
 // SetBus reconnects the bus (after a state is restored).
-func (c *CPU) SetBus(b Bus) { c.bus = b }
+func (c *CPU) SetBus(b Bus) {
+	c.bus = b
+	c.page, _ = b.(Pager)
+	c.gen++
+}
 
 // Reset starts at the reset vector with IP set (FFF00100).
 func (c *CPU) Reset() {
@@ -139,6 +170,21 @@ func (c *CPU) Reset() {
 // which BATs apply. ok is false for a translation miss (the exception is
 // already taken).
 func (c *CPU) translate(ea uint32, data, write bool) (uint32, bool) {
+	if !data {
+		return c.translateSlow(ea, data, write)
+	}
+	e := &c.dc[ea>>12&63]
+	if e.ok && e.gen == c.gen && e.msr == c.MSR&msrXlat && e.page == ea>>12 {
+		return e.pa | ea&0xFFF, true
+	}
+	pa, ok := c.translateSlow(ea, data, write)
+	if ok {
+		*e = xlat{gen: c.gen, msr: c.MSR & msrXlat, page: ea >> 12, pa: pa &^ 0xFFF, ok: true}
+	}
+	return pa, ok
+}
+
+func (c *CPU) translateSlow(ea uint32, data, write bool) (uint32, bool) {
 	if data && c.MSR&msrDR == 0 || !data && c.MSR&msrIR == 0 {
 		return ea, true
 	}
@@ -291,6 +337,46 @@ func (c *CPU) exception(vec uint32) {
 	c.exc = true
 }
 
+// Idle advances time by up to n instructions without running any (the
+// program is in a wait loop), stopping early when the decrementer passes
+// zero; it returns how many it skipped.
+func (c *CPU) Idle(n int) int {
+	for i := 0; i < n; i++ {
+		c.Cycles++
+		c.tbAcc++
+		if c.tbAcc >= c.TBDiv {
+			c.tbAcc = 0
+			c.TB++
+			old := c.DEC
+			c.DEC--
+			if old&0x80000000 == 0 && c.DEC&0x80000000 != 0 {
+				c.decPending = true
+				return i + 1
+			}
+		}
+	}
+	return n
+}
+
+// WaitLoop reports whether the code at pc is a poll loop that only reads
+// memory: lwz rX,d(rA); cmpwi rX,imm; bc back to pc.
+func (c *CPU) WaitLoop(pc uint32) bool {
+	e := &c.ifc // only in the page being run, so no translation faults
+	if !e.ok || e.gen != c.gen || e.msr != c.MSR&msrXlat || e.page != pc>>12 || pc&0xFFF > 0xFF4 {
+		return false
+	}
+	pa := e.pa | pc&0xFFF
+	a, b, br := c.bus.Read32(pa), c.bus.Read32(pa+4), c.bus.Read32(pa+8)
+	if a>>26 != 32 || b>>26 != 11 || br>>26 != 16 || br&3 != 0 {
+		return false
+	}
+	rd, ra := a>>21&31, a>>16&31
+	if rd == ra || b>>16&31 != rd || br>>21&4 == 0 { // the branch must not count down CTR
+		return false
+	}
+	return int32(int16(br&0xFFFC)) == -8
+}
+
 // Step runs one instruction (or takes a pending interrupt).
 func (c *CPU) Step() {
 	c.Cycles++
@@ -315,11 +401,27 @@ func (c *CPU) Step() {
 			return
 		}
 	}
-	pa, ok := c.translate(c.PC, false, false)
-	if !ok {
-		return
+	var insn uint32
+	e := &c.ifc
+	if e.ok && e.gen == c.gen && e.msr == c.MSR&msrXlat && e.page == c.PC>>12 {
+		if c.ifMem != nil {
+			o := c.PC & 0xFFF
+			insn = uint32(c.ifMem[o])<<24 | uint32(c.ifMem[o+1])<<16 | uint32(c.ifMem[o+2])<<8 | uint32(c.ifMem[o+3])
+		} else {
+			insn = c.bus.Read32(e.pa | c.PC&0xFFF)
+		}
+	} else {
+		pa, ok := c.translateSlow(c.PC, false, false)
+		if !ok {
+			return
+		}
+		*e = xlat{gen: c.gen, msr: c.MSR & msrXlat, page: c.PC >> 12, pa: pa &^ 0xFFF, ok: true}
+		c.ifMem = nil
+		if c.page != nil {
+			c.ifMem = c.page.Page(pa &^ 0xFFF)
+		}
+		insn = c.bus.Read32(pa)
 	}
-	insn := c.bus.Read32(pa)
 	c.exc = false
 	cur := c.PC
 	c.PC += 4
