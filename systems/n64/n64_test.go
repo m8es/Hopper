@@ -224,3 +224,30 @@ func TestSPDMAReadBack(t *testing.T) {
 		t.Errorf("lengths %x %x, want 1000ff8", got, got2)
 	}
 }
+
+// TestFlashGuess: a game missing from saveTypes that sends FlashRAM
+// commands gets FlashRAM, and its 128 KB save file loads back as FlashRAM.
+func TestFlashGuess(t *testing.T) {
+	var s SaveData
+	s.init(Header{Code: "NZZE"})
+	if s.flash || !s.guessed {
+		t.Fatal("default save memory should be a guess, not FlashRAM")
+	}
+	s.write32(0x08010000, 0xE1000000) // read status
+	if !s.flash || len(s.sram) != 128<<10 {
+		t.Fatalf("FlashRAM command did not switch: flash %v size %d", s.flash, len(s.sram))
+	}
+	b := s.Bytes()
+	var s2 SaveData
+	s2.init(Header{Code: "NZZE"})
+	s2.Load(b)
+	if !s2.flash {
+		t.Fatal("128 KB save file did not load as FlashRAM")
+	}
+	var s3 SaveData
+	s3.init(Header{Code: "NSME"}) // listed as EEPROM: never switches
+	s3.write32(0x08010000, 0xE1000000)
+	if s3.flash {
+		t.Fatal("a listed game switched to FlashRAM")
+	}
+}

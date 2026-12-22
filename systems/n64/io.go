@@ -162,6 +162,9 @@ type SaveData struct {
 	flash  bool
 	fState flashState
 	Dirty  bool
+	// guessed: the save chip is the default, not the game's known one;
+	// FlashRAM commands then turn it into FlashRAM.
+	guessed bool
 }
 
 type flashState struct {
@@ -188,13 +191,13 @@ var saveTypes = map[string]string{
 }
 
 func (s *SaveData) init(h Header) {
-	kind := "eeprom4"
+	kind, guessed := "eeprom4", true
 	if len(h.Code) == 4 {
 		if k, ok := saveTypes[h.Code[1:3]]; ok {
-			kind = k
+			kind, guessed = k, false
 		}
 	}
-	*s = SaveData{}
+	*s = SaveData{guessed: guessed}
 	switch kind {
 	case "eeprom4":
 		s.eeprom = filled(512)
@@ -280,6 +283,9 @@ func (s *SaveData) Bytes() []byte {
 // Load puts a file Bytes wrote back (ignored if its size does not fit;
 // files from before the Controller Pak keep the blank pak).
 func (s *SaveData) Load(b []byte) {
+	if s.guessed && !s.flash && (len(b) == len(s.eeprom)+128<<10 || len(b) == len(s.eeprom)+128<<10+len(s.pak)) {
+		s.becomeFlash() // saved after the game showed it uses FlashRAM
+	}
 	n := len(s.eeprom) + len(s.sram)
 	if len(b) != n && len(b) != n+len(s.pak) {
 		return
@@ -341,7 +347,19 @@ func (s *SaveData) read32(p uint32) uint32 {
 	return 0xFFFFFFFF
 }
 
+// becomeFlash turns the default save memory into FlashRAM: a game not in
+// saveTypes has written a FlashRAM command (SRAM ends at 0x08008000, so no
+// SRAM game writes up there).
+func (s *SaveData) becomeFlash() {
+	s.sram = filled(128 << 10)
+	s.flash = true
+	s.fState = flashState{}
+}
+
 func (s *SaveData) write32(p uint32, v uint32) {
+	if !s.flash && s.guessed && p >= 0x08010000 && p < 0x08020000 {
+		s.becomeFlash()
+	}
 	if s.flash {
 		if p >= 0x08010000 {
 			s.flashCommand(v)
