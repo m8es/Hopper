@@ -992,16 +992,36 @@ func (r *real3d) raster(t *r3dTri, y0, y1 int) {
 	a, b, c := t.a, t.b, t.c
 	minX, maxX, inv := t.minX, t.maxX, t.inv
 	minY, maxY := max(t.minY, y0), min(t.maxY, y1-1)
+	d0, d1 := (b.y-c.y)*inv, (c.y-a.y)*inv // the weights' steps along a row
 	for y := minY; y <= maxY; y++ {
 		py := float32(y) + 0.5
-		for x := minX; x <= maxX; x++ {
-			px := float32(x) + 0.5
-			w0 := ((b.x-px)*(c.y-py) - (b.y-py)*(c.x-px)) * inv
-			w1 := ((c.x-px)*(a.y-py) - (c.y-py)*(a.x-px)) * inv
+		px0 := float32(minX) + 0.5
+		r0 := ((b.x-px0)*(c.y-py) - (b.y-py)*(c.x-px0)) * inv
+		r1 := ((c.x-px0)*(a.y-py) - (c.y-py)*(a.x-px0)) * inv
+		// the run of the row inside all three edges, give or take a pixel
+		lo, hi := minX, maxX
+		for _, e := range [3][2]float32{{r0, d0}, {r1, d1}, {1 - r0 - r1, -d0 - d1}} {
+			switch {
+			case e[1] > 0:
+				lo = max(lo, minX+int(math.Floor(float64((-r3dEdgeEps-e[0])/e[1])))-1)
+			case e[1] < 0:
+				hi = min(hi, minX+int(math.Ceil(float64((-r3dEdgeEps-e[0])/e[1])))+1)
+			case e[0] < -r3dEdgeEps:
+				hi = lo - 1
+			}
+		}
+		inside := false
+		for x := lo; x <= hi; x++ {
+			w0 := r0 + d0*float32(x-minX)
+			w1 := r1 + d1*float32(x-minX)
 			w2 := 1 - w0 - w1
 			if w0 < -r3dEdgeEps || w1 < -r3dEdgeEps || w2 < -r3dEdgeEps { // a hair of overlap: no cracks between neighbours
+				if inside {
+					break // a triangle's row is one run
+				}
 				continue
 			}
+			inside = true
 			iw := w0*a.iw + w1*b.iw + w2*c.iw
 			o := y*m3W + x
 			if iw <= r.depth[o] {
@@ -1163,19 +1183,11 @@ func (r *real3d) texel(p *r3dPoly, u, v float32) [4]float32 { // p.level: set pe
 	ax, ay := u-fu, v-fv
 	bx := mipXBase[lv] + p.tx>>lv
 	by := mipYBase[lv] + p.ty>>lv
-	at := func(x, y int) [4]float32 {
-		x = wrapCoord(x, tw, p.wrapU)
-		y = wrapCoord(y, th, p.wrapV)
-		tx := (bx + x) & (2047 >> lv)
-		if lv > 0 {
-			tx = (bx + x) & 2047
-		}
-		ty := (by + y) & 1023
-		return texColour(p.fmt, uint32(r.tex[(ty+p.page*1024)*r3dTexW+tx]))
-	}
-	c00 := at(x0, y0)
+	col := func(x int) int { return (bx + wrapCoord(x, tw, p.wrapU)) & 2047 }
+	row := func(y int) int { return (((by + wrapCoord(y, th, p.wrapV)) & 1023) + p.page*1024) * r3dTexW }
+	tex := r.tex
 	if ax == 0 && ay == 0 {
-		return c00
+		return texColour(p.fmt, uint32(tex[row(y0)+col(x0)]))
 	}
 	// without smoothing, a pair of texels across the texture's edge
 	// both take the texel on the sample's own side
@@ -1194,10 +1206,11 @@ func (r *real3d) texel(p *r3dPoly, u, v float32) [4]float32 { // p.level: set pe
 			ya = yb
 		}
 	}
-	if xa != x0 || ya != y0 {
-		c00 = at(xa, ya)
-	}
-	c10, c01, c11 := at(xb, ya), at(xa, yb), at(xb, yb)
+	ca, cb, ra, rb := col(xa), col(xb), row(ya), row(yb)
+	c00 := texColour(p.fmt, uint32(tex[ra+ca]))
+	c10 := texColour(p.fmt, uint32(tex[ra+cb]))
+	c01 := texColour(p.fmt, uint32(tex[rb+ca]))
+	c11 := texColour(p.fmt, uint32(tex[rb+cb]))
 	var o [4]float32
 	for k := 0; k < 4; k++ {
 		top := c00[k] + (c10[k]-c00[k])*ax
