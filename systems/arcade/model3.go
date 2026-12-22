@@ -54,6 +54,37 @@ func init() {
 	}
 	sw("swtrilgy", "Star Wars Trilogy Arcade (Export, Rev A)", [4]string{"epr-21382a.20", "epr-21381a.19", "epr-21380a.18", "epr-21379a.17"}, "")
 	sw("swtrilgya", "Star Wars Trilogy Arcade (Export)", [4]string{"epr-21382.20", "epr-21381.19", "epr-21380.18", "epr-21379.17"}, "swtrilgy")
+
+	// Sega Rally 2 (Step 2.0): no security chip
+	sr := m3crom([4]string{"epr-20635.20", "epr-20634.19", "epr-20633.18", "epr-20632.17"}, 0x200000, 0)
+	for i, n := range [][4]string{
+		{"mpr-20605.4", "mpr-20604.3", "mpr-20603.2", "mpr-20602.1"},
+		{"mpr-20609.8", "mpr-20608.7", "mpr-20607.6", "mpr-20606.5"},
+		{"mpr-20613.12", "mpr-20612.11", "mpr-20611.10", "mpr-20610.9"},
+	} {
+		sr = append(sr, m3crom(n, 0x400000, 0x800000+i*0x1000000)...)
+	}
+	for i := 0; i < 16; i++ {
+		sr = append(sr, ROM{Name: fmt.Sprintf("mpr-%d.%d", 20616+i, 26+i), Size: 0x400000, Region: "vrom", Offset: i * 2, Stride: 32, Chunk: 2})
+	}
+	sr = append(sr,
+		ROM{Name: "epr-20636.21", Size: 0x80000, Region: "sndcpu", Swap: true, Stride: 2, Chunk: 2},
+		ROM{Name: "mpr-20614.22", Size: 0x400000, Region: "samples", Swap: true, Stride: 2, Chunk: 2},
+		ROM{Name: "mpr-20615.24", Size: 0x400000, Region: "samples", Offset: 0x400000, Swap: true, Stride: 2, Chunk: 2},
+		ROM{Name: "epr-20641.2", Size: 0x20000, Region: "mpegcpu", Swap: true, Stride: 2, Chunk: 2},
+		ROM{Name: "mpr-20637.57", Size: 0x400000, Region: "mpeg"},
+		ROM{Name: "mpr-20638.58", Size: 0x400000, Region: "mpeg", Offset: 0x400000},
+		ROM{Name: "mpr-20639.59", Size: 0x400000, Region: "mpeg", Offset: 0x800000},
+		ROM{Name: "mpr-20640.60", Size: 0x400000, Region: "mpeg", Offset: 0xC00000},
+	)
+	register(&Set{Name: "srally2", Title: "Sega Rally 2", Year: "1998", Maker: "Sega",
+		ROMs: sr, Board: "Model 3 (Step 2.0)", New: func(rs Regions, dips uint32) (Game, error) {
+			g, err := newModel3(rs, 0)
+			if err == nil {
+				g.(*model3).driving = true
+			}
+			return g, err
+		}})
 }
 
 const (
@@ -127,6 +158,8 @@ type model3 struct {
 	frames                  int
 
 	pix []byte
+
+	driving bool // a racing cabinet: wheel, pedals and shifter
 }
 
 func newModel3(rs Regions, key uint32) (Game, error) {

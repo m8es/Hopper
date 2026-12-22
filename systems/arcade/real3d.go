@@ -2,6 +2,7 @@ package arcade
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
 	"runtime"
 	"sync"
@@ -303,8 +304,9 @@ type r3dPoly struct {
 	tx, ty                  int
 	tw, th                  int
 	page                    int
-	wrapU                   int // 0 repeat, 1 clamp, 2 mirror, 3 mirror clamp
+	wrapU                   int // 0 repeat, 2 mirror
 	wrapV                   int
+	smU, smV                bool // the filter blends across the texture's edges
 	alphaT                  bool
 	texA                    bool
 	light                   bool
@@ -504,6 +506,10 @@ func (g *model3) descendPtr(vp *r3dView, p uint32, m mat4, at r3dAttr) {
 		g.cullNode(vp, p&0xFFFFFF, m, at)
 	case 1:
 		g.drawModel(vp, p&0xFFFFFF, &m, at)
+	default:
+		if r3dNodeLog != nil {
+			r3dNodeLog(fmt.Sprintf("  unhandled pointer %08x", p))
+		}
 	case 4:
 		for i := uint32(0); i < 4096; i++ {
 			w, ok := g.cullWord((p & 0xFFFFFF) + i)
@@ -512,6 +518,8 @@ func (g *model3) descendPtr(vp *r3dView, p uint32, m mat4, at r3dAttr) {
 			}
 			if w&0x01000000 == 0 {
 				g.cullNode(vp, w&0xFFFFFF, m, at)
+			} else if r3dNodeLog != nil {
+				r3dNodeLog(fmt.Sprintf("  list entry skipped %08x", w))
 			}
 			if w&0x02000000 != 0 {
 				return
@@ -534,7 +542,7 @@ func float16(u uint16) float32 {
 func (g *model3) cullNode(vp *r3dView, addr uint32, m mat4, at r3dAttr) {
 	vp.stack++
 	defer func() { vp.stack-- }()
-	if vp.stack > 64 {
+	if vp.stack > 4096 { // siblings count too, and a scene can chain hundreds
 		return
 	}
 	w := func(i uint32) uint32 { v, _ := g.cullWord(addr + i); return v }
@@ -542,7 +550,13 @@ func (g *model3) cullNode(vp *r3dView, addr uint32, m mat4, at r3dAttr) {
 		return
 	}
 	n0 := w(0)
+	if r3dNodeLog != nil {
+		r3dNodeLog(fmt.Sprintf("%*snode %06x n0 %08x w1 %08x w3 %08x child %08x sib %08x w9 %08x", vp.stack, "", addr, n0, w(1), w(3), w(7), w(8), w(9)))
+	}
 	if n0&3 == 0 || n0&0x300 == 0x300 {
+		if r3dNodeLog != nil {
+			r3dNodeLog("  off")
+		}
 		return
 	}
 	child := w(7) & 0x7FFFFFF
@@ -613,8 +627,12 @@ func (g *model3) cullNode(vp *r3dView, addr uint32, m mat4, at r3dAttr) {
 	del3, _ := lod(3)
 	if r3dNoCull {
 		outside = false
+		scale = float32(math.MaxFloat32)
 	}
 	if !at.noCull && (outside || !noLod && scale < del3) {
+		if r3dNodeLog != nil {
+			r3dNodeLog(fmt.Sprintf("  culled outside %v scale %g del3 %g pos %g %g %g cull %g", outside, scale, del3, x, y, z, cull))
+		}
 		return
 	}
 	if n0&8 != 0 { // a four-entry LOD table
@@ -660,6 +678,9 @@ func (g *model3) cullNode(vp *r3dView, addr uint32, m mat4, at r3dAttr) {
 		d, bl := lod(3)
 		at.alpha *= min(max(bl*(scale-d), 0), 1)
 		if at.alpha < 1.0/32 {
+			if r3dNodeLog != nil {
+				r3dNodeLog(fmt.Sprintf("  faded scale %g d %g bl %g", scale, d, bl))
+			}
 			return
 		}
 	}
@@ -711,12 +732,17 @@ func (g *model3) drawModel(vp *r3dView, addr uint32, m *mat4, at r3dAttr) {
 		p.ty = int(32*(h5&0x1F))&2047 + at.texY
 		p.page = int(h4&0x40>>6) ^ at.page
 		p.invert = h6>>24&0x7F == 2
-		smU, smV := h3&0x80 != 0, h3&0x40 != 0
-		if p.alphaT {
-			smU, smV = false, false
+		// the texture repeats, or mirrors (h2 bits 1 and 0); without the
+		// smoothing bits (h3 bits 7 and 6) the filter does not blend across
+		// the repeat's edge
+		p.smU, p.smV = h3&0x80 != 0, h3&0x40 != 0
+		p.wrapU, p.wrapV = 0, 0
+		if h2&2 != 0 {
+			p.wrapU = 2
 		}
-		p.wrapU = wrapMode(h2&2 != 0, smU)
-		p.wrapV = wrapMode(h2&1 != 0, smV)
+		if h2&1 != 0 {
+			p.wrapV = 2
+		}
 
 		if h1&2 == 0 {
 			c := binary.LittleEndian.Uint32(g.poly[((vp.colorTable+h4>>8&0xFFF)&0xFFFFF)*4:])
@@ -784,6 +810,9 @@ func (g *model3) drawModel(vp *r3dView, addr uint32, m *mat4, at r3dAttr) {
 			}
 		}
 		discard := h0&0x300 == 0x300
+		if r3dPolyHook != nil {
+			r3dPolyHook(&p, addr, [7]uint32{h0, h1, h2, h3, h4, h5, h6})
+		}
 		if !discard && p.col[3] > 0 {
 			fnx, fny, fnz := m.rotate(fn[0], fn[1], fn[2])
 			back := p.v[0].x*fnx+p.v[0].y*fny+p.v[0].z*fnz > 0
@@ -811,18 +840,6 @@ func popcount4(v uint32) int {
 }
 
 func b2f(v uint32) float32 { return (2*float32(int8(v)) + 1) / 255 }
-
-func wrapMode(mirror, smooth bool) int {
-	switch {
-	case mirror && smooth:
-		return 2
-	case mirror:
-		return 3
-	case smooth:
-		return 0
-	}
-	return 1
-}
 
 func (g *model3) queuePoly(vp *r3dView, p *r3dPoly) {
 	if p.opaque {
@@ -1092,11 +1109,23 @@ var r3dVPLog func(addr, w0 uint32, x, y, w, h, l, r, t, b float32)
 // r3dNoCull turns off culling by the frustum (debugging).
 var r3dNoCull bool
 
+// r3dNodeLog and r3dPolyHook trace the scene walk (debugging).
+var r3dNodeLog func(string)
+
+var r3dPolyHook func(p *r3dPoly, addr uint32, h [7]uint32)
+
 // Debugging: r3dProbe is a pixel whose writes go to r3dProbeLog.
 var (
 	r3dProbe    *[2]int
 	r3dProbeLog func(p *r3dPoly, r, g, b, a float32)
 )
+
+func floorDiv(a, b int) int {
+	if a < 0 {
+		return -((-a + b - 1) / b)
+	}
+	return a / b
+}
 
 func wrapCoord(c, size, mode int) int {
 	switch mode {
@@ -1148,7 +1177,27 @@ func (r *real3d) texel(p *r3dPoly, u, v float32) [4]float32 { // p.level: set pe
 	if ax == 0 && ay == 0 {
 		return c00
 	}
-	c10, c01, c11 := at(x0+1, y0), at(x0, y0+1), at(x0+1, y0+1)
+	// without smoothing, a pair of texels across the texture's edge
+	// both take the texel on the sample's own side
+	xa, xb, ya, yb := x0, x0+1, y0, y0+1
+	if !p.smU && floorDiv(xa, tw) != floorDiv(xb, tw) {
+		if ax < 0.5 {
+			xb = xa
+		} else {
+			xa = xb
+		}
+	}
+	if !p.smV && floorDiv(ya, th) != floorDiv(yb, th) {
+		if ay < 0.5 {
+			yb = ya
+		} else {
+			ya = yb
+		}
+	}
+	if xa != x0 || ya != y0 {
+		c00 = at(xa, ya)
+	}
+	c10, c01, c11 := at(xb, ya), at(xa, yb), at(xb, yb)
 	var o [4]float32
 	for k := 0; k < 4; k++ {
 		top := c00[k] + (c10[k]-c00[k])*ax
