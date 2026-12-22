@@ -125,6 +125,9 @@ func (c *arcadeCore) TakeAudio() []byte                    { return c.g.TakeAudi
 func (c *arcadeCore) Screen(dst []byte) ([]byte, int, int) { return c.g.Screen(dst) }
 func (c *arcadeCore) Touch(x, y int, down bool)            {}
 
+// FrameRate is the board's video rate (Model 3: 57.5 Hz).
+func (c *arcadeCore) FrameRate() float64 { return c.g.FrameRate() }
+
 // Keep writes the board's NVRAM when it changed.
 func (c *arcadeCore) Keep() {
 	nv, ok := c.g.(arcade.NVRAM)

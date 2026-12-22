@@ -53,7 +53,14 @@ type StateCore interface {
 	ReadState(r io.Reader) (meta []byte, restore func() error, err error)
 }
 
-// FrameTime is how long a FrameCore's frame lasts.
+// FrameRater is a FrameCore whose frames are not 60 a second (an arcade
+// board's video timing): FrameRate is its frames a second.
+type FrameRater interface {
+	FrameRate() float64
+}
+
+// FrameTime is how long a FrameCore's frame lasts, unless it is a
+// FrameRater.
 const FrameTime = time.Second / 60
 
 // keepEvery is how often a running FrameCore's Keep is called.
@@ -127,10 +134,14 @@ func (s *Session) frameCoreLoop() {
 			continue
 		}
 		winFrames++
-		pacer.wait(s, FrameTime, turbo)
+		frame := FrameTime
+		if fr, ok := r.c.(FrameRater); ok && fr.FrameRate() > 0 {
+			frame = time.Duration(float64(time.Second) / fr.FrameRate())
+		}
+		pacer.wait(s, frame, turbo)
 		if el := time.Since(winStart); el >= time.Second {
 			s.mu.Lock()
-			s.setSpeed(float64(winFrames) * float64(FrameTime) / float64(el))
+			s.setSpeed(float64(winFrames) * float64(frame) / float64(el))
 			s.mu.Unlock()
 			winStart, winFrames = time.Now(), 0
 		}
