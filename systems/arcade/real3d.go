@@ -274,6 +274,8 @@ type r3dView struct {
 	sun                    [3]float32
 	sunI, amb              float32
 	sunClamp               bool
+	fogCol                 [3]float32 // the fog colour times its ambient level
+	fogStart, fogDens      float32
 	planes                 [8]float32
 	matBase                uint32
 	lod                    uint32
@@ -292,23 +294,25 @@ type r3dVert struct {
 }
 
 type r3dPoly struct {
-	v      [4]r3dVert
-	n      int
-	col    [4]float32
-	tex    bool
-	fmt    int
-	tx, ty int
-	tw, th int
-	page   int
-	wrapU  int // 0 repeat, 1 clamp, 2 mirror, 3 mirror clamp
-	wrapV  int
-	alphaT bool
-	texA   bool
-	light  bool
-	fixed  bool
-	invert bool
-	opaque bool
-	level  int
+	v                       [4]r3dVert
+	n                       int
+	col                     [4]float32
+	tex                     bool
+	fmt                     int
+	tx, ty                  int
+	tw, th                  int
+	page                    int
+	wrapU                   int // 0 repeat, 1 clamp, 2 mirror, 3 mirror clamp
+	wrapV                   int
+	alphaT                  bool
+	texA                    bool
+	light                   bool
+	fixed                   bool
+	invert                  bool
+	opaque                  bool
+	level                   int
+	fogI, fogStart, fogDens float32 // fog: intensity (per polygon), start and density
+	fogCol                  [3]float32
 }
 
 // render3D draws the scene into r.frameBuf (cover marks drawn pixels).
@@ -379,10 +383,21 @@ func (g *model3) drawViewport(addr uint32) {
 	vp.sun = [3]float32{cf(5), -cf(6), -cf(4)}
 	vp.sunI = min(max(cf(7), 0), 1)
 	vp.amb = float32(cw(0x24)>>8&0xFF) / 255
+	fc := cw(0x22)
+	fa := float32(cw(0x25)>>16&0xFF) / 255
+	vp.fogCol = [3]float32{float32(fc>>16&0xFF) / 255 * fa, float32(fc>>8&0xFF) / 255 * fa, float32(fc&0xFF) / 255 * fa}
+	vp.fogDens = float32(math.Abs(float64(cf(0x23))))
+	if !(vp.fogDens < 99999) {
+		vp.fogDens = 0
+	}
+	vp.fogStart = float32(int16(cw(0x25))) / 255
 	// the Mars chips' mode word bit 18 lets the sun's light go negative
 	vp.sunClamp = g.jtag == nil || g.jtag.devs[5].mode&0x40000 == 0
 	vp.matBase = cw(0x16) & 0xFFFFFF
 	vp.lod = cw(0x17) & 0xFFFFFF
+	if r3dVPLog != nil {
+		r3dVPLog(addr, cw(0), vp.x, vp.y, vp.w, vp.h, vp.l, vp.r, vp.t, vp.b)
+	}
 	vp.minX = max(0, int(vp.x))
 	vp.minY = max(0, int(vp.y))
 	vp.maxX = min(m3W, int(vp.x+vp.w))
@@ -562,6 +577,9 @@ func (g *model3) cullNode(vp *r3dView, addr uint32, m mat4, at r3dAttr) {
 		return g.cullFloat(b), g.cullFloat(b + 1)
 	}
 	del3, _ := lod(3)
+	if r3dNoCull {
+		outside = false
+	}
 	if !at.noCull && (outside || !noLod && scale < del3) {
 		return
 	}
@@ -662,6 +680,8 @@ func (g *model3) drawModel(vp *r3dView, addr uint32, m *mat4, at r3dAttr) {
 		}
 		p.col[3] = min(tr, 1) * at.alpha
 		p.opaque = p.col[3] >= 0.999 && !p.texA && !p.alphaT
+		p.fogI = float32(h6>>11&0x1F) / 16
+		p.fogCol, p.fogStart, p.fogDens = vp.fogCol, vp.fogStart, vp.fogDens
 
 		fn := [3]float32{
 			float32(int32(h1)>>8) / 4194304,
@@ -939,6 +959,12 @@ func (r *real3d) raster(t *r3dTri, y0, y1 int) {
 				continue
 			}
 			cr, cg, cb = min(max(cr, 0), 1), min(max(cg, 0), 1), min(max(cb, 0), 1)
+			if p.fogI > 0 {
+				f := p.fogI * min(max(p.fogStart+z*p.fogDens, 0), 1)
+				cr += (p.fogCol[0] - cr) * f
+				cg += (p.fogCol[1] - cg) * f
+				cb += (p.fogCol[2] - cb) * f
+			}
 			if ca < 0.999 && r.cover[o] {
 				old := r.frameBuf[o]
 				or := float32(old&0xFF) / 255
@@ -958,6 +984,12 @@ func (r *real3d) raster(t *r3dTri, y0, y1 int) {
 		}
 	}
 }
+
+// r3dVPLog sees each viewport drawn (debugging).
+var r3dVPLog func(addr, w0 uint32, x, y, w, h, l, r, t, b float32)
+
+// r3dNoCull turns off culling by the frustum (debugging).
+var r3dNoCull bool
 
 // Debugging: r3dProbe is a pixel whose writes go to r3dProbeLog.
 var (
