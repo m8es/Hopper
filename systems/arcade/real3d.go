@@ -1171,9 +1171,13 @@ func (r *real3d) raster(t *r3dTri, y0, y1 int) {
 			}
 		}
 		inside := false
+		row := y * m3W
+		depth := r.depth[row : row+m3W]
+		fx := float32(lo-minX) - 1
 		for x := lo; x <= hi; x++ {
-			w0 := r0 + d0*float32(x-minX)
-			w1 := r1 + d1*float32(x-minX)
+			fx++
+			w0 := r0 + d0*fx
+			w1 := r1 + d1*fx
 			w2 := 1 - w0 - w1
 			if w0 < -r3dEdgeEps || w1 < -r3dEdgeEps || w2 < -r3dEdgeEps { // a hair of overlap: no cracks between neighbours
 				if inside {
@@ -1183,10 +1187,10 @@ func (r *real3d) raster(t *r3dTri, y0, y1 int) {
 			}
 			inside = true
 			iw := w0*a.iw + w1*b.iw + w2*c.iw
-			o := y*m3W + x
-			if iw <= r.depth[o] {
+			if uint(x) >= uint(len(depth)) || iw <= depth[x] {
 				continue
 			}
+			o := row + x
 			z := 1 / iw
 			cr := (w0*a.r + w1*b.r + w2*c.r) * z
 			cg := (w0*a.g + w1*b.g + w2*c.g) * z
@@ -1207,7 +1211,7 @@ func (r *real3d) raster(t *r3dTri, y0, y1 int) {
 				v := (w0*a.vw + w1*b.vw + w2*c.vw) * z
 				t := sm.at(u, v)
 				if p.alphaT {
-					if t[3] < 32.0/255 {
+					if t[3] < r3dAlphaTest {
 						continue
 					}
 					t[3] = 1
@@ -1304,6 +1308,9 @@ var (
 	r3dProbeLog func(p *r3dPoly, r, g, b, a float32)
 )
 
+// r3dAlphaTest is the least alpha the alpha test lets through.
+const r3dAlphaTest = 32.0 / 255
+
 // r3dSampler samples a triangle's texture bilinearly, on the triangle's
 // mipmap level.
 type r3dSampler struct {
@@ -1314,6 +1321,7 @@ type r3dSampler struct {
 	fmt          int
 	mirU, mirV   bool
 	edgeU, edgeV bool // the filter does not blend across the texture's edges
+	test         bool // texels fainter than r3dAlphaTest will not be drawn
 }
 
 func (s *r3dSampler) init(r *real3d, p *r3dPoly) {
@@ -1327,6 +1335,7 @@ func (s *r3dSampler) init(r *real3d, p *r3dPoly) {
 	s.fmt = p.fmt
 	s.mirU, s.mirV = p.wrapU == 2, p.wrapV == 2
 	s.edgeU, s.edgeV = !p.smU, !p.smV
+	s.test = p.alphaT && p.fmt == 0
 }
 
 // wrapTexel repeats (or mirrors) a texel's coordinate over a texture's
@@ -1376,6 +1385,29 @@ func (s *r3dSampler) at(u, v float32) [4]float32 {
 	t00, t10, t01, t11 := s.tex[ra+ca], s.tex[ra+cb], s.tex[rb+ca], s.tex[rb+cb]
 	if t00 == t10 && t00 == t01 && t00 == t11 {
 		return texColour(s.fmt, uint32(t00))
+	}
+	if s.fmt == 0 { // 15-bit colour, the commonest
+		a := float32(1)
+		if (t00|t10|t01|t11)&0x8000 != 0 {
+			if t00&t10&t01&t11&0x8000 != 0 {
+				a = 0
+			} else {
+				a00, a10 := float32(1-t00>>15), float32(1-t10>>15)
+				a01, a11 := float32(1-t01>>15), float32(1-t11>>15)
+				top, bot := a00+(a10-a00)*ax, a01+(a11-a01)*ax
+				a = top + (bot-top)*ay
+			}
+			if s.test && a < r3dAlphaTest {
+				return [4]float32{} // not drawn, whatever its colour
+			}
+		}
+		mix := func(c00, c10, c01, c11 uint16) float32 {
+			p, q := tex5[c00&0x1F], tex5[c01&0x1F]
+			p += (tex5[c10&0x1F] - p) * ax
+			q += (tex5[c11&0x1F] - q) * ax
+			return p + (q-p)*ay
+		}
+		return [4]float32{mix(t00>>10, t10>>10, t01>>10, t11>>10), mix(t00>>5, t10>>5, t01>>5, t11>>5), mix(t00, t10, t01, t11), a}
 	}
 	c00, c10 := texColour(s.fmt, uint32(t00)), texColour(s.fmt, uint32(t10))
 	c01, c11 := texColour(s.fmt, uint32(t01)), texColour(s.fmt, uint32(t11))
