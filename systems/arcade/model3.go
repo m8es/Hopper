@@ -246,6 +246,7 @@ type model3 struct {
 
 	step  byte    // the board: 0x10, 0x15, 0x20 or 0x21
 	clock int     // the processor's clock
+	ipc   int     // instructions run per two clocks
 	scsi  *ncr810 // Step 1.x: the 53C810 SCRIPTS processor, a DMA engine
 
 	pciAddr  uint32
@@ -292,7 +293,7 @@ type model3 struct {
 }
 
 func newModel3(rs Regions, key uint32) (Game, error) {
-	g := &model3{ram: make([]byte, 8<<20), crom: rs["crom"], vrom: rs["vrom"], step: 0x21, clock: m3Clock}
+	g := &model3{ram: make([]byte, 8<<20), crom: rs["crom"], vrom: rs["vrom"], step: 0x21, clock: m3Clock, ipc: 1}
 	g.uartMode = true
 	g.r3d = newReal3D()
 	g.snd = newM3Sound(rs["sndcpu"], rs["samples"])
@@ -333,7 +334,8 @@ func (g *model3) setStep(step byte) {
 		if step == 0x15 {
 			g.clock = 100000000
 		}
-		g.cpu.TBDiv = uint32(16 * g.clock / m3Clock)
+		g.ipc = 2 // these boards' games need about an instruction a clock
+		g.cpu.TBDiv = uint32(16 * 2 * g.clock / m3Clock)
 		g.scsi = &ncr810{g: g}
 		g.jtag = newJTAGStep1(step)
 	}
@@ -881,7 +883,7 @@ func (g *model3) tgWrite(a uint32, v uint32) {
 // hours, day, month and year as BCD digits, then the weekday). It keeps
 // emulated time from 1 January 2000, so a run repeats exactly.
 func (g *model3) rtc(r uint32) uint8 {
-	t := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(float64(g.cpu.Cycles) / float64(g.clock/2) * float64(time.Second)))
+	t := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(float64(g.cpu.Cycles) / float64(g.clock*g.ipc/2) * float64(time.Second)))
 	d := func(v, tens int) uint8 {
 		if tens == 1 {
 			return uint8(v / 10)
@@ -1178,7 +1180,7 @@ func (g *model3) RunFrame(in Input) {
 	if g.driving {
 		g.drive(in)
 	}
-	per := g.clock / 2 / 57 // the 603e retires about an instruction every other clock here
+	per := g.clock * g.ipc / 2 / 57 // the 603e retires about an instruction every other clock here
 	flip := per * 2 / 3
 	for i := 0; i < per; {
 		if g.stepHook != nil {
