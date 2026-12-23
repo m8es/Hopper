@@ -805,6 +805,13 @@ func (g *model3) drawModel(vp *r3dView, addr uint32, m *mat4, at r3dAttr) {
 		} else {
 			p.col = [4]float32{float32(h4>>24) / 255, float32(h4>>16&0xFF) / 255, float32(h4>>8&0xFF) / 255, 0}
 		}
+		if h4&0x80 != 0 {
+			// through the translator map the colour counts sixteen times
+			// over (Dirt Devils' track and stands)
+			for i := range 3 {
+				p.col[i] *= 16
+			}
+		}
 		tr := float32(1)
 		if h6&0x800000 == 0 {
 			tr = float32(h6>>18&0x3F) / 32
