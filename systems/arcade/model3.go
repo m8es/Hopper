@@ -178,6 +178,7 @@ func init() {
 				g.(*model3).setStep(0x15)
 				g.(*model3).romPCI = false
 				g.(*model3).eeprom = newEEPROM93C46()
+				copy(g.(*model3).eeprom.Mem[:], scudSettings())
 			}
 			return g, err
 		}})
@@ -885,11 +886,24 @@ func (g *model3) rtc(r uint32) uint8 {
 // linked pair, which stops at start-up without the network board. Two
 // copies of the settings follow the header; the first has a CRC.
 func daytona2Settings() []uint16 {
-	m := []uint16{0x4D33, 0x5345, 0x4741, 0, 0xA210, 0x0143}
-	set := []uint16{0x0001, 0x0004, 0x02FF, 0xFF01, 0x0101, 0x0001, 0x0100, 0x0000, 0x0000,
+	return m3Settings([2]uint16{0xA210, 0x0143}, []uint16{0x0001, 0x0004, 0x02FF, 0xFF01, 0x0101, 0x0001, 0x0100, 0x0000, 0x0000,
 		0x0000, // Link ID (high byte): 0 single, 1 master, 2 slave
 		0x0101, 0x0100, 0x8080, 0x0300, 0x0000, 0x0808, 0x0402, 0x0808, 0x0808, 0x0102,
-		0x0101, 0x0101, 0x0101, 0x0707, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000}
+		0x0101, 0x0101, 0x0101, 0x0707, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000})
+}
+
+// scudSettings is Scud Race's first-start EEPROM with Link ID single.
+func scudSettings() []uint16 {
+	return m3Settings([2]uint16{0xA218, 0x0104}, []uint16{0x0001, 0x0001, 0xFFFF, 0xFF01, 0x0101, 0x0001, 0x0200, 0x0000, 0x0000,
+		0x0000, // Link ID
+		0x0101, 0x0100, 0x8080, 0x0300, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+		0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000})
+}
+
+// m3Settings builds an AM2 game's EEPROM: "M3SEGA", the CRC of the
+// first copy, two header words, and two copies of the settings.
+func m3Settings(hdr [2]uint16, set []uint16) []uint16 {
+	m := []uint16{0x4D33, 0x5345, 0x4741, 0, hdr[0], hdr[1]}
 	m = append(m, set...)
 	m = append(m, set...)
 	var c uint16 // CRC-16 (XMODEM) of the first copy
