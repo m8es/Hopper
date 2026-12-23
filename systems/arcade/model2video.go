@@ -1,6 +1,10 @@
 package arcade
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"runtime"
+	"sync"
+)
 
 // Model 2's 2D: the System 24 tile generator's four 64x64 maps of 8x8
 // 4-bit characters, with a scroll each, a per-line scroll table, and a
@@ -33,6 +37,19 @@ func (g *model2) palRGB(i int) (r, gr, b uint8) {
 // drawTiles draws tile map tm's pixels of priority category cat into dst
 // (palette indices; 0 is see-through). Opaque draws every pixel.
 func (g *model2) drawTiles(dst []uint16, tm int, cat uint16, opaque bool) {
+	bands := m2Bands()
+	var wg sync.WaitGroup
+	for k := 0; k < bands; k++ {
+		wg.Add(1)
+		go func(y0, y1 int) {
+			defer wg.Done()
+			g.drawTileRows(dst, tm, cat, opaque, y0, y1)
+		}(m2H*k/bands, m2H*(k+1)/bands)
+	}
+	wg.Wait()
+}
+
+func (g *model2) drawTileRows(dst []uint16, tm int, cat uint16, opaque bool, y0, y1 int) {
 	hscr := g.tileWord(0x5000 + tm)
 	vscr := g.tileWord(0x5004 + tm)
 	if vscr&0x8000 != 0 { // the map is off
@@ -44,7 +61,7 @@ func (g *model2) drawTiles(dst []uint16, tm int, cat uint16, opaque bool) {
 	}
 	win := tm&1 != 0
 	base := tm * 0x1000
-	for y := 0; y < m2H; y++ {
+	for y := y0; y < y1; y++ {
 		sx := int(-hscr) & 0x1FF
 		if hscr&0x8000 != 0 { // a scroll a line
 			sx = int(-g.tileWord(0x4000+0x200*tm+y)) & 0x1FF
@@ -149,3 +166,13 @@ func (g *model2) drawCrosshair() {
 		}
 	}
 }
+
+// m2Bands is how many horizontal bands the picture is drawn in at once.
+func m2Bands() int {
+	if m2OneBand {
+		return 1
+	}
+	return min(runtime.NumCPU(), 8)
+}
+
+var m2OneBand bool // debugging: draw in one piece

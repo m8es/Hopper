@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/bits"
 	"sort"
+	"sync"
 )
 
 // Model 2's 3D: the geometrizer reads a display list from the geometry
@@ -592,10 +593,41 @@ func (g *model2) render3D(rgb []uint32, fill []bool) {
 		}
 		return pa.seq > pb.seq
 	})
-	for _, i := range order {
-		p := ge.polys[i] // a copy: drawing projects its points
-		g.drawPoly(&p, rgb, fill)
+	// prepare each polygon once (projected, its shading worked out), then
+	// fill in horizontal bands, one per processor, each in the same order
+	type job struct {
+		p                      m2Poly
+		sh                     *m2Shade
+		minX, minY, maxX, maxY int
 	}
+	jobs := make([]job, 0, len(order))
+	for _, i := range order {
+		j := job{p: ge.polys[i]}
+		if sh, x0, y0, x1, y1, ok := g.preparePoly(&j.p); ok {
+			j.sh, j.minX, j.minY, j.maxX, j.maxY = sh, x0, y0, x1, y1
+			jobs = append(jobs, j)
+		}
+	}
+	bands := m2Bands()
+	var wg sync.WaitGroup
+	for k := 0; k < bands; k++ {
+		b0, b1 := m2H*k/bands, m2H*(k+1)/bands-1
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				j := &jobs[i]
+				y0, y1 := max(j.minY, b0), min(j.maxY, b1)
+				if y0 > y1 {
+					continue
+				}
+				for t := 1; t+1 < j.p.n; t++ {
+					g.fillTri(&j.p.v[0], &j.p.v[t], &j.p.v[t+1], j.minX, y0, j.maxX, y1, j.sh, rgb, fill)
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func (g *model2) palWord(i int) uint16 { return binary.LittleEndian.Uint16(g.pal[(i&0x1FFF)*2:]) }
@@ -603,9 +635,10 @@ func (g *model2) xlatByte(i int) uint8 {
 	return g.xlat[(i*2)%len(g.xlat)]
 }
 
-func (g *model2) drawPoly(p *m2Poly, rgb []uint32, fill []bool) {
+// preparePoly projects a polygon and works out its shading and its
+// window's rectangle on screen; ok is false when nothing is drawn.
+func (g *model2) preparePoly(p *m2Poly) (sh *m2Shade, minX, minY, maxX, maxY int, ok bool) {
 	xo, yo := float32(g.crtcX), float32(g.crtcY)
-	// project
 	for i := 0; i < p.n; i++ {
 		v := &p.v[i]
 		w := v.z + 1.17549435e-38
@@ -625,19 +658,14 @@ func (g *model2) drawPoly(p *m2Poly, rgb []uint32, fill []bool) {
 	if kind == 1 { // solid and see-through: nothing drawn
 		return
 	}
-	minX := int(p.vp[0]) + g.crtcX
-	maxX := int(p.vp[2]) + g.crtcX
-	minY := 384 - int(p.vp[3]) + g.crtcY
-	maxY := 384 - int(p.vp[1]) + g.crtcY
-	minX, minY = max(minX, 0), max(minY, 0)
-	maxX, maxY = min(maxX, m2W-1), min(maxY, m2H-1)
+	minX = max(int(p.vp[0])+g.crtcX, 0)
+	maxX = min(int(p.vp[2])+g.crtcX, m2W-1)
+	minY = max(384-int(p.vp[3])+g.crtcY, 0)
+	maxY = min(384-int(p.vp[1])+g.crtcY, m2H-1)
 	if minX > maxX || minY > maxY {
 		return
 	}
-	sh := g.newShade(p, textured, kind&1 != 0)
-	for i := 1; i+1 < p.n; i++ {
-		g.fillTri(&p.v[0], &p.v[i], &p.v[i+1], minX, minY, maxX, maxY, sh, rgb, fill)
-	}
+	return g.newShade(p, textured, kind&1 != 0), minX, minY, maxX, maxY, true
 }
 
 type m2Shade struct {
