@@ -26,7 +26,11 @@ const (
 )
 
 type real3d struct {
-	tex      []uint16 // texture RAM, row-major, sheet 1 below sheet 0
+	tex []uint16 // texture RAM, row-major, sheet 1 below sheet 0
+
+	bgSet    bool // a fogged viewport's colour fills what no polygon covers
+	bgCol    uint32
+	bgRect   [4]int
 	fifo     []uint32
 	port     [2]uint32
 	cmd      bool // the command port was written this frame
@@ -342,6 +346,19 @@ func (g *model3) render3D() {
 	r := g.r3d
 	clear(r.cover)
 	clear(r.frameBuf)
+	r.bgSet = false
+	defer func() {
+		if !r.bgSet {
+			return
+		}
+		for y := r.bgRect[1]; y < r.bgRect[3]; y++ {
+			for x := r.bgRect[0]; x < r.bgRect[2]; x++ {
+				if o := y*m3W + x; !r.cover[o] {
+					r.frameBuf[o], r.cover[o] = r.bgCol, true
+				}
+			}
+		}
+	}()
 	for pri := 0; pri < 4; pri++ {
 		r.polys, r.tris = r.polys[:0], r.tris[:0]
 		addr := uint32(0x800000)
@@ -457,6 +474,13 @@ func (g *model3) drawViewport(addr uint32) {
 	vp.maxY = min(m3H, int(vp.y+vp.h))
 	if vp.minX >= vp.maxX || vp.minY >= vp.maxY {
 		return
+	}
+	// a fogged viewport's fog shows wherever no polygon lies (Ocean
+	// Hunter's open water): the first such viewport sets the backdrop
+	if r := g.r3d; !r.bgSet && (cw(0x26)&0x80 != 0 || vp.fogDens > 0 && vp.fogCol != [3]float32{}) && !r3dNoClear {
+		r.bgSet = true
+		r.bgCol = uint32(vp.fogCol[0]*255) | uint32(vp.fogCol[1]*255)<<8 | uint32(vp.fogCol[2]*255)<<16
+		r.bgRect = [4]int{vp.minX, vp.minY, vp.maxX, vp.maxY}
 	}
 
 	// The Real3D's axes (Z, X, Y) to view space, then the coordinate
@@ -1192,6 +1216,8 @@ var r3dVPLog func(addr, w0 uint32, x, y, w, h, l, r, t, b float32)
 var r3dNoCull bool
 
 var r3dNoBack bool // debugging: draw back faces too
+
+var r3dNoClear bool // debugging: ignore the viewports' clear bit
 
 // r3dNodeLog and r3dPolyHook trace the scene walk (debugging).
 var r3dNodeLog func(string)
