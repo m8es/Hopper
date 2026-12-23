@@ -6,6 +6,7 @@ import (
 	"math"
 	"runtime"
 	"sync"
+	"sync/atomic"
 )
 
 // The Real3D Pro-1000 (Model 3 Step 2.x), drawn in software. The games
@@ -26,7 +27,11 @@ const (
 )
 
 type real3d struct {
-	tex []uint16 // texture RAM, row-major, sheet 1 below sheet 0
+	fills    sync.WaitGroup // the workers filling the picture
+	filling  bool
+	nextBand atomic.Int32
+	layerEnd [4]int   // each priority's last triangle in tris, plus one
+	tex      []uint16 // texture RAM, row-major, sheet 1 below sheet 0
 
 	bgSet    bool // a fogged viewport's colour fills what no polygon covers
 	bgCol    uint32
@@ -167,6 +172,7 @@ var (
 )
 
 func (r *real3d) upload(header uint32, src func(i int) uint16) {
+	r.wait() // the picture being filled uses the textures as they are
 	if texLog != nil {
 		texLog(header)
 	}
@@ -342,25 +348,15 @@ type r3dPoly struct {
 }
 
 // render3D draws the scene into r.frameBuf (cover marks drawn pixels).
+// It walks the scene and works out its triangles, then leaves filling them
+// to other processors: wait, before anything that uses the picture or
+// changes the textures.
 func (g *model3) render3D() {
 	r := g.r3d
-	clear(r.cover)
-	clear(r.frameBuf)
+	r.wait()
 	r.bgSet = false
-	defer func() {
-		if !r.bgSet {
-			return
-		}
-		for y := r.bgRect[1]; y < r.bgRect[3]; y++ {
-			for x := r.bgRect[0]; x < r.bgRect[2]; x++ {
-				if o := y*m3W + x; !r.cover[o] {
-					r.frameBuf[o], r.cover[o] = r.bgCol, true
-				}
-			}
-		}
-	}()
+	r.polys, r.tris = r.polys[:0], r.tris[:0]
 	for pri := 0; pri < 4; pri++ {
-		r.polys, r.tris = r.polys[:0], r.tris[:0]
 		addr := uint32(0x800000)
 		for n := 0; n < 64 && addr&0xFFFFFF != 0; n++ {
 			w0, ok := g.cullWord(addr)
@@ -376,39 +372,79 @@ func (g *model3) render3D() {
 			}
 			addr = next
 		}
-		if len(r.tris) == 0 {
+		r.layerEnd[pri] = len(r.tris)
+	}
+	// fill in horizontal bands, handed out to the processors as they come
+	// free (the picture's work is rarely spread evenly)
+	const bands = 24
+	workers := min(max(runtime.GOMAXPROCS(0)-1, 1), 12)
+	r.nextBand.Store(0)
+	r.fills.Add(workers)
+	r.filling = true
+	for range workers {
+		go func() {
+			defer r.fills.Done()
+			for {
+				k := int(r.nextBand.Add(1)) - 1
+				if k >= bands {
+					return
+				}
+				r.fillBand(m3H*k/bands, m3H*(k+1)/bands)
+			}
+		}()
+	}
+	if r3dProbe != nil {
+		r.wait()
+	}
+}
+
+// wait waits for the picture being filled, if any.
+func (r *real3d) wait() {
+	if r.filling {
+		r.fills.Wait()
+		r.filling = false
+	}
+}
+
+// fillBand draws the picture's rows y0 to y1-1.
+func (r *real3d) fillBand(y0, y1 int) {
+	clear(r.cover[y0*m3W : y1*m3W])
+	clear(r.frameBuf[y0*m3W : y1*m3W])
+	from := 0
+	for _, to := range r.layerEnd {
+		tris := r.tris[from:to]
+		from = to
+		if len(tris) == 0 {
 			continue
 		}
-		// fill in horizontal bands, one per processor
-		bands := min(runtime.NumCPU(), 8)
-		var wg sync.WaitGroup
-		for k := 0; k < bands; k++ {
-			y0, y1 := m3H*k/bands, m3H*(k+1)/bands
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				// high-priority polygons go over everything else in the
-				// layer: drawn after it, on a cleared depth buffer
-				overlay := false
-				for pass := 0; pass < 2; pass++ {
-					clear(r.depth[y0*m3W : y1*m3W])
-					for i := range r.tris {
-						t := &r.tris[i]
-						if r.polys[t.poly].over != (pass == 1) {
-							overlay = overlay || pass == 0
-							continue
-						}
-						if t.maxY >= y0 && t.minY < y1 {
-							r.raster(t, y0, y1)
-						}
-					}
-					if !overlay {
-						break
-					}
+		// high-priority polygons go over everything else in the layer:
+		// drawn after it, on a cleared depth buffer
+		overlay := false
+		for pass := 0; pass < 2; pass++ {
+			clear(r.depth[y0*m3W : y1*m3W])
+			for i := range tris {
+				t := &tris[i]
+				if t.over != (pass == 1) {
+					overlay = overlay || pass == 0
+					continue
 				}
-			}()
+				if t.maxY >= y0 && t.minY < y1 {
+					r.raster(t, y0, y1)
+				}
+			}
+			if !overlay {
+				break
+			}
 		}
-		wg.Wait()
+	}
+	if r.bgSet {
+		for y := max(r.bgRect[1], y0); y < min(r.bgRect[3], y1); y++ {
+			for x := r.bgRect[0]; x < r.bgRect[2]; x++ {
+				if o := y*m3W + x; !r.cover[o] {
+					r.frameBuf[o], r.cover[o] = r.bgCol, true
+				}
+			}
+		}
 	}
 }
 
@@ -963,47 +999,67 @@ type r3dScr struct {
 }
 
 func (r *real3d) clipTri(vp *r3dView, p *r3dPoly, v [3]r3dVert, c [3][3]float32) {
-	type cv struct {
-		v r3dVert
-		c [3]float32
-	}
-	in := []cv{{v[0], c[0]}, {v[1], c[1]}, {v[2], c[2]}}
 	// clip to the near plane, then to a guard band a screen wide around
 	// the view: a polygon reaching far past the edges (a floor running
 	// under the camera) would otherwise project to coordinates too large
 	// for the rasterizer to place its edges
-	gw, gh := vp.r-vp.l, vp.t-vp.b
-	lg, rg, bg, tg := vp.l-gw, vp.r+gw, vp.b-gh, vp.t+gh
-	planes := [5]func(q *r3dVert) float32{
-		func(q *r3dVert) float32 { return -q.z - r3dNear },
-		func(q *r3dVert) float32 { return q.x + lg*q.z },
-		func(q *r3dVert) float32 { return -rg*q.z - q.x },
-		func(q *r3dVert) float32 { return q.y + bg*q.z },
-		func(q *r3dVert) float32 { return -tg*q.z - q.y },
+	var bufs [2][8]r3dClip // five planes add at most a corner each
+	in := bufs[0][:3]
+	for i := range in {
+		in[i] = r3dClip{v[i], c[i]}
 	}
-	var out []cv
-	for k, d := range planes {
-		if k > 0 && (gw <= 0 || gh <= 0) {
-			break
-		}
-		out = out[:0:0]
+	gw, gh := vp.r-vp.l, vp.t-vp.b
+	planes := 5
+	if gw <= 0 || gh <= 0 {
+		planes = 1
+	}
+	lg, rg, bg, tg := vp.l-gw, vp.r+gw, vp.b-gh, vp.t+gh
+	next := 1
+	var ds [8]float32
+	for k := 0; k < planes; k++ {
+		all := true
 		for i := range in {
-			a, b := in[i], in[(i+1)%len(in)]
-			da, db := d(&a.v), d(&b.v)
+			q := &in[i].v
+			var d float32
+			switch k {
+			case 0:
+				d = -q.z - r3dNear
+			case 1:
+				d = q.x + lg*q.z
+			case 2:
+				d = -rg*q.z - q.x
+			case 3:
+				d = q.y + bg*q.z
+			case 4:
+				d = -tg*q.z - q.y
+			}
+			ds[i] = d
+			all = all && d >= 0
+		}
+		if all {
+			continue
+		}
+		out := bufs[next][:0]
+		for i := range in {
+			bi := i + 1
+			if bi == len(in) {
+				bi = 0
+			}
+			a, b := &in[i], &in[bi]
+			da, db := ds[i], ds[bi]
 			if da >= 0 {
-				out = append(out, a)
+				out = append(out, *a)
 			}
 			if (da >= 0) != (db >= 0) {
 				t := da / (da - db)
-				lerp := func(x, y float32) float32 { return x + (y-x)*t }
-				n := cv{}
-				n.v.x, n.v.y, n.v.z = lerp(a.v.x, b.v.x), lerp(a.v.y, b.v.y), lerp(a.v.z, b.v.z)
+				n := r3dClip{}
+				n.v.x, n.v.y, n.v.z = lerp32(a.v.x, b.v.x, t), lerp32(a.v.y, b.v.y, t), lerp32(a.v.z, b.v.z, t)
 				if k == 0 {
 					n.v.z = -r3dNear
 				}
-				n.v.u, n.v.v = lerp(a.v.u, b.v.u), lerp(a.v.v, b.v.v)
-				for j := 0; j < 3; j++ {
-					n.c[j] = lerp(a.c[j], b.c[j])
+				n.v.u, n.v.v = lerp32(a.v.u, b.v.u, t), lerp32(a.v.v, b.v.v, t)
+				for j := range n.c {
+					n.c[j] = lerp32(a.c[j], b.c[j], t)
 				}
 				out = append(out, n)
 			}
@@ -1012,13 +1068,12 @@ func (r *real3d) clipTri(vp *r3dView, p *r3dPoly, v [3]r3dVert, c [3][3]float32)
 			return
 		}
 		in = out
+		next ^= 1
 	}
-	out = in
-	if len(out) < 3 {
-		return
-	}
-	s := make([]r3dScr, len(out))
-	for i, q := range out {
+	var sb [8]r3dScr
+	s := sb[:len(in)]
+	for i := range in {
+		q := &in[i]
 		iw := 1 / -q.v.z
 		sx := q.v.x * iw
 		sy := q.v.y * iw
@@ -1031,12 +1086,21 @@ func (r *real3d) clipTri(vp *r3dView, p *r3dPoly, v [3]r3dVert, c [3][3]float32)
 		}
 	}
 	for i := 1; i+1 < len(s); i++ {
-		r.fill(vp, p, s[0], s[i], s[i+1])
+		r.fill(vp, p, &s[0], &s[i], &s[i+1])
 	}
 }
 
+// r3dClip is a corner while its polygon is clipped, with its lit colour.
+type r3dClip struct {
+	v r3dVert
+	c [3]float32
+}
+
+func lerp32(x, y, t float32) float32 { return x + (y-x)*t }
+
 // r3dTri is a screen triangle waiting to be filled.
 type r3dTri struct {
+	over                   bool  // its polygon's
 	poly                   int32 // in real3d.polys
 	a, b, c                r3dScr
 	minX, maxX, minY, maxY int
@@ -1044,7 +1108,7 @@ type r3dTri struct {
 }
 
 // fill queues a triangle (with its polygon's mipmap level for it).
-func (r *real3d) fill(vp *r3dView, p *r3dPoly, a, b, c r3dScr) {
+func (r *real3d) fill(vp *r3dView, p *r3dPoly, a, b, c *r3dScr) {
 	area := (b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x)
 	if area == 0 || math.IsNaN(float64(area)) {
 		return
@@ -1057,7 +1121,7 @@ func (r *real3d) fill(vp *r3dView, p *r3dPoly, a, b, c r3dScr) {
 		return
 	}
 	inv := 1 / area
-	q := *p
+	r.polys = append(r.polys, *p)
 	if p.tex {
 		// the mipmap level from texels per pixel over the triangle
 		ua, va := a.uw/a.iw, a.vw/a.iw
@@ -1072,10 +1136,9 @@ func (r *real3d) fill(vp *r3dView, p *r3dPoly, a, b, c r3dScr) {
 		for (p.tw>>maxLv) > 1 && (p.th>>maxLv) > 1 && maxLv < 10 {
 			maxLv++
 		}
-		q.level = min(lv, maxLv-1)
+		r.polys[len(r.polys)-1].level = min(lv, maxLv-1)
 	}
-	r.polys = append(r.polys, q)
-	r.tris = append(r.tris, r3dTri{poly: int32(len(r.polys) - 1), a: a, b: b, c: c,
+	r.tris = append(r.tris, r3dTri{over: p.over, poly: int32(len(r.polys) - 1), a: *a, b: *b, c: *c,
 		minX: minX, maxX: maxX, minY: minY, maxY: maxY, inv: inv})
 }
 
@@ -1086,6 +1149,10 @@ func (r *real3d) raster(t *r3dTri, y0, y1 int) {
 	minX, maxX, inv := t.minX, t.maxX, t.inv
 	minY, maxY := max(t.minY, y0), min(t.maxY, y1-1)
 	d0, d1 := (b.y-c.y)*inv, (c.y-a.y)*inv // the weights' steps along a row
+	var sm r3dSampler
+	if p.tex {
+		sm.init(r, p)
+	}
 	for y := minY; y <= maxY; y++ {
 		py := float32(y) + 0.5
 		px0 := float32(minX) + 0.5
@@ -1138,7 +1205,7 @@ func (r *real3d) raster(t *r3dTri, y0, y1 int) {
 			if p.tex {
 				u := (w0*a.uw + w1*b.uw + w2*c.uw) * z
 				v := (w0*a.vw + w1*b.vw + w2*c.vw) * z
-				t := r.texel(p, u, v)
+				t := sm.at(u, v)
 				if p.alphaT {
 					if t[3] < 32.0/255 {
 						continue
@@ -1237,79 +1304,83 @@ var (
 	r3dProbeLog func(p *r3dPoly, r, g, b, a float32)
 )
 
-func floorDiv(a, b int) int {
-	if a < 0 {
-		return -((-a + b - 1) / b)
-	}
-	return a / b
+// r3dSampler samples a triangle's texture bilinearly, on the triangle's
+// mipmap level.
+type r3dSampler struct {
+	tex          []uint16
+	inv          float32 // 1 / the level's scale
+	tw, th       int
+	bx, by, page int
+	fmt          int
+	mirU, mirV   bool
+	edgeU, edgeV bool // the filter does not blend across the texture's edges
 }
 
-func wrapCoord(c, size, mode int) int {
-	switch mode {
-	case 0: // repeat
-		return c & (size - 1)
-	case 1: // clamp
-		return min(max(c, 0), size-1)
-	case 2: // mirror
-		if c&size != 0 {
-			return size - 1 - c&(size-1)
-		}
-		return c & (size - 1)
-	}
-	if c < 0 { // mirror once, then clamp
-		c = -c - 1
-	}
-	if c >= 2*size {
-		c = 2*size - 1
-	}
-	if c >= size {
-		return 2*size - 1 - c
-	}
-	return c
-}
-
-// texel samples the texture bilinearly at (u, v) in level-0 texels, on
-// the triangle's mipmap level.
-func (r *real3d) texel(p *r3dPoly, u, v float32) [4]float32 { // p.level: set per triangle
+func (s *r3dSampler) init(r *real3d, p *r3dPoly) {
 	lv := p.level
-	sc := float32(int(1) << lv)
-	u, v = u/sc-0.5, v/sc-0.5
-	tw, th := max(p.tw>>lv, 1), max(p.th>>lv, 1)
-	fu, fv := float32(math.Floor(float64(u))), float32(math.Floor(float64(v)))
-	x0, y0 := int(fu), int(fv)
-	ax, ay := u-fu, v-fv
-	bx := mipXBase[lv] + p.tx>>lv
-	by := mipYBase[lv] + p.ty>>lv
-	col := func(x int) int { return (bx + wrapCoord(x, tw, p.wrapU)) & 2047 }
-	row := func(y int) int { return (((by + wrapCoord(y, th, p.wrapV)) & 1023) + p.page*1024) * r3dTexW }
-	tex := r.tex
-	if ax == 0 && ay == 0 {
-		return texColour(p.fmt, uint32(tex[row(y0)+col(x0)]))
+	s.tex = r.tex
+	s.inv = 1 / float32(int(1)<<lv)
+	s.tw, s.th = max(p.tw>>lv, 1), max(p.th>>lv, 1)
+	s.bx = mipXBase[lv] + p.tx>>lv
+	s.by = mipYBase[lv] + p.ty>>lv
+	s.page = p.page * 1024
+	s.fmt = p.fmt
+	s.mirU, s.mirV = p.wrapU == 2, p.wrapV == 2
+	s.edgeU, s.edgeV = !p.smU, !p.smV
+}
+
+// wrapTexel repeats (or mirrors) a texel's coordinate over a texture's
+// size, a power of two.
+func wrapTexel(c, size int, mirror bool) int {
+	if mirror && c&size != 0 {
+		return size - 1 - c&(size-1)
 	}
+	return c & (size - 1)
+}
+
+// at is the colour at (u, v) in level-0 texels.
+func (s *r3dSampler) at(u, v float32) [4]float32 {
+	u, v = u*s.inv-0.5, v*s.inv-0.5
+	xa, ya := int(u), int(v)
+	if float32(xa) > u {
+		xa--
+	}
+	if float32(ya) > v {
+		ya--
+	}
+	ax, ay := u-float32(xa), v-float32(ya)
+	xb, yb := xa+1, ya+1
 	// without smoothing, a pair of texels across the texture's edge
 	// both take the texel on the sample's own side
-	xa, xb, ya, yb := x0, x0+1, y0, y0+1
-	if !p.smU && floorDiv(xa, tw) != floorDiv(xb, tw) {
+	if s.edgeU && xb&(s.tw-1) == 0 {
 		if ax < 0.5 {
 			xb = xa
 		} else {
 			xa = xb
 		}
 	}
-	if !p.smV && floorDiv(ya, th) != floorDiv(yb, th) {
+	if s.edgeV && yb&(s.th-1) == 0 {
 		if ay < 0.5 {
 			yb = ya
 		} else {
 			ya = yb
 		}
 	}
-	ca, cb, ra, rb := col(xa), col(xb), row(ya), row(yb)
-	c00 := texColour(p.fmt, uint32(tex[ra+ca]))
-	c10 := texColour(p.fmt, uint32(tex[ra+cb]))
-	c01 := texColour(p.fmt, uint32(tex[rb+ca]))
-	c11 := texColour(p.fmt, uint32(tex[rb+cb]))
+	ca := (s.bx + wrapTexel(xa, s.tw, s.mirU)) & 2047
+	ra := ((s.by+wrapTexel(ya, s.th, s.mirV))&1023 + s.page) * r3dTexW
+	if ax == 0 && ay == 0 {
+		return texColour(s.fmt, uint32(s.tex[ra+ca]))
+	}
+	cb := (s.bx + wrapTexel(xb, s.tw, s.mirU)) & 2047
+	rb := ((s.by+wrapTexel(yb, s.th, s.mirV))&1023 + s.page) * r3dTexW
+	t00, t10, t01, t11 := s.tex[ra+ca], s.tex[ra+cb], s.tex[rb+ca], s.tex[rb+cb]
+	if t00 == t10 && t00 == t01 && t00 == t11 {
+		return texColour(s.fmt, uint32(t00))
+	}
+	c00, c10 := texColour(s.fmt, uint32(t00)), texColour(s.fmt, uint32(t10))
+	c01, c11 := texColour(s.fmt, uint32(t01)), texColour(s.fmt, uint32(t11))
 	var o [4]float32
-	for k := 0; k < 4; k++ {
+	for k := range o {
 		top := c00[k] + (c10[k]-c00[k])*ax
 		bot := c01[k] + (c11[k]-c01[k])*ax
 		o[k] = top + (bot-top)*ay
@@ -1317,40 +1388,47 @@ func (r *real3d) texel(p *r3dPoly, u, v float32) [4]float32 { // p.level: set pe
 	return o
 }
 
-func texColour(f int, v uint32) [4]float32 {
-	n4 := func(s uint) float32 { return float32(v>>s&0xF) / 15 }
-	lum := func(x float32) [4]float32 {
-		a := float32(1)
-		if x == 1 {
-			a = 0
-		}
-		return [4]float32{x, x, x, a}
+// The texel fields' values, 0 to 1.
+var tex4, tex5, tex8 = texScale(15), texScale(31), texScale(255)
+
+func texScale(top int) (t [256]float32) {
+	for i := 0; i <= top; i++ {
+		t[i] = float32(i) / float32(top)
 	}
+	return t
+}
+
+func texLum(x float32) [4]float32 {
+	if x == 1 {
+		return [4]float32{x, x, x, 0}
+	}
+	return [4]float32{x, x, x, 1}
+}
+
+func texColour(f int, v uint32) [4]float32 {
 	switch f {
 	case 0:
-		return [4]float32{float32(v>>10&0x1F) / 31, float32(v>>5&0x1F) / 31, float32(v&0x1F) / 31, float32(1 - v>>15&1)}
+		return [4]float32{tex5[v>>10&0x1F], tex5[v>>5&0x1F], tex5[v&0x1F], float32(1 - v>>15&1)}
 	case 1:
-		return [4]float32{n4(0), n4(0), n4(0), n4(4)}
+		x := tex4[v&0xF]
+		return [4]float32{x, x, x, tex4[v>>4&0xF]}
 	case 2:
-		return [4]float32{n4(4), n4(4), n4(4), n4(0)}
+		x := tex4[v>>4&0xF]
+		return [4]float32{x, x, x, tex4[v&0xF]}
 	case 3:
-		return [4]float32{n4(8), n4(8), n4(8), n4(12)}
+		x := tex4[v>>8&0xF]
+		return [4]float32{x, x, x, tex4[v>>12&0xF]}
 	case 4:
-		return [4]float32{n4(12), n4(12), n4(12), n4(8)}
+		x := tex4[v>>12&0xF]
+		return [4]float32{x, x, x, tex4[v>>8&0xF]}
 	case 5:
-		return lum(float32(v&0xFF) / 255)
+		return texLum(tex8[v&0xFF])
 	case 6:
-		return lum(float32(v>>8&0xFF) / 255)
+		return texLum(tex8[v>>8&0xFF])
 	case 7:
-		return [4]float32{n4(12), n4(8), n4(4), n4(0)}
-	case 8:
-		return lum(n4(0))
-	case 9:
-		return lum(n4(4))
-	case 10:
-		return lum(n4(8))
-	case 11:
-		return lum(n4(12))
+		return [4]float32{tex4[v>>12&0xF], tex4[v>>8&0xF], tex4[v>>4&0xF], tex4[v&0xF]}
+	case 8, 9, 10, 11:
+		return texLum(tex4[v>>(4*uint(f-8))&0xF])
 	}
 	return [4]float32{1, 1, 1, 1}
 }

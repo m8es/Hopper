@@ -6,7 +6,10 @@
 // 603e user's manual.
 package ppc
 
-import "math"
+import (
+	"encoding/binary"
+	"math"
+)
 
 // Bus is the physical address space.
 type Bus interface {
@@ -132,18 +135,25 @@ type CPU struct {
 	tlbLRU  [2][32]uint8       // the way to replace next
 	tgpr    [4]uint32
 	cur     uint32 // the instruction being run
+
+	// side counts what a wait loop does not do: stores, reads from the
+	// bus's devices, and reads of the time.
+	side uint64
 }
 
 type xlat struct {
 	gen, msr, page, pa uint32
 	ok                 bool
+	wr                 bool        // mem may be written too
+	mem                *[4096]byte // the page's plain memory, or nil
 }
 
-// Pager is an optional Bus extension: the 4 KB page of plain memory (RAM
-// or ROM) at physical address pa (a multiple of 4096), or nil. A bus whose
-// pages move (a bank switch) calls FlushPages.
+// Pager is an optional Bus extension: the 4 KB page of plain memory at
+// physical address pa (a multiple of 4096), or nil, and whether it may be
+// written (RAM, not ROM). The processor then uses it without the bus. A
+// bus whose pages move (a bank switch) calls FlushPages.
 type Pager interface {
-	Page(pa uint32) []byte
+	Page(pa uint32) (mem []byte, ram bool)
 }
 
 // FlushPages drops cached translations and memory pages (after the MMU
@@ -304,6 +314,11 @@ func (c *CPU) translate(ea uint32, data, write bool) (uint32, bool) {
 	pa, ok := c.translateSlow(ea, data, write)
 	if ok {
 		*e = xlat{gen: c.gen, msr: c.MSR & msrXlat, page: ea >> 12, pa: pa &^ 0xFFF, ok: true}
+		if c.page != nil {
+			if m, ram := c.page.Page(pa &^ 0xFFF); m != nil {
+				e.mem, e.wr = (*[4096]byte)(m), ram
+			}
+		}
 	}
 	return pa, ok
 }
@@ -383,39 +398,78 @@ func (c *CPU) pageTable(ea uint32) (uint32, bool) {
 
 // --- memory access ---
 
+// plain is the plain memory page a data address lies in, if its
+// translation is cached; plainRAM is that if it may be written.
+func (c *CPU) plain(ea uint32) *[4096]byte {
+	e := &c.dc[ea>>12&63]
+	if e.page == ea>>12 && e.gen == c.gen && e.msr == c.MSR&msrXlat && e.ok {
+		return e.mem
+	}
+	return nil
+}
+
+func (c *CPU) plainRAM(ea uint32) *[4096]byte {
+	e := &c.dc[ea>>12&63]
+	if e.page == ea>>12 && e.gen == c.gen && e.msr == c.MSR&msrXlat && e.ok && e.wr {
+		return e.mem
+	}
+	return nil
+}
+
 func (c *CPU) rd8(ea uint32) (uint8, bool) {
+	if m := c.plain(ea); m != nil {
+		return m[ea&0xFFF], true
+	}
 	pa, ok := c.translate(ea, true, false)
 	if !ok {
 		return 0, false
 	}
+	c.side++
 	return c.bus.Read8(pa), true
 }
 
 func (c *CPU) rd16(ea uint32) (uint16, bool) {
+	if m := c.plain(ea); m != nil && ea&0xFFF <= 4094 {
+		return binary.BigEndian.Uint16(m[ea&0xFFF:]), true
+	}
 	pa, ok := c.translate(ea, true, false)
 	if !ok {
 		return 0, false
 	}
+	c.side++
 	return c.bus.Read16(pa), true
 }
 
 func (c *CPU) rd32(ea uint32) (uint32, bool) {
+	if m := c.plain(ea); m != nil && ea&0xFFF <= 4092 {
+		return binary.BigEndian.Uint32(m[ea&0xFFF:]), true
+	}
 	pa, ok := c.translate(ea, true, false)
 	if !ok {
 		return 0, false
 	}
+	c.side++
 	return c.bus.Read32(pa), true
 }
 
 func (c *CPU) rd64(ea uint32) (uint64, bool) {
+	if m := c.plain(ea); m != nil && ea&0xFFF <= 4088 {
+		return binary.BigEndian.Uint64(m[ea&0xFFF:]), true
+	}
 	pa, ok := c.translate(ea, true, false)
 	if !ok {
 		return 0, false
 	}
+	c.side++
 	return c.bus.Read64(pa), true
 }
 
 func (c *CPU) wr8(ea uint32, v uint8) bool {
+	c.side++
+	if m := c.plainRAM(ea); m != nil {
+		m[ea&0xFFF] = v
+		return true
+	}
 	pa, ok := c.translate(ea, true, true)
 	if ok {
 		c.bus.Write8(pa, v)
@@ -424,6 +478,11 @@ func (c *CPU) wr8(ea uint32, v uint8) bool {
 }
 
 func (c *CPU) wr16(ea uint32, v uint16) bool {
+	c.side++
+	if m := c.plainRAM(ea); m != nil && ea&0xFFF <= 4094 {
+		binary.BigEndian.PutUint16(m[ea&0xFFF:], v)
+		return true
+	}
 	pa, ok := c.translate(ea, true, true)
 	if ok {
 		c.bus.Write16(pa, v)
@@ -432,6 +491,11 @@ func (c *CPU) wr16(ea uint32, v uint16) bool {
 }
 
 func (c *CPU) wr32(ea uint32, v uint32) bool {
+	c.side++
+	if m := c.plainRAM(ea); m != nil && ea&0xFFF <= 4092 {
+		binary.BigEndian.PutUint32(m[ea&0xFFF:], v)
+		return true
+	}
 	pa, ok := c.translate(ea, true, true)
 	if ok {
 		c.bus.Write32(pa, v)
@@ -440,6 +504,11 @@ func (c *CPU) wr32(ea uint32, v uint32) bool {
 }
 
 func (c *CPU) wr64(ea uint32, v uint64) bool {
+	c.side++
+	if m := c.plainRAM(ea); m != nil && ea&0xFFF <= 4088 {
+		binary.BigEndian.PutUint64(m[ea&0xFFF:], v)
+		return true
+	}
 	pa, ok := c.translate(ea, true, true)
 	if ok {
 		c.bus.Write64(pa, v)
@@ -494,6 +563,78 @@ func (c *CPU) Idle(n int) int {
 	c.DEC -= uint32(ticks)
 	c.tbAcc = uint32(acc % div)
 	return n
+}
+
+// Settle runs up to n instructions looking for a wait loop: one that
+// comes back to where it started with every register as it was, having
+// stored nothing and read only plain memory (and not the time). Nothing
+// in it can change until something outside does. It returns how many
+// instructions ran and the loop's length, 0 if it found none.
+func (c *CPU) Settle(n int) (ran, length int) {
+	if c.decLoop() {
+		return 0, 3
+	}
+	pc, side := c.PC, c.side
+	r, f, cr, xer, lr, ctr, msr, fpscr := c.R, c.F, c.CR, c.XER, c.LR, c.CTR, c.MSR, c.FPSCR
+	for ran < n {
+		c.Step()
+		ran++
+		if c.side != side {
+			return ran, 0
+		}
+		if c.PC == pc {
+			if c.R != r || c.CR != cr || c.LR != lr || c.CTR != ctr || c.MSR != msr || c.XER != xer || c.FPSCR != fpscr {
+				return ran, 0
+			}
+			for i := range f { // by their bits: a NaN is not equal to itself
+				if math.Float64bits(c.F[i]) != math.Float64bits(f[i]) {
+					return ran, 0
+				}
+			}
+			return ran, ran
+		}
+	}
+	return ran, 0
+}
+
+// decLoop reports whether the program is in a loop that waits for the
+// decrementer to be set again, by its interrupt: mfdec rX; cmpwi rX,0;
+// blt back, with the decrementer negative. The value it last read does
+// not matter while it stays so.
+func (c *CPU) decLoop() bool {
+	if c.DEC&0x80000000 == 0 || c.DEC < 0x81000000 || c.ifMem == nil || c.ifc.page != c.PC>>12 || c.ifc.gen != c.gen || c.ifc.msr != c.MSR&msrXlat {
+		return false
+	}
+	at := func(pc uint32) uint32 {
+		if pc>>12 != c.PC>>12 {
+			return 0
+		}
+		return binary.BigEndian.Uint32(c.ifMem[pc&0xFFF:])
+	}
+	for start := c.PC - 8; ; start += 4 {
+		a := at(start)
+		rx := a >> 21 & 31
+		if a&^(31<<21) == 0x7C1602A6 && at(start+4) == 0x2C000000|rx<<16 && at(start+8) == 0x4180FFF8 {
+			// (between the read and the compare rX is negative already)
+			return start == c.PC || start == c.PC-4 && c.R[rx]&0x80000000 != 0 || start == c.PC-8 && c.CR&0x80000000 != 0
+		}
+		if start == c.PC {
+			return false
+		}
+	}
+}
+
+// SkipLoop goes round a wait loop of the given length as often as fits in
+// n instructions without the decrementer passing zero, without running
+// it: the outcome is exactly that of running it. It returns the
+// instructions skipped.
+func (c *CPU) SkipLoop(n, length int) int {
+	if c.DEC&0x80000000 == 0 {
+		if left := (uint64(c.DEC)+1)*uint64(max(c.TBDiv, 1)) - uint64(c.tbAcc); uint64(n) >= left {
+			n = int(left) - 1
+		}
+	}
+	return c.Idle(n - n%length)
 }
 
 // WaitLoop reports whether the code at pc is a poll loop that only reads
@@ -556,7 +697,7 @@ func (c *CPU) Step() {
 		*e = xlat{gen: c.gen, msr: c.MSR & msrXlat, page: c.PC >> 12, pa: pa &^ 0xFFF, ok: true}
 		c.ifMem = nil
 		if c.page != nil {
-			c.ifMem = c.page.Page(pa &^ 0xFFF)
+			c.ifMem, _ = c.page.Page(pa &^ 0xFFF)
 		}
 		insn = c.bus.Read32(pa)
 	}

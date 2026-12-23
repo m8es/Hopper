@@ -285,6 +285,7 @@ func (c *CPU) op31(insn, cur uint32) {
 	case 339: // mfspr
 		c.R[rd] = c.mfspr(rb<<5 | ra)
 	case 371: // mftb
+		c.side++
 		n := rb<<5 | ra
 		if n == sprTBUr {
 			c.R[rd] = uint32(c.TB >> 32)
@@ -435,10 +436,13 @@ func (c *CPU) mfspr(n uint32) uint32 {
 	case sprCTR:
 		return c.CTR
 	case sprDEC:
+		c.side++
 		return c.DEC
 	case sprTBLr:
+		c.side++
 		return uint32(c.TB)
 	case sprTBUr:
+		c.side++
 		return uint32(c.TB >> 32)
 	case sprPVR:
 		return c.PVR

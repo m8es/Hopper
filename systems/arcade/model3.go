@@ -389,18 +389,18 @@ func (g *model3) setBank(v byte) {
 }
 
 // Page gives the PowerPC plain memory pages: RAM and the program ROM.
-func (g *model3) Page(pa uint32) []byte {
+func (g *model3) Page(pa uint32) ([]byte, bool) {
 	switch {
 	case pa < 0x800000:
-		return g.ram[pa : pa+4096]
+		return g.ram[pa : pa+4096], true
 	case pa >= 0xFF800000:
 		o := pa & 0x7FFFFF
-		return g.crom[o : o+4096]
+		return g.crom[o : o+4096], false
 	case pa >= 0xFF000000 && g.bank != nil:
 		o := pa & 0x7FFFFF
-		return g.bank[o : o+4096]
+		return g.bank[o : o+4096], false
 	}
-	return nil
+	return nil, false
 }
 
 // NVRAM is the backup RAM followed by the EEPROM's words (big-endian).
@@ -1515,6 +1515,28 @@ func (g *model3) RunFrame(in Input) {
 					next = min(next, i+int(g.sndHold-g.cpu.Cycles)+1)
 				}
 				i += g.cpu.Idle(max(next-i, 0))
+			} else if g.cpu.MSR&0x8000 != 0 && !g.cpu.IRQ && g.stepHook == nil {
+				// any other wait loop: skip whole trips round it, up to
+				// the next thing that happens
+				next := per
+				if i <= flip {
+					next = flip
+				}
+				const look = 48
+				if next-i > 4*look {
+					ran, length := g.cpu.Settle(look)
+					i += ran
+					if length > 0 {
+						for _, at := range [2]uint64{g.sndHold, g.txEmpty} {
+							if at > 0 {
+								next = min(next, i+int(int64(at-g.cpu.Cycles)))
+							}
+						}
+						if n := next - i; n > 0 {
+							i += g.cpu.SkipLoop(n, length)
+						}
+					}
+				}
 			}
 		}
 		if i >= per {
@@ -1603,6 +1625,7 @@ func (g *model3) Screen(dst []byte) ([]byte, int, int) {
 	ctl := g.tgReg[0x20/4]
 	g.drawLayers(dst, ctl, false)
 	r := g.r3d
+	r.wait()
 	for i, c := range r.cover {
 		if c {
 			v := r.frameBuf[i]
