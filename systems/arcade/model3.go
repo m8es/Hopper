@@ -278,9 +278,11 @@ type model3 struct {
 
 	pix []byte
 
-	driving bool // a racing cabinet: wheel, pedals and shifter
-	joy     bool // joysticks and four buttons each on ports 08 and 0C (Virtua Fighter 3)
-	daytona bool // Daytona USA 2's controls: four view buttons, a three-switch shifter
+	driving bool        // a racing cabinet: wheel, pedals and shifter
+	ctl     *m3Controls // a driving cabinet's buttons, from the set list
+	single  bool        // set the EEPROM's Link ID to single once the game has written it
+	joy     bool        // joysticks and four buttons each on ports 08 and 0C (Virtua Fighter 3)
+	daytona bool        // Daytona USA 2's controls: four view buttons, a three-switch shifter
 
 	// the PCI ROM board (Daytona USA 2): device 16, a 16 MB window
 	romPCI         bool
@@ -953,6 +955,42 @@ func m3Settings(hdr [2]uint16, set []uint16) []uint16 {
 	return m
 }
 
+// singleLink makes an AM2 racing game's settings a lone cabinet's once it
+// has written them: Link ID (word 15's high byte, and its copy 29 words
+// on) set to single, and the first copy's CRC made again. The games'
+// own default is the master of a linked pair, which stops at start-up
+// without the network board; an operator's later choice is kept.
+func (g *model3) singleLink() {
+	m := g.eeprom.Mem[:]
+	crc := func() uint16 {
+		var c uint16
+		for _, w := range m[6:35] {
+			for _, x := range []byte{byte(w >> 8), byte(w)} {
+				c ^= uint16(x) << 8
+				for i := 0; i < 8; i++ {
+					if c&0x8000 != 0 {
+						c = c<<1 ^ 0x1021
+					} else {
+						c <<= 1
+					}
+				}
+			}
+		}
+		return c
+	}
+	if m[0] != 0x4D33 || m[1] != 0x5345 || m[2] != 0x4741 || m[3] != crc() {
+		return // not written (or not finished) yet
+	}
+	g.single = false
+	if m[15]>>8 == 0 {
+		return
+	}
+	m[15] &= 0xFF
+	m[44] &= 0xFF
+	m[3] = crc()
+	g.eeprom.Dirty = true
+}
+
 var m3DriveLog func(write bool, v uint8) // debugging
 var m3DMALog func(src, dst, n uint32)    // debugging
 var m3UARTLog func(v uint8, mode bool)   // debugging
@@ -1047,7 +1085,7 @@ func (g *model3) readInput(r uint32) uint8 {
 				return g.wheel
 			case 1:
 				return g.gas
-			case 2:
+			case 2, 3: // the brake (Harley-Davidson: front, then back)
 				return g.brake
 			}
 			return 0
@@ -1064,6 +1102,20 @@ func (g *model3) readInput(r uint32) uint8 {
 			return joyPort(in.P1)
 		}
 		d := uint8(0xFF)
+		if c := g.ctl; c != nil && !c.gear3 {
+			for i, b := range []uint32{InB4, InB3, InB5, InB6} {
+				if i < len(c.view) {
+					clr(&d, in.P1&b != 0, uint(c.view[i]))
+				}
+			}
+			if c.up >= 0 { // sequential shifting: up and down
+				clr(&d, in.P1&InUp != 0 && !in.Stick, uint(c.up))
+			}
+			if c.down >= 0 {
+				clr(&d, in.P1&InDown != 0 && !in.Stick, uint(c.down))
+			}
+			return d
+		}
 		if g.daytona {
 			clr(&d, in.P1&InB4 != 0, 0) // view buttons 1 to 4
 			clr(&d, in.P1&InB3 != 0, 1)
@@ -1177,6 +1229,9 @@ func (g *model3) drive(in Input) {
 
 func (g *model3) RunFrame(in Input) {
 	g.in = in
+	if g.single {
+		g.singleLink()
+	}
 	if g.driving {
 		g.drive(in)
 	}
