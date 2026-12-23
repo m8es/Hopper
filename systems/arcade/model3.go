@@ -135,8 +135,10 @@ func init() {
 		for i, b := range banks {
 			r = append(r, m3crom(b, 0x400000, 0x800000+i*0x1000000)...)
 		}
+		// 2 MB video ROMs fill the upper half of the Real3D's 64 MB
+		// space
 		for i := 0; i < 16; i++ {
-			r = append(r, ROM{Name: fmt.Sprintf("mpr-%d.%d", vrom0+i, 26+i), Size: 0x200000, Region: "vrom", Offset: i * 2, Stride: 32, Chunk: 2})
+			r = append(r, ROM{Name: fmt.Sprintf("mpr-%d.%d", vrom0+i, 26+i), Size: 0x200000, Region: "vrom", Offset: 0x2000000 + i*2, Stride: 32, Chunk: 2})
 		}
 		return append(r, snd...)
 	}

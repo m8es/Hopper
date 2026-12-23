@@ -222,6 +222,23 @@ func (r *real3d) flushFIFO() {
 // texture header, which starts the upload; register 8 is not needed.
 func (g *model3) texturePort(reg, v uint32) {
 	r := g.r3d
+	if g.step == 0x10 {
+		// Step 1.0: each write is the VROM word address of a texture
+		// record (its length, header and texels), queued as if written to
+		// the texture FIFO
+		a := int(v & 0xFFFFFF)
+		if (a+1)*4 > len(g.vrom) {
+			return
+		}
+		n := (int(binary.LittleEndian.Uint32(g.vrom[a*4:]))/2 + 2) / 4
+		if n < 2 || (a+n)*4 > len(g.vrom) || len(r.fifo)+n > 0x40000 {
+			return
+		}
+		for i := 0; i < n; i++ {
+			r.fifo = append(r.fifo, binary.LittleEndian.Uint32(g.vrom[(a+i)*4:]))
+		}
+		return
+	}
 	switch reg {
 	case 0:
 		r.port[0] = v
@@ -833,7 +850,7 @@ func (g *model3) drawModel(vp *r3dView, addr uint32, m *mat4, at r3dAttr) {
 		}
 		if !discard && p.col[3] > 0 {
 			fnx, fny, fnz := m.rotate(fn[0], fn[1], fn[2])
-			back := p.v[0].x*fnx+p.v[0].y*fny+p.v[0].z*fnz > 0
+			back := p.v[0].x*fnx+p.v[0].y*fny+p.v[0].z*fnz > 0 && !r3dNoBack
 			if back && h1&0x10 != 0 { // double-sided: the back face, normals flipped
 				q := p
 				for i := 0; i < nv; i++ {
@@ -1146,6 +1163,8 @@ var r3dVPLog func(addr, w0 uint32, x, y, w, h, l, r, t, b float32)
 
 // r3dNoCull turns off culling by the frustum (debugging).
 var r3dNoCull bool
+
+var r3dNoBack bool // debugging: draw back faces too
 
 // r3dNodeLog and r3dPolyHook trace the scene walk (debugging).
 var r3dNodeLog func(string)
