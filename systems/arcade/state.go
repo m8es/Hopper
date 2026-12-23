@@ -31,6 +31,7 @@ var stateCodec = &snap.Codec{
 		"pacman.rom": true, "pacman.tile": true, "pacman.sprt": true, "pacman.pal": true, "pacman.look": true, "pacman.wave": true,
 		// the sound chips' RAM is the sound board's; its counter too
 		"scsp.ram": true, "scsp.sampleCounter": true,
+		"model2.cab": true, "model2.kept": true, // the set's control panel, and what the disk holds
 		// caches and finished work
 		"model2.pix": true, "model2.unmapped": true, "model3.pix": true, "pacman.pix": true,
 		"CPU.ifc": true, "CPU.ifMem": true, "CPU.dc": true, "CPU.gen": true,

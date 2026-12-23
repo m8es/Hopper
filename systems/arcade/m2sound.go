@@ -21,6 +21,11 @@ type m2sound struct {
 	debt     int
 	out      []int32
 	resample float64
+
+	// the music board, if the game has one: with a Z80 (DSB1), or a 68000
+	// (DSB2)
+	dsb1 *m3dsb1
+	dsb2 *m3dsb
 }
 
 func newM2Sound(prog, samples []byte) *m2sound {
@@ -90,7 +95,24 @@ func (s *m2sound) Write16(a uint32, v uint16) {
 	s.Write8(a+1, uint8(v))
 }
 
-func (s *m2sound) midi(b byte) { s.chip.midiIn(b) }
+// midi passes a byte from the main board; the music board hears it too.
+func (s *m2sound) midi(b byte) {
+	s.chip.midiIn(b)
+	switch {
+	case s.dsb1 != nil:
+		s.dsb1.send(b)
+	case s.dsb2 != nil:
+		s.dsb2.send(b)
+	}
+}
+
+// music is the music board's decoder, or nil.
+func (s *m2sound) music() *m3dsb {
+	if s.dsb1 != nil {
+		return s.dsb1.m3dsb
+	}
+	return s.dsb2
+}
 
 // run makes n samples at 44.1 kHz, running the 68000 between them.
 func (s *m2sound) run(n int) {
@@ -113,6 +135,12 @@ func (s *m2sound) run(n int) {
 		s.debt = ran - budget
 		s.counter++
 	}
+	switch {
+	case s.dsb1 != nil:
+		s.dsb1.runFrame(n)
+	case s.dsb2 != nil:
+		s.dsb2.runFrame(n)
+	}
 }
 
 // take returns the sound made since the last call at 32 kHz, 16-bit
@@ -121,11 +149,17 @@ func (s *m2sound) take() []byte {
 	in := s.out
 	const step = float64(m3SndRate) / 32000
 	var b []byte
+	dsb := s.music()
 	for ; int(s.resample)+1 < len(in)/2; s.resample += step {
 		i := int(s.resample)
 		f := s.resample - float64(i)
 		l := float64(in[2*i])*(1-f) + float64(in[2*i+2])*f
 		r := float64(in[2*i+1])*(1-f) + float64(in[2*i+3])*f
+		if dsb != nil && len(dsb.out) >= 2 {
+			l += float64(dsb.out[0])
+			r += float64(dsb.out[1])
+			dsb.out = dsb.out[2:]
+		}
 		li := int16(min(max(l, -32768), 32767))
 		ri := int16(min(max(r, -32768), 32767))
 		b = append(b, byte(li), byte(li>>8), byte(ri), byte(ri>>8))
@@ -133,5 +167,8 @@ func (s *m2sound) take() []byte {
 	used := int(s.resample)
 	s.resample -= float64(used)
 	s.out = append(s.out[:0], in[2*used:]...)
+	if dsb != nil && len(dsb.out) > 32000 { // never let the music lag
+		dsb.out = dsb.out[len(dsb.out)-8000:]
+	}
 	return b
 }
