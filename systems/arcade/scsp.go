@@ -54,6 +54,7 @@ type scsp struct {
 	// master only: MIDI in, timers
 	midi          []byte
 	midiOvf       bool
+	midiOut       func(b byte) // where the MIDI output goes
 	timCnt        [3]int
 	timReload     [3]int
 	irq           func(level int) // the 68000's interrupt level
@@ -465,6 +466,10 @@ func (c *scsp) fixPending(reg uint32, oldSC, oldMC uint16) {
 
 func (c *scsp) updateCommon(reg uint32) {
 	switch reg {
+	case 0x06: // MOBUF: a byte out of the MIDI port
+		if c.master && c.midiOut != nil {
+			c.midiOut(byte(c.r[3]))
+		}
 	case 0x02:
 		c.dsp.rbl = 8 * 1024 << (c.r[1] >> 7 & 3)
 		c.dsp.rbp = uint32(c.r[1] & 0x7F)

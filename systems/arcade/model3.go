@@ -171,7 +171,12 @@ func init() {
 				{"mpr-19661.04", "mpr-19660.03", "mpr-19659.02", "mpr-19658.01"},
 				{"mpr-19665.08", "mpr-19664.07", "mpr-19663.06", "mpr-19662.05"},
 				{"mpr-19669.12", "mpr-19668.11", "mpr-19667.10", "mpr-19666.09"},
-			}, 19672, m3snd("epr-19692.21", "mpr-19670.22", "mpr-19671.24")),
+			}, 19672, append(m3snd("epr-19692.21", "mpr-19670.22", "mpr-19671.24"),
+				ROM{Name: "epr-19612.2", Size: 0x20000, Region: "dsbz80"},
+				ROM{Name: "mpr-19603.57", Size: 0x200000, Region: "mpeg"},
+				ROM{Name: "mpr-19604.58", Size: 0x200000, Region: "mpeg", Offset: 0x200000},
+				ROM{Name: "mpr-19605.59", Size: 0x200000, Region: "mpeg", Offset: 0x400000},
+				ROM{Name: "mpr-19606.60", Size: 0x200000, Region: "mpeg", Offset: 0x600000})),
 		Board: "Model 3 (Step 1.5)", New: func(rs Regions, dips uint32) (Game, error) {
 			g, err := m3driving(0, true)(rs, dips)
 			if err == nil {
@@ -252,7 +257,8 @@ type model3 struct {
 	sndHold  uint64 // the sound interrupt stays off until this instruction count
 	uartMode bool   // the USART's next control write is a mode byte
 	uartTx   bool
-	drawn    bool // the 3D of this frame is drawn
+	uartRx   []byte // bytes from the sound board's MIDI out
+	drawn    bool   // the 3D of this frame is drawn
 
 	idleLoops, notIdle []uint32
 	adcCh              uint8
@@ -290,8 +296,18 @@ func newModel3(rs Regions, key uint32) (Game, error) {
 	g.uartMode = true
 	g.r3d = newReal3D()
 	g.snd = newM3Sound(rs["sndcpu"], rs["samples"])
-	if len(rs["mpegcpu"]) > 0 {
-		g.snd.dsb = newM3DSB(rs["mpegcpu"], rs["mpeg"])
+	g.snd.chip[0].midiOut = func(b byte) {
+		if len(g.uartRx) < 0x100 {
+			g.uartRx = append(g.uartRx, b)
+		}
+	}
+	switch {
+	case len(rs["dsbz80"]) > 0: // the Z80 music board (DSB1)
+		d := newM3DSB1(rs["dsbz80"], rs["mpeg"])
+		g.snd.dsb, g.snd.music = d.m3dsb, d
+	case len(rs["mpegcpu"]) > 0: // the 68000 one (DSB2)
+		d := newM3DSB(rs["mpegcpu"], rs["mpeg"])
+		g.snd.dsb, g.snd.music = d, d
 	}
 	g.crypt = &crypt5881{key: key, read: func(a uint32) uint16 {
 		if a < 0x8000 {
@@ -495,12 +511,21 @@ func (g *model3) Read8(a uint32) uint8 {
 		return g.secRAM[a&0x1FFFF]
 	case m3io(a, 0x14): // real-time clock
 		return g.rtc(a >> 2 & 0xF)
-	case m3io(a, 0x08): // sound board USART: status (DSR, TxEMPTY, TxRDY)
+	case m3io(a, 0x08): // sound board USART: status (DSR, TxEMPTY, TxRDY, RxRDY)
 		if a&7 == 4 {
+			s := uint8(0x80)
 			if g.sndHold == 0 {
-				return 0x85
+				s = 0x85
 			}
-			return 0x80
+			if len(g.uartRx) > 0 {
+				s |= 0x02
+			}
+			return s
+		}
+		if a&7 == 0 && len(g.uartRx) > 0 { // data: a byte from the sound board's MIDI out
+			b := g.uartRx[0]
+			g.uartRx = g.uartRx[1:]
+			return b
 		}
 		return 0
 	case a >= 0x84000000 && a < 0x84000040: // Real3D status
@@ -586,6 +611,9 @@ func (g *model3) Write8(a uint32, v uint8) {
 			g.sndHold = g.cpu.Cycles + 500
 			g.soundIRQ()
 		case 4: // mode, then commands (bit 0 transmit enable, bit 6 reset)
+			if m3UARTLog != nil {
+				m3UARTLog(v, g.uartMode)
+			}
 			if g.uartMode {
 				g.uartMode = false
 			} else if v&0x40 != 0 {
@@ -925,6 +953,7 @@ func m3Settings(hdr [2]uint16, set []uint16) []uint16 {
 
 var m3DriveLog func(write bool, v uint8) // debugging
 var m3DMALog func(src, dst, n uint32)    // debugging
+var m3UARTLog func(v uint8, mode bool)   // debugging
 
 func m3io(a uint32, blk uint32) bool {
 	return (a>>24 == 0xF0 || a>>24 == 0xFE) && a>>16&0xFF == blk

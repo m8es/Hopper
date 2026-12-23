@@ -32,7 +32,11 @@ type m3sound struct {
 
 	midiBytes int // bytes received from the main board (debugging)
 
-	dsb *m3dsb // the music board, if the game has one
+	dsb   *m3dsb // the music board's decoder, if the game has one
+	music interface {
+		send(b byte)
+		runFrame(n44 int)
+	} // the music board: its processor and decoder
 }
 
 func newM3Sound(prog, samples []byte) *m3sound {
@@ -127,16 +131,16 @@ func (s *m3sound) Write16(a uint32, v uint16) {
 func (s *m3sound) midi(b byte) {
 	s.midiBytes++
 	s.chip[0].midiIn(b)
-	if s.dsb != nil {
-		s.dsb.send(b)
+	if s.music != nil {
+		s.music.send(b)
 	}
 }
 
 // run makes n samples, running the 68000 between them, and the music
 // board's frame.
 func (s *m3sound) run(n int) {
-	if s.dsb != nil {
-		defer s.dsb.runFrame(n)
+	if s.music != nil {
+		defer s.music.runFrame(n)
 	}
 	for i := 0; i < n; i++ {
 		var fl, fr, rl, rr int32

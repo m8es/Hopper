@@ -34,6 +34,7 @@ type m3dsb struct {
 	pos, limit int  // the play position and the track's end, in bits
 	loop       bool // at the end, go back to loopAt
 	loopAt     int
+	loopEnd    int // DSB1: where a looped track ends, if not where it did
 	pcm        []int16
 	out        []int16 // 32 kHz stereo, with volume
 }
@@ -247,6 +248,9 @@ func (d *m3dsb) decode(n int) {
 			if d.pos < 0 {
 				d.playing = false
 				break
+			}
+			if d.loopEnd != 0 {
+				d.limit = d.loopEnd
 			}
 		}
 		var buf [1152 * 2]int16
