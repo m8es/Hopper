@@ -291,6 +291,7 @@ type model3 struct {
 	gunY    float32
 	gunSel  byte // the register chosen
 	lemans  bool // Le Mans 24: made the master of its (one-cabinet) link
+	truck   bool // Magical Truck Adventure's two levers and foot pedals
 	ski     bool // Ski Champ's skis, poles and select buttons
 	agun    bool // mounted guns on the ADC (Ocean Hunter, L.A. Machineguns)
 	gunData byte // the serial reply
@@ -1119,6 +1120,11 @@ func (g *model3) readInput(r uint32) uint8 {
 	case 0x30: // serial channel 2 in: the light guns' reply
 		return g.gunData
 	case 0x0C: // the force-feedback joystick board's reply
+		if g.truck { // player 2's pedal
+			d := uint8(0xFF)
+			clr(&d, in.P2&(InB1|InB2) != 0, 0)
+			return d
+		}
 		if g.joy {
 			return joyPort(in.P2)
 		}
@@ -1148,6 +1154,18 @@ func (g *model3) readInput(r uint32) uint8 {
 		x, y := in.Analog()
 		ch := g.adcCh & 7
 		g.adcCh++
+		if g.truck { // each player's pump lever
+			switch ch {
+			case 0:
+				if in.Stick {
+					return uint8(0x80 + int(in.StickY)*0x7F/32768)
+				}
+				return truckLever(in.P1)
+			case 1:
+				return truckLever(in.P2)
+			}
+			return 0x80
+		}
 		if g.ski { // the skis: inclining (left and right), swinging (up and down)
 			switch ch {
 			case 0:
@@ -1203,6 +1221,11 @@ func (g *model3) readInput(r uint32) uint8 {
 	case 0x08:
 		if g.joy {
 			return joyPort(in.P1)
+		}
+		if g.truck { // player 1's pedal
+			d := uint8(0xFF)
+			clr(&d, in.P1&(InB1|InB2) != 0, 0)
+			return d
 		}
 		if g.ski { // the right pole
 			d := uint8(0xFF)
@@ -1631,4 +1654,15 @@ func (g *model3) tgPixel(l, x, y int, ctl uint32) ([3]byte, bool) {
 	}
 	r, gr, b := c&31, c>>5&31, c>>10&31
 	return [3]byte{byte(r<<3 | r>>2), byte(gr<<3 | gr>>2), byte(b<<3 | b>>2)}, true
+}
+
+// truckLever is a Magical Truck Adventure pump lever, up or down.
+func truckLever(p uint32) uint8 {
+	switch {
+	case p&InUp != 0:
+		return 0xFF
+	case p&InDown != 0:
+		return 0
+	}
+	return 0x80
 }

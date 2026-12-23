@@ -98,6 +98,8 @@ func init() {
 					}
 				}
 				switch {
+				case d.Name == "magtruck":
+					g.truck = true
 				case m3Driving[d.Input] != nil:
 					g.driving, g.daytona = true, true
 					g.ctl = m3Driving[d.Input]
