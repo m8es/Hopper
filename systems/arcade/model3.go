@@ -269,8 +269,7 @@ type model3 struct {
 	backupDirty        bool
 	eeprom             *eeprom93c46
 
-	commRAM [0x10000]byte // the network board's shared memory
-	noComm  bool          // no network board (most games then run as single cabinets)
+	net *m3net // the network board, or nil (most games then run as single cabinets)
 
 	pingPong bool   // the Real3D's double-buffer bit, flipped every frame
 	r3dStat  uint32 // the Real3D's status words: every read sees them inverted
@@ -291,6 +290,7 @@ type model3 struct {
 	gunX    float32     // player 1's aim, 0 to 1 across and down the screen
 	gunY    float32
 	gunSel  byte // the register chosen
+	lemans  bool // Le Mans 24: made the master of its (one-cabinet) link
 	ski     bool // Ski Champ's skis, poles and select buttons
 	agun    bool // mounted guns on the ADC (Ocean Hunter, L.A. Machineguns)
 	gunData byte // the serial reply
@@ -310,7 +310,6 @@ type model3 struct {
 func newModel3(rs Regions, key uint32) (Game, error) {
 	g := &model3{ram: make([]byte, 8<<20), crom: rs["crom"], vrom: rs["vrom"], step: 0x21, clock: m3Clock, ipc: 1}
 	g.uartMode = true
-	g.noComm = true // only games that wait on it see the network board
 	g.r3d = newReal3D()
 	g.snd = newM3Sound(rs["sndcpu"], rs["samples"])
 	g.snd.chip[0].midiOut = func(b byte) {
@@ -464,8 +463,8 @@ func (g *model3) Read32(a uint32) uint32 {
 		if a&0xFF == 0x14 {
 			return bits.ReverseBytes32(g.dmaData)
 		}
-	case a >= 0xC0000000 && a < 0xC0040000 && g.step >= 0x15 && !g.noComm: // the network board
-		return g.commRead32(a)
+	case a >= 0xC0000000 && a < 0xC1000000 && g.net != nil: // the network board
+		return g.net.read32(a)
 	case a >= 0x84000000 && a < 0x84000040: // Real3D status (read directly on Step 1.x)
 		return bits.ReverseBytes32(g.r3dStatus(a & 0x3F))
 	case a >= 0xF1000000 && a < 0xF1200000:
@@ -563,8 +562,8 @@ func (g *model3) Read8(a uint32) uint8 {
 		return 0
 	case a >= 0x84000000 && a < 0x84000040: // Real3D status
 		return 0
-	case a >= 0xC0000000 && a < 0xC0040000 && g.step >= 0x15 && !g.noComm: // the network board
-		return uint8(g.commRead32(a&^3) >> (24 - 8*(a&3)))
+	case a >= 0xC0000000 && a < 0xC1000000 && g.net != nil: // the network board
+		return g.net.read8(a)
 	case a >= 0xC2000000 && a < 0xC2000100:
 		switch a & 0xFF {
 		case 0x0C:
@@ -583,6 +582,10 @@ func (g *model3) Write8(a uint32, v uint8) {
 			g.scsi.write(r, v)
 			return
 		}
+	}
+	if g.net != nil && a >= 0xC0000000 && a < 0xC1000000 {
+		g.net.write8(a, v)
+		return
 	}
 	if g.romPCI && a >= 0x80000000 && a < 0xF0000000 {
 		if o := g.romWindow(a); o >= 0 {
@@ -690,8 +693,8 @@ func (g *model3) Write32(a uint32, v uint32) {
 		return
 	}
 	switch {
-	case a >= 0xC0000000 && a < 0xC0010000 && g.step >= 0x15 && !g.noComm:
-		binary.BigEndian.PutUint32(g.commRAM[a&0xFFFF:], v)
+	case a >= 0xC0000000 && a < 0xC1000000 && g.net != nil:
+		g.net.write32(a, v)
 		return
 	case g.cfgAddr(a): // CONFIG_ADDR
 		g.pciAddr = bits.ReverseBytes32(v)
@@ -837,30 +840,6 @@ func (g *model3) pciRead() uint32 {
 		return 0x178611DB
 	}
 	return 0xFFFFFFFF
-}
-
-// commRead32 reads the network board, present but unconnected: its
-// shared RAM, then its 16-bit registers (in each word's upper half, bytes
-// swapped): register 0 is 1 (the board's ready), the receive and transmit
-// results 5, the interrupt status A0 and the rest 0.
-func (g *model3) commRead32(a uint32) uint32 {
-	o := a & 0x3FFFF
-	switch {
-	case o < 0x10000:
-		return binary.BigEndian.Uint32(g.commRAM[o:])
-	case o < 0x10200:
-		var v uint16
-		switch (o - 0x10000) / 2 {
-		case 0x00:
-			v = 1
-		case 0x10, 0x18:
-			v = 5
-		case 0x82:
-			v = 0xA0
-		}
-		return uint32(v>>8|v<<8) << 16
-	}
-	return 0
 }
 
 // r3dStatus reads a Real3D status register: its bits alternate from read
@@ -1425,6 +1404,11 @@ func (g *model3) RunFrame(in Input) {
 	if g.single {
 		g.singleLink()
 	}
+	if g.lemans && g.ram[0x1227] == 1 && g.ram[0x1228] == 0x0C {
+		// Le Mans 24 keeps its comm mode (0 master, 1 slave) here, read
+		// from its EEPROM, and comes up a slave: alone, it is the master
+		g.ram[0x1227] = 0
+	}
 	if g.driving {
 		g.drive(in)
 	}
@@ -1478,6 +1462,9 @@ func (g *model3) RunFrame(in Input) {
 	g.irqSt |= m3IrqVBL
 	g.updateIRQ()
 	g.r3d.flushFIFO()
+	if g.net != nil {
+		g.net.frame()
+	}
 	g.sndFrac += m3SndRate / m3FPS
 	n := int(g.sndFrac)
 	g.sndFrac -= float64(n)

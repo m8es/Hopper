@@ -85,7 +85,9 @@ func init() {
 					g.step = d.Step
 				}
 				g.romPCI = d.Machine == "daytona2"
-				g.noComm = d.Input != "lemans24" // Le Mans 24 waits for the network board
+				if d.Input == "lemans24" { // Le Mans 24 waits for the network board
+					g.net = &m3net{typeTwo: true}
+				}
 				if len(d.Name) >= 3 && d.Name[:3] == "eca" {
 					// the published drivers skip three checks of the
 					// cabinet network in Emergency Call Ambulance
@@ -101,6 +103,7 @@ func init() {
 					g.ctl = m3Driving[d.Input]
 					g.wheel = 0x80
 					g.single = d.Input == "scud" || d.Input == "daytona2" || d.Input == "lemans24"
+					g.lemans = d.Input == "lemans24"
 				case d.Input == "lostwsga":
 					lostWorldFix(g.crom)
 					g.gun = true
