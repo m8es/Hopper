@@ -1103,10 +1103,10 @@ func (g *model3) readInput(r uint32) uint8 {
 			clr(&d, in.Coin2, 1)
 			clr(&d, in.Test, 2)
 			clr(&d, in.Svc, 3)
-			clr(&d, in.P1&InB3 != 0, 4) // select 3
-			clr(&d, in.P1&InB2 != 0, 5) // the left pole
-			clr(&d, in.P1&InStart != 0, 6)
-			clr(&d, in.P2&InStart != 0, 7)
+			clr(&d, in.P1&(InB3|InB6) != 0, 4)                        // select 3 (green, right)
+			clr(&d, in.P1&InB2 != 0, 5)                               // the left pole
+			clr(&d, in.P1&InB4 != 0, 6)                               // select 1 (blue, left)
+			clr(&d, (in.P1|in.P2)&InStart != 0 || in.P1&InB5 != 0, 7) // select 2 (red, decides)
 		} else if g.inBank&1 == 0 {
 			clr(&d, in.Coin1, 0)
 			clr(&d, in.Coin2, 1)
