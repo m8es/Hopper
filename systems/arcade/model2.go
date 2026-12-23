@@ -513,7 +513,7 @@ func (g *model2) ioInput(n uint32) uint8 {
 			bit(in.P1&InStart != 0, 4) | bit(in.P2&InStart != 0, 5))
 		if g.ioCtrl {
 			do := uint8(0)
-			if g.eeprom.do {
+			if g.eeprom.readDO() {
 				do = 1
 			}
 			return 0xC0 | do<<5 | 0x10 | v&0x0F
