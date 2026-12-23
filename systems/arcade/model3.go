@@ -256,7 +256,7 @@ type model3 struct {
 	backupDirty        bool
 	eeprom             *eeprom93c46
 
-	pingPong bool // the Real3D's double-buffer bit, flipped every frame
+	pingPong bool   // the Real3D's double-buffer bit, flipped every frame
 	r3dStat  uint32 // the Real3D's status words: every read sees them inverted
 
 	stepHook func() // debugging: called before every instruction
