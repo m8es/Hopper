@@ -533,8 +533,10 @@ func (g *model2) gunValues() (p1x, p1y uint16, off bool) {
 	if g.in.P1&InB2 != 0 {
 		x, y = 0, 0
 	}
-	p1x = uint16(173 + x*(596-173))
-	p1y = uint16(87 + y*(380-87))
+	// the calibration marks lie 32 pixels in from the screen's sides and
+	// 33 from its top and bottom
+	p1x = uint16(173 + (x*(m2W-1)-32)*(596-173)/(m2W-64) + 0.5)
+	p1y = uint16(87 + (y*(m2H-1)-33)*(380-87)/(m2H-66) + 0.5)
 	return
 }
 
