@@ -16,6 +16,8 @@ type eeprom93c46 struct {
 	writeOK  bool
 	pendWr   int // WRITE/WRAL: the address (or -1 for all) waiting for its 16 data bits
 	pendData bool
+	prog     bool // a write or erase was taken: busy once chip select drops
+	busy     int  // the chip-select writes for which DO still reads busy
 }
 
 func newEEPROM93C46() *eeprom93c46 {
@@ -31,10 +33,17 @@ func (e *eeprom93c46) write(cs, clk, di bool) {
 	if !cs {
 		e.cs, e.n, e.shift, e.outN, e.pendData = false, 0, 0, 0, false
 		e.do = true // ready
+		if e.prog { // programming: busy (DO low) for a while once selected again
+			e.prog, e.busy = false, 4
+		}
 		e.clk = clk
 		return
 	}
 	e.cs = true
+	if e.busy > 0 {
+		e.busy--
+		e.do = e.busy == 0
+	}
 	if clk && !e.clk { // rising edge
 		e.rise(di)
 	}
@@ -67,6 +76,7 @@ func (e *eeprom93c46) rise(di bool) {
 					e.Mem[e.pendWr] = v
 				}
 				e.Dirty = true
+				e.prog = true
 			}
 			e.pendData, e.n, e.shift = false, 0, 0
 			e.do = true
@@ -90,6 +100,7 @@ func (e *eeprom93c46) rise(di bool) {
 		if e.writeOK {
 			e.Mem[addr] = 0xFFFF
 			e.Dirty = true
+			e.prog = true
 		}
 	case 0:
 		switch addr >> 4 {
@@ -105,6 +116,7 @@ func (e *eeprom93c46) rise(di bool) {
 					e.Mem[i] = 0xFFFF
 				}
 				e.Dirty = true
+				e.prog = true
 			}
 		}
 	}
