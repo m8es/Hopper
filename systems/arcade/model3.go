@@ -362,6 +362,11 @@ var m3EmptyBank []byte
 func (g *model3) setBank(v byte) {
 	g.bankR = v
 	idx := int(^v & 0xF)
+	if g.step < 0x20 {
+		// Step 1.x boards decode three bank bits: The Lost World writes
+		// the bank's complement in bits 0-2 and leaves bit 3 clear
+		idx &= 7
+	}
 	off := 0x800000 + idx*0x800000
 	if off+0x800000 <= len(g.crom) {
 		g.bank = g.crom[off : off+0x800000]
