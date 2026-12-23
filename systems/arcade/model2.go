@@ -93,7 +93,13 @@ type model2 struct {
 	geoRead  uint32
 
 	geo          *m2Geo
-	crtcX, crtcY int // the 3D's screen offsets, from the sync registers
+	eeprom       *eeprom93c46
+	ioPort       [7]uint8
+	ioCfg        uint8
+	ioCtrl       bool    // port A bit 0: port B reads the EEPROM
+	gunMux       uint8   // the light guns' serial multiplexer
+	gunX, gunY   float32 // player 1's aim, 0-1 across the screen
+	crtcX, crtcY int     // the 3D's screen offsets, from the sync registers
 
 	unmapped map[uint32]int // debugging: unknown addresses touched
 	in       Input
@@ -120,6 +126,12 @@ func newModel2(rs Regions) (Game, error) {
 		g.back[i] = 0xFF
 	}
 	g.geo = &m2Geo{owner: g, zClip: 0xFF}
+	g.eeprom = newEEPROM93C46()
+	g.ioCfg = 0xFF
+	g.gunX, g.gunY = 0.5, 0.5
+	for i := range g.ioPort {
+		g.ioPort[i] = 0xFF
+	}
 	g.crtcX, g.crtcY = 84, 130
 	g.cpu = i960.New(g)
 	g.cpu.Reset()
@@ -269,12 +281,11 @@ func (g *model2) io32(a uint32) uint32 {
 		return g.geoRead
 	case a >= 0x10000000 && a < 0x10200000:
 		return g.renderMode
-	case a == 0x01C00000: // the cabinet inputs (active low); byte 2 bit 5 a ready line
-		return 0xFFFFFFFF
+	case a >= 0x01C00000 && a < 0x01C00020: // the I/O chip: a register in bytes 0 and 2
+		n := (a - 0x01C00000) / 2
+		return uint32(g.ioRead(n)) | uint32(g.ioRead(n+1))<<16
 	case a == 0x01C80000: // the sound board's UART: data, then status (ready)
 		return 0x00050000
-	case a == 0x01C00018: // the I/O board's serial port: always ready
-		return 0x000C0000
 	}
 	g.note(a, "read")
 	return 0
@@ -359,6 +370,15 @@ func (g *model2) ioW32(a, v, mask uint32) {
 	case a >= 0x10000000 && a < 0x10200000:
 		g.renderMode = v
 		return
+	case a >= 0x01C00000 && a < 0x01C00020:
+		n := (a - 0x01C00000) / 2
+		if mask&0xFF != 0 {
+			g.ioWrite(n, uint8(v))
+		}
+		if mask&0xFF0000 != 0 {
+			g.ioWrite(n+1, uint8(v>>16))
+		}
+		return
 	case a&^0x100000 == 0x01040000: // the horizontal and vertical sync registers place the 3D
 		g.crtcX = 84 + int(int16(v))
 		return
@@ -405,6 +425,123 @@ func (g *model2) irqLines() {
 	g.cpu.SetIRQ(3, r&0xC00 != 0)
 }
 
+// --- the I/O chip (Sega 315-5649) ---
+
+func (g *model2) ioRead(n uint32) uint8 {
+	switch {
+	case n <= 6:
+		if g.ioCfg>>n&1 == 0 {
+			return g.ioPort[n]
+		}
+		return g.ioInput(n)
+	case n == 0x0B:
+		return 0
+	case n == 0x0C: // serial channel 2: the light guns
+		return g.gunRead()
+	case n == 0x0D: // the serial status: receive buffers full, transmit empty
+		return 0x0C
+	}
+	return 0xFF
+}
+
+func (g *model2) ioWrite(n uint32, v uint8) {
+	switch {
+	case n <= 6:
+		g.ioPort[n] = v
+		if n == 0 { // port A: the EEPROM's lines
+			g.ioCtrl = v&1 != 0
+			g.eeprom.write(v&0x40 != 0, v&0x80 != 0, v&0x20 != 0)
+		}
+	case n == 8:
+		g.ioCfg = v
+	case n == 0x0A:
+		g.gunMux = v
+	}
+}
+
+// ioInput is the cabinet: port B the coins, test, service and starts
+// (or the EEPROM), port C the guns' triggers; all active low.
+func (g *model2) ioInput(n uint32) uint8 {
+	in := g.in
+	bit := func(on bool, b uint) uint8 {
+		if on {
+			return 1 << b
+		}
+		return 0
+	}
+	switch n {
+	case 1:
+		v := ^(bit(in.Coin1, 0) | bit(in.Coin2, 1) | bit(in.Test, 2) | bit(in.Svc, 3) |
+			bit(in.P1&InStart != 0, 4) | bit(in.P2&InStart != 0, 5))
+		if g.ioCtrl {
+			do := uint8(0)
+			if g.eeprom.do {
+				do = 1
+			}
+			return 0xC0 | do<<5 | 0x10 | v&0x0F
+		}
+		return v
+	case 2:
+		return ^(bit(in.P1&(InB1|InB2) != 0, 0) | bit(in.P2&InB1 != 0, 1))
+	}
+	return 0xFF
+}
+
+// The guns report positions in their own units (player 1: x 173-596,
+// y 87-380); a shot near the edge is off screen (a reload).
+func (g *model2) gunValues() (p1x, p1y uint16, off bool) {
+	x, y := g.gunX, g.gunY
+	off = g.in.P1&InB2 != 0 || x < 0.02 || x > 0.98 || y < 0.02 || y > 0.98
+	if g.in.P1&InB2 != 0 {
+		x, y = 0, 0
+	}
+	p1x = uint16(173 + x*(596-173))
+	p1y = uint16(87 + y*(380-87))
+	return
+}
+
+func (g *model2) gunRead() uint8 {
+	p1x, p1y, off := g.gunValues()
+	ports := [4]uint16{p1y, p1x, 0xE9, 0x17B}
+	if g.gunMux < 8 {
+		v := ports[g.gunMux>>1]
+		if g.gunMux&1 != 0 {
+			return uint8(v >> 8)
+		}
+		return uint8(v)
+	}
+	d := uint8(0xFC)
+	if off {
+		d |= 1
+	}
+	return d
+}
+
+// aim moves player 1's crosshair: an analog stick places it, the
+// joystick directions move it.
+func (g *model2) aim(in Input) {
+	if in.Stick {
+		g.gunX = (float32(in.StickX) + 32768) / 65536
+		g.gunY = 1 - (float32(in.StickY)+32768)/65536
+		return
+	}
+	const step = 0.018
+	if in.P1&InLeft != 0 {
+		g.gunX -= step
+	}
+	if in.P1&InRight != 0 {
+		g.gunX += step
+	}
+	if in.P1&InUp != 0 {
+		g.gunY -= step
+	}
+	if in.P1&InDown != 0 {
+		g.gunY += step
+	}
+	g.gunX = min(max(g.gunX, 0), 1)
+	g.gunY = min(max(g.gunY, 0), 1)
+}
+
 // --- the TGPx4's buses ---
 
 type m2CoproBus struct{ g *model2 }
@@ -448,6 +585,7 @@ func (f *m2FIFOs) ClearOut()      { f.g.fifoOut = f.g.fifoOut[:0] }
 
 func (g *model2) RunFrame(in Input) {
 	g.in = in
+	g.aim(in)
 	per := m2Clock / 2 / 57
 	coproSlice := m2Copro / 57 * m2Slice / per
 	for i := 0; i < per; i += m2Slice {

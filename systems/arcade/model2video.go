@@ -127,4 +127,25 @@ func (g *model2) compose() {
 			put(i, lut[v&0x1FFF])
 		}
 	}
+	g.drawCrosshair()
+}
+
+// drawCrosshair marks player 1's aim.
+func (g *model2) drawCrosshair() {
+	cx, cy := int(g.gunX*(m2W-1)), int(g.gunY*(m2H-1))
+	dot := func(x, y int, c uint8) {
+		if x >= 0 && x < m2W && y >= 0 && y < m2H {
+			o := (y*m2W + x) * 4
+			g.pix[o], g.pix[o+1], g.pix[o+2] = c, c/4, c/4
+		}
+	}
+	for d := -7; d <= 7; d++ {
+		if d > -3 && d < 3 {
+			continue
+		}
+		for _, w := range []int{0, 1} {
+			dot(cx+d, cy+w, 0xFF)
+			dot(cx+w, cy+d, 0xFF)
+		}
+	}
 }
