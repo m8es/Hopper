@@ -44,12 +44,7 @@ func ArcadeGameOK(path string) bool {
 }
 
 // arcadeSet is the set a zip holds: by its name, else by its files.
-func arcadeSet(path string) *arcade.Set {
-	if s := arcade.Lookup(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))); s != nil {
-		return s
-	}
-	return arcade.Identify(path)
-}
+func arcadeSet(path string) *arcade.Set { return arcade.Find(path) }
 
 // ArcadeTitle is the game's name for a ROM set's zip, or "".
 func ArcadeTitle(path string) string {

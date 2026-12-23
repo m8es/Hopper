@@ -204,6 +204,40 @@ func Identify(path string) *Set {
 	return best
 }
 
+// Find is the set a zip at path holds: the set named like the zip when
+// the zip (with its parent's) has its ROMs, else the set its files show.
+func Find(path string) *Set {
+	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	if s := Lookup(name); s != nil && s.complete(path) {
+		return s
+	}
+	return Identify(path)
+}
+
+// complete is whether the zip at path, with the parent's beside it,
+// holds every ROM of the set.
+func (s *Set) complete(path string) bool {
+	have := map[string]bool{}
+	list := func(p string) {
+		if z, err := zip.OpenReader(p); err == nil {
+			for _, f := range z.File {
+				have[strings.ToLower(filepath.Base(f.Name))] = true
+			}
+			z.Close()
+		}
+	}
+	list(path)
+	if s.Parent != "" {
+		list(filepath.Join(filepath.Dir(path), s.Parent+".zip"))
+	}
+	for _, r := range s.ROMs {
+		if !have[strings.ToLower(r.Name)] {
+			return false
+		}
+	}
+	return true
+}
+
 // LoadZip is Load from a zip at path (its parent's zip, if needed, is
 // looked for in the same folder under the parent's name).
 func (s *Set) LoadZip(path string) (Regions, error) {
