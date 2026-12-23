@@ -291,6 +291,7 @@ type model3 struct {
 	gunY    float32
 	gunSel  byte // the register chosen
 	lemans  bool // Le Mans 24: made the master of its (one-cabinet) link
+	twin    bool // Virtual On 2's two levers
 	truck   bool // Magical Truck Adventure's two levers and foot pedals
 	ski     bool // Ski Champ's skis, poles and select buttons
 	agun    bool // mounted guns on the ADC (Ocean Hunter, L.A. Machineguns)
@@ -1125,6 +1126,10 @@ func (g *model3) readInput(r uint32) uint8 {
 			clr(&d, in.P2&(InB1|InB2) != 0, 0)
 			return d
 		}
+		if g.twin {
+			_, r := twinLevers(in)
+			return joyPort(r)
+		}
 		if g.joy {
 			return joyPort(in.P2)
 		}
@@ -1219,6 +1224,10 @@ func (g *model3) readInput(r uint32) uint8 {
 		}
 		return 0
 	case 0x08:
+		if g.twin {
+			l, _ := twinLevers(in)
+			return joyPort(l)
+		}
 		if g.joy {
 			return joyPort(in.P1)
 		}
@@ -1665,4 +1674,41 @@ func truckLever(p uint32) uint8 {
 		return 0
 	}
 	return 0x80
+}
+
+// twinLevers turns one player's controls into Virtual On 2's two levers,
+// each with a trigger (button 1) and a turbo button (button 2). The
+// joystick moves both together; button 1 is the left trigger, 2 the right
+// (both at once the centre weapon), 3 both turbo buttons, 4 and 5 turn
+// left and right (one lever back, the other forward) and 6 jumps (the
+// levers apart). Player 2's controls work the right lever directly.
+func twinLevers(in Input) (l, r uint32) {
+	const dirs = InUp | InDown | InLeft | InRight
+	p := in.P1
+	l, r = p&dirs, p&dirs
+	switch {
+	case p&InB6 != 0:
+		l, r = InLeft, InRight
+	case p&InB4 != 0:
+		l, r = InDown, InUp
+	case p&InB5 != 0:
+		l, r = InUp, InDown
+	}
+	if p&InB1 != 0 {
+		l |= InB1
+	}
+	if p&InB2 != 0 {
+		r |= InB1
+	}
+	if p&InB3 != 0 {
+		l |= InB2
+		r |= InB2
+	}
+	if q := in.P2; q&(dirs|InB1|InB2) != 0 {
+		if q&dirs != 0 {
+			r = r&^dirs | q&dirs
+		}
+		r |= q & (InB1 | InB2)
+	}
+	return l, r
 }
