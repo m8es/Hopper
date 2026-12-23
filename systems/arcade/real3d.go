@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -44,6 +45,17 @@ type real3d struct {
 	cover    []bool // pixels the 3D drew
 	polys    []r3dPoly
 	tris     []r3dTri
+
+	// the scene in frameBuf, to know when the next one is the same
+	was struct {
+		polys    []r3dPoly
+		tris     []r3dTri
+		layerEnd [4]int
+		bgSet    bool
+		bgCol    uint32
+		bgRect   [4]int
+	}
+	texNew bool // the textures changed since frameBuf was filled
 }
 
 func newReal3D() *real3d {
@@ -173,6 +185,7 @@ var (
 
 func (r *real3d) upload(header uint32, src func(i int) uint16) {
 	r.wait() // the picture being filled uses the textures as they are
+	r.texNew = true
 	if texLog != nil {
 		texLog(header)
 	}
@@ -354,8 +367,11 @@ type r3dPoly struct {
 func (g *model3) render3D() {
 	r := g.r3d
 	r.wait()
+	was := &r.was
+	was.polys, r.polys = r.polys, was.polys[:0]
+	was.tris, r.tris = r.tris, was.tris[:0]
+	was.layerEnd, was.bgSet, was.bgCol, was.bgRect = r.layerEnd, r.bgSet, r.bgCol, r.bgRect
 	r.bgSet = false
-	r.polys, r.tris = r.polys[:0], r.tris[:0]
 	for pri := 0; pri < 4; pri++ {
 		addr := uint32(0x800000)
 		for n := 0; n < 64 && addr&0xFFFFFF != 0; n++ {
@@ -374,6 +390,13 @@ func (g *model3) render3D() {
 		}
 		r.layerEnd[pri] = len(r.tris)
 	}
+	// the same picture as last time needs no filling again (Daytona USA 2
+	// Power Edition holds a huge scene behind its network check)
+	if !r.texNew && r.layerEnd == was.layerEnd && r.bgSet == was.bgSet && r.bgCol == was.bgCol &&
+		r.bgRect == was.bgRect && slices.Equal(r.tris, was.tris) && slices.Equal(r.polys, was.polys) {
+		return
+	}
+	r.texNew = false
 	// fill in horizontal bands, handed out to the processors as they come
 	// free (the picture's work is rarely spread evenly)
 	const bands = 24
