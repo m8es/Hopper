@@ -267,6 +267,8 @@ type model3 struct {
 	backupDirty        bool
 	eeprom             *eeprom93c46
 
+	commRAM [0x10000]byte // the network board's shared memory
+
 	pingPong bool   // the Real3D's double-buffer bit, flipped every frame
 	r3dStat  uint32 // the Real3D's status words: every read sees them inverted
 
@@ -443,6 +445,8 @@ func (g *model3) Read32(a uint32) uint32 {
 		if a&0xFF == 0x14 {
 			return bits.ReverseBytes32(g.dmaData)
 		}
+	case a >= 0xC0000000 && a < 0xC0040000 && g.step >= 0x15: // the network board
+		return g.commRead32(a)
 	case a >= 0x84000000 && a < 0x84000040: // Real3D status (read directly on Step 1.x)
 		return bits.ReverseBytes32(g.r3dStatus(a & 0x3F))
 	case a >= 0xF1000000 && a < 0xF1200000:
@@ -540,6 +544,8 @@ func (g *model3) Read8(a uint32) uint8 {
 		return 0
 	case a >= 0x84000000 && a < 0x84000040: // Real3D status
 		return 0
+	case a >= 0xC0000000 && a < 0xC0040000 && g.step >= 0x15: // the network board
+		return uint8(g.commRead32(a&^3) >> (24 - 8*(a&3)))
 	case a >= 0xC2000000 && a < 0xC2000100:
 		switch a & 0xFF {
 		case 0x0C:
@@ -663,6 +669,9 @@ func (g *model3) Write32(a uint32, v uint32) {
 		return
 	}
 	switch {
+	case a >= 0xC0000000 && a < 0xC0010000 && g.step >= 0x15:
+		binary.BigEndian.PutUint32(g.commRAM[a&0xFFFF:], v)
+		return
 	case g.cfgAddr(a): // CONFIG_ADDR
 		g.pciAddr = bits.ReverseBytes32(v)
 		return
@@ -807,6 +816,30 @@ func (g *model3) pciRead() uint32 {
 		return 0x178611DB
 	}
 	return 0xFFFFFFFF
+}
+
+// commRead32 reads the network board, present but unconnected: its
+// shared RAM, then its 16-bit registers (in each word's upper half, bytes
+// swapped): register 0 is 1 (the board's ready), the receive and transmit
+// results 5, the interrupt status A0 and the rest 0.
+func (g *model3) commRead32(a uint32) uint32 {
+	o := a & 0x3FFFF
+	switch {
+	case o < 0x10000:
+		return binary.BigEndian.Uint32(g.commRAM[o:])
+	case o < 0x10200:
+		var v uint16
+		switch (o - 0x10000) / 2 {
+		case 0x00:
+			v = 1
+		case 0x10, 0x18:
+			v = 5
+		case 0x82:
+			v = 0xA0
+		}
+		return uint32(v>>8|v<<8) << 16
+	}
+	return 0
 }
 
 // r3dStatus reads a Real3D status register: its bits alternate from read
