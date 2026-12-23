@@ -56,14 +56,21 @@ type model2 struct {
 	cpu  *i960.CPU
 	prog []byte
 	data []byte
+	poly []byte // the polygon (model) ROMs, also at 0x06000000
+	tex  []byte // the texture ROMs
 	ram  []byte // 0x00200000 (256 KB)
 	ram2 []byte // 0x00500000 (1 MB)
 	back []byte // 0x01D00000 backup RAM
 	tile []byte // 0x01000000 the tile generator's memory and registers
 	pal  []byte // 0x01800000 palette and colour tables
 	buf  []byte // 0x00900000 the polygon buffer
+	ftab []byte // 0x00800000 the geometry function table (in and out counts)
+	r10  []byte // 0x10000000
+	r11  []byte // 0x11000000
 
 	irqSt, irqEn uint32
+	geoFlip      uint32 // 0x0098000C bit 2: toggles as each frame is drawn
+	timer        [4]int // the timers' remaining clocks (0: stopped); each raises bit 2+n
 
 	unmapped map[uint32]int // debugging: unknown addresses touched
 	in       Input
@@ -72,8 +79,9 @@ type model2 struct {
 }
 
 func newModel2(rs Regions) (Game, error) {
-	g := &model2{prog: rs["prog"], data: rs["data"],
+	g := &model2{prog: rs["prog"], data: rs["data"], poly: rs["poly"], tex: rs["tex"],
 		ram: make([]byte, 0x40000), ram2: make([]byte, 0x100000), back: make([]byte, 0x4000),
+		ftab: make([]byte, 0x4000), r10: make([]byte, 0x200000), r11: make([]byte, 0x800000),
 		tile: make([]byte, 0x100000), pal: make([]byte, 0x40000), buf: make([]byte, 0x100000),
 		unmapped: map[uint32]int{}}
 	g.cpu = i960.New(g)
@@ -104,7 +112,13 @@ func (g *model2) mem(a uint32) []byte {
 		return g.ram[a-0x200000:]
 	case a >= 0x500000 && a < 0x600000:
 		return g.ram2[a-0x500000:]
-	case a >= 0x00900000 && a < 0x00A00000:
+	case a >= 0x00800000 && a < 0x00803000:
+		return g.ftab[a-0x00800000:]
+	case a >= 0x10000000 && a < 0x10200000:
+		return g.r10[a-0x10000000:]
+	case a >= 0x11000000 && a < 0x11800000:
+		return g.r11[a-0x11000000:]
+	case a >= 0x00900000 && a < 0x00980000:
 		return g.buf[a-0x00900000:]
 	case a >= 0x01000000 && a < 0x01100000:
 		return g.tile[a-0x01000000:]
@@ -116,6 +130,7 @@ func (g *model2) mem(a uint32) []byte {
 		if o := a - 0x02000000; int(o) < len(g.data) {
 			return g.data[o:]
 		}
+
 	}
 	return nil
 }
@@ -145,7 +160,7 @@ func (g *model2) writable(a uint32) []byte {
 	if a < 0x200000 {
 		return nil
 	}
-	if a >= 0x02000000 && a < 0x04000000 {
+	if a >= 0x02000000 && a < 0x08000000 {
 		return nil
 	}
 	return g.mem(a)
@@ -189,6 +204,10 @@ func (g *model2) io32(a uint32) uint32 {
 		return g.irqEn
 	case 0x01C00000: // the cabinet inputs (active low); byte 2 bit 5 a ready line
 		return 0xFFFFFFFF
+	case 0x0098000C:
+		return g.geoFlip
+	case 0x00980004: // the geometry processor's status: bit 0 its output FIFO is empty
+		return 1
 	case 0x01C80000: // the sound board's port: data, then status (bit 0 ready)
 		return 0x00010000
 	case 0x01C00018: // the I/O board's serial port: always ready (bits 2, 3 of byte 1A)
@@ -209,6 +228,9 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		g.irqEn = g.irqEn&^mask | v&mask
 		g.irqLines()
 		return
+	case 0x00F00000, 0x00F00004, 0x00F00008, 0x00F0000C: // timers: a count of 25 MHz clocks
+		g.timer[(a>>2)&3] = int(v & 0xFFFFF)
+		return
 	}
 	g.note(a, fmt.Sprintf("write %08x to", v))
 }
@@ -224,9 +246,22 @@ func (g *model2) irqLines() {
 func (g *model2) RunFrame(in Input) {
 	g.in = in
 	per := m2Clock / 2 / 57
-	for i := 0; i < per; i++ {
-		g.cpu.Step()
+	const chunk = 256 // instructions between timer updates (two clocks each)
+	for i := 0; i < per; i += chunk {
+		for k := 0; k < chunk; k++ {
+			g.cpu.Step()
+		}
+		for n := range g.timer {
+			if g.timer[n] > 0 {
+				if g.timer[n] -= 2 * chunk; g.timer[n] <= 0 {
+					g.timer[n] = 0
+					g.irqSt |= 4 << n
+					g.irqLines()
+				}
+			}
+		}
 	}
+	g.geoFlip ^= 4
 	g.irqSt |= 1 // the vertical blank
 	g.irqLines()
 	g.frames++

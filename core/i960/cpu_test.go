@@ -128,3 +128,31 @@ func TestFloat(t *testing.T) {
 		t.Fatalf("g1 %d fp %v bad %d", c.R[g1], c.FP, c.Bad)
 	}
 }
+
+func TestInterrupt(t *testing.T) {
+	// main: addo 1, g0, g0; b main. Handler (vector 0x0C): addo 1, g1, g1; ret.
+	c, r := setup([]uint32{
+		reg(0x590, 1, g0, g0, true),
+		0x08FFFFFC, // b -4
+	})
+	tab := uint32(0x4000)
+	r.Write32(0x100+20, tab)
+	r.Write32(tab+36+4*(0x0C-8), 0x2000)
+	r.Write32(0x2000, reg(0x590, 1, g1, g1, true))
+	r.Write32(0x2004, 0x0A000000)
+	c.PC = 0 // priority 0, not interrupted
+	c.R[rFP], c.R[rSP] = 0x6000, 0x6040
+	c.ICR = 0x0C
+	for i := 0; i < 10; i++ {
+		c.Step()
+	}
+	c.SetIRQ(0, true)
+	c.Step() // taken
+	c.SetIRQ(0, false)
+	for i := 0; i < 10; i++ {
+		c.Step()
+	}
+	if c.R[g1] != 1 || c.R[g0] < 9 || c.IP != 0x1000 && c.IP != 0x1004 || c.Priority() != 0 {
+		t.Fatalf("g0 %d g1 %d ip %x pri %d", c.R[g0], c.R[g1], c.IP, c.Priority())
+	}
+}

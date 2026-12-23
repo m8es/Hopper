@@ -220,6 +220,7 @@ func (c *CPU) callSystem(n uint32) {
 func (c *CPU) interrupt(vector uint32) {
 	tab := c.bus.Read32(c.PRCB + 20)
 	target := c.bus.Read32(tab + 36 + 4*(vector-8))
+	c.R[rRIP] = c.IP // the interrupted instruction, for the return
 	c.spill()
 	sp := c.R[rSP]
 	if c.PC&pcInterrupted == 0 {
