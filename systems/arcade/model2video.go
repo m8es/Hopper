@@ -109,7 +109,15 @@ func (g *model2) compose() {
 			put(i, lut[v&0x1FFF])
 		}
 	}
-	g.draw3D()
+	rgb := make([]uint32, n)
+	fill := make([]bool, n)
+	g.render3D(rgb, fill)
+	for i, f := range fill {
+		if f {
+			c := rgb[i]
+			g.pix[i*4], g.pix[i*4+1], g.pix[i*4+2] = uint8(c), uint8(c>>8), uint8(c>>16)
+		}
+	}
 	clear(layer)
 	for tm := 3; tm >= 0; tm-- {
 		g.drawTiles(layer, tm, 1, false)
@@ -120,6 +128,3 @@ func (g *model2) compose() {
 		}
 	}
 }
-
-// draw3D draws the polygons over g.pix (not yet emulated).
-func (g *model2) draw3D() {}

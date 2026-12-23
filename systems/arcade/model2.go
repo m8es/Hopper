@@ -92,6 +92,9 @@ type model2 struct {
 	geoWrite uint32 // where geometry commands go in the buffer
 	geoRead  uint32
 
+	geo          *m2Geo
+	crtcX, crtcY int // the 3D's screen offsets, from the sync registers
+
 	unmapped map[uint32]int // debugging: unknown addresses touched
 	in       Input
 	pix      []byte
@@ -116,6 +119,8 @@ func newModel2(rs Regions) (Game, error) {
 	for i := range g.back {
 		g.back[i] = 0xFF
 	}
+	g.geo = &m2Geo{owner: g, zClip: 0xFF}
+	g.crtcX, g.crtcY = 84, 130
 	g.cpu = i960.New(g)
 	g.cpu.Reset()
 	g.copro = mb86235.New(&m2CoproBus{g}, &m2FIFOs{g})
@@ -354,9 +359,16 @@ func (g *model2) ioW32(a, v, mask uint32) {
 	case a >= 0x10000000 && a < 0x10200000:
 		g.renderMode = v
 		return
-	case a >= 0x01020000 && a < 0x01080000 || a >= 0x01120000 && a < 0x01180000: // sync registers
+	case a&^0x100000 == 0x01040000: // the horizontal and vertical sync registers place the 3D
+		g.crtcX = 84 + int(int16(v))
+		return
+	case a&^0x100000 == 0x01060000:
+		g.crtcY = 130 + int(int16(v))
+		return
+	case a >= 0x01020000 && a < 0x01080000 || a >= 0x01120000 && a < 0x01180000:
 		return
 	case a == 0x0181C000: // the 3D's z clip
+		g.geo.zClip = v
 		return
 	}
 	g.note(a, fmt.Sprintf("write %08x to", v))
@@ -458,6 +470,9 @@ func (g *model2) RunFrame(in Input) {
 		}
 	}
 	g.frameNum++
+	if g.videoCtl&1 == 0 || g.frameNum&1 == 0 { // the geometrizer starts the next frame
+		g.geoParse()
+	}
 	if g.irqEn&1 != 0 { // the vertical blank
 		g.irqSt |= 1
 		g.irqLines()
