@@ -103,7 +103,11 @@ func (c *arcadeCore) RunFrame() {
 		case "start2":
 			in.P2 |= arcade.InStart
 		default:
-			in.P1 |= arcadeControls[k]
+			if n, ok := strings.CutPrefix(k, "p2"); ok {
+				in.P2 |= arcadeControls[n]
+			} else {
+				in.P1 |= arcadeControls[k]
+			}
 		}
 	}
 	if c.padOn {
@@ -161,7 +165,7 @@ func (s *Session) IsArcade() bool { return s.arcade != nil }
 
 // ArcadeKey presses or lets go of a control by name: "up", "down",
 // "left", "right", "b1"-"b6", "start", "start2", "coin", "coin2",
-// "service".
+// "service"; with "p2" before it, player 2's joystick or button.
 func (s *Session) ArcadeKey(name string, down bool) {
 	if s.arcade == nil {
 		return

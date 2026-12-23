@@ -1847,14 +1847,17 @@ func (a *App) n64Key(vk uint32, down bool) bool {
 // arcadeKey passes the PC keyboard to an arcade game: arrows the
 // joystick, Z X C A S D buttons 1-6, 1 or Enter Start, 2 player 2's
 // Start, 5 or Backspace a coin, 6 a coin in the second slot, 9 the
-// service switch.
+// service switch. Player 2 has I J K L for the joystick and the number
+// pad's 1-6 for the buttons.
 func (a *App) arcadeKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsArcade() || !a.PlayOpen {
 		return false
 	}
 	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
 		'Z': "b1", 'X': "b2", 'C': "b3", 'A': "b4", 'S': "b5", 'D': "b6",
-		'1': "start", 0x0d: "start", '2': "start2", '5': "coin", 0x08: "coin", '6': "coin2", '9': "service", 0x71: "test"}[vk]
+		'1': "start", 0x0d: "start", '2': "start2", '5': "coin", 0x08: "coin", '6': "coin2", '9': "service", 0x71: "test",
+		'I': "p2up", 'K': "p2down", 'J': "p2left", 'L': "p2right",
+		0x61: "p2b1", 0x62: "p2b2", 0x63: "p2b3", 0x64: "p2b4", 0x65: "p2b5", 0x66: "p2b6"}[vk]
 	if name == "" {
 		return false
 	}
