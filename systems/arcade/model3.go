@@ -875,7 +875,7 @@ func (g *model3) tgWrite(a uint32, v uint32) {
 	*g.tgWord(a) = v
 	if a >= 0xF1180000 && a&0xFC == 0x10 {
 		g.irqSt &^= uint8(v)
-		g.updateIRQ()
+		g.soundIRQ() // the USART's ready line is a level: still high, it asks again
 	}
 }
 
