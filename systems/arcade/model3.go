@@ -357,6 +357,8 @@ func (g *model3) setStep(step byte) {
 	}
 }
 
+var m3EmptyBank []byte
+
 func (g *model3) setBank(v byte) {
 	g.bankR = v
 	idx := int(^v & 0xF)
@@ -364,7 +366,13 @@ func (g *model3) setBank(v byte) {
 	if off+0x800000 <= len(g.crom) {
 		g.bank = g.crom[off : off+0x800000]
 	} else {
-		g.bank = nil
+		// a bank past the set's ROMs reads as zeros, the ROM region
+		// being 0x8800000 bytes whatever the set fills (The Lost World
+		// reads a picture header from one)
+		if m3EmptyBank == nil {
+			m3EmptyBank = make([]byte, 0x800000)
+		}
+		g.bank = m3EmptyBank
 	}
 	if g.cpu != nil {
 		g.cpu.FlushPages()
