@@ -5,72 +5,92 @@ import (
 	"fmt"
 
 	"leapemu/core/i960"
+	"leapemu/core/mb86235"
 )
 
 // Sega Model 2 (1994-1998): an Intel i960KB main processor, a geometry
-// processor (Model 2A: Fujitsu's TGP) feeding a polygon renderer, the
-// tile generator of the System 24 family, and a 68000 with an SCSP for
-// sound. Written from public descriptions of the board: its address map,
-// system registers and the ROM layouts of the published set lists.
+// processor (Model 2C: Fujitsu's MB86235 "TGPx4") feeding a polygon
+// renderer, the tile generator of the System 24 family, and a 68000 with
+// an SCSP for sound. The address map, registers and ROM layouts follow
+// the published descriptions (MAME's driver, as facts).
 
 func init() {
-	var roms []ROM
-	pair := func(a, b string, size, off int, region string) {
+	hotd := func(name, title, p15, p16, parent string) {
+		var roms []ROM
+		pair := func(a, b string, size, off int, region string) {
+			roms = append(roms,
+				ROM{Name: a, Size: size, Region: region, Offset: off, Stride: 4, Chunk: 2},
+				ROM{Name: b, Size: size, Region: region, Offset: off + 2, Stride: 4, Chunk: 2})
+		}
+		pair(p15, p16, 0x80000, 0, "prog")
+		pair("epr-19694.13", "epr-19695.14", 0x80000, 0x100000, "prog")
+		pair("mpr-19704.11", "mpr-19705.12", 0x400000, 0, "data")
+		pair("mpr-19702.9", "mpr-19703.10", 0x400000, 0x800000, "data")
+		pair("mpr-19700.7", "mpr-19701.8", 0x400000, 0x1000000, "data")
+		pair("epr-19698.5", "epr-19699.6", 0x80000, 0x1800000, "data")
+		pair("epr-19707.29", "epr-19706.30", 0x80000, 0, "copro")
+		pair("mpr-19715.17", "mpr-19711.21", 0x400000, 0, "poly")
+		pair("mpr-19714.18", "mpr-19710.22", 0x400000, 0x800000, "poly")
+		pair("mpr-19713.19", "mpr-19709.23", 0x400000, 0x1000000, "poly")
+		pair("mpr-19712.20", "mpr-19708.24", 0x400000, 0x1800000, "poly")
+		pair("mpr-19718.27", "mpr-19716.25", 0x400000, 0, "tex")
+		pair("mpr-19719.28", "mpr-19717.26", 0x400000, 0x800000, "tex")
 		roms = append(roms,
-			ROM{Name: a, Size: size, Region: region, Offset: off, Stride: 4, Chunk: 2},
-			ROM{Name: b, Size: size, Region: region, Offset: off + 2, Stride: 4, Chunk: 2})
+			ROM{Name: "epr-19720.31", Size: 0x80000, Region: "sndcpu", Swap: true, Stride: 2, Chunk: 2},
+			ROM{Name: "mpr-19721.32", Size: 0x400000, Region: "samples", Swap: true, Stride: 2, Chunk: 2},
+			ROM{Name: "mpr-19722.34", Size: 0x400000, Region: "samples", Offset: 0x400000, Swap: true, Stride: 2, Chunk: 2},
+		)
+		register(&Set{Name: name, Title: title, Year: "1997", Maker: "Sega", Parent: parent,
+			ROMs: roms, Board: "Model 2C-CRX", New: func(rs Regions, dips uint32) (Game, error) {
+				return newModel2(rs)
+			}})
 	}
-	pair("epr-19696.15", "epr-19697.16", 0x80000, 0, "prog")
-	pair("epr-19694.13", "epr-19695.14", 0x80000, 0x100000, "prog")
-	pair("mpr-19700.7", "mpr-19701.8", 0x400000, 0, "data")
-	pair("mpr-19702.9", "mpr-19703.10", 0x400000, 0x800000, "data") // the TGP's program at 0x748000
-	pair("mpr-19704.11", "mpr-19705.12", 0x400000, 0x1000000, "data")
-	pair("epr-19698.5", "epr-19699.6", 0x80000, 0x1800000, "data")
-	pair("mpr-19715.17", "mpr-19714.18", 0x400000, 0, "poly")
-	pair("mpr-19713.19", "mpr-19712.20", 0x400000, 0x800000, "poly")
-	pair("mpr-19711.21", "mpr-19710.22", 0x400000, 0x1000000, "poly")
-	pair("mpr-19709.23", "mpr-19708.24", 0x400000, 0x1800000, "poly")
-	pair("mpr-19716.25", "mpr-19717.26", 0x400000, 0, "tex")
-	pair("mpr-19718.27", "mpr-19719.28", 0x400000, 0x800000, "tex")
-	roms = append(roms,
-		ROM{Name: "epr-19707.29", Size: 0x80000, Region: "unk", Offset: 0},
-		ROM{Name: "epr-19706.30", Size: 0x80000, Region: "unk", Offset: 0x80000},
-		ROM{Name: "epr-19720.31", Size: 0x80000, Region: "sndcpu", Swap: true, Stride: 2, Chunk: 2},
-		ROM{Name: "mpr-19721.32", Size: 0x400000, Region: "samples", Swap: true, Stride: 2, Chunk: 2},
-		ROM{Name: "mpr-19722.34", Size: 0x400000, Region: "samples", Offset: 0x400000, Swap: true, Stride: 2, Chunk: 2},
-	)
-	register(&Set{Name: "hotd", Title: "The House of the Dead", Year: "1997", Maker: "Sega",
-		ROMs: roms, Board: "Model 2A-CRX", New: func(rs Regions, dips uint32) (Game, error) {
-			return newModel2(rs)
-		}})
+	hotd("hotd", "The House of the Dead (Revision A)", "epr-19696a.15", "epr-19697a.16", "")
+	hotd("hotdo", "The House of the Dead", "epr-19696.15", "epr-19697.16", "hotd")
 }
 
 const (
-	m2Clock = 25000000
-	m2FPS   = 57.5
-	m2W     = 496
-	m2H     = 384
+	m2Clock   = 25000000 // the i960
+	m2Copro   = 20000000 // the TGPx4
+	m2FPS     = 57.52
+	m2W       = 496
+	m2H       = 384
+	m2Slice   = 256 // instructions run between the two processors' turns
+	m2BufSize = 0x20000
 )
 
 type model2 struct {
-	cpu  *i960.CPU
-	prog []byte
-	data []byte
-	poly []byte // the polygon (model) ROMs, also at 0x06000000
-	tex  []byte // the texture ROMs
-	ram  []byte // 0x00200000 (256 KB)
-	ram2 []byte // 0x00500000 (1 MB)
-	back []byte // 0x01D00000 backup RAM
-	tile []byte // 0x01000000 the tile generator's memory and registers
-	pal  []byte // 0x01800000 palette and colour tables
-	buf  []byte // 0x00900000 the polygon buffer
-	ftab []byte // 0x00800000 the geometry function table (in and out counts)
-	r10  []byte // 0x10000000
-	r11  []byte // 0x11000000
+	cpu   *i960.CPU
+	copro *mb86235.CPU
+	prog  []byte
+	data  []byte // 32 MB: the last 8 MB repeat the small data EPROMs
+	cdata []byte // the TGPx4's data ROM
+	poly  []byte // the polygon (model) ROMs
+	tex   []byte // the texture ROMs
+	ram   []byte // 0x00200000 (256 KB)
+	ram2  []byte // 0x00500000 (1 MB)
+	back  []byte // 0x01D00000 backup RAM
+	buf   []byte // 0x00900000 the geometry buffer (shared with the TGPx4)
+	tile  []byte // 0x01000000 the tile generator's memory
+	char  []byte // 0x01080000 its characters
+	pal   []byte // 0x01800000 palette
+	xlat  []byte // 0x01810000 colour tables
+	luma  []byte // 0x11400000
+	texR  []byte // 0x11000000 texture RAM (0 and 1)
 
 	irqSt, irqEn uint32
-	geoFlip      uint32 // 0x0098000C bit 2: toggles as each frame is drawn
-	timer        [4]int // the timers' remaining clocks (0: stopped); each raises bit 2+n
+	timer        [4]int // remaining 25 MHz clocks (0: stopped)
+	videoCtl     uint32
+	renderMode   uint32
+	frameNum     uint32
+
+	coproCtl uint32
+	coproCnt int
+	fifoIn   []uint32
+	fifoOut  []uint32
+	geoCtl   uint32
+	geoWrite uint32 // where geometry commands go in the buffer
+	geoRead  uint32
 
 	unmapped map[uint32]int // debugging: unknown addresses touched
 	in       Input
@@ -79,13 +99,26 @@ type model2 struct {
 }
 
 func newModel2(rs Regions) (Game, error) {
-	g := &model2{prog: rs["prog"], data: rs["data"], poly: rs["poly"], tex: rs["tex"],
+	data := rs["data"]
+	if len(data) < 0x2000000 { // the data EPROMs repeat through the last 8 MB
+		d := make([]byte, 0x2000000)
+		copy(d, data)
+		data = d
+	}
+	for o := 0x1900000; o < 0x2000000; o += 0x100000 {
+		copy(data[o:o+0x100000], data[0x1800000:0x1900000])
+	}
+	g := &model2{prog: rs["prog"], data: data, cdata: rs["copro"], poly: rs["poly"], tex: rs["tex"],
 		ram: make([]byte, 0x40000), ram2: make([]byte, 0x100000), back: make([]byte, 0x4000),
-		ftab: make([]byte, 0x4000), r10: make([]byte, 0x200000), r11: make([]byte, 0x800000),
-		tile: make([]byte, 0x100000), pal: make([]byte, 0x40000), buf: make([]byte, 0x100000),
-		unmapped: map[uint32]int{}}
+		buf: make([]byte, m2BufSize), tile: make([]byte, 0x10000), char: make([]byte, 0x80000),
+		pal: make([]byte, 0x4000), xlat: make([]byte, 0xC000), luma: make([]byte, 0x10000),
+		texR: make([]byte, 0x400000), unmapped: map[uint32]int{}}
+	for i := range g.back {
+		g.back[i] = 0xFF
+	}
 	g.cpu = i960.New(g)
 	g.cpu.Reset()
+	g.copro = mb86235.New(&m2CoproBus{g}, &m2FIFOs{g})
 	return g, nil
 }
 
@@ -112,25 +145,29 @@ func (g *model2) mem(a uint32) []byte {
 		return g.ram[a-0x200000:]
 	case a >= 0x500000 && a < 0x600000:
 		return g.ram2[a-0x500000:]
-	case a >= 0x00800000 && a < 0x00803000:
-		return g.ftab[a-0x00800000:]
-	case a >= 0x10000000 && a < 0x10200000:
-		return g.r10[a-0x10000000:]
-	case a >= 0x11000000 && a < 0x11800000:
-		return g.r11[a-0x11000000:]
 	case a >= 0x00900000 && a < 0x00980000:
-		return g.buf[a-0x00900000:]
-	case a >= 0x01000000 && a < 0x01100000:
-		return g.tile[a-0x01000000:]
-	case a >= 0x01800000 && a < 0x01840000:
+		return g.buf[(a-0x00900000)&(m2BufSize-1):]
+	case a >= 0x01000000 && a < 0x01200000:
+		switch o := a & 0xFFFFF; {
+		case o < 0x10000:
+			return g.tile[o:]
+		case o >= 0x80000:
+			return g.char[o-0x80000:]
+		}
+	case a >= 0x01800000 && a < 0x01804000:
 		return g.pal[a-0x01800000:]
+	case a >= 0x01810000 && a < 0x0181C000:
+		return g.xlat[a-0x01810000:]
 	case a >= 0x01D00000 && a < 0x01D04000:
 		return g.back[a-0x01D00000:]
 	case a >= 0x02000000 && a < 0x04000000:
-		if o := a - 0x02000000; int(o) < len(g.data) {
-			return g.data[o:]
-		}
-
+		return g.data[a-0x02000000:]
+	case a >= 0x06000000 && a < 0x07000000:
+		return g.data[a-0x06000000+0x1000000:]
+	case a >= 0x11000000 && a < 0x11400000:
+		return g.texR[a-0x11000000:]
+	case a >= 0x11400000 && a < 0x11410000:
+		return g.luma[a-0x11400000:]
 	}
 	return nil
 }
@@ -157,10 +194,7 @@ func (g *model2) Read8(a uint32) uint8 {
 }
 
 func (g *model2) writable(a uint32) []byte {
-	if a < 0x200000 {
-		return nil
-	}
-	if a >= 0x02000000 && a < 0x08000000 {
+	if a < 0x200000 || a >= 0x02000000 && a < 0x08000000 {
 		return nil
 	}
 	return g.mem(a)
@@ -197,20 +231,44 @@ func (g *model2) Write8(a uint32, v uint8) {
 
 // io32 reads the registers.
 func (g *model2) io32(a uint32) uint32 {
-	switch a {
-	case 0x00E80000:
+	switch {
+	case a == 0x00E80000:
 		return g.irqSt
-	case 0x00E80004:
+	case a == 0x00E80004:
 		return g.irqEn
-	case 0x01C00000: // the cabinet inputs (active low); byte 2 bit 5 a ready line
+	case a >= 0x00F00000 && a < 0x00F00010:
+		return uint32(g.timer[a>>2&3]/2) & 0xFFFFF
+	case a == 0x00980000:
+		return g.coproCtl
+	case a == 0x00980004: // bit 0: the TGPx4's output FIFO is empty
+		if len(g.fifoOut) == 0 {
+			return 1
+		}
+		return 0
+	case a == 0x0098000C: // the frame being drawn (bit 2) and the video control bits
+		return (g.frameNum&1)<<2 | g.videoCtl&3
+	case a == 0x00980014:
+		if g.coproCnt == 0 {
+			return 0xFFFFFFFF
+		}
+		return 0
+	case a >= 0x00980030 && a < 0x00980040: // the geometry chip's ID string
+		id := "\x00TAH\x00AKO\x00ZAK\x00MTK"
+		o := a - 0x00980030
+		return uint32(id[o]) | uint32(id[o+1])<<8 | uint32(id[o+2])<<16 | uint32(id[o+3])<<24
+	case a >= 0x00884000 && a < 0x00888000: // the TGPx4's output
+		return g.popOut()
+	case a == 0x00802008:
+		return g.geoWrite
+	case a == 0x00803008:
+		return g.geoRead
+	case a >= 0x10000000 && a < 0x10200000:
+		return g.renderMode
+	case a == 0x01C00000: // the cabinet inputs (active low); byte 2 bit 5 a ready line
 		return 0xFFFFFFFF
-	case 0x0098000C:
-		return g.geoFlip
-	case 0x00980004: // the geometry processor's status: bit 0 its output FIFO is empty
-		return 1
-	case 0x01C80000: // the sound board's port: data, then status (bit 0 ready)
-		return 0x00010000
-	case 0x01C00018: // the I/O board's serial port: always ready (bits 2, 3 of byte 1A)
+	case a == 0x01C80000: // the sound board's UART: data, then status (ready)
+		return 0x00050000
+	case a == 0x01C00018: // the I/O board's serial port: always ready
 		return 0x000C0000
 	}
 	g.note(a, "read")
@@ -219,51 +277,191 @@ func (g *model2) io32(a uint32) uint32 {
 
 // ioW32 writes the registers (mask: the bytes written).
 func (g *model2) ioW32(a, v, mask uint32) {
-	switch a {
-	case 0x00E80000: // the interrupt status: zero bits acknowledge
+	switch {
+	case a == 0x00E80000: // zero bits acknowledge
 		g.irqSt &= v | ^mask
 		g.irqLines()
 		return
-	case 0x00E80004:
+	case a == 0x00E80004:
 		g.irqEn = g.irqEn&^mask | v&mask
 		g.irqLines()
 		return
-	case 0x00F00000, 0x00F00004, 0x00F00008, 0x00F0000C: // timers: a count of 25 MHz clocks
-		g.timer[(a>>2)&3] = int(v & 0xFFFFF)
+	case a >= 0x00E00000 && a < 0x00E00038: // wait states
+		return
+	case a >= 0x00F00000 && a < 0x00F00010: // a timer starts: a count of 25 MHz clocks
+		g.timer[a>>2&3] = int(v&0xFFFFF)*2 + 1
+		return
+	case a == 0x00980000:
+		if (v^g.coproCtl)&0x80000000 != 0 {
+			if v&0x80000000 != 0 { // program upload begins
+				g.coproCnt = 0
+				g.copro.Halted = true
+			} else { // and the TGPx4 starts
+				g.copro.Reset()
+				g.copro.Halted = false
+			}
+		}
+		g.coproCtl = v
+		return
+	case a == 0x00980008:
+		g.geoCtl = v
+		return
+	case a == 0x0098000C:
+		g.videoCtl = g.videoCtl&^mask | v&mask
+		return
+	case a >= 0x00880000 && a < 0x00884000: // a function call: its number from the address
+		g.fifoIn = append(g.fifoIn, v&0x800FFFFF|((a>>4)&0xFF)<<23)
+		return
+	case a >= 0x00884000 && a < 0x00888000:
+		if g.coproCtl&0x80000000 != 0 { // the program, two words an instruction
+			i := g.coproCnt / 2 & 0xFFF
+			if g.coproCnt&1 != 0 {
+				g.copro.Prog[i] = g.copro.Prog[i]&0xFFFFFFFF | uint64(v)<<32
+			} else {
+				g.copro.Prog[i] = g.copro.Prog[i]&^0xFFFFFFFF | uint64(v)
+			}
+			g.coproCnt++
+		} else {
+			g.fifoIn = append(g.fifoIn, v)
+		}
+		return
+	case a >= 0x00804000 && a < 0x00808000: // the geometrizer's program (ignored) or data
+		if g.geoCtl&0x80000000 == 0 {
+			g.pushGeo(v)
+		}
+		return
+	case a == 0x00801008:
+		g.geoWrite = v & 0xFFFFF
+		return
+	case a == 0x00803008:
+		g.geoRead = v & 0xFFFFF
+		return
+	case a >= 0x00800000 && a < 0x00801000: // geometry commands into the buffer
+		fn := (a >> 4) & 0x3F
+		switch {
+		case v&0x80000000 != 0:
+			g.pushGeo(v&0x800FFFFF | fn<<23)
+		case a&0xF == 0:
+			r := v&0xFFFFF | fn<<23
+			if (a>>4)&0xC0 != 0 && fn == 1 {
+				r |= (a >> 10 & 3) << 29
+			}
+			g.pushGeo(r)
+		}
+		return
+	case a >= 0x00800000 && a < 0x00804000:
+		return
+	case a >= 0x10000000 && a < 0x10200000:
+		g.renderMode = v
+		return
+	case a >= 0x01020000 && a < 0x01080000 || a >= 0x01120000 && a < 0x01180000: // sync registers
+		return
+	case a == 0x0181C000: // the 3D's z clip
 		return
 	}
 	g.note(a, fmt.Sprintf("write %08x to", v))
 }
 
-// irqLines drives the processor's pins: the vertical blank (bit 0) on
-// INT0, the rest on INT2.
-func (g *model2) irqLines() {
-	act := g.irqSt & g.irqEn
-	g.cpu.SetIRQ(0, act&1 != 0)
-	g.cpu.SetIRQ(2, act&^1 != 0)
+func (g *model2) pushGeo(v uint32) {
+	binary.LittleEndian.PutUint32(g.buf[g.geoWrite&(m2BufSize-4):], v)
+	g.geoWrite += 4
 }
+
+// popOut is a read of the TGPx4's output: the i960 waits on an empty
+// FIFO, so the TGPx4 runs until it has written something.
+func (g *model2) popOut() uint32 {
+	for tries := 0; len(g.fifoOut) == 0 && tries < 400; tries++ {
+		if g.copro.Halted || g.copro.Run(m2Slice) == 0 {
+			break
+		}
+	}
+	if len(g.fifoOut) == 0 {
+		return 0
+	}
+	v := g.fifoOut[0]
+	g.fifoOut = g.fifoOut[1:]
+	return v
+}
+
+// irqLines drives the processor's pins: bit 0 (the vertical blank) on
+// INT0, bit 1 on INT1, bits 2-9 on INT2, bits 10-11 on INT3.
+func (g *model2) irqLines() {
+	r := g.irqSt
+	g.cpu.SetIRQ(0, r&1 != 0)
+	g.cpu.SetIRQ(1, r&2 != 0)
+	g.cpu.SetIRQ(2, r&0x3FC != 0)
+	g.cpu.SetIRQ(3, r&0xC00 != 0)
+}
+
+// --- the TGPx4's buses ---
+
+type m2CoproBus struct{ g *model2 }
+
+func (b *m2CoproBus) Read32(a uint32) uint32 {
+	g := b.g
+	switch {
+	case a >= 0x400000 && a < 0x800000:
+		return binary.LittleEndian.Uint32(g.buf[(a*4)&(m2BufSize-4):])
+	case a >= 0x800000 && a < 0xA00000:
+		if o := int(a-0x800000) * 4; o+4 <= len(g.cdata) {
+			return binary.LittleEndian.Uint32(g.cdata[o:])
+		}
+	}
+	return 0
+}
+
+func (b *m2CoproBus) Write32(a, v uint32) {
+	if a >= 0x400000 && a < 0x800000 {
+		binary.LittleEndian.PutUint32(b.g.buf[(a*4)&(m2BufSize-4):], v)
+	}
+}
+
+type m2FIFOs struct{ g *model2 }
+
+func (f *m2FIFOs) Pop() uint32 {
+	g := f.g
+	v := g.fifoIn[0]
+	g.fifoIn = g.fifoIn[1:]
+	return v
+}
+func (f *m2FIFOs) Push(v uint32)  { f.g.fifoOut = append(f.g.fifoOut, v) }
+func (f *m2FIFOs) InEmpty() bool  { return len(f.g.fifoIn) == 0 }
+func (f *m2FIFOs) InFull() bool   { return len(f.g.fifoIn) >= 8 }
+func (f *m2FIFOs) OutEmpty() bool { return len(f.g.fifoOut) == 0 }
+func (f *m2FIFOs) OutFull() bool  { return len(f.g.fifoOut) >= 8 }
+func (f *m2FIFOs) ClearIn()       { f.g.fifoIn = f.g.fifoIn[:0] }
+func (f *m2FIFOs) ClearOut()      { f.g.fifoOut = f.g.fifoOut[:0] }
+
+// --- running ---
 
 func (g *model2) RunFrame(in Input) {
 	g.in = in
 	per := m2Clock / 2 / 57
-	const chunk = 256 // instructions between timer updates (two clocks each)
-	for i := 0; i < per; i += chunk {
-		for k := 0; k < chunk; k++ {
+	coproSlice := m2Copro / 57 * m2Slice / per
+	for i := 0; i < per; i += m2Slice {
+		for k := 0; k < m2Slice; k++ {
 			g.cpu.Step()
+		}
+		if !g.copro.Halted {
+			g.copro.Run(coproSlice)
 		}
 		for n := range g.timer {
 			if g.timer[n] > 0 {
-				if g.timer[n] -= 2 * chunk; g.timer[n] <= 0 {
+				if g.timer[n] -= 2 * m2Slice; g.timer[n] <= 0 {
 					g.timer[n] = 0
-					g.irqSt |= 4 << n
-					g.irqLines()
+					if g.irqEn&(4<<n) != 0 {
+						g.irqSt |= 4 << n
+						g.irqLines()
+					}
 				}
 			}
 		}
 	}
-	g.geoFlip ^= 4
-	g.irqSt |= 1 // the vertical blank
-	g.irqLines()
+	g.frameNum++
+	if g.irqEn&1 != 0 { // the vertical blank
+		g.irqSt |= 1
+		g.irqLines()
+	}
 	g.frames++
 }
 
@@ -272,8 +470,7 @@ func (g *model2) Screen(dst []byte) ([]byte, int, int) {
 	if len(dst) < n {
 		dst = make([]byte, n)
 	}
-	for i := 3; i < n; i += 4 {
-		dst[i] = 0xFF
-	}
+	g.compose()
+	copy(dst, g.pix)
 	return dst[:n], m2W, m2H
 }
