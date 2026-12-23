@@ -1,7 +1,11 @@
 package emu
 
 import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +27,7 @@ type arcadeCore struct {
 	stick [2]int16 // the PC controller's left stick (x, y up)
 	coin  int      // frames the coin switch stays closed
 	save  string   // where the board's NVRAM is kept, if it has any
+	set   string   // the ROM set's name
 }
 
 // arcadeControls are the controls by name: joystick, buttons 1-6, start,
@@ -71,7 +76,7 @@ func StartArcade(storeDir, path string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	core := &arcadeCore{g: g, keys: map[string]bool{}}
+	core := &arcadeCore{g: g, keys: map[string]bool{}, set: name}
 	if nv, ok := g.(arcade.NVRAM); ok && storeDir != "" {
 		os.MkdirAll(storeDir, 0o755)
 		core.save = filepath.Join(storeDir, name+".nv")
@@ -79,7 +84,11 @@ func StartArcade(storeDir, path string) (*Session, error) {
 			nv.SetNVRAM(b)
 		}
 	}
-	s := StartFrameCore(core, set.Title)
+	var fc FrameCore = core
+	if _, ok := g.(arcade.Snapshotter); ok {
+		fc = arcadeStates{core}
+	}
+	s := StartFrameCore(fc, set.Title)
 	s.arcade = core
 	return s, nil
 }
@@ -205,4 +214,73 @@ func (s *Session) ArcadePad2(bits uint32) {
 	s.arcade.mu.Lock()
 	s.arcade.pad2 = bits
 	s.arcade.mu.Unlock()
+}
+
+// arcadeState is a captured state, written out later.
+type arcadeState struct {
+	meta []byte
+	set  string
+	snap []byte
+}
+
+func (st *arcadeState) WriteTo(w io.Writer) (int64, error) {
+	b := binary.LittleEndian.AppendUint32(nil, uint32(len(st.meta)))
+	if _, err := w.Write(append(b, st.meta...)); err != nil {
+		return 0, err
+	}
+	return 0, arcade.WriteState(w, st.set, st.snap)
+}
+
+// arcadeStates is an arcadeCore whose board has save states.
+type arcadeStates struct{ *arcadeCore }
+
+func (c arcadeStates) CaptureState(meta []byte) io.WriterTo {
+	return &arcadeState{meta, c.set, c.g.(arcade.Snapshotter).Snapshot(nil)}
+}
+
+// ReadState reads what CaptureState wrote. A state that fails to load
+// leaves the game as it was.
+func (c arcadeStates) ReadState(r io.Reader) ([]byte, func() error, error) {
+	meta, err := arcadeStateMeta(r)
+	if err != nil {
+		return nil, nil, err
+	}
+	b, err := arcade.ReadState(r, c.set)
+	if err != nil {
+		return nil, nil, err
+	}
+	return meta, func() error {
+		g := c.g.(arcade.Snapshotter)
+		before := g.Snapshot(nil)
+		if err := g.Restore(b); err != nil {
+			g.Restore(before)
+			return err
+		}
+		return nil
+	}, nil
+}
+
+func arcadeStateMeta(r io.Reader) ([]byte, error) {
+	var n [4]byte
+	if _, err := io.ReadFull(r, n[:]); err != nil {
+		return nil, err
+	}
+	ln := binary.LittleEndian.Uint32(n[:])
+	if ln > 1<<20 {
+		return nil, errors.New("not an arcade save state")
+	}
+	meta := make([]byte, ln)
+	_, err := io.ReadFull(r, meta)
+	return meta, err
+}
+
+// readArcadeStateInfo reads an arcade save state's description.
+func readArcadeStateInfo(f *os.File) (*StateInfo, bool) {
+	meta, err := arcadeStateMeta(f)
+	if err != nil || arcade.StateSet(f) == "" {
+		return nil, false
+	}
+	info := &StateInfo{}
+	json.Unmarshal(bytes.TrimSpace(meta), info)
+	return info, true
 }

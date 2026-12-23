@@ -1888,6 +1888,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 		return info, nil // a Super Nintendo state
 	}
 	f.Seek(0, 0)
+	if info, ok := readArcadeStateInfo(f); ok {
+		return info, nil // an arcade state
+	}
+	f.Seek(0, 0)
 	if info, ok := readPicoStateInfo(f); ok {
 		return info, nil // a Sega Pico state
 	}

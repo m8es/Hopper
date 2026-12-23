@@ -1,0 +1,154 @@
+package arcade
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/binary"
+	"errors"
+	"io"
+
+	"leapemu/core/snap"
+)
+
+// Save states: a board's chips and memories by reflection (core/snap),
+// without the ROMs, which must be the same to load one.
+
+// Snapshotter is a Game whose whole state can be taken and put back.
+type Snapshotter interface {
+	// Snapshot appends the state to b. It is good for the same set and
+	// the same build of Hopper.
+	Snapshot(b []byte) []byte
+	Restore(b []byte) error
+}
+
+var stateCodec = &snap.Codec{
+	Skip: map[string]bool{
+		// ROMs, and slices into them
+		"model2.prog": true, "model2.data": true, "model2.cdata": true, "model2.poly": true, "model2.tex": true,
+		"m2sound.prog": true, "m2sound.samples": true,
+		"model3.crom": true, "model3.bank": true, "model3.vrom": true,
+		"m3sound.prog": true, "m3sound.samples": true, "m3dsb.prog": true, "m3dsb.mpeg": true,
+		"pacman.rom": true, "pacman.tile": true, "pacman.sprt": true, "pacman.pal": true, "pacman.look": true, "pacman.wave": true,
+		// the sound chips' RAM is the sound board's; its counter too
+		"scsp.ram": true, "scsp.sampleCounter": true,
+		// caches and finished work
+		"model2.pix": true, "model2.unmapped": true, "model3.pix": true, "pacman.pix": true,
+		"CPU.ifc": true, "CPU.ifMem": true, "CPU.dc": true, "CPU.gen": true,
+		"real3d.fills": true, "real3d.filling": true, "real3d.nextBand": true, "real3d.depth": true,
+		"real3d.polys": true, "real3d.tris": true, "real3d.was": true, "real3d.texNew": true, "real3d.layerEnd": true,
+		"real3d.tex":  true, // written apart: it is large
+		"m2Geo.watch": true,
+	},
+	SkipTypes: map[string]bool{"arcade.model2": true, "arcade.model3": true},
+}
+
+var errState = errors.New("this state was saved by a different version of Hopper")
+
+func encodeState(b []byte, g any) []byte {
+	b = binary.LittleEndian.AppendUint64(b, stateCodec.Signature(g))
+	return stateCodec.Encode(b, g)
+}
+
+func decodeState(b []byte, g any) ([]byte, error) {
+	if len(b) < 8 || binary.LittleEndian.Uint64(b) != stateCodec.Signature(g) {
+		return nil, errState
+	}
+	return stateCodec.Decode(b[8:], g)
+}
+
+func (g *model2) Snapshot(b []byte) []byte { return encodeState(b, g) }
+
+func (g *model2) Restore(b []byte) error {
+	_, err := decodeState(b, g)
+	g.snd.chip.ram = g.snd.ram
+	return err
+}
+
+func (g *pacman) Snapshot(b []byte) []byte { return encodeState(b, g) }
+
+func (g *pacman) Restore(b []byte) error {
+	_, err := decodeState(b, g)
+	return err
+}
+
+func (g *model3) Snapshot(b []byte) []byte {
+	g.r3d.wait()
+	b = encodeState(b, g)
+	if d, ok := g.snd.music.(*m3dsb1); ok { // behind an interface
+		b = encodeState(b, d)
+	}
+	for _, v := range g.r3d.tex {
+		b = append(b, byte(v), byte(v>>8))
+	}
+	return b
+}
+
+func (g *model3) Restore(b []byte) error {
+	r := g.r3d
+	r.wait()
+	b, err := decodeState(b, g)
+	if d, ok := g.snd.music.(*m3dsb1); ok && err == nil {
+		b, err = decodeState(b, d)
+	}
+	g.snd.chip[0].ram, g.snd.chip[1].ram = g.snd.ram1, g.snd.ram2
+	g.setBank(g.bankR) // and the processor's page cache is emptied
+	r.polys, r.tris, r.layerEnd, r.texNew = r.polys[:0], r.tris[:0], [4]int{}, true
+	if err != nil {
+		return err
+	}
+	if len(b) != 2*len(r.tex) {
+		return errors.New("this state is damaged")
+	}
+	for i := range r.tex {
+		r.tex[i] = binary.LittleEndian.Uint16(b[2*i:])
+	}
+	return nil
+}
+
+const stateMagic = "HOPARC01"
+
+// WriteState writes the game's state for the set called name.
+func WriteState(w io.Writer, name string, snapshot []byte) error {
+	var h bytes.Buffer
+	h.WriteString(stateMagic)
+	h.WriteByte(byte(len(name)))
+	h.WriteString(name)
+	if _, err := w.Write(h.Bytes()); err != nil {
+		return err
+	}
+	z, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+	if _, err := z.Write(snapshot); err != nil {
+		return err
+	}
+	return z.Close()
+}
+
+// StateSet reads the name of the set a state belongs to ("" if it is not
+// an arcade state).
+func StateSet(r io.Reader) string {
+	h := make([]byte, len(stateMagic)+1)
+	if _, err := io.ReadFull(r, h); err != nil || string(h[:len(stateMagic)]) != stateMagic {
+		return ""
+	}
+	n := make([]byte, h[len(stateMagic)])
+	if _, err := io.ReadFull(r, n); err != nil {
+		return ""
+	}
+	return string(n)
+}
+
+// ReadState reads what WriteState wrote.
+func ReadState(r io.Reader, name string) ([]byte, error) {
+	switch n := StateSet(r); n {
+	case name:
+	case "":
+		return nil, errors.New("not an arcade save state")
+	default:
+		return nil, errors.New("this state belongs to another game (" + n + ")")
+	}
+	z, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(z)
+}
