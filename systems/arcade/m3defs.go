@@ -29,8 +29,8 @@ var m3Driving = map[string]*m3Controls{
 	"daytona2": {view: []int{0, 1, 2, 3}, up: -1, down: -1, gear3: true},
 	"lemans24": {view: []int{0, 1, 2, 3}, up: 4, down: 5},
 	"dirtdvls": {view: []int{0}, up: 4, down: 5},
-	"eca":      {view: []int{0}, up: 6, down: 7},
-	"harley":   {view: []int{0, 1}, up: 5, down: 4},
+	"eca":      {view: []int{0}, up: 4, down: 5},
+	"harley":   {view: []int{1, 0}, up: 5, down: 4},
 }
 
 func init() {
