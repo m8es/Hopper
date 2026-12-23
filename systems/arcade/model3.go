@@ -268,6 +268,7 @@ type model3 struct {
 	eeprom             *eeprom93c46
 
 	commRAM [0x10000]byte // the network board's shared memory
+	noComm  bool          // no network board (most games then run as single cabinets)
 
 	pingPong bool   // the Real3D's double-buffer bit, flipped every frame
 	r3dStat  uint32 // the Real3D's status words: every read sees them inverted
@@ -305,6 +306,7 @@ type model3 struct {
 func newModel3(rs Regions, key uint32) (Game, error) {
 	g := &model3{ram: make([]byte, 8<<20), crom: rs["crom"], vrom: rs["vrom"], step: 0x21, clock: m3Clock, ipc: 1}
 	g.uartMode = true
+	g.noComm = true // only games that wait on it see the network board
 	g.r3d = newReal3D()
 	g.snd = newM3Sound(rs["sndcpu"], rs["samples"])
 	g.snd.chip[0].midiOut = func(b byte) {
@@ -445,7 +447,7 @@ func (g *model3) Read32(a uint32) uint32 {
 		if a&0xFF == 0x14 {
 			return bits.ReverseBytes32(g.dmaData)
 		}
-	case a >= 0xC0000000 && a < 0xC0040000 && g.step >= 0x15: // the network board
+	case a >= 0xC0000000 && a < 0xC0040000 && g.step >= 0x15 && !g.noComm: // the network board
 		return g.commRead32(a)
 	case a >= 0x84000000 && a < 0x84000040: // Real3D status (read directly on Step 1.x)
 		return bits.ReverseBytes32(g.r3dStatus(a & 0x3F))
@@ -544,7 +546,7 @@ func (g *model3) Read8(a uint32) uint8 {
 		return 0
 	case a >= 0x84000000 && a < 0x84000040: // Real3D status
 		return 0
-	case a >= 0xC0000000 && a < 0xC0040000 && g.step >= 0x15: // the network board
+	case a >= 0xC0000000 && a < 0xC0040000 && g.step >= 0x15 && !g.noComm: // the network board
 		return uint8(g.commRead32(a&^3) >> (24 - 8*(a&3)))
 	case a >= 0xC2000000 && a < 0xC2000100:
 		switch a & 0xFF {
@@ -669,7 +671,7 @@ func (g *model3) Write32(a uint32, v uint32) {
 		return
 	}
 	switch {
-	case a >= 0xC0000000 && a < 0xC0010000 && g.step >= 0x15:
+	case a >= 0xC0000000 && a < 0xC0010000 && g.step >= 0x15 && !g.noComm:
 		binary.BigEndian.PutUint32(g.commRAM[a&0xFFFF:], v)
 		return
 	case g.cfgAddr(a): // CONFIG_ADDR
