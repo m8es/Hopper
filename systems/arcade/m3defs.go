@@ -34,8 +34,27 @@ var m3Driving = map[string]*m3Controls{
 }
 
 func init() {
-	// The Lost World's first release, in older set lists: the program
-	// ROMs without Revision A's suffix
+	// first releases from older set lists: the program ROMs without the
+	// later revision's letter
+	older := func(name, oname, title string) {
+		for _, d := range m3Defs {
+			if d.Name != name {
+				continue
+			}
+			o := d
+			o.Name, o.Parent, o.Title = oname, name, title
+			o.ROMs = append([]ROM(nil), d.ROMs...)
+			for i, r := range o.ROMs {
+				if r.Region == "crom" && len(r.Name) == 13 && r.Name[:4] == "epr-" && r.Name[9] >= 'a' && r.Name[9] <= 'c' {
+					o.ROMs[i].Name = r.Name[:9] + r.Name[10:]
+				}
+			}
+			m3Defs = append(m3Defs, o)
+			return
+		}
+	}
+	older("lostwsga", "lostwsgao", "The Lost World: Jurassic Park")
+	older("lemans24", "lemans24o", "Le Mans 24")
 	for _, d := range m3Defs {
 		if d.Name == "lostwsga" {
 			o := d
@@ -66,6 +85,15 @@ func init() {
 					g.step = d.Step
 				}
 				g.romPCI = d.Machine == "daytona2"
+				if len(d.Name) >= 3 && d.Name[:3] == "eca" {
+					// the published drivers skip three checks of the
+					// cabinet network in Emergency Call Ambulance
+					for _, o := range []int{0x4A45E4, 0x5523B4, 0x5523D4} {
+						if o+4 <= len(g.crom) {
+							binary.BigEndian.PutUint32(g.crom[o:], 0x60000000)
+						}
+					}
+				}
 				switch {
 				case m3Driving[d.Input] != nil:
 					g.driving, g.daytona = true, true
