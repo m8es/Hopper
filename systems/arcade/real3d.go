@@ -937,25 +937,52 @@ func (r *real3d) clipTri(vp *r3dView, p *r3dPoly, v [3]r3dVert, c [3][3]float32)
 		c [3]float32
 	}
 	in := []cv{{v[0], c[0]}, {v[1], c[1]}, {v[2], c[2]}}
-	var out []cv
-	for i := range in {
-		a, b := in[i], in[(i+1)%len(in)]
-		ain, bin := -a.v.z >= r3dNear, -b.v.z >= r3dNear
-		if ain {
-			out = append(out, a)
-		}
-		if ain != bin {
-			t := (-r3dNear - a.v.z) / (b.v.z - a.v.z)
-			lerp := func(x, y float32) float32 { return x + (y-x)*t }
-			n := cv{}
-			n.v.x, n.v.y, n.v.z = lerp(a.v.x, b.v.x), lerp(a.v.y, b.v.y), -r3dNear
-			n.v.u, n.v.v = lerp(a.v.u, b.v.u), lerp(a.v.v, b.v.v)
-			for k := 0; k < 3; k++ {
-				n.c[k] = lerp(a.c[k], b.c[k])
-			}
-			out = append(out, n)
-		}
+	// clip to the near plane, then to a guard band a screen wide around
+	// the view: a polygon reaching far past the edges (a floor running
+	// under the camera) would otherwise project to coordinates too large
+	// for the rasterizer to place its edges
+	gw, gh := vp.r-vp.l, vp.t-vp.b
+	lg, rg, bg, tg := vp.l-gw, vp.r+gw, vp.b-gh, vp.t+gh
+	planes := [5]func(q *r3dVert) float32{
+		func(q *r3dVert) float32 { return -q.z - r3dNear },
+		func(q *r3dVert) float32 { return q.x + lg*q.z },
+		func(q *r3dVert) float32 { return -rg*q.z - q.x },
+		func(q *r3dVert) float32 { return q.y + bg*q.z },
+		func(q *r3dVert) float32 { return -tg*q.z - q.y },
 	}
+	var out []cv
+	for k, d := range planes {
+		if k > 0 && (gw <= 0 || gh <= 0) {
+			break
+		}
+		out = out[:0:0]
+		for i := range in {
+			a, b := in[i], in[(i+1)%len(in)]
+			da, db := d(&a.v), d(&b.v)
+			if da >= 0 {
+				out = append(out, a)
+			}
+			if (da >= 0) != (db >= 0) {
+				t := da / (da - db)
+				lerp := func(x, y float32) float32 { return x + (y-x)*t }
+				n := cv{}
+				n.v.x, n.v.y, n.v.z = lerp(a.v.x, b.v.x), lerp(a.v.y, b.v.y), lerp(a.v.z, b.v.z)
+				if k == 0 {
+					n.v.z = -r3dNear
+				}
+				n.v.u, n.v.v = lerp(a.v.u, b.v.u), lerp(a.v.v, b.v.v)
+				for j := 0; j < 3; j++ {
+					n.c[j] = lerp(a.c[j], b.c[j])
+				}
+				out = append(out, n)
+			}
+		}
+		if len(out) < 3 {
+			return
+		}
+		in = out
+	}
+	out = in
 	if len(out) < 3 {
 		return
 	}
