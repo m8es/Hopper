@@ -289,6 +289,7 @@ type model3 struct {
 	gunX    float32     // player 1's aim, 0 to 1 across and down the screen
 	gunY    float32
 	gunSel  byte // the register chosen
+	agun    bool // mounted guns on the ADC (Ocean Hunter, L.A. Machineguns)
 	gunData byte // the serial reply
 	joy     bool // joysticks and four buttons each on ports 08 and 0C (Virtua Fighter 3)
 	daytona bool // Daytona USA 2's controls: four view buttons, a three-switch shifter
@@ -1129,6 +1130,15 @@ func (g *model3) readInput(r uint32) uint8 {
 		x, y := in.Analog()
 		ch := g.adcCh & 7
 		g.adcCh++
+		if g.agun { // mounted guns: player 1's across and down on 0 and 1
+			switch ch {
+			case 0:
+				return uint8(g.gunX * 255)
+			case 1:
+				return uint8(g.gunY * 255)
+			}
+			return 0x80
+		}
 		if g.driving { // the wheel, the gas pedal, the brake pedal
 			switch ch {
 			case 0:
@@ -1341,7 +1351,7 @@ func (g *model3) drive(in Input) {
 
 func (g *model3) RunFrame(in Input) {
 	g.in = in
-	if g.gun {
+	if g.gun || g.agun {
 		g.aim(in)
 	}
 	if g.single {

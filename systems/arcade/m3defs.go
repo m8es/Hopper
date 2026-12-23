@@ -105,6 +105,9 @@ func init() {
 					lostWorldFix(g.crom)
 					g.gun = true
 					g.gunX, g.gunY = 0.5, 0.5
+				case d.Name[:3] == "oce" || d.Name[:3] == "lam":
+					g.agun, g.joy = true, true
+					g.gunX, g.gunY = 0.5, 0.5
 				case d.Input == "swtrilgy":
 				default:
 					g.joy = true
