@@ -429,6 +429,11 @@ func (g *model3) Write8(a uint32, v uint8) {
 			return
 		}
 	}
+	if a >= 0xFEE00000 && a < 0xFF000000 { // CONFIG_DATA, a byte at a time
+		sh := 8 * (a & 3)
+		g.pciWrite(g.pciRead()&^(0xFF<<sh) | uint32(v)<<sh)
+		return
+	}
 	switch {
 	case a < 0x800000:
 		g.ram[a] = v
@@ -569,6 +574,9 @@ func (g *model3) dmaWrite32(r, v uint32) {
 	case 0x04:
 		g.dmaDst = v
 	case 0x08:
+		if m3DMALog != nil {
+			m3DMALog(g.dmaSrc, g.dmaDst, v)
+		}
 		for ; v != 0; v-- {
 			w := g.Read32(g.dmaSrc)
 			if g.dmaCfg&0x80 != 0 {
@@ -752,6 +760,7 @@ func daytona2Settings() []uint16 {
 }
 
 var m3DriveLog func(write bool, v uint8) // debugging
+var m3DMALog func(src, dst, n uint32)    // debugging
 
 func m3io(a uint32, blk uint32) bool {
 	return (a>>24 == 0xF0 || a>>24 == 0xFE) && a>>16&0xFF == blk
@@ -854,6 +863,18 @@ func (g *model3) readInput(r uint32) uint8 {
 		return 0
 	case 0x08:
 		d := uint8(0xFF)
+		if g.daytona {
+			clr(&d, in.P1&InB4 != 0, 0) // view buttons 1 to 4
+			clr(&d, in.P1&InB3 != 0, 1)
+			clr(&d, in.P1&InB5 != 0, 2)
+			clr(&d, in.P1&InB6 != 0, 3)
+			// the shifter's three switches: up (1, 3), down (2, 4),
+			// left (1, 2)
+			clr(&d, g.gear == 1 || g.gear == 3, 4)
+			clr(&d, g.gear == 2 || g.gear == 4, 5)
+			clr(&d, g.gear == 1 || g.gear == 2, 6)
+			return d
+		}
 		if g.driving {
 			clr(&d, in.P1&InB4 != 0, 0) // view change
 			clr(&d, in.P1&InB3 != 0, 1) // hand brake
@@ -907,6 +928,12 @@ func (g *model3) drive(in Input) {
 	g.wheel = uint8(min(max(w, lo), hi))
 
 	pedal := func(on bool, amount int) uint8 {
+		if g.daytona { // the pedals' full travel
+			if on {
+				return 0xFF
+			}
+			return uint8(max(0, min(amount*0xFF/0x9D, 0xFF)))
+		}
 		if on {
 			return 0xCD
 		}
