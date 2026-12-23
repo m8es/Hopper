@@ -222,7 +222,8 @@ type model3 struct {
 
 	irqEn, irqSt byte
 
-	inBank byte
+	inBank  byte
+	outPort byte
 
 	// the force-feedback joystick board, simulated: it reports ready, and
 	// its forces are not played
@@ -289,6 +290,7 @@ type model3 struct {
 	gunX    float32     // player 1's aim, 0 to 1 across and down the screen
 	gunY    float32
 	gunSel  byte // the register chosen
+	ski     bool // Ski Champ's skis, poles and select buttons
 	agun    bool // mounted guns on the ADC (Ocean Hunter, L.A. Machineguns)
 	gunData byte // the serial reply
 	joy     bool // joysticks and four buttons each on ports 08 and 0C (Virtua Fighter 3)
@@ -613,6 +615,8 @@ func (g *model3) Write8(a uint32, v uint8) {
 			g.eeprom.write(v&0x40 != 0, v&0x80 != 0, v&0x20 != 0)
 		case 0x3C:
 			g.adcCh = v & 7
+		case 0x20: // output port: bit 4 puts the drive board's reply on port 0x0C
+			g.outPort = v
 		case 0x24: // serial channel 1 out: the light guns' commands
 			if g.gun {
 				g.gunCommand(v)
@@ -1098,7 +1102,16 @@ func (g *model3) readInput(r uint32) uint8 {
 		return g.inBank
 	case 0x04:
 		d := uint8(0xFF)
-		if g.inBank&1 == 0 {
+		if g.inBank&1 == 0 && g.ski { // Ski Champ: the select buttons and the left pole
+			clr(&d, in.Coin1, 0)
+			clr(&d, in.Coin2, 1)
+			clr(&d, in.Test, 2)
+			clr(&d, in.Svc, 3)
+			clr(&d, in.P1&InB3 != 0, 4) // select 3
+			clr(&d, in.P1&InB2 != 0, 5) // the left pole
+			clr(&d, in.P1&InStart != 0, 6)
+			clr(&d, in.P2&InStart != 0, 7)
+		} else if g.inBank&1 == 0 {
 			clr(&d, in.Coin1, 0)
 			clr(&d, in.Coin2, 1)
 			clr(&d, in.Test, 2)
@@ -1118,6 +1131,17 @@ func (g *model3) readInput(r uint32) uint8 {
 		if m3DriveLog != nil {
 			m3DriveLog(false, 0)
 		}
+		if g.ski {
+			if g.outPort&0x10 == 0 {
+				return 0xFF // the foot sensor and the rest of bank 3
+			}
+			// The ski platform's board: it acknowledges a reset (0) with
+			// 0xCE, then reports all well (0xFF).
+			if g.driveOut == 0 {
+				return 0xCE
+			}
+			return 0xFF
+		}
 		if !g.driveReady && !g.daytona {
 			return 0xCB // ready: the board has finished its start-up
 		}
@@ -1130,6 +1154,31 @@ func (g *model3) readInput(r uint32) uint8 {
 		x, y := in.Analog()
 		ch := g.adcCh & 7
 		g.adcCh++
+		if g.ski { // the skis: inclining (left and right), swinging (up and down)
+			switch ch {
+			case 0:
+				switch {
+				case in.Stick:
+					return uint8(0x80 + int(in.StickX)*0x60/32768)
+				case in.P1&InLeft != 0:
+					return 0x20
+				case in.P1&InRight != 0:
+					return 0xE0
+				}
+				return 0x80
+			case 1:
+				switch {
+				case in.Stick:
+					return uint8(0x80 + int(in.StickY)*0x7F/32768)
+				case in.P1&InUp != 0:
+					return 0xFF
+				case in.P1&InDown != 0:
+					return 0x00
+				}
+				return 0x80
+			}
+			return 0x80
+		}
 		if g.agun { // mounted guns: player 1's across and down on 0 and 1
 			switch ch {
 			case 0:
@@ -1160,6 +1209,11 @@ func (g *model3) readInput(r uint32) uint8 {
 	case 0x08:
 		if g.joy {
 			return joyPort(in.P1)
+		}
+		if g.ski { // the right pole
+			d := uint8(0xFF)
+			clr(&d, in.P1&InB1 != 0, 0)
+			return d
 		}
 		if g.gun { // the triggers
 			d := uint8(0xFF)

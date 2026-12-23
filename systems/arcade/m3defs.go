@@ -108,6 +108,8 @@ func init() {
 				case d.Name[:3] == "oce" || d.Name[:3] == "lam":
 					g.agun, g.joy = true, true
 					g.gunX, g.gunY = 0.5, 0.5
+				case d.Input == "skichamp":
+					g.ski = true
 				case d.Input == "swtrilgy":
 				default:
 					g.joy = true
