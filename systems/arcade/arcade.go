@@ -104,6 +104,22 @@ type ROM struct {
 	Swap   bool
 }
 
+// names is the chip's file names, lower case: Name may list other names
+// the same chip goes by in older set lists, separated by |.
+func (r ROM) names() []string {
+	return strings.Split(strings.ToLower(r.Name), "|")
+}
+
+// in is whether one of the chip's names is in have.
+func (r ROM) in(have map[string]bool) bool {
+	for _, n := range r.names() {
+		if have[n] {
+			return true
+		}
+	}
+	return false
+}
+
 // end is where the chip's last byte lands in its region, plus one.
 func (r ROM) end() int {
 	if r.Stride == 0 {
@@ -192,7 +208,7 @@ func Identify(path string) *Set {
 	for _, st := range Sets() {
 		n := 0
 		for _, r := range st.ROMs {
-			if have[strings.ToLower(r.Name)] {
+			if r.in(have) {
 				n++
 			}
 		}
@@ -231,7 +247,7 @@ func (s *Set) complete(path string) bool {
 		list(filepath.Join(filepath.Dir(path), s.Parent+".zip"))
 	}
 	for _, r := range s.ROMs {
-		if !have[strings.ToLower(r.Name)] {
+		if !r.in(have) {
 			return false
 		}
 	}
@@ -245,7 +261,9 @@ func (s *Set) LoadZip(path string) (Regions, error) {
 	files := map[string][]byte{}
 	wanted := map[string]bool{}
 	for _, r := range s.ROMs {
-		wanted[strings.ToLower(r.Name)] = true
+		for _, n := range r.names() {
+			wanted[n] = true
+		}
 	}
 	read := func(zp string) error {
 		z, err := zip.OpenReader(zp)
@@ -292,7 +310,13 @@ func (s *Set) LoadZip(path string) (Regions, error) {
 	}
 	var missing []string
 	for _, r := range s.ROMs {
-		b, ok := files[strings.ToLower(r.Name)]
+		var b []byte
+		ok := false
+		for _, n := range r.names() {
+			if b, ok = files[n]; ok {
+				break
+			}
+		}
 		if !ok || len(b) != r.Size {
 			missing = append(missing, r.Name)
 			continue

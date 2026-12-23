@@ -126,6 +126,60 @@ func init() {
 		[4]string{"mpr-20860.16", "mpr-20859.15", "mpr-20858.14", "mpr-20857.13"},
 		20870, 20865, 20886, 0x29250E16)
 
+	// Step 1.x sets: the program in the top 2 MB of the fixed ROM, whose
+	// lower 6 MB mirror the first data bank
+	step1 := func(prog [4]string, banks [][4]string, vrom0 int, snd []ROM) []ROM {
+		var r []ROM
+		r = append(r, m3crom(banks[0], 0x400000, 0)...) // the mirror, cut short by what follows
+		r = append(r, m3crom(prog, 0x80000, 0x600000)...)
+		for i, b := range banks {
+			r = append(r, m3crom(b, 0x400000, 0x800000+i*0x1000000)...)
+		}
+		for i := 0; i < 16; i++ {
+			r = append(r, ROM{Name: fmt.Sprintf("mpr-%d.%d", vrom0+i, 26+i), Size: 0x200000, Region: "vrom", Offset: i * 2, Stride: 32, Chunk: 2})
+		}
+		return append(r, snd...)
+	}
+	m3snd := func(prog string, s22, s24 string) []ROM {
+		return []ROM{
+			{Name: prog, Size: 0x80000, Region: "sndcpu", Swap: true, Stride: 2, Chunk: 2},
+			{Name: s22, Size: 0x400000, Region: "samples", Swap: true, Stride: 2, Chunk: 2},
+			{Name: s24, Size: 0x400000, Region: "samples", Offset: 0x400000, Swap: true, Stride: 2, Chunk: 2},
+		}
+	}
+	register(&Set{Name: "vf3c", Title: "Virtua Fighter 3 (Rev C)", Year: "1996", Maker: "Sega",
+		ROMs: step1([4]string{"epr-19230c.20", "epr-19229c.19", "epr-19228c.18", "epr-19227c.17"},
+			[][4]string{
+				{"mpr-19196.4", "mpr-19195.3", "mpr-19194.2", "mpr-19193.1"},
+				{"mpr-19200.8", "mpr-19199.7", "mpr-19198.6", "mpr-19197.5"},
+				{"mpr-19204.12", "mpr-19203.11", "mpr-19202.10", "mpr-19201.9"},
+				{"mpr-19208.16", "mpr-19207.15", "mpr-19206.14", "mpr-19205.13"},
+			}, 19211, m3snd("epr-19231.21|epr19231.21", "mpr-19209.22", "mpr-19210.24")),
+		Board: "Model 3 (Step 1.0)", New: func(rs Regions, dips uint32) (Game, error) {
+			g, err := newModel3(rs, 0)
+			if err == nil {
+				g.(*model3).setStep(0x10)
+				g.(*model3).joy = true
+			}
+			return g, err
+		}})
+	register(&Set{Name: "scudau", Title: "Scud Race (Australia)", Year: "1996", Maker: "Sega",
+		ROMs: step1([4]string{"epr-19734.20", "epr-19733.19", "epr-19732.18", "epr-19731.17"},
+			[][4]string{
+				{"mpr-19661.04", "mpr-19660.03", "mpr-19659.02", "mpr-19658.01"},
+				{"mpr-19665.08", "mpr-19664.07", "mpr-19663.06", "mpr-19662.05"},
+				{"mpr-19669.12", "mpr-19668.11", "mpr-19667.10", "mpr-19666.09"},
+			}, 19672, m3snd("epr-19692.21", "mpr-19670.22", "mpr-19671.24")),
+		Board: "Model 3 (Step 1.5)", New: func(rs Regions, dips uint32) (Game, error) {
+			g, err := m3driving(0, true)(rs, dips)
+			if err == nil {
+				g.(*model3).setStep(0x15)
+				g.(*model3).romPCI = false
+				g.(*model3).eeprom = newEEPROM93C46()
+			}
+			return g, err
+		}})
+
 	register(&Set{Name: "srally2", Title: "Sega Rally 2", Year: "1998", Maker: "Sega",
 		ROMs: sr, Board: "Model 3 (Step 2.0)", New: func(rs Regions, dips uint32) (Game, error) {
 			g, err := newModel3(rs, 0)
@@ -182,6 +236,10 @@ type model3 struct {
 	cullHi [0x100000]byte
 	poly   [0x400000]byte
 
+	step  byte    // the board: 0x10, 0x15, 0x20 or 0x21
+	clock int     // the processor's clock
+	scsi  *ncr810 // Step 1.x: the 53C810 SCRIPTS processor, a DMA engine
+
 	pciAddr  uint32
 	jtag     *jtag
 	crypt    *crypt5881
@@ -199,6 +257,7 @@ type model3 struct {
 	eeprom             *eeprom93c46
 
 	pingPong bool // the Real3D's double-buffer bit, flipped every frame
+	r3dStat  uint32 // the Real3D's status words: every read sees them inverted
 
 	stepHook func() // debugging: called before every instruction
 
@@ -210,6 +269,7 @@ type model3 struct {
 	pix []byte
 
 	driving bool // a racing cabinet: wheel, pedals and shifter
+	joy     bool // joysticks and four buttons each on ports 08 and 0C (Virtua Fighter 3)
 	daytona bool // Daytona USA 2's controls: four view buttons, a three-switch shifter
 
 	// the PCI ROM board (Daytona USA 2): device 16, a 16 MB window
@@ -223,7 +283,7 @@ type model3 struct {
 }
 
 func newModel3(rs Regions, key uint32) (Game, error) {
-	g := &model3{ram: make([]byte, 8<<20), crom: rs["crom"], vrom: rs["vrom"]}
+	g := &model3{ram: make([]byte, 8<<20), crom: rs["crom"], vrom: rs["vrom"], step: 0x21, clock: m3Clock}
 	g.uartMode = true
 	g.r3d = newReal3D()
 	g.snd = newM3Sound(rs["sndcpu"], rs["samples"])
@@ -243,6 +303,21 @@ func newModel3(rs Regions, key uint32) (Game, error) {
 	g.cpu.TBDiv = 16
 	g.cpu.SoftTLB = true // a 603e: the program reloads the TLB itself
 	return g, nil
+}
+
+// setStep makes the board an earlier revision: Step 1.0 (a 66 MHz 603e)
+// or 1.5 (100 MHz), with the MPC105 bridge and the 53C810 for DMA.
+func (g *model3) setStep(step byte) {
+	g.step = step
+	if step < 0x20 {
+		g.clock = 66000000
+		if step == 0x15 {
+			g.clock = 100000000
+		}
+		g.cpu.TBDiv = uint32(16 * g.clock / m3Clock)
+		g.scsi = &ncr810{g: g}
+		g.jtag = newJTAGStep1(step)
+	}
 }
 
 func (g *model3) setBank(v byte) {
@@ -300,7 +375,20 @@ func (g *model3) FrameRate() float64 { return m3FPS }
 
 // updateIRQ sets the processor's interrupt line: the enabled system
 // interrupts, or the Real3D DMA's finished transfer (not masked).
-func (g *model3) updateIRQ() { g.cpu.IRQ = g.irqSt&g.irqEn != 0 || g.dmaStat&1 != 0 }
+func (g *model3) updateIRQ() {
+	g.cpu.IRQ = g.irqSt&g.irqEn != 0 || g.dmaStat&1 != 0 || g.scsi != nil && g.scsi.irq
+}
+
+// cfgAddr and cfgData are whether a is the PCI bridge's CONFIG_ADDR or
+// CONFIG_DATA: the MPC106's at FEC00000 and FEE00000, the MPC105's
+// (Step 1.x) also at F0800000 and F0C00000.
+func (g *model3) cfgAddr(a uint32) bool {
+	return a >= 0xFEC00000 && a < 0xFEE00000 || g.step < 0x20 && a >= 0xF0800000 && a < 0xF0C00000
+}
+
+func (g *model3) cfgData(a uint32) bool {
+	return a >= 0xFEE00000 && a < 0xFF000000 || g.step < 0x20 && a >= 0xF0C00000 && a < 0xF0E00000
+}
 
 // --- the bus (big-endian) ---
 
@@ -320,12 +408,14 @@ func (g *model3) Read32(a uint32) uint32 {
 			return 0xFFFFFFFF
 		}
 		return binary.BigEndian.Uint32(g.bank[a&0x7FFFFF:])
-	case a >= 0xFEE00000: // MPC106 CONFIG_DATA (a little-endian bus)
+	case a >= 0xFEE00000 || g.step < 0x20 && g.cfgData(a): // CONFIG_DATA (a little-endian bus)
 		return bits.ReverseBytes32(g.pciRead())
 	case a >= 0xC2000000 && a < 0xC2000100:
 		if a&0xFF == 0x14 {
 			return bits.ReverseBytes32(g.dmaData)
 		}
+	case a >= 0x84000000 && a < 0x84000040: // Real3D status (read directly on Step 1.x)
+		return bits.ReverseBytes32(g.r3dStatus(a & 0x3F))
 	case a >= 0xF1000000 && a < 0xF1200000:
 		if w := g.tgWord(a); w != nil {
 			return bits.ReverseBytes32(*w)
@@ -349,6 +439,11 @@ func (g *model3) Read16(a uint32) uint16 {
 }
 
 func (g *model3) Read8(a uint32) uint8 {
+	if g.scsi != nil && a >= 0x80000000 {
+		if r := g.scsi.window(a); r >= 0 {
+			return g.scsi.read(r)
+		}
+	}
 	if g.romPCI && a >= 0x80000000 && a < 0xF0000000 {
 		if o := g.romWindow(a); o >= 0 {
 			return uint8(g.romRead(o&^3) >> (24 - 8*(o&3)))
@@ -359,7 +454,7 @@ func (g *model3) Read8(a uint32) uint8 {
 		return g.ram[a]
 	case a >= 0xFF800000:
 		return g.crom[a&0x7FFFFF]
-	case a >= 0xFEE00000 && a < 0xFF000000: // CONFIG_DATA, a byte at a time
+	case g.cfgData(a): // CONFIG_DATA, a byte at a time
 		return uint8(g.pciRead() >> (8 * (a & 3)))
 	case a >= 0xFF000000:
 		if g.bank == nil {
@@ -420,6 +515,12 @@ func (g *model3) Read8(a uint32) uint8 {
 }
 
 func (g *model3) Write8(a uint32, v uint8) {
+	if g.scsi != nil && a >= 0x80000000 {
+		if r := g.scsi.window(a); r >= 0 {
+			g.scsi.write(r, v)
+			return
+		}
+	}
 	if g.romPCI && a >= 0x80000000 && a < 0xF0000000 {
 		if o := g.romWindow(a); o >= 0 {
 			if o>>2 == 0x800000>>2 {
@@ -429,7 +530,7 @@ func (g *model3) Write8(a uint32, v uint8) {
 			return
 		}
 	}
-	if a >= 0xFEE00000 && a < 0xFF000000 { // CONFIG_DATA, a byte at a time
+	if g.cfgData(a) { // CONFIG_DATA, a byte at a time
 		sh := 8 * (a & 3)
 		g.pciWrite(g.pciRead()&^(0xFF<<sh) | uint32(v)<<sh)
 		return
@@ -514,10 +615,10 @@ func (g *model3) Write32(a uint32, v uint32) {
 		return
 	}
 	switch {
-	case a >= 0xFEC00000 && a < 0xFEE00000: // MPC106 CONFIG_ADDR
+	case g.cfgAddr(a): // CONFIG_ADDR
 		g.pciAddr = bits.ReverseBytes32(v)
 		return
-	case a >= 0xFEE00000 && a < 0xFF000000: // MPC106 CONFIG_DATA
+	case g.cfgData(a): // CONFIG_DATA
 		g.pciWrite(bits.ReverseBytes32(v))
 		return
 	case a >= 0xC2000000 && a < 0xC2000100:
@@ -627,20 +728,67 @@ func (g *model3) pciRead() uint32 {
 		}
 		return 0
 	}
+	if dev == 14 && g.scsi != nil {
+		switch reg {
+		case 0:
+			return 0x00011000
+		case 4:
+			return g.scsi.cmd
+		case 8:
+			return 0x01000001 // a SCSI controller, revision 1
+		case 0x10:
+			return g.scsi.ioBAR | 1
+		case 0x14:
+			return g.scsi.memBAR
+		}
+		return 0
+	}
 	if reg != 0 {
 		return 0xFFFFFFFF
 	}
 	switch dev {
 	case 0:
+		if g.step < 0x20 {
+			return 0x00011057 // MPC105
+		}
 		return 0x00021057
 	case 13:
+		if g.step < 0x20 {
+			return 0x16C311DB // the Step 1 Real3D
+		}
 		return 0x178611DB
 	}
 	return 0xFFFFFFFF
 }
 
+// r3dStatus reads a Real3D status register: its bits alternate from read
+// to read (the games wait for a change), and bit 25 of the first is the
+// frame's ping-pong buffer.
+func (g *model3) r3dStatus(r uint32) uint32 {
+	g.r3dStat = ^g.r3dStat
+	v := g.r3dStat
+	if r == 0 {
+		v &^= 0x02000000
+		if g.pingPong {
+			v |= 0x02000000
+		}
+	}
+	return v
+}
+
 // pciWrite is a PCI configuration write; only the ROM board takes any.
 func (g *model3) pciWrite(v uint32) {
+	if g.scsi != nil && g.pciAddr>>16&0xFF == 0 && g.pciAddr>>11&31 == 14 {
+		switch g.pciAddr & 0xFC {
+		case 4:
+			g.scsi.cmd = v & 7
+		case 0x10:
+			g.scsi.ioBAR = v &^ 0xFF
+		case 0x14:
+			g.scsi.memBAR = v &^ 0xFF
+		}
+		return
+	}
 	if !g.romPCI || g.pciAddr>>16&0xFF != 0 || g.pciAddr>>11&31 != 16 {
 		return
 	}
@@ -702,7 +850,7 @@ func (g *model3) tgWrite(a uint32, v uint32) {
 // hours, day, month and year as BCD digits, then the weekday). It keeps
 // emulated time from 1 January 2000, so a run repeats exactly.
 func (g *model3) rtc(r uint32) uint8 {
-	t := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(float64(g.cpu.Cycles) / (m3Clock / 2) * float64(time.Second)))
+	t := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(float64(g.cpu.Cycles) / float64(g.clock/2) * float64(time.Second)))
 	d := func(v, tens int) uint8 {
 		if tens == 1 {
 			return uint8(v / 10)
@@ -828,6 +976,9 @@ func (g *model3) readInput(r uint32) uint8 {
 		}
 		return d
 	case 0x0C: // the force-feedback joystick board's reply
+		if g.joy {
+			return joyPort(in.P2)
+		}
 		if m3DriveLog != nil {
 			m3DriveLog(false, 0)
 		}
@@ -862,6 +1013,9 @@ func (g *model3) readInput(r uint32) uint8 {
 		}
 		return 0
 	case 0x08:
+		if g.joy {
+			return joyPort(in.P1)
+		}
 		d := uint8(0xFF)
 		if g.daytona {
 			clr(&d, in.P1&InB4 != 0, 0) // view buttons 1 to 4
@@ -894,6 +1048,18 @@ func (g *model3) readInput(r uint32) uint8 {
 		return d
 	}
 	return 0xFF
+}
+
+// joyPort is a player's joystick and four buttons, active low: buttons 1
+// to 4, then down, up, right and left.
+func joyPort(p uint32) uint8 {
+	d := uint8(0xFF)
+	for i, b := range []uint32{InB1, InB2, InB3, InB4, InDown, InUp, InRight, InLeft} {
+		if p&b != 0 {
+			d &^= 1 << i
+		}
+	}
+	return d
 }
 
 // drive turns player 1's controls into a racing cabinet's: the stick or
@@ -967,7 +1133,7 @@ func (g *model3) RunFrame(in Input) {
 	if g.driving {
 		g.drive(in)
 	}
-	per := int(m3Clock / 2 / 57) // the 603e retires about an instruction every other clock here
+	per := g.clock / 2 / 57 // the 603e retires about an instruction every other clock here
 	flip := per * 2 / 3
 	for i := 0; i < per; {
 		if g.stepHook != nil {

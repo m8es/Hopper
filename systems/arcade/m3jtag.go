@@ -147,6 +147,25 @@ func newJTAGStep21() *jtag {
 	return j
 }
 
+// newJTAGStep1 builds a Step 1.x video board's chain: Jupiter, Mercury,
+// Venus, Earth, a 3D-RAM, two Mars and three 3D-RAMs, with the chip
+// revisions of Step 1.0 or 1.5.
+func newJTAGStep1(step byte) *jtag {
+	ids := [5]uint32{0x116C7057, 0x216C3057, 0x116C4057, 0x216C5057, 0x116C6057}
+	if step == 0x15 {
+		ids = [5]uint32{0x316C7057, 0x316C3057, 0x216C4057, 0x316C5057, 0x216C6057}
+	}
+	a := func(id uint32) *jtagDev { return &jtagDev{asic: true, id: id} }
+	r := func() *jtagDev { return &jtagDev{} }
+	j := &jtag{devs: []*jtagDev{
+		a(ids[0]), a(ids[1]), a(ids[2]), a(ids[3]), r(), a(ids[4]), a(ids[4]), r(), r(), r(),
+	}}
+	for _, d := range j.devs {
+		d.reset()
+	}
+	return j
+}
+
 // write is the system register's TAP lines: TCK bit 6, TDI bit 5, TMS bit 2.
 func (j *jtag) write(v uint8) {
 	tck := v&0x40 != 0
