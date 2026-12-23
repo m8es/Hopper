@@ -122,6 +122,16 @@ type CPU struct {
 	ifc   xlat
 	ifMem []byte // the fetch page's memory, if plain memory
 	dc    [64]xlat
+
+	// SoftTLB makes translation misses the 603e's way: the processor
+	// keeps a small TLB of its own and leaves reloading it to the
+	// program's miss handlers (vectors 1000, 1100 and 1200), which see
+	// four shadow registers in place of r0-r3 (MSR[TGPR]).
+	SoftTLB bool
+	tlb     [2][32][2]tlbEntry // instruction, data; 32 sets of two ways
+	tlbLRU  [2][32]uint8       // the way to replace next
+	tgpr    [4]uint32
+	cur     uint32 // the instruction being run
 }
 
 type xlat struct {
@@ -141,6 +151,120 @@ type Pager interface {
 func (c *CPU) FlushPages() { c.gen++ }
 
 const msrXlat = msrIR | msrDR | msrPR
+
+const msrTGPR = 1 << 17
+
+// tlbEntry is one 603e TLB entry: the segment's VSID and page index it
+// translates, and the RPA word (page, R, C, WIMG, PP).
+type tlbEntry struct {
+	ok  bool
+	tag uint32 // vsid<<16 | page index
+	rpa uint32
+}
+
+// setMSR sets the MSR, swapping r0-r3 with the shadow registers when
+// TGPR changes.
+func (c *CPU) setMSR(v uint32) {
+	if (c.MSR^v)&msrTGPR != 0 {
+		c.R[0], c.R[1], c.R[2], c.R[3], c.tgpr[0], c.tgpr[1], c.tgpr[2], c.tgpr[3] =
+			c.tgpr[0], c.tgpr[1], c.tgpr[2], c.tgpr[3], c.R[0], c.R[1], c.R[2], c.R[3]
+	}
+	c.MSR = v
+}
+
+// pteg is the address of the page table group for a VSID and page index,
+// by the primary (h 0) or secondary hash.
+func (c *CPU) pteg(vsid, pi, h uint32) uint32 {
+	hash := vsid&0x7FFFF ^ pi
+	if h == 1 {
+		hash = ^hash
+	}
+	hash &= 0x7FFFF
+	sdr := c.SPR[sprSDR1]
+	htaborg := sdr & 0xFFFF0000
+	htabmask := sdr & 0x1FF
+	return htaborg&0xFE000000 | (htaborg>>16&0x1FF|hash>>10&htabmask)<<16 | (hash&0x3FF)<<6
+}
+
+// softTLB looks ea up in the 603e's TLB, or takes the miss exception.
+func (c *CPU) softTLB(ea uint32, data, write bool) (uint32, bool) {
+	sr := c.SR[ea>>28]
+	vsid := sr & 0xFFFFFF
+	pi := ea >> 12 & 0xFFFF
+	tag := vsid<<16 | pi
+	side := 0
+	if data {
+		side = 1
+	}
+	set := pi & 31
+	for w := 0; w < 2; w++ {
+		e := &c.tlb[side][set][w]
+		if e.ok && e.tag == tag {
+			if write && e.rpa&0x80 == 0 {
+				break // the first store to the page: the handler sets C
+			}
+			c.tlbLRU[side][set] = uint8(1 - w)
+			return e.rpa&0xFFFFF000 | ea&0xFFF, true
+		}
+	}
+	cmp := 0x80000000 | vsid<<7 | pi>>10
+	c.SPR[978] = c.pteg(vsid, pi, 0) // HASH1
+	c.SPR[979] = c.pteg(vsid, pi, 1) // HASH2
+	vec := uint32(0x1000)
+	if data {
+		c.SPR[976], c.SPR[977] = ea, cmp // DMISS, DCMP
+		vec = 0x1100
+		if write {
+			vec = 0x1200
+		}
+		c.PC = c.cur
+	} else {
+		c.SPR[980], c.SPR[981] = ea, cmp // IMISS, ICMP
+	}
+	key := sr & 0x40000000 // Ks
+	if c.MSR&msrPR != 0 {
+		key = sr & 0x20000000 // Kp
+	}
+	cr0 := c.CR >> 28
+	c.exception(vec)
+	srr1 := c.SPR[sprSRR1]&0xFFFF | cr0<<28 | uint32(c.tlbLRU[side][set])<<17
+	if key != 0 {
+		srr1 |= 1 << 19
+	}
+	if !data {
+		srr1 |= 1 << 18
+	}
+	if write {
+		srr1 |= 1 << 16
+	}
+	c.SPR[sprSRR1] = srr1
+	c.setMSR(c.MSR | msrTGPR)
+	return 0, false
+}
+
+// tlbLoad is tlbld or tlbli: the entry for ea from RPA, in the way the
+// miss reported.
+func (c *CPU) tlbLoad(ea uint32, data bool) {
+	side, cmp := 0, c.SPR[981]
+	if data {
+		side, cmp = 1, c.SPR[977]
+	}
+	pi := ea >> 12 & 0xFFFF
+	set := pi & 31
+	w := c.SPR[sprSRR1] >> 17 & 1
+	c.tlb[side][set][w] = tlbEntry{ok: true, tag: (cmp>>7&0xFFFFFF)<<16 | pi, rpa: c.SPR[982]}
+	c.tlbLRU[side][set] = uint8(1 - w)
+	c.gen++
+}
+
+// tlbInvalidate is tlbie: both ways of ea's set, on both sides.
+func (c *CPU) tlbInvalidate(ea uint32) {
+	set := ea >> 12 & 31
+	for side := 0; side < 2; side++ {
+		c.tlb[side][set] = [2]tlbEntry{}
+	}
+	c.gen++
+}
 
 // New makes a processor on bus, reset.
 func New(bus Bus, pvr uint32) *CPU {
@@ -204,10 +328,14 @@ func (c *CPU) translateSlow(ea uint32, data, write bool) (uint32, bool) {
 			return l&0xFFFE0000&mask | ea&^mask, true
 		}
 	}
+	if c.SoftTLB {
+		return c.softTLB(ea, data, write)
+	}
 	if pa, ok := c.pageTable(ea); ok {
 		return pa, true
 	}
 	if data {
+		c.PC = c.cur
 		c.SPR[sprDAR] = ea
 		dsisr := uint32(0x40000000) // not found
 		if write {
@@ -325,10 +453,11 @@ func (c *CPU) exception(vec uint32) {
 	c.SPR[sprSRR0] = c.PC
 	c.SPR[sprSRR1] = c.MSR & 0x87C0FF73
 	ile := c.MSR&msrILE != 0
-	c.MSR &= msrIP | msrME | msrILE
+	m := c.MSR & (msrIP | msrME | msrILE)
 	if ile {
-		c.MSR |= msrLE
+		m |= msrLE
 	}
+	c.setMSR(m)
 	if c.MSR&msrIP != 0 {
 		c.PC = 0xFFF00000 | vec
 	} else {
@@ -433,6 +562,7 @@ func (c *CPU) Step() {
 	}
 	c.exc = false
 	cur := c.PC
+	c.cur = cur
 	c.PC += 4
 	c.exec(insn, cur)
 }
@@ -816,7 +946,7 @@ func (c *CPU) op19(insn, cur uint32) {
 		setb(bt, bit(ba)|bit(bb))
 	case 50: // rfi
 		m := c.SPR[sprSRR1]
-		c.MSR = c.MSR&^0x87C0FF73 | m&0x87C0FF73
+		c.setMSR((c.MSR&^0x87C0FF73 | m&0x87C0FF73) &^ msrTGPR)
 		c.PC = c.SPR[sprSRR0] &^ 3
 	case 150: // isync
 	default:

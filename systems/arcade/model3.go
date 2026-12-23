@@ -77,6 +77,55 @@ func init() {
 		ROM{Name: "mpr-20639.59", Size: 0x400000, Region: "mpeg", Offset: 0x800000},
 		ROM{Name: "mpr-20640.60", Size: 0x400000, Region: "mpeg", Offset: 0xC00000},
 	)
+	m3driving := func(key uint32, d2 bool) func(rs Regions, dips uint32) (Game, error) {
+		return func(rs Regions, dips uint32) (Game, error) {
+			g, err := newModel3(rs, key)
+			if err == nil {
+				m := g.(*model3)
+				m.driving, m.daytona = true, d2
+				m.wheel, m.gas, m.brake = 0x80, 0x30, 0x30
+				if d2 {
+					m.gas, m.brake = 0, 0
+					m.romPCI = true
+					copy(m.eeprom.Mem[:], daytona2Settings())
+				}
+			}
+			return g, err
+		}
+	}
+	// Daytona USA 2 (Step 2.1): the data ROMs are also read through a PCI
+	// ROM board, which switches the bank too
+	d2 := func(name, title string, prog, c0, c1, c2, c3 [4]string, vrom0, snd, mpeg0 int, key uint32) {
+		r := m3crom(prog, 0x200000, 0)
+		r = append(r, m3crom(c0, 0x800000, 0x800000)...)
+		r = append(r, m3crom(c1, 0x800000, 0x2800000)...)
+		r = append(r, m3crom(c2, 0x400000, 0x4800000)...)
+		r = append(r, m3crom(c3, 0x400000, 0x6800000)...)
+		for i := 0; i < 16; i++ {
+			r = append(r, ROM{Name: fmt.Sprintf("mpr-%d.%d", vrom0+i, 26+i), Size: 0x400000, Region: "vrom", Offset: i * 2, Stride: 32, Chunk: 2})
+		}
+		r = append(r,
+			ROM{Name: fmt.Sprintf("epr-%d.21", snd), Size: 0x20000, Region: "sndcpu", Swap: true, Stride: 2, Chunk: 2},
+			ROM{Name: fmt.Sprintf("mpr-%d.22", snd+1), Size: 0x400000, Region: "samples", Swap: true, Stride: 2, Chunk: 2},
+			ROM{Name: fmt.Sprintf("mpr-%d.24", snd+3), Size: 0x400000, Region: "samples", Offset: 0x400000, Swap: true, Stride: 2, Chunk: 2},
+			ROM{Name: fmt.Sprintf("mpr-%d.23", snd+2), Size: 0x400000, Region: "samples", Offset: 0x800000, Swap: true, Stride: 2, Chunk: 2},
+			ROM{Name: fmt.Sprintf("mpr-%d.25", snd+4), Size: 0x400000, Region: "samples", Offset: 0xC00000, Swap: true, Stride: 2, Chunk: 2},
+			ROM{Name: fmt.Sprintf("epr-%d.ic2", mpeg0), Size: 0x20000, Region: "mpegcpu", Swap: true, Stride: 2, Chunk: 2},
+		)
+		for i := 0; i < 4; i++ {
+			r = append(r, ROM{Name: fmt.Sprintf("mpr-%d.ic%d", mpeg0+1+i, 18+2*i), Size: 0x400000, Region: "mpeg", Offset: i * 0x400000})
+		}
+		register(&Set{Name: name, Title: title, Year: "1998", Maker: "Sega",
+			ROMs: r, Board: "Model 3 (Step 2.1)", New: m3driving(key, true)})
+	}
+	d2("daytona2", "Daytona USA 2: Battle on the Edge (Rev A)",
+		[4]string{"epr-20864a.20", "epr-20863a.19", "epr-20862a.18", "epr-20861a.17"},
+		[4]string{"mpr-20848.4", "mpr-20847.3", "mpr-20846.2", "mpr-20845.1"},
+		[4]string{"mpr-20852.8", "mpr-20851.7", "mpr-20850.6", "mpr-20849.5"},
+		[4]string{"mpr-20856.12", "mpr-20855.11", "mpr-20854.10", "mpr-20853.9"},
+		[4]string{"mpr-20860.16", "mpr-20859.15", "mpr-20858.14", "mpr-20857.13"},
+		20870, 20865, 20886, 0x29250E16)
+
 	register(&Set{Name: "srally2", Title: "Sega Rally 2", Year: "1998", Maker: "Sega",
 		ROMs: sr, Board: "Model 3 (Step 2.0)", New: func(rs Regions, dips uint32) (Game, error) {
 			g, err := newModel3(rs, 0)
@@ -161,6 +210,12 @@ type model3 struct {
 	pix []byte
 
 	driving bool // a racing cabinet: wheel, pedals and shifter
+	daytona bool // Daytona USA 2's controls: four view buttons, a three-switch shifter
+
+	// the PCI ROM board (Daytona USA 2): device 16, a 16 MB window
+	romPCI         bool
+	romBAR, romCmd uint32
+	romBank        byte
 
 	wheel, gas, brake uint8 // the ADC readings (0x80 the wheel's centre)
 	gear              int   // 1 to 4
@@ -186,6 +241,7 @@ func newModel3(rs Regions, key uint32) (Game, error) {
 	g.eeprom = newEEPROM93C46()
 	g.cpu = ppc.New(g, 0x00081203) // 603e (stretch)
 	g.cpu.TBDiv = 16
+	g.cpu.SoftTLB = true // a 603e: the program reloads the TLB itself
 	return g, nil
 }
 
@@ -242,11 +298,18 @@ func (g *model3) SetNVRAM(b []byte) {
 
 func (g *model3) FrameRate() float64 { return m3FPS }
 
-func (g *model3) updateIRQ() { g.cpu.IRQ = g.irqSt&g.irqEn != 0 }
+// updateIRQ sets the processor's interrupt line: the enabled system
+// interrupts, or the Real3D DMA's finished transfer (not masked).
+func (g *model3) updateIRQ() { g.cpu.IRQ = g.irqSt&g.irqEn != 0 || g.dmaStat&1 != 0 }
 
 // --- the bus (big-endian) ---
 
 func (g *model3) Read32(a uint32) uint32 {
+	if g.romPCI && a >= 0x80000000 && a < 0xF0000000 {
+		if o := g.romWindow(a); o >= 0 {
+			return g.romRead(o)
+		}
+	}
 	switch {
 	case a < 0x800000:
 		return binary.BigEndian.Uint32(g.ram[a:])
@@ -286,11 +349,18 @@ func (g *model3) Read16(a uint32) uint16 {
 }
 
 func (g *model3) Read8(a uint32) uint8 {
+	if g.romPCI && a >= 0x80000000 && a < 0xF0000000 {
+		if o := g.romWindow(a); o >= 0 {
+			return uint8(g.romRead(o&^3) >> (24 - 8*(o&3)))
+		}
+	}
 	switch {
 	case a < 0x800000:
 		return g.ram[a]
 	case a >= 0xFF800000:
 		return g.crom[a&0x7FFFFF]
+	case a >= 0xFEE00000 && a < 0xFF000000: // CONFIG_DATA, a byte at a time
+		return uint8(g.pciRead() >> (8 * (a & 3)))
 	case a >= 0xFF000000:
 		if g.bank == nil {
 			return 0xFF
@@ -350,6 +420,15 @@ func (g *model3) Read8(a uint32) uint8 {
 }
 
 func (g *model3) Write8(a uint32, v uint8) {
+	if g.romPCI && a >= 0x80000000 && a < 0xF0000000 {
+		if o := g.romWindow(a); o >= 0 {
+			if o>>2 == 0x800000>>2 {
+				g.romBank = ^v & 15
+				g.setBank(v)
+			}
+			return
+		}
+	}
 	switch {
 	case a < 0x800000:
 		g.ram[a] = v
@@ -369,6 +448,7 @@ func (g *model3) Write8(a uint32, v uint8) {
 		case 0x0D:
 			if v&1 != 0 {
 				g.dmaStat &^= 1
+				g.updateIRQ()
 			}
 		case 0x0E:
 			g.dmaCfg = v
@@ -381,6 +461,9 @@ func (g *model3) Write8(a uint32, v uint8) {
 		case 0x3C:
 			g.adcCh = v & 7
 		case 0x10: // commands to the force-feedback board
+			if m3DriveLog != nil {
+				m3DriveLog(true, v)
+			}
 			g.driveOut = v
 			if v == 0xC0 {
 				g.driveReady = true
@@ -430,6 +513,7 @@ func (g *model3) Write32(a uint32, v uint32) {
 		g.pciAddr = bits.ReverseBytes32(v)
 		return
 	case a >= 0xFEE00000 && a < 0xFF000000: // MPC106 CONFIG_DATA
+		g.pciWrite(bits.ReverseBytes32(v))
 		return
 	case a >= 0xC2000000 && a < 0xC2000100:
 		g.dmaWrite32(a&0xFF, bits.ReverseBytes32(v))
@@ -496,6 +580,7 @@ func (g *model3) dmaWrite32(r, v uint32) {
 		}
 		if g.dmaCfg&1 != 0 {
 			g.dmaStat |= 1
+			g.updateIRQ()
 		}
 	case 0x10:
 		switch {
@@ -520,7 +605,21 @@ func (g *model3) dmaWrite32(r, v uint32) {
 func (g *model3) pciRead() uint32 {
 	dev := g.pciAddr >> 11 & 31
 	reg := g.pciAddr & 0xFC
-	if g.pciAddr>>16&0xFF != 0 || reg != 0 {
+	if g.pciAddr>>16&0xFF != 0 {
+		return 0xFFFFFFFF
+	}
+	if dev == 16 && g.romPCI {
+		switch reg {
+		case 0:
+			return 0x182711DB
+		case 4:
+			return g.romCmd
+		case 0x10:
+			return g.romBAR
+		}
+		return 0
+	}
+	if reg != 0 {
 		return 0xFFFFFFFF
 	}
 	switch dev {
@@ -530,6 +629,41 @@ func (g *model3) pciRead() uint32 {
 		return 0x178611DB
 	}
 	return 0xFFFFFFFF
+}
+
+// pciWrite is a PCI configuration write; only the ROM board takes any.
+func (g *model3) pciWrite(v uint32) {
+	if !g.romPCI || g.pciAddr>>16&0xFF != 0 || g.pciAddr>>11&31 != 16 {
+		return
+	}
+	switch g.pciAddr & 0xFC {
+	case 4:
+		g.romCmd = v & 2
+	case 0x10:
+		g.romBAR = v & 0xFF000000
+	}
+}
+
+// romWindow is the offset into the PCI ROM board's window of address a,
+// or -1.
+func (g *model3) romWindow(a uint32) int {
+	if !g.romPCI || g.romCmd == 0 || g.romBAR == 0 || a&0xFF000000 != g.romBAR {
+		return -1
+	}
+	return int(a & 0xFFFFFF)
+}
+
+// romRead reads the ROM board's window: the data ROMs from the bank
+// after the selected one.
+func (g *model3) romRead(o int) uint32 {
+	if o >= 0x800000 {
+		return 0xFFFFFFFF
+	}
+	p := 0x800000*(1+int(g.romBank)) + o
+	if p+4 > len(g.crom) {
+		return 0xFFFFFFFF
+	}
+	return binary.BigEndian.Uint32(g.crom[p:])
 }
 
 // tgWord is the tile generator word at bus address a (VRAM, palette or
@@ -588,6 +722,37 @@ func (g *model3) rtc(r uint32) uint8 {
 
 // m3io reports whether a is in the F0 or FE (mirror) device area at
 // F0xx0000 with xx = blk.
+// daytona2Settings is the EEPROM Daytona USA 2 writes on its first start,
+// with Link ID set to single: the game's own default is the master of a
+// linked pair, which stops at start-up without the network board. Two
+// copies of the settings follow the header; the first has a CRC.
+func daytona2Settings() []uint16 {
+	m := []uint16{0x4D33, 0x5345, 0x4741, 0, 0xA210, 0x0143}
+	set := []uint16{0x0001, 0x0004, 0x02FF, 0xFF01, 0x0101, 0x0001, 0x0100, 0x0000, 0x0000,
+		0x0000, // Link ID (high byte): 0 single, 1 master, 2 slave
+		0x0101, 0x0100, 0x8080, 0x0300, 0x0000, 0x0808, 0x0402, 0x0808, 0x0808, 0x0102,
+		0x0101, 0x0101, 0x0101, 0x0707, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000}
+	m = append(m, set...)
+	m = append(m, set...)
+	var c uint16 // CRC-16 (XMODEM) of the first copy
+	for _, w := range set {
+		for _, x := range []byte{byte(w >> 8), byte(w)} {
+			c ^= uint16(x) << 8
+			for i := 0; i < 8; i++ {
+				if c&0x8000 != 0 {
+					c = c<<1 ^ 0x1021
+				} else {
+					c <<= 1
+				}
+			}
+		}
+	}
+	m[3] = c
+	return m
+}
+
+var m3DriveLog func(write bool, v uint8) // debugging
+
 func m3io(a uint32, blk uint32) bool {
 	return (a>>24 == 0xF0 || a>>24 == 0xFE) && a>>16&0xFF == blk
 }
@@ -654,7 +819,10 @@ func (g *model3) readInput(r uint32) uint8 {
 		}
 		return d
 	case 0x0C: // the force-feedback joystick board's reply
-		if !g.driveReady {
+		if m3DriveLog != nil {
+			m3DriveLog(false, 0)
+		}
+		if !g.driveReady && !g.daytona {
 			return 0xCB // ready: the board has finished its start-up
 		}
 		return 0xFF

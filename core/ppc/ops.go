@@ -281,7 +281,7 @@ func (c *CPU) op31(insn, cur uint32) {
 	case 83: // mfmsr
 		c.R[rd] = c.MSR
 	case 146: // mtmsr
-		c.MSR = c.R[rd]
+		c.setMSR(c.R[rd])
 	case 339: // mfspr
 		c.R[rd] = c.mfspr(rb<<5 | ra)
 	case 371: // mftb
@@ -310,7 +310,22 @@ func (c *CPU) op31(insn, cur uint32) {
 				return
 			}
 		}
-	case 54, 86, 246, 278, 470, 982, 598, 854, 306, 370, 978, 1010, 566:
+	case 978, 1010: // tlbld, tlbli
+		if c.SoftTLB {
+			c.tlbLoad(b, xo == 978)
+		}
+		c.gen++
+	case 306: // tlbie
+		if c.SoftTLB {
+			c.tlbInvalidate(b)
+		}
+		c.gen++
+	case 370: // tlbia
+		if c.SoftTLB {
+			c.tlb = [2][32][2]tlbEntry{}
+		}
+		c.gen++
+	case 54, 86, 246, 278, 470, 982, 598, 854, 566:
 		// dcbst dcbf dcbtst dcbt dcbi icbi sync eieio tlbie tlbia tlbld
 		// tlbli tlbsync: no caches to keep; the translation caches go
 		c.gen++
