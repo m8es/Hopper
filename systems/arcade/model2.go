@@ -93,6 +93,11 @@ type model2 struct {
 	geoRead  uint32
 
 	geo          *m2Geo
+	snd          *m2sound
+	sndFrac      float64
+	uartMode     bool   // the UART's next control write is a mode byte
+	uartTx       bool   // transmitting is enabled
+	uartHold     uint64 // the UART is busy sending until this instruction count
 	eeprom       *eeprom93c46
 	ioPort       [7]uint8
 	ioCfg        uint8
@@ -127,6 +132,8 @@ func newModel2(rs Regions) (Game, error) {
 	}
 	g.geo = &m2Geo{owner: g, zClip: 0xFF}
 	g.eeprom = newEEPROM93C46()
+	g.snd = newM2Sound(rs["sndcpu"], rs["samples"])
+	g.uartMode = true
 	g.ioCfg = 0xFF
 	g.gunX, g.gunY = 0.5, 0.5
 	for i := range g.ioPort {
@@ -140,7 +147,7 @@ func newModel2(rs Regions) (Game, error) {
 }
 
 func (g *model2) FrameRate() float64 { return m2FPS }
-func (g *model2) TakeAudio() []byte  { return nil }
+func (g *model2) TakeAudio() []byte  { return g.snd.take() }
 
 func (g *model2) note(a uint32, what string) {
 	k := a &^ 3
@@ -284,8 +291,12 @@ func (g *model2) io32(a uint32) uint32 {
 	case a >= 0x01C00000 && a < 0x01C00020: // the I/O chip: a register in bytes 0 and 2
 		n := (a - 0x01C00000) / 2
 		return uint32(g.ioRead(n)) | uint32(g.ioRead(n+1))<<16
-	case a == 0x01C80000: // the sound board's UART: data, then status (ready)
-		return 0x00050000
+	case a == 0x01C80000: // the sound board's UART: data, then status
+		st := uint32(0x80) // DSR
+		if g.uartHold == 0 {
+			st |= 0x05 // TxRDY, TxEMPTY
+		}
+		return st << 16
 	}
 	g.note(a, "read")
 	return 0
@@ -301,6 +312,7 @@ func (g *model2) ioW32(a, v, mask uint32) {
 	case a == 0x00E80004:
 		g.irqEn = g.irqEn&^mask | v&mask
 		g.irqLines()
+		g.soundIRQ()
 		return
 	case a >= 0x00E00000 && a < 0x00E00038: // wait states
 		return
@@ -370,6 +382,24 @@ func (g *model2) ioW32(a, v, mask uint32) {
 	case a >= 0x10000000 && a < 0x10200000:
 		g.renderMode = v
 		return
+	case a == 0x01C80000: // the sound board's UART
+		if mask&0xFF != 0 { // data: on to the sound board; busy for a byte's time
+			g.snd.midi(uint8(v))
+			g.uartHold = g.cpu.Cycles + 2000
+		}
+		if mask&0xFF0000 != 0 { // mode, then commands (bit 0 transmit enable, bit 6 reset)
+			c := uint8(v >> 16)
+			switch {
+			case g.uartMode:
+				g.uartMode = false
+			case c&0x40 != 0:
+				g.uartMode = true
+			default:
+				g.uartTx = c&1 != 0
+			}
+		}
+		g.soundIRQ()
+		return
 	case a >= 0x01C00000 && a < 0x01C00020:
 		n := (a - 0x01C00000) / 2
 		if mask&0xFF != 0 {
@@ -423,6 +453,14 @@ func (g *model2) irqLines() {
 	g.cpu.SetIRQ(1, r&2 != 0)
 	g.cpu.SetIRQ(2, r&0x3FC != 0)
 	g.cpu.SetIRQ(3, r&0xC00 != 0)
+}
+
+// soundIRQ: interrupt bit 10 is the UART ready to send.
+func (g *model2) soundIRQ() {
+	if g.uartTx && g.uartHold == 0 && g.irqEn&0x400 != 0 {
+		g.irqSt |= 0x400
+		g.irqLines()
+	}
 }
 
 // --- the I/O chip (Sega 315-5649) ---
@@ -595,6 +633,10 @@ func (g *model2) RunFrame(in Input) {
 		if !g.copro.Halted {
 			g.copro.Run(coproSlice)
 		}
+		if g.uartHold > 0 && g.cpu.Cycles >= g.uartHold {
+			g.uartHold = 0
+			g.soundIRQ()
+		}
 		for n := range g.timer {
 			if g.timer[n] > 0 {
 				if g.timer[n] -= 2 * m2Slice; g.timer[n] <= 0 {
@@ -615,6 +657,10 @@ func (g *model2) RunFrame(in Input) {
 		g.irqSt |= 1
 		g.irqLines()
 	}
+	g.sndFrac += m3SndRate / m2FPS
+	ns := int(g.sndFrac)
+	g.sndFrac -= float64(ns)
+	g.snd.run(ns)
 	g.frames++
 }
 
