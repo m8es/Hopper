@@ -548,7 +548,13 @@ func (g *model3) Read8(a uint32) uint8 {
 	case m3io(a, 0x18) || m3io(a, 0x19): // security board RAM
 		return g.secRAM[a&0x1FFFF]
 	case m3io(a, 0x14): // real-time clock
-		return g.rtc(a >> 2 & 0xF)
+		switch a & 3 { // the digit, then the batteries' two "good" bits
+		case 0:
+			return g.rtc(a >> 2 & 0xF)
+		case 1:
+			return 3
+		}
+		return 0
 	case m3io(a, 0x08): // sound board USART: status (DSR, TxEMPTY, TxRDY, RxRDY)
 		if a&7 == 4 {
 			s := uint8(0x80)

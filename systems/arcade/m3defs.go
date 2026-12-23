@@ -115,6 +115,11 @@ func init() {
 				case d.Name[:3] == "oce" || d.Name[:3] == "lam":
 					g.agun, g.joy = true, true
 					g.gunLo, g.gunHi = 0x40, 0xC0 // Ocean Hunter's default calibration
+					if d.Name[:3] == "oce" {
+						// its sound is about a sixth of the other games'
+						// level; an operator would turn the amplifier up
+						g.snd.gain = 4
+					}
 					if d.Name[:3] == "lam" {
 						g.gunLo, g.gunHi = 0, 0xFF
 						g.aimSet = true
@@ -122,6 +127,7 @@ func init() {
 					g.gunX, g.gunY = 0.5, 0.5
 				case d.Input == "skichamp":
 					g.ski = true
+					g.snd.gain = 2 // quietly recorded too
 				case d.Input == "swtrilgy":
 				default:
 					g.joy = true

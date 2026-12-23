@@ -17,6 +17,7 @@ const (
 )
 
 type m3sound struct {
+	gain     float64 // turned up by this for a quietly recorded game; 0 is 1
 	cpu      *m68k.CPU
 	ram1     []byte
 	ram2     []byte
@@ -185,6 +186,9 @@ func (s *m3sound) take() []byte {
 			s.dsb.out = s.dsb.out[2:]
 			l += ml / 2
 			r += mr / 2
+		}
+		if s.gain > 0 {
+			l, r = l*s.gain, r*s.gain
 		}
 		li := int16(min(max(l, -32768), 32767))
 		ri := int16(min(max(r, -32768), 32767))
