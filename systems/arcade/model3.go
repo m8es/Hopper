@@ -208,8 +208,9 @@ const (
 
 // IRQ bits of the system registers.
 const (
-	m3IrqVBL = 0x02
-	m3IrqSnd = 0x40
+	m3IrqVBL  = 0x02
+	m3IrqLine = 0x0C
+	m3IrqSnd  = 0x40
 )
 
 type model3 struct {
@@ -1416,6 +1417,10 @@ func (g *model3) RunFrame(in Input) {
 	}
 	per := g.clock * g.ipc / 2 / 57 // the 603e retires about an instruction every other clock here
 	flip := per * 2 / 3
+	// The first line of the frame raises 0x08 and 0x04 (Virtual On 2
+	// counts its texture uploads by 0x08).
+	g.irqSt |= m3IrqLine
+	g.updateIRQ()
 	for i := 0; i < per; {
 		if g.stepHook != nil {
 			g.stepHook()
