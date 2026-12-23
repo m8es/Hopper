@@ -2211,6 +2211,9 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	if bh := a.ownBanner(c, x, y, w, "HD, screen effect, upscaling and rotation"); bh > 0 {
 		y += bh
 	}
+	if s := a.Sess; s != nil && s.CanAIPlayer() {
+		y += a.toggle(c, x, y, w, "AI Player", "Early work: Hopper plays this game itself. Your coin and Start keys still work.", s.AIPlayer(), func() { s.SetAIPlayer(!s.AIPlayer()) })
+	}
 	a.choice(c, x, y, (w-a.px(24))/2, "HD vectors", "Sharper 3D games.", []string{"Off", "2x", "3x", "4x"}, a.Set.HD-1, func(i int) {
 		a.Set.HD = i + 1
 		a.save()

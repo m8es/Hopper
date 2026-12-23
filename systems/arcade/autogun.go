@@ -1,0 +1,227 @@
+package arcade
+
+import (
+	"math"
+	"math/rand/v2"
+)
+
+// The AI Player's hands for light-gun games: which target to go for, and
+// how a person's aim and trigger finger get there. Nothing here knows
+// which game it is: a game's own part (autohotd.go) says where the
+// targets are and passes the trigger on. Places are in screen heights, so
+// the same skill suits any screen; times are in frames, about 60 a second.
+
+// gunSkill is how well and in what manner the gunner plays: the numbers
+// that practice can change and that carry over to another game.
+type gunSkill struct {
+	React     float64 // frames from a target's appearing to the aim's starting out
+	MoveBase  float64 // frames any movement takes
+	MoveBits  float64 // more for each doubling of distance over the target's size
+	Scatter   float64 // how far a movement ends from where it was meant, as a part of its length
+	Tremor    float64 // the hand's unsteadiness, in screen heights
+	HeadShare float64 // the part of targets aimed at in the head
+	ShotGap   float64 // frames between shots
+	Reload    float64 // frames to notice an empty gun and reload it
+	GiveUp    int     // shots at one target before trying another
+	Rest      int     // frames that target is then left alone
+}
+
+var gunHuman = gunSkill{React: 13, MoveBase: 6, MoveBits: 4.5, Scatter: 0.07, Tremor: 0.0022,
+	HeadShare: 0.8, ShotGap: 11, Reload: 13, GiveUp: 18, Rest: 170}
+
+// gunTarget is one thing to shoot, as the game's part tells it.
+type gunTarget struct {
+	id           int // the same from frame to frame
+	headX, headY float64
+	bodyX, bodyY float64
+	r            float64 // the head's radius
+	z            float64 // how far away it is, in the game's units
+}
+
+type gunMemo struct {
+	since int // the frame it was first seen
+	last  int
+	react int // frames before it is noticed
+	body  bool
+	shots int
+	rest  int
+}
+
+// gunner is a player holding a gun.
+type gunner struct {
+	skill  gunSkill
+	rnd    *rand.Rand
+	clip   int // rounds a full gun holds
+	rounds int
+	tick   int
+	memo   map[int]*gunMemo
+	cur    int // the target's id, or -1
+
+	x, y           float64 // where the gun points
+	fromX, fromY   float64 // the movement under way: from here
+	errX, errY     float64 // and off the target by this much
+	bowX, bowY     float64 // its path's bend
+	step, steps    int
+	near           float64 // how near is taken for on target this time, in radii
+	lagX, lagY     float64 // where the hand thinks the target is
+	velX, velY     float64
+	shakeX, shakeY float64
+	hold           int // frames the trigger stays pulled
+	wait           int // frames before it is pulled again
+	reload         int // frames left of a reload
+	shots          int
+}
+
+type gunAct struct {
+	x, y    float64
+	trigger bool
+	reload  bool
+}
+
+func newGunner(skill gunSkill, clip int, x, y float64, seed uint64) *gunner {
+	return &gunner{skill: skill, rnd: rand.New(rand.NewPCG(seed, 0x9E3779B97F4A7C15)), clip: clip, rounds: clip,
+		memo: map[int]*gunMemo{}, cur: -1, x: x, y: y}
+}
+
+// about is n, more or less, as people's timing varies (never under half).
+func (p *gunner) about(n float64) int {
+	return int(max(n*(1+0.22*p.rnd.NormFloat64()), n/2) + 0.5)
+}
+
+// play is one frame: the targets on the screen in, the gun out.
+func (p *gunner) play(ts []gunTarget) gunAct {
+	p.tick++
+	t := p.choose(ts)
+	if t == nil {
+		p.cur = -1
+	} else {
+		m := p.memo[t.id]
+		tx, ty := t.headX, t.headY
+		if m.body {
+			tx, ty = t.bodyX, t.bodyY
+		}
+		if t.id != p.cur {
+			p.cur = t.id
+			p.lagX, p.lagY, p.velX, p.velY = tx, ty, 0, 0
+			p.move(tx, ty, t.r)
+		}
+		// the eye follows a moving target a little behind, and leads it by
+		// the speed it has seen
+		px, py := p.lagX, p.lagY
+		p.lagX += (tx - p.lagX) * 0.45
+		p.lagY += (ty - p.lagY) * 0.45
+		p.velX += (p.lagX - px - p.velX) * 0.2
+		p.velY += (p.lagY - py - p.velY) * 0.2
+		p.toward(p.lagX+p.velX*2.5, p.lagY+p.velY*2.5, t.r)
+	}
+	// an unsteady hand: noise with a slow drift in it
+	p.shakeX += -0.12*p.shakeX + 0.5*p.skill.Tremor*p.rnd.NormFloat64()
+	p.shakeY += -0.12*p.shakeY + 0.5*p.skill.Tremor*p.rnd.NormFloat64()
+	act := gunAct{x: p.x + p.shakeX, y: p.y + p.shakeY}
+	p.finger(t, &act)
+	return act
+}
+
+// choose picks the target: the nearest that has been noticed. The one
+// already aimed at is kept unless another is much nearer.
+func (p *gunner) choose(ts []gunTarget) *gunTarget {
+	var best *gunTarget
+	score := math.Inf(1)
+	for i := range ts {
+		t := &ts[i]
+		m := p.memo[t.id]
+		if m == nil {
+			m = &gunMemo{since: p.tick, react: p.about(p.skill.React), body: p.rnd.Float64() > p.skill.HeadShare}
+			p.memo[t.id] = m
+		}
+		m.last = p.tick
+		if p.tick-m.since < m.react || p.tick < m.rest {
+			continue
+		}
+		z := t.z
+		if t.id == p.cur {
+			z *= 0.7
+		}
+		if z < score {
+			best, score = t, z
+		}
+	}
+	for id, m := range p.memo {
+		if p.tick-m.last > 60 && p.tick >= m.rest {
+			delete(p.memo, id)
+		}
+	}
+	return best
+}
+
+// move begins a movement to a target of radius r: longer for a target far
+// off or small, a little bent, and not ending exactly on it.
+func (p *gunner) move(x, y, r float64) {
+	d := math.Hypot(x-p.x, y-p.y)
+	p.fromX, p.fromY = p.x, p.y
+	p.step = 0
+	p.steps = max(p.about(p.skill.MoveBase+p.skill.MoveBits*math.Log2(d/max(2*r, 0.01)+1)), 3)
+	p.errX = p.skill.Scatter * d * p.rnd.NormFloat64()
+	p.errY = p.skill.Scatter * d * p.rnd.NormFloat64()
+	p.judge()
+	bow := 0.06 * p.rnd.NormFloat64()
+	p.bowX, p.bowY = -(y-p.y)*bow, (x-p.x)*bow
+}
+
+// judge sets how near the target is taken for on it. People judge that
+// differently each time, and are now and then too easily pleased: those
+// shots miss, and the next look puts the aim right.
+func (p *gunner) judge() { p.near = 0.6 * math.Exp(0.9*p.rnd.NormFloat64()) }
+
+// toward carries the gun one frame along its movement, slow at both ends
+// (the hand's least jerky path), or keeps it on the target once there. A
+// movement that ended off the target is followed by a smaller one.
+func (p *gunner) toward(x, y, r float64) {
+	if p.step >= p.steps {
+		if math.Hypot(p.errX, p.errY) > p.near*r {
+			p.move(x, y, r)
+		} else {
+			p.x, p.y = x+p.errX, y+p.errY
+			return
+		}
+	}
+	p.step++
+	u := float64(p.step) / float64(p.steps)
+	s := u * u * u * (10 + u*(6*u-15))
+	b := 4 * s * (1 - s)
+	p.x = p.fromX + (x+p.errX-p.fromX)*s + p.bowX*b
+	p.y = p.fromY + (y+p.errY-p.fromY)*s + p.bowY*b
+}
+
+// finger pulls the trigger when the gun looks to be on the target t, and
+// reloads.
+func (p *gunner) finger(t *gunTarget, act *gunAct) {
+	p.wait--
+	switch {
+	case p.hold > 0:
+		p.hold--
+		act.trigger = true
+	case p.reload > 0:
+		p.reload--
+		act.reload = p.reload < 4
+		if p.reload == 0 {
+			p.rounds, p.wait = p.clip, p.about(p.skill.ShotGap/2)
+		}
+	case p.rounds == 0 || t == nil && p.rounds <= p.clip/2:
+		p.reload = 4 + p.about(p.skill.Reload)
+	case t != nil && p.wait <= 0 && p.step >= p.steps && math.Hypot(p.errX, p.errY) <= p.near*t.r:
+		act.trigger = true
+		p.hold = 2 + p.rnd.IntN(3)
+		p.wait = max(p.about(p.skill.ShotGap), p.hold+3)
+		p.rounds--
+		p.shots++
+		// the shot kicks the gun a little off, mostly up
+		p.errX += 0.25 * t.r * p.rnd.NormFloat64()
+		p.errY -= 0.3 * t.r * math.Abs(p.rnd.NormFloat64())
+		p.judge()
+		m := p.memo[t.id]
+		if m.shots++; m.shots >= p.skill.GiveUp {
+			m.shots, m.rest = 0, p.tick+p.skill.Rest
+		}
+	}
+}
