@@ -289,11 +289,14 @@ type model3 struct {
 	gun     bool        // light guns on the I/O chip's serial channels (The Lost World)
 	gunX    float32     // player 1's aim, 0 to 1 across and down the screen
 	gunY    float32
-	gunSel  byte // the register chosen
-	lemans  bool // Le Mans 24: made the master of its (one-cabinet) link
-	twin    bool // Virtual On 2's two levers
-	truck   bool // Magical Truck Adventure's two levers and foot pedals
-	ski     bool // Ski Champ's skis, poles and select buttons
+	gunSel  byte  // the register chosen
+	lemans  bool  // Le Mans 24: made the master of its (one-cabinet) link
+	twin    bool  // Virtual On 2's two levers
+	truck   bool  // Magical Truck Adventure's two levers and foot pedals
+	ski     bool  // Ski Champ's skis, poles and select buttons
+	gunLo   uint8 // the mounted guns' range on the ADC
+	gunHi   uint8
+	aimSet  bool // L.A. Machineguns: give the settings the guns' range
 	agun    bool // mounted guns on the ADC (Ocean Hunter, L.A. Machineguns)
 	gunData byte // the serial reply
 	joy     bool // joysticks and four buttons each on ports 08 and 0C (Virtua Fighter 3)
@@ -420,6 +423,7 @@ func (g *model3) SetNVRAM(b []byte) {
 		o := len(g.backup) + 2*i
 		g.eeprom.Mem[i] = uint16(b[o])<<8 | uint16(b[o+1])
 	}
+
 }
 
 func (g *model3) FrameRate() float64 { return m3FPS }
@@ -981,6 +985,36 @@ func scudSettings() []uint16 {
 		0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000})
 }
 
+// calibrateGuns gives L.A. Machineguns' settings its guns' whole range
+// (words 19-22: each axis's highest and lowest reading, for players 1
+// and 2) once the game has written its first-start default. That leaves
+// them zero, and the guns then stay at the middle of the screen until an
+// operator's AIM SET. The game's working copy of the settings, from word
+// 7, is at 121C.
+func (g *model3) calibrateGuns() {
+	const work = 0x121C - 7*2
+	m := g.eeprom.Mem[:]
+	if m[0] != 0x4D33 || m[1] != 0x5345 || m[2] != 0x4741 || m[7] == 0xFFFF {
+		return
+	}
+	for i := 7; i < 19; i++ {
+		if binary.BigEndian.Uint16(g.ram[work+2*i:]) != m[i] || m[i+29] != m[i] {
+			return // not both written yet
+		}
+	}
+	g.aimSet = false
+	if m[19]|m[20]|m[21]|m[22] != 0 {
+		return
+	}
+	set := append([]uint16(nil), m[6:35]...)
+	for i := 13; i < 17; i++ {
+		set[i] = 0xFF00
+		binary.BigEndian.PutUint16(g.ram[work+2*(i+6):], 0xFF00)
+	}
+	copy(m, m3Settings([2]uint16{m[4], m[5]}, set))
+	g.eeprom.Dirty = true
+}
+
 // m3Settings builds an AM2 game's EEPROM: "M3SEGA", the CRC of the
 // first copy, two header words, and two copies of the settings.
 func m3Settings(hdr [2]uint16, set []uint16) []uint16 {
@@ -1196,12 +1230,12 @@ func (g *model3) readInput(r uint32) uint8 {
 			}
 			return 0x80
 		}
-		if g.agun { // mounted guns: player 1's across and down on 0 and 1
+		if g.agun { // mounted guns: across for players 1 and 2, then down
 			switch ch {
 			case 0:
-				return uint8(g.gunX * 255)
-			case 1:
-				return uint8(g.gunY * 255)
+				return uint8(float32(g.gunLo) + g.gunX*float32(g.gunHi-g.gunLo))
+			case 2: // up is the high end
+				return uint8(float32(g.gunHi) - g.gunY*float32(g.gunHi-g.gunLo))
 			}
 			return 0x80
 		}
@@ -1438,6 +1472,9 @@ func (g *model3) RunFrame(in Input) {
 	}
 	if g.single {
 		g.singleLink()
+	}
+	if g.aimSet && g.frames > 300 {
+		g.calibrateGuns()
 	}
 	if g.lemans && g.ram[0x1227] == 1 && g.ram[0x1228] == 0x0C {
 		// Le Mans 24 keeps its comm mode (0 master, 1 slave) here, read

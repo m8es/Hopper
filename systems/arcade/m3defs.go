@@ -114,6 +114,11 @@ func init() {
 					g.gunX, g.gunY = 0.5, 0.5
 				case d.Name[:3] == "oce" || d.Name[:3] == "lam":
 					g.agun, g.joy = true, true
+					g.gunLo, g.gunHi = 0x40, 0xC0 // Ocean Hunter's default calibration
+					if d.Name[:3] == "lam" {
+						g.gunLo, g.gunHi = 0, 0xFF
+						g.aimSet = true
+					}
 					g.gunX, g.gunY = 0.5, 0.5
 				case d.Input == "skichamp":
 					g.ski = true
