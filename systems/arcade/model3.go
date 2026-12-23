@@ -1304,7 +1304,9 @@ func (g *model3) gunCommand(v byte) {
 		g.gunSel = g.gunData
 	case 0x87:
 		off := g.in.P1&InB2 != 0 || g.gunX < 0.01 || g.gunX > 0.99 || g.gunY < 0.01 || g.gunY > 0.99
-		x, y := uint16(g.gunX*0x3FF), uint16(g.gunY*0x3FF)
+		// the guns count in about the screen's pixels, 400 across at its
+		// middle and 80 down at its top (the game's gun mark check)
+		x, y := uint16(400+(g.gunX-0.5)*505), uint16(80.5+g.gunY*(m3H-1))
 		if off {
 			x, y = 0, 0
 		}
