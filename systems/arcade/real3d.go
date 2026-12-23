@@ -546,6 +546,20 @@ func (g *model3) cullNode(vp *r3dView, addr uint32, m mat4, at r3dAttr) {
 		return
 	}
 	w := func(i uint32) uint32 { v, _ := g.cullWord(addr + i); return v }
+	if g.step < 0x15 {
+		// Step 1.0 culling nodes have no words 1 and 2 (the model scale
+		// and texture offset): the rest come two words earlier
+		w = func(i uint32) uint32 {
+			if i == 1 || i == 2 {
+				return 0
+			}
+			if i > 2 {
+				i -= 2
+			}
+			v, _ := g.cullWord(addr + i)
+			return v
+		}
+	}
 	if _, ok := g.cullWord(addr); !ok {
 		return
 	}
@@ -779,12 +793,16 @@ func (g *model3) drawModel(vp *r3dView, addr uint32, m *mat4, at r3dAttr) {
 			}
 		}
 		data := addr + 7
+		fix := float32(1.0 / 2048) // vertex positions: 13.11 fixed point
+		if g.step < 0x15 {
+			fix = 1.0 / 128 // 17.7 on Step 1.0
+		}
 		for ; j < nv; j++ {
 			ix, iy, iz, it := g.modelWord(data), g.modelWord(data+1), g.modelWord(data+2), g.modelWord(data+3)
 			data += 4
-			mx := float32(int32(ix)>>8) / 2048
-			my := float32(int32(iy)>>8) / 2048
-			mz := float32(int32(iz)>>8) / 2048
+			mx := float32(int32(ix)>>8) * fix
+			my := float32(int32(iy)>>8) * fix
+			mz := float32(int32(iz)>>8) * fix
 			v := &p.v[j]
 			v.x, v.y, v.z = m.apply(mx, my, mz)
 			if smooth {
