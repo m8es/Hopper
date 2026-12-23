@@ -259,6 +259,7 @@ type model3 struct {
 	uartMode bool   // the USART's next control write is a mode byte
 	uartTx   bool
 	uartRx   []byte // bytes from the sound board's MIDI out
+	txEmpty  uint64 // when the byte sent has left the shifter (instruction count)
 	drawn    bool   // the 3D of this frame is drawn
 
 	idleLoops, notIdle []uint32
@@ -281,8 +282,13 @@ type model3 struct {
 	driving bool        // a racing cabinet: wheel, pedals and shifter
 	ctl     *m3Controls // a driving cabinet's buttons, from the set list
 	single  bool        // set the EEPROM's Link ID to single once the game has written it
-	joy     bool        // joysticks and four buttons each on ports 08 and 0C (Virtua Fighter 3)
-	daytona bool        // Daytona USA 2's controls: four view buttons, a three-switch shifter
+	gun     bool        // light guns on the I/O chip's serial channels (The Lost World)
+	gunX    float32     // player 1's aim, 0 to 1 across and down the screen
+	gunY    float32
+	gunSel  byte // the register chosen
+	gunData byte // the serial reply
+	joy     bool // joysticks and four buttons each on ports 08 and 0C (Virtua Fighter 3)
+	daytona bool // Daytona USA 2's controls: four view buttons, a three-switch shifter
 
 	// the PCI ROM board (Daytona USA 2): device 16, a 16 MB window
 	romPCI         bool
@@ -598,6 +604,12 @@ func (g *model3) Write8(a uint32, v uint8) {
 			g.eeprom.write(v&0x40 != 0, v&0x80 != 0, v&0x20 != 0)
 		case 0x3C:
 			g.adcCh = v & 7
+		case 0x24: // serial channel 1 out: the light guns' commands
+			if g.gun {
+				g.gunCommand(v)
+			}
+		case 0x28: // serial channel 2 out
+			g.gunData = v
 		case 0x10: // commands to the force-feedback board
 			if m3DriveLog != nil {
 				m3DriveLog(true, v)
@@ -613,6 +625,7 @@ func (g *model3) Write8(a uint32, v uint8) {
 			// again (the sound interrupt) shortly after
 			g.snd.midi(v)
 			g.sndHold = g.cpu.Cycles + 500
+			g.txEmpty = g.cpu.Cycles + uint64(g.clock*g.ipc/2/3125) // ten bits at 31250 baud
 			g.soundIRQ()
 		case 4: // mode, then commands (bit 0 transmit enable, bit 6 reset)
 			if m3UARTLog != nil {
@@ -877,7 +890,7 @@ func (g *model3) tgWrite(a uint32, v uint32) {
 	*g.tgWord(a) = v
 	if a >= 0xF1180000 && a&0xFC == 0x10 {
 		g.irqSt &^= uint8(v)
-		g.soundIRQ() // the USART's ready line is a level: still high, it asks again
+		g.updateIRQ()
 	}
 }
 
@@ -1056,10 +1069,12 @@ func (g *model3) readInput(r uint32) uint8 {
 			clr(&d, in.Svc, 3)
 			clr(&d, in.P1&InStart != 0, 4)
 			clr(&d, in.P2&InStart != 0, 5)
-		} else if !g.eeprom.do {
+		} else if !g.eeprom.readDO() {
 			d &^= 0x20 // bank 1 bit 5: the EEPROM's data out
 		}
 		return d
+	case 0x30: // serial channel 2 in: the light guns' reply
+		return g.gunData
 	case 0x0C: // the force-feedback joystick board's reply
 		if g.joy {
 			return joyPort(in.P2)
@@ -1100,6 +1115,11 @@ func (g *model3) readInput(r uint32) uint8 {
 	case 0x08:
 		if g.joy {
 			return joyPort(in.P1)
+		}
+		if g.gun { // the triggers
+			d := uint8(0xFF)
+			clr(&d, in.P1&InB1 != 0, 0)
+			return d
 		}
 		d := uint8(0xFF)
 		if c := g.ctl; c != nil && !c.gear3 {
@@ -1147,6 +1167,63 @@ func (g *model3) readInput(r uint32) uint8 {
 		return d
 	}
 	return 0xFF
+}
+
+// gunCommand takes a command on serial channel 1: 00 selects the
+// register written to channel 2 before, 87 reads it into channel 2's
+// reply: the guns' positions (Y then X, 10 bits in two bytes, player 1
+// then 2) and, register 8, which guns point off the screen.
+func (g *model3) gunCommand(v byte) {
+	switch v {
+	case 0x00:
+		g.gunSel = g.gunData
+	case 0x87:
+		off := g.in.P1&InB2 != 0 || g.gunX < 0.01 || g.gunX > 0.99 || g.gunY < 0.01 || g.gunY > 0.99
+		x, y := uint16(g.gunX*0x3FF), uint16(g.gunY*0x3FF)
+		if off {
+			x, y = 0, 0
+		}
+		pos := [4]uint16{y, x, 0x200, 0x200}
+		switch {
+		case g.gunSel < 8:
+			p := pos[g.gunSel>>1]
+			if g.gunSel&1 == 0 {
+				g.gunData = byte(p)
+			} else {
+				g.gunData = byte(p>>8) & 3
+			}
+		case g.gunSel == 8:
+			g.gunData = 0
+			if off {
+				g.gunData = 1
+			}
+		}
+	}
+}
+
+// aim moves player 1's crosshair: an analog stick places it, the
+// joystick directions move it.
+func (g *model3) aim(in Input) {
+	if in.Stick {
+		g.gunX = (float32(in.StickX) + 32768) / 65536
+		g.gunY = 1 - (float32(in.StickY)+32768)/65536
+		return
+	}
+	const step = 0.018
+	if in.P1&InLeft != 0 {
+		g.gunX -= step
+	}
+	if in.P1&InRight != 0 {
+		g.gunX += step
+	}
+	if in.P1&InUp != 0 {
+		g.gunY -= step
+	}
+	if in.P1&InDown != 0 {
+		g.gunY += step
+	}
+	g.gunX = min(max(g.gunX, 0), 1)
+	g.gunY = min(max(g.gunY, 0), 1)
 }
 
 // joyPort is a player's joystick and four buttons, active low: buttons 1
@@ -1229,6 +1306,9 @@ func (g *model3) drive(in Input) {
 
 func (g *model3) RunFrame(in Input) {
 	g.in = in
+	if g.gun {
+		g.aim(in)
+	}
 	if g.single {
 		g.singleLink()
 	}
@@ -1240,12 +1320,17 @@ func (g *model3) RunFrame(in Input) {
 	for i := 0; i < per; {
 		if g.stepHook != nil {
 			g.stepHook()
-		} else if i&255 == 0 {
+		}
+		if i&255 == 0 {
 			if g.sndHold > 0 && g.cpu.Cycles >= g.sndHold {
 				g.sndHold = 0
 				g.soundIRQ()
 			}
-			if g.cpu.MSR&0x8000 != 0 && !g.cpu.IRQ && g.idle(g.cpu.PC) {
+			if g.txEmpty > 0 && g.cpu.Cycles >= g.txEmpty {
+				g.txEmpty = 0
+				g.soundIRQ()
+			}
+			if g.cpu.MSR&0x8000 != 0 && !g.cpu.IRQ && g.stepHook == nil && g.idle(g.cpu.PC) {
 				// a poll loop with interrupts on: nothing changes until
 				// the next interrupt, the ping-pong flip or the sound
 				// port's ready
@@ -1285,6 +1370,10 @@ func (g *model3) RunFrame(in Input) {
 
 // soundIRQ: the sound interrupt is the USART ready to transmit.
 func (g *model3) soundIRQ() {
+	// the USART reports TxRDY at each change of its transmitter: a
+	// command, a byte written, the byte moved on to the shifter, and the
+	// shifter empty again; each report while ready sets the interrupt
+	// (an acknowledge in between is undone by the next)
 	if g.uartTx && g.sndHold == 0 {
 		g.irqSt |= m3IrqSnd
 	} else {
@@ -1345,6 +1434,17 @@ func (g *model3) Screen(dst []byte) ([]byte, int, int) {
 		}
 	}
 	g.drawLayers(dst, ctl, true)
+	if g.gun { // player 1's crosshair
+		cx, cy := int(g.gunX*(m3W-1)), int(g.gunY*(m3H-1))
+		for d := -6; d <= 6; d++ {
+			for _, p := range [][2]int{{cx + d, cy}, {cx, cy + d}} {
+				if p[0] >= 0 && p[0] < m3W && p[1] >= 0 && p[1] < m3H && (d < -1 || d > 1) {
+					o := (p[1]*m3W + p[0]) * 4
+					dst[o], dst[o+1], dst[o+2] = 255, 32, 32
+				}
+			}
+		}
+	}
 	return dst, m3W, m3H
 }
 

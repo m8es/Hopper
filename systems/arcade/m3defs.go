@@ -1,6 +1,9 @@
 package arcade
 
-import "fmt"
+import (
+	"encoding/binary"
+	"fmt"
+)
 
 // m3Def is a Model 3 set from the published lists (m3sets.go).
 type m3Def struct {
@@ -31,6 +34,22 @@ var m3Driving = map[string]*m3Controls{
 }
 
 func init() {
+	// The Lost World's first release, in older set lists: the program
+	// ROMs without Revision A's suffix
+	for _, d := range m3Defs {
+		if d.Name == "lostwsga" {
+			o := d
+			o.Name, o.Parent, o.Title = "lostwsgao", "lostwsga", "The Lost World: Jurassic Park"
+			o.ROMs = append([]ROM(nil), d.ROMs...)
+			for i, r := range o.ROMs {
+				if len(r.Name) == 13 && r.Name[:7] == "epr-199" && r.Name[9] == 'a' {
+					o.ROMs[i].Name = r.Name[:9] + r.Name[10:]
+				}
+			}
+			m3Defs = append(m3Defs, o)
+			break
+		}
+	}
 	for _, d := range m3Defs {
 		d := d
 		board := fmt.Sprintf("Model 3 (Step %d.%d)", d.Step>>4, d.Step&15)
@@ -53,11 +72,26 @@ func init() {
 					g.ctl = m3Driving[d.Input]
 					g.wheel = 0x80
 					g.single = d.Input == "scud" || d.Input == "daytona2" || d.Input == "lemans24"
+				case d.Input == "lostwsga":
+					lostWorldFix(g.crom)
+					g.gun = true
+					g.gunX, g.gunY = 0.5, 0.5
 				case d.Input == "swtrilgy":
 				default:
 					g.joy = true
 				}
 				return g, nil
 			}})
+	}
+}
+
+// lostWorldFix mends a copy loop in The Lost World's program that steps
+// its destination with add r4,r4,r4 (doubling it) where addi r4,r4,4 is
+// meant: the published lists' drivers make the same change.
+func lostWorldFix(crom []byte) {
+	for o := 0x600000; o+8 <= 0x800000 && o+8 <= len(crom); o += 4 {
+		if binary.BigEndian.Uint32(crom[o:]) == 0x7C00252C && binary.BigEndian.Uint32(crom[o+4:]) == 0x7C842214 {
+			binary.BigEndian.PutUint32(crom[o+4:], 0x38840004)
+		}
 	}
 }

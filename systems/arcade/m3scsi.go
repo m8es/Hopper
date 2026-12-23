@@ -91,8 +91,10 @@ func (s *ncr810) write(r int, v byte) {
 	}
 }
 
+// update sets the interrupt line: a DMA interrupt pending whose cause
+// DIEN enables (the others are only seen in ISTAT and DSTAT).
 func (s *ncr810) update() {
-	s.irq = s.regs[scsiISTAT]&1 != 0
+	s.irq = s.regs[scsiISTAT]&1 != 0 && s.regs[scsiDSTAT]&s.regs[scsiDIEN]&0x7F != 0
 	s.g.updateIRQ()
 }
 

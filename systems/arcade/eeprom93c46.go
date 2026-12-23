@@ -17,7 +17,7 @@ type eeprom93c46 struct {
 	pendWr   int // WRITE/WRAL: the address (or -1 for all) waiting for its 16 data bits
 	pendData bool
 	prog     bool // a write or erase was taken: busy once chip select drops
-	busy     int  // the chip-select writes for which DO still reads busy
+	busy     int  // the reads for which DO still says busy
 }
 
 func newEEPROM93C46() *eeprom93c46 {
@@ -26,6 +26,17 @@ func newEEPROM93C46() *eeprom93c46 {
 		e.Mem[i] = 0xFFFF
 	}
 	return e
+}
+
+// readDO reads the data out line; while programming (chip selected), the
+// first few reads say busy.
+func (e *eeprom93c46) readDO() bool {
+	if e.busy > 0 && e.cs {
+		e.busy--
+		e.do = e.busy == 0
+		return false
+	}
+	return e.do
 }
 
 // write sets the three input lines.
@@ -41,7 +52,9 @@ func (e *eeprom93c46) write(cs, clk, di bool) {
 	}
 	e.cs = true
 	if e.busy > 0 {
-		e.busy--
+		if clk && !e.clk && di { // a command's start bit: the status poll is over
+			e.busy = 0
+		}
 		e.do = e.busy == 0
 	}
 	if clk && !e.clk { // rising edge
