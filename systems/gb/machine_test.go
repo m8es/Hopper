@@ -227,6 +227,27 @@ func TestSoundIsHeard(t *testing.T) {
 	}
 }
 
+// A channel that is switched on but silent is a steady level, which nobody
+// hears: every sample has to be measured by its own length.
+func TestSilenceIsSilent(t *testing.T) {
+	m := cart(t, true, 0, []byte{
+		0x3E, 0xF0, 0xE0, 0x12, // LD A,F0; LDH (12),A: the first channel's converter on
+		0x18, 0xFE, // JR -2
+	}, nil)
+	for range 60 {
+		m.RunFrame()
+	}
+	m.TakeAudio()
+	m.RunFrame()
+	s := m.TakeAudio()
+	for i := 4; i+1 < len(s); i += 2 {
+		a, b := int16(uint16(s[i-4])|uint16(s[i-3])<<8), int16(uint16(s[i])|uint16(s[i+1])<<8)
+		if d := int(a) - int(b); d > 2 || d < -2 {
+			t.Fatalf("sample %d jumps from %d to %d", i/4, a, b)
+		}
+	}
+}
+
 func TestState(t *testing.T) {
 	m := cart(t, true, 0x1B, []byte{0x21, 0x00, 0xC0, 0x34, 0x23, 0x18, 0xFC}, nil) // INC (HL) all over
 	m.RunFrame()
