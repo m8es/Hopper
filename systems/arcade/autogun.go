@@ -46,6 +46,10 @@ type gunMemo struct {
 	body  bool
 	shots int
 	rest  int
+
+	place gunPlace // where the player was when it was first seen
+	x, y  float64  // and where it was on the screen
+	z     float64  // how far away it is now
 }
 
 // gunner is a player holding a gun.
@@ -67,12 +71,19 @@ type gunner struct {
 	lagX, lagY     float64 // where the hand thinks the target is
 	velX, velY     float64
 	shakeX, shakeY float64
-	hurry          bool // the target is flying at the player
-	hold           int  // frames the trigger stays pulled
-	wait           int  // frames before it is pulled again
-	reload         int  // frames left of a reload
+	place          gunPlace // where in the game the player is
+	lessons        gunLessons
+	quiet          int       // frames with nothing to shoot
+	restX, restY   float64   // where the gun waits meanwhile
+	held           gunLesson // the danger awaited
+	hurry          bool      // the target is flying at the player
+	hold           int       // frames the trigger stays pulled
+	wait           int       // frames before it is pulled again
+	reload         int       // frames left of a reload
 	shots          int
 }
+
+const gunAwait = -2 // the gunner's cur while awaiting a remembered danger
 
 type gunAct struct {
 	x, y    float64
@@ -96,13 +107,19 @@ func (p *gunner) play(ts []gunTarget) gunAct {
 	t := p.choose(ts)
 	if t == nil {
 		p.cur = -1
+		if o := p.lessons.at(p.place); o != nil && len(ts) == 0 {
+			p.await(o)
+		} else if len(ts) == 0 {
+			p.idle()
+		}
 	} else {
 		m := p.memo[t.id]
 		tx, ty := t.headX, t.headY
 		if m.body {
 			tx, ty = t.bodyX, t.bodyY
 		}
-		p.hurry = t.quick
+		p.hurry, p.quiet = t.quick, 0
+		p.held = gunLesson{}
 		if t.id != p.cur {
 			p.cur = t.id
 			p.lagX, p.lagY, p.velX, p.velY = tx, ty, 0, 0
@@ -125,11 +142,36 @@ func (p *gunner) play(ts []gunTarget) gunAct {
 	return act
 }
 
+// await has the gun ready where a remembered danger shows up.
+func (p *gunner) await(o *gunLesson) {
+	const r = 0.06
+	if p.cur = gunAwait; p.held != *o {
+		p.held = *o
+		p.move(o.X, o.Y, r)
+	}
+	p.toward(o.X, o.Y, r)
+}
+
+// idle brings the gun back to about the middle when there is nothing to
+// shoot, in no hurry.
+func (p *gunner) idle() {
+	if p.quiet++; p.quiet < 25 {
+		return
+	}
+	if p.quiet == 25 {
+		p.restX, p.restY = 0.64+0.08*p.rnd.NormFloat64(), 0.5+0.06*p.rnd.NormFloat64()
+		p.move(p.restX, p.restY, 0.1)
+		p.steps += p.steps / 2
+	}
+	p.toward(p.restX, p.restY, 0.1)
+}
+
 // choose picks the target: the nearest that has been noticed. The one
 // already aimed at is kept unless another is much nearer.
 func (p *gunner) choose(ts []gunTarget) *gunTarget {
 	var best *gunTarget
 	score := math.Inf(1)
+	known := p.lessons.at(p.place) // something bad happened here before
 	for i := range ts {
 		t := &ts[i]
 		m := p.memo[t.id]
@@ -141,9 +183,13 @@ func (p *gunner) choose(ts []gunTarget) *gunTarget {
 			if t.quick {
 				m.react /= 2
 			}
+			if known != nil {
+				m.react = m.react * 2 / 5
+			}
+			m.place, m.x, m.y = p.place, t.headX, t.headY
 			p.memo[t.id] = m
 		}
-		m.last = p.tick
+		m.last, m.z = p.tick, t.z
 		if p.tick-m.since < m.react {
 			continue
 		}
@@ -235,7 +281,7 @@ func (p *gunner) finger(t *gunTarget, act *gunAct) {
 		if p.reload == 0 {
 			p.rounds, p.wait = p.clip, p.about(p.skill.ShotGap/2)
 		}
-	case p.rounds == 0 || t == nil && p.rounds <= p.clip/2:
+	case p.rounds == 0 || t == nil && (p.rounds <= p.clip/2 || p.cur == gunAwait && p.rounds < p.clip):
 		p.reload = 4 + p.about(p.skill.Reload)
 	case p.wait <= 0 && ready:
 		act.trigger = true

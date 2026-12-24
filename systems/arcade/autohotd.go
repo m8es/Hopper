@@ -30,7 +30,12 @@ func AutoPlay(title string, g Game) *AutoPlayer {
 // Seed starts the player's hand afresh from a number: the same number
 // from the same moment plays the same game (for tests).
 func (a *AutoPlayer) Seed(n uint64) {
+	var l gunLessons
+	if a.gun != nil {
+		l = a.gun.lessons
+	}
 	a.gun = newGunner(gunHuman, 6, float64(a.gunX)*m2W/m2H, float64(a.gunY), n)
+	a.gun.lessons = l
 }
 
 // Where the game keeps things in its work RAM (found by watching it).
@@ -52,11 +57,16 @@ const (
 
 	// in a character's record
 	hotdPos   = 0x20  // where it stands
+	hotdKind  = 0x6C  // 3 for characters (16 bits)
 	hotdChest = 0x2D4 // its chest
+
+	hotdCharacter = 3
 
 	hotdMagician  = 0x75520  // the last boss is moved by two routines
 	hotdMagician2 = 0x71000  //
 	hotdWeak      = 0xEBCB72 // its thigh, which has no armor
+
+	hotdLifted = 0x81020 // the routine of a barrel in a thrower's hands
 
 	hotdPlaying = 5
 )
@@ -71,6 +81,7 @@ type AutoPlayer struct {
 	were   map[uint32][3]float32 // where things were in the last picture
 	tick   int
 	state  uint32
+	lives  uint32
 	asked  bool // the game asked for a coin to continue
 
 	Continues int // how many times the game was continued
@@ -94,6 +105,13 @@ func (a *AutoPlayer) RunFrame(in Input) {
 	view := viewOf(a.geo)
 	a.model2.RunFrame(play)
 	a.tick++
+	a.gun.place = gunPlace{a.vec(hotdCamera), a.vec(hotdTurn + 24)}
+	if n := a.Read32(hotdLives); n != a.lives {
+		if n < a.lives && a.state == hotdPlaying {
+			a.gun.hurt()
+		}
+		a.lives = n
+	}
 	if s := a.Read32(hotdState); s != a.state {
 		switch {
 		case s == hotdPlaying-1:
@@ -186,9 +204,13 @@ func (a *AutoPlayer) targets(v m2View) []gunTarget {
 			continue
 		}
 		speed := speed(who)
-		if hotdHanging(a.Read32(who)) {
-			// it holds no place and doesn't come nearer, but it strikes
-			if p := a.fromCamera(a.vec(who + hotdChest)); p[2] < 60 {
+		if f := a.Read32(who); hotdHanging(f) || f == hotdLifted {
+			// it holds no place and doesn't come nearer, but it is about to
+			at := who + hotdChest
+			if f == hotdLifted {
+				at = who + hotdPos
+			}
+			if p := a.fromCamera(a.vec(at)); p[2] < 60 {
 				if t, ok := a.target(v, who, p, 6); ok {
 					t.z, t.quick = t.z/2, true
 					l = append(l, t)
@@ -245,6 +267,9 @@ func (a *AutoPlayer) target(v m2View, who uint32, p [3]float32, near float32) (g
 	chariot := f >= 0x97000 && f < 0x98000
 	if chariot {
 		near = 15 // twice the size of the others
+	}
+	if a.Read16(who+hotdKind) != hotdCharacter { // it may be in a character's hands
+		near = 0
 	}
 	for k := range a.bodies {
 		q := &a.bodies[k]
