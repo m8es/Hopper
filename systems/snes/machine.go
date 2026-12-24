@@ -16,6 +16,10 @@ const (
 	AudioRate     = 32000
 	lineClocks    = 1364
 	linesPerFrame = 262
+
+	// once a line the processor stands still while work RAM is refreshed
+	refreshAt     = 536
+	refreshClocks = 40
 )
 
 // Controller buttons as the console reads them (bit 15 is read first).
@@ -574,6 +578,8 @@ func (m *Machine) RunFrame() {
 				m.joyBusyUntil = m.clock + 3*lineClocks
 			}
 		}
+		m.runCPU(m.lineStart + refreshAt)
+		m.clock += refreshClocks
 		m.runCPU(m.lineStart + 1096)
 		if line < 225 {
 			m.hdmaLine()

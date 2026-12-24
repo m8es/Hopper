@@ -144,3 +144,21 @@ func TestFrameLength(t *testing.T) {
 		}
 	}
 }
+
+// TestRefresh: the program has all of a line but the refresh of work RAM.
+func TestRefresh(t *testing.T) {
+	// loop: INC $10; BNE loop; INC $11; BRA loop
+	m, err := New(testROM([]byte{0xE6, 0x10, 0xD0, 0xFC, 0xE6, 0x11, 0x80, 0xF8}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const frames, round = 10, 60 // clocks of INC (38) and BNE (22)
+	for range frames {
+		m.RunFrame()
+	}
+	got := (int(m.WRAM[0x10]) | int(m.WRAM[0x11])<<8) * round
+	all := frames * linesPerFrame * lineClocks
+	if want := all - frames*linesPerFrame*refreshClocks; got > want || got < want*99/100 {
+		t.Errorf("the program ran for %d of %d clocks, want about %d", got, all, want)
+	}
+}
