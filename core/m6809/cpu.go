@@ -951,10 +951,10 @@ func (c *CPU) page2(op uint8) {
 	}
 	switch op & 0xCF {
 	case 0x83: // CMPD
-		c.cyc += 2
+		c.cyc += 3
 		c.sub16(c.D(), c.operand16(op))
 	case 0x8C: // CMPY
-		c.cyc += 2
+		c.cyc += 3
 		c.sub16(c.Y, c.operand16(op))
 	case 0x8E: // LDY
 		c.cyc += 2
@@ -1001,10 +1001,10 @@ func (c *CPU) page3(op uint8) {
 	}
 	switch op & 0xCF {
 	case 0x83: // CMPU
-		c.cyc += 2
+		c.cyc += 3
 		c.sub16(c.U, c.operand16(op))
 	case 0x8C: // CMPS
-		c.cyc += 2
+		c.cyc += 3
 		c.sub16(c.S, c.operand16(op))
 	default:
 		c.Bad++

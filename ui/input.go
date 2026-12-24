@@ -1878,7 +1878,8 @@ func (a *App) arcadeKey(vk uint32, down bool) bool {
 
 // arcadePadButtons maps a PC controller to an arcade player's controls:
 // the d-pad or left stick the joystick, A B X Y and the bumpers buttons
-// 1-6, Start Start and either trigger a coin (bit 31).
+// 1-6, the right stick the second one, Start Start and either trigger a
+// coin (bit 31).
 func arcadePadButtons(in PadInput) uint32 {
 	var b uint32
 	set := func(on bool, v uint32) {
@@ -1899,6 +1900,10 @@ func arcadePadButtons(in PadInput) uint32 {
 	set(x&0x0100 != 0, arcade.InB5)
 	set(x&0x0200 != 0, arcade.InB6)
 	set(x&0x0010 != 0, arcade.InStart)
+	set(in.RY > dead, arcade.InAimUp)
+	set(in.RY < -dead, arcade.InAimDown)
+	set(in.RX < -dead, arcade.InAimLeft)
+	set(in.RX > dead, arcade.InAimRight)
 	set(in.LT > 100 || in.RT > 100, 1<<31)
 	return b
 }

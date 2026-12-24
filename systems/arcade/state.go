@@ -38,6 +38,7 @@ var stateCodec = &snap.Codec{
 		"galaga.rom": true, "galBus.rom": true, "MB88.rom": true, "galaga.pix": true,
 		"polepos.rom": true, "polepos.prog": true, "polepos.pix": true, "polepos.nvWas": true, "ppSubBus.rom": true,
 		"dkong.rom": true, "dkong.pix": true, "dk2A03.g": true,
+		"williams.prog": true, "williams.bank": true, "williams.rgb": true, "wmSound.rom": true,
 		// the sound chips' RAM is the sound board's; its counter too
 		"scsp.ram": true, "scsp.sampleCounter": true,
 		"model2.cab": true, "model2.kept": true, // the set's control panel, and what the disk holds
@@ -103,6 +104,14 @@ func (g *dkong) Snapshot(b []byte) []byte { return encodeState(b, g) }
 
 func (g *dkong) Restore(b []byte) error {
 	_, err := decodeState(b, g)
+	return err
+}
+
+func (g *williams) Snapshot(b []byte) []byte { return encodeState(b, g) }
+
+func (g *williams) Restore(b []byte) error {
+	_, err := decodeState(b, g)
+	g.nvOK = false // what is kept may differ now
 	return err
 }
 

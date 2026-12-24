@@ -66,6 +66,11 @@ const (
 	InB5
 	InB6
 	InStart
+	// a second stick, where a controller has one
+	InAimUp
+	InAimDown
+	InAimLeft
+	InAimRight
 )
 
 // Game is a running arcade board.
