@@ -902,6 +902,15 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
 		a.toast("Super Nintendo: arrows the d-pad, X A, Z B, S X, A Y, Q L, W R, Enter Start, Shift Select; a controller plays as a Super Nintendo pad")
+	case "gbc":
+		s, err := emu.StartGBC(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("Game Boy Color: arrows the d-pad, X A, Z B, Enter Start, Shift Select; a controller plays as well")
 	case "n64":
 		s, err := emu.StartN64(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
 		if err != nil {

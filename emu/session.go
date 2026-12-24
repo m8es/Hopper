@@ -123,6 +123,7 @@ type Session struct {
 	n64      *n64Core      // set when the session is a Nintendo 64
 	nes      *nesCore      // set when the session is an NES
 	snes     *snesCore     // set when the session is a Super Nintendo
+	gbc      *gbcCore      // set when the session is a Game Boy Color
 	arcade   *arcadeCore   // set when the session is an arcade board
 	pico     *picoCore     // set when the session is a Sega Pico
 	lst      *leapsterCore // set when the session is a Leapster
@@ -1886,6 +1887,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 	f.Seek(0, 0)
 	if info, ok := readSNESStateInfo(f); ok {
 		return info, nil // a Super Nintendo state
+	}
+	f.Seek(0, 0)
+	if info, ok := readGBCStateInfo(f); ok {
+		return info, nil // a Game Boy Color state
 	}
 	f.Seek(0, 0)
 	if info, ok := readArcadeStateInfo(f); ok {

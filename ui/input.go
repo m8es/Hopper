@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"leapemu/systems/arcade"
 	"leapemu/systems/leapster"
+	"leapemu/systems/gb"
 	"leapemu/systems/nes"
 	"leapemu/systems/snes"
 	"math"
@@ -245,7 +246,7 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.nesKey(vk, down) {
 		return true
 	}
-	if a.snesKey(vk, down) {
+	if a.snesKey(vk, down) || a.gbcKey(vk, down) {
 		return true
 	}
 	if a.scKey(vk, down) {
@@ -758,6 +759,18 @@ func (a *App) PadState(in PadInput) {
 			s.NESPad(in.Connected, nesPadButtons(in))
 		} else {
 			s.NESPad(false, 0)
+		}
+		a.padBits = bits &^ (1<<padLT | 1<<padRT)
+		if in.Buttons&0x0020 == 0 { // Back still opens the menu
+			return
+		}
+	}
+	if s := a.Sess; s != nil && s.IsGBC() {
+		// the controller is the Game Boy Color's: it plays the game directly
+		if a.PlayOpen {
+			s.GBCPad(in.Connected, gbcPadButtons(in))
+		} else {
+			s.GBCPad(false, 0)
 		}
 		a.padBits = bits &^ (1<<padLT | 1<<padRT)
 		if in.Buttons&0x0020 == 0 { // Back still opens the menu
@@ -1845,8 +1858,8 @@ func (a *App) n64Key(vk uint32, down bool) bool {
 	return true
 }
 
-// What some builds add to the play page of an arcade or Super Nintendo
-// game: buttons, and keys before the usual ones. Neither is set in a normal build.
+// What some builds add to the play page of an arcade, Super Nintendo or
+// Game Boy Color game: buttons, and keys before the usual ones. Neither is set in a normal build.
 var (
 	arcadeExtraBar func(a *App) []barButton
 	arcadeExtraKey func(a *App, vk uint32, down bool) bool
@@ -1943,6 +1956,48 @@ func (a *App) snesKey(vk uint32, down bool) bool {
 	a.testKeySent("Super Nintendo", name, down)
 	a.Sess.SNESKey(name, down)
 	return true
+}
+
+// gbcKey passes the PC keyboard to a Game Boy Color game: arrows the
+// d-pad, X A, Z B, Enter Start and Shift Select.
+func (a *App) gbcKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsGBC() || !a.PlayOpen {
+		return false
+	}
+	if arcadeExtraKey != nil && arcadeExtraKey(a, vk, down) {
+		return true
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		'X': "a", 'Z': "b", 0x0d: "start", 0x10: "select", 0xA0: "select", 0xA1: "select"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Game Boy Color", name, down)
+	a.Sess.GBCKey(name, down)
+	return true
+}
+
+// gbcPadButtons maps a PC controller to the Game Boy Color's buttons: the
+// d-pad or left stick the d-pad, A A, B or X B, Y Select and Start Start
+// (Back stays Hopper's menu).
+func gbcPadButtons(in PadInput) byte {
+	var b byte
+	set := func(on bool, v byte) {
+		if on {
+			b |= v
+		}
+	}
+	x := in.Buttons
+	const dead = 16000
+	set(x&0x0001 != 0 || in.LY > dead, gb.BtnUp)
+	set(x&0x0002 != 0 || in.LY < -dead, gb.BtnDown)
+	set(x&0x0004 != 0 || in.LX < -dead, gb.BtnLeft)
+	set(x&0x0008 != 0 || in.LX > dead, gb.BtnRight)
+	set(x&0x1000 != 0, gb.BtnA)
+	set(x&0x2000 != 0 || x&0x4000 != 0, gb.BtnB)
+	set(x&0x8000 != 0, gb.BtnSelect)
+	set(x&0x0010 != 0, gb.BtnStart)
+	return b
 }
 
 // snesPadButtons maps a PC controller to the Super Nintendo's buttons by
