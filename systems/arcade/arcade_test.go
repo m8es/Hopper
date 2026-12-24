@@ -16,7 +16,11 @@ func fakeSet(t *testing.T, dir string, s *Set, prog []byte) {
 		t.Fatal(err)
 	}
 	z := zip.NewWriter(f)
-	for _, r := range s.ROMs {
+	roms := s.ROMs
+	if s.BIOS == "" { // the board's own chips, where they have no zip of their own
+		roms = append(roms[:len(roms):len(roms)], s.BIOSROMs...)
+	}
+	for _, r := range roms {
 		w, _ := z.Create(r.names()[0])
 		b := make([]byte, r.Size)
 		if r.Region == "maincpu" && r.Offset == 0 {

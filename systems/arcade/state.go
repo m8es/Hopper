@@ -35,6 +35,7 @@ var stateCodec = &snap.Codec{
 		"ngCart.sma": true, "Chip.RomA": true, "Chip.RomB": true, "Chip.Rom": true,
 		"cps.k": true, "cps.prog": true, "cps.code": true, "cps.zrom": true, "cps.zop": true, "cps.zraw": true,
 		"cps.gfx": true, "cps.stars": true, "cps.sprites": true, "cps.pix": true,
+		"galaga.rom": true, "galBus.rom": true, "MB88.rom": true, "galaga.pix": true,
 		// the sound chips' RAM is the sound board's; its counter too
 		"scsp.ram": true, "scsp.sampleCounter": true,
 		"model2.cab": true, "model2.kept": true, // the set's control panel, and what the disk holds
@@ -78,6 +79,13 @@ func (g *model2) Restore(b []byte) error {
 func (g *pacman) Snapshot(b []byte) []byte { return encodeState(b, g) }
 
 func (g *pacman) Restore(b []byte) error {
+	_, err := decodeState(b, g)
+	return err
+}
+
+func (g *galaga) Snapshot(b []byte) []byte { return encodeState(b, g) }
+
+func (g *galaga) Restore(b []byte) error {
 	_, err := decodeState(b, g)
 	return err
 }
