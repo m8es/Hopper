@@ -93,3 +93,27 @@ func TestStateRoundTrip(t *testing.T) {
 		t.Fatalf("after restoring: %X, want %X", m.WRAM[0x10], want)
 	}
 }
+
+// TestHDMALateStart: a channel enabled in the middle of a frame goes on
+// from the table address and line counter the program has set itself.
+func TestHDMALateStart(t *testing.T) {
+	m, err := New(testROM([]byte{0x80, 0xFE})) // BRA -2
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(m.WRAM[0x100:], []byte{2, 0x11, 1, 0x22, 0})
+	m.hdmaen = 0
+	m.hdmaInit()
+	d := &m.dma[3]
+	d.Ctrl, d.BAddr, d.A1T, d.A1B = 0, 0x2C, 0x0100, 0x7E
+	d.A2A, d.NLTR = d.A1T, 1
+	m.hdmaen = 1 << 3
+	var got []byte
+	for range 5 {
+		m.hdmaLine()
+		got = append(got, m.PPU.tm)
+	}
+	if want := []byte{0, 0x11, 0x11, 0x22, 0x22}; !bytes.Equal(got, want) {
+		t.Errorf("$212C by line % x, want % x", got, want)
+	}
+}

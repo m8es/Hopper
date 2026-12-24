@@ -125,16 +125,17 @@ func (m *Machine) runDMA(mask byte) {
 	}
 }
 
-// hdmaInit starts the enabled HDMA channels at the top of a frame.
+// hdmaInit starts the enabled HDMA channels at the top of a frame. The
+// others can still be enabled further down, by a game that has set their
+// table address and line counter itself (the floor of Aladdin's last fight).
 func (m *Machine) hdmaInit() {
 	for i := 0; i < 8; i++ {
 		d := &m.dma[i]
-		d.hdmaDone = true
+		d.hdmaDone, d.hdmaDo = false, false
 		if m.hdmaen&(1<<i) == 0 {
 			continue
 		}
 		d.A2A = d.A1T
-		d.hdmaDone = false
 		m.hdmaLoad(d)
 	}
 }
