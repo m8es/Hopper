@@ -46,7 +46,7 @@ type Machine struct {
 	Pads [2]uint16
 
 	clock     uint64 // master clocks since power-on
-	lineStart uint64
+	lineStart uint64 // when this line began: lineClocks after the one before
 	line      int
 	mdr       byte // the data bus (open bus)
 
@@ -360,8 +360,12 @@ func (m *Machine) writeB(r byte, v byte) {
 func (m *Machine) hpos() uint64 { return m.clock - m.lineStart }
 
 func (m *Machine) latchCounters() {
-	m.PPU.latchH = uint16(m.hpos() / 4)
-	m.PPU.latchV = uint16(m.line)
+	h, line := m.hpos(), m.line
+	if h >= lineClocks { // the instruction began on the line before
+		h, line = h-lineClocks, (line+1)%linesPerFrame
+	}
+	m.PPU.latchH = uint16(h / 4)
+	m.PPU.latchV = uint16(line)
 	m.PPU.counterLatched = true
 }
 
@@ -387,7 +391,7 @@ func (m *Machine) readCPUReg(off uint16) (byte, bool) {
 		if m.vblank {
 			v |= 0x80
 		}
-		if m.hpos() >= 1096 || m.hpos() < 4 {
+		if h := m.hpos() % lineClocks; h >= 1096 || h < 4 {
 			v |= 0x40
 		}
 		if m.clock < m.joyBusyUntil {
@@ -531,11 +535,13 @@ func (m *Machine) checkIRQ() {
 	}
 }
 
-// RunFrame runs one frame (262 lines).
+// RunFrame runs one frame (262 lines). Every line is lineClocks long,
+// wherever its last instruction ended: what that instruction (or a long
+// DMA) took of the next line is missing there. So a frame is always as
+// long as the console's, and so is its sound.
 func (m *Machine) RunFrame() {
 	for line := 0; line < linesPerFrame; line++ {
 		m.line = line
-		m.lineStart = m.clock
 		if m.sa1 != nil {
 			m.sa1.line(line)
 		}
@@ -573,7 +579,12 @@ func (m *Machine) RunFrame() {
 			m.hdmaLine()
 		}
 		m.runCPU(m.lineStart + lineClocks)
+		if m.htime < lineClocks/4 {
+			// the timer runs on under a DMA or a long instruction
+			m.checkIRQ()
+		}
 		m.APU.runTo(m.clock)
+		m.lineStart += lineClocks
 	}
 	m.frames++
 }
