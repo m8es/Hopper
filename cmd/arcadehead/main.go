@@ -30,6 +30,7 @@ func main() {
 	seed := flag.Uint64("seed", 0, "the AI Player's luck (0: different every time)")
 	load := flag.String("load", "", "begin from a state saved by -hurt")
 	hurt := flag.Bool("hurt", false, "when the AI Player loses a life, save the pictures before it and a state")
+	learn := flag.String("learn", "", "file where the AI Player keeps what it learns")
 	prof := flag.String("cpuprofile", "", "write a CPU profile")
 	flag.Parse()
 	if *prof != "" {
@@ -55,8 +56,14 @@ func main() {
 	die(err)
 	var p *arcade.AutoPlayer
 	if *ai {
-		if p = arcade.AutoPlay(set.Title, g); p == nil {
+		if a, ok := g.(arcade.AIGame); ok {
+			p, _ = a.NewAI().(*arcade.AutoPlayer)
+		}
+		if p == nil {
 			die(fmt.Errorf("the AI Player doesn't know %s", set.Title))
+		}
+		if b, err := os.ReadFile(*learn); err == nil {
+			die(p.Learn(b))
 		}
 		if *seed != 0 {
 			p.Seed(*seed)
@@ -136,6 +143,9 @@ func main() {
 	fmt.Printf("%d frames in %.1f s, %.0f%% of the game's speed\n", *frames, el, float64(*frames)/g.FrameRate()/el*100)
 	if p != nil {
 		fmt.Print(p.Describe())
+		if *learn != "" {
+			die(os.WriteFile(*learn, p.Lessons(), 0o644))
+		}
 	}
 }
 

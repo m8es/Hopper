@@ -144,7 +144,9 @@ func (g *model2) compose() {
 			put(i, lut[v&0x1FFF])
 		}
 	}
-	g.drawCrosshair()
+	if g.cab == nil || g.cab.guns != nil {
+		g.drawCrosshair()
+	}
 }
 
 // drawCrosshair marks player 1's aim.

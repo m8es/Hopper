@@ -32,6 +32,15 @@ type m2Poly struct {
 	seq    int
 }
 
+// m2Obj is an object the display list drew: its model's address, where its
+// origin lies in view, and its polygons.
+type m2Obj struct {
+	model    uint32
+	pos      [3]float32
+	rot      [9]float32
+	from, to int // in polys
+}
+
 type m2TexParam struct {
 	diffuse, ambient, specScale float32
 	specCtl                     uint32
@@ -65,6 +74,9 @@ type m2Geo struct {
 	zClip     uint32
 	polys     []m2Poly
 	owner     *model2
+
+	watch bool    // keep objs (the AI player looks at them)
+	objs  []m2Obj // the objects of the frame's display list
 }
 
 func m2f(u uint32) float32 { return math.Float32frombits(u) }
@@ -75,7 +87,7 @@ func m2u(f float32) uint32 { return math.Float32bits(f) }
 // geoParse runs the display list at the buffer's read address.
 func (g *model2) geoParse() {
 	ge := g.geo
-	ge.polys = ge.polys[:0]
+	ge.polys, ge.objs = ge.polys[:0], ge.objs[:0]
 	ge.polyZ = 1e10
 	ge.window = 0
 	words := len(g.buf) / 4
@@ -111,7 +123,11 @@ func (g *model2) geoCommand(op uint32, p int, rd func(int) uint32) (int, bool) {
 		if obc == 0 {
 			obc = 0xFFFFF
 		}
-		g.geoObject(oba, obc)
+		from := len(ge.polys)
+		g.geoObject(oba, obc, op>>27&1 != 0)
+		if ge.watch && len(ge.polys) > from {
+			ge.objs = append(ge.objs, m2Obj{model: oba, pos: [3]float32(ge.matrix[9:12]), rot: [9]float32(ge.matrix[:9]), from: from, to: len(ge.polys)})
+		}
 	case 0x02, 0x12: // direct data
 		push(op>>23 - 1)
 		push(next())
@@ -249,9 +265,10 @@ func (ge *m2Geo) xformVec(x, y, z float32) (float32, float32, float32) {
 }
 
 // geoObject transforms and lights an object's polygons (count links).
-func (g *model2) geoObject(a, count uint32) {
+// Bare objects (command 11h, all of Top Skater's) hold no normals.
+func (g *model2) geoObject(a, count uint32, bare bool) {
 	ge := g.geo
-	normals := ge.mode&2 == 0
+	normals := ge.mode&2 == 0 && !bare
 	spec := ge.mode&1 != 0
 	rd := func() float32 { v := m2f(g.geoWord(a)); a++; return v }
 	type pt struct{ x, y, z float32 }
@@ -273,7 +290,10 @@ func (g *model2) geoObject(a, count uint32) {
 		attr := g.geoWord(a)
 		a++
 		ge.push(attr & 0x3FFFF)
-		nx, ny, nz := rd(), rd(), rd()
+		var nx, ny, nz float32
+		if !bare {
+			nx, ny, nz = rd(), rd(), rd()
+		}
 		if attr&3 == 0 {
 			break
 		}
@@ -331,7 +351,9 @@ func (g *model2) geoObject(a, count uint32) {
 			p3 = readPt()
 			pushPt(p3)
 		} else {
-			a += 3
+			if !bare { // a triangle's fourth point is there, unused
+				a += 3
+			}
 			p3 = p2
 		}
 		if !normals { // the points the next polygon links to

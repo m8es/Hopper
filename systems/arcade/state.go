@@ -25,19 +25,21 @@ var stateCodec = &snap.Codec{
 	Skip: map[string]bool{
 		// ROMs, and slices into them
 		"model2.prog": true, "model2.data": true, "model2.cdata": true, "model2.poly": true, "model2.tex": true,
-		"m2sound.prog": true, "m2sound.samples": true,
+		"m2TGPBus.table": true,
+		"m2sound.prog":   true, "m2sound.samples": true, "m1sound.prog": true, "m1pcm.rom": true,
 		"model3.crom": true, "model3.bank": true, "model3.vrom": true,
 		"m3sound.prog": true, "m3sound.samples": true, "m3dsb.prog": true, "m3dsb.mpeg": true,
 		"pacman.rom": true, "pacman.tile": true, "pacman.sprt": true, "pacman.pal": true, "pacman.look": true, "pacman.wave": true,
 		// the sound chips' RAM is the sound board's; its counter too
 		"scsp.ram": true, "scsp.sampleCounter": true,
+		"model2.cab": true, "model2.kept": true, // the set's control panel, and what the disk holds
 		// caches and finished work
-		"model2.pix": true, "model2.unmapped": true, "model3.pix": true, "pacman.pix": true,
+		"model2.pix": true, "model2.unmapped": true, "model2.hotd": true, "model3.pix": true, "pacman.pix": true,
 		"CPU.ifc": true, "CPU.ifMem": true, "CPU.dc": true, "CPU.gen": true,
 		"real3d.fills": true, "real3d.filling": true, "real3d.nextBand": true, "real3d.depth": true,
 		"real3d.polys": true, "real3d.tris": true, "real3d.was": true, "real3d.texNew": true, "real3d.layerEnd": true,
 		"real3d.tex":  true, // written apart: it is large
-		"m2Geo.watch": true,
+		"m2Geo.watch": true, "m2Geo.objs": true, "m2Geo.polys": true,
 	},
 	SkipTypes: map[string]bool{"arcade.model2": true, "arcade.model3": true},
 }
@@ -60,7 +62,9 @@ func (g *model2) Snapshot(b []byte) []byte { return encodeState(b, g) }
 
 func (g *model2) Restore(b []byte) error {
 	_, err := decodeState(b, g)
-	g.snd.chip.ram = g.snd.ram
+	if g.snd != nil {
+		g.snd.chip.ram = g.snd.ram
+	}
 	return err
 }
 

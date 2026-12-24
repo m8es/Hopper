@@ -10,19 +10,19 @@ import (
 // game's own data and works the cabinet's controls. How it shoots is in
 // autogun.go, which any light-gun game can share.
 
-// CanAutoPlay is whether the AI Player knows the game with this title. It
-// reads the game's memory, whose layout is known for the first revision.
-func CanAutoPlay(title string) bool { return title == sets["hotdo"].Title }
-
-// AutoPlay puts the AI Player at the controls of the game g with this
-// title, or returns nil if it doesn't know the game. The board is
-// embedded, so the player's Game has everything else the board has.
-func AutoPlay(title string, g Game) *AutoPlayer {
-	b, ok := g.(*model2)
-	if !ok || !CanAutoPlay(title) {
+// NewAI makes the AI Player for the game on this board, or returns nil if
+// it doesn't know the game.
+func (g *model2) NewAI() AI {
+	// It reads the game's memory, whose layout is known for the first
+	// revision: this is how one of its last routines begins there.
+	if !g.hotd || g.Read32(hotdCheck) != hotdCheckIs {
 		return nil
 	}
-	a := &AutoPlayer{model2: b}
+	return newAutoPlayer(g)
+}
+
+func newAutoPlayer(g *model2) *AutoPlayer {
+	a := &AutoPlayer{model2: g}
 	a.Seed(uint64(time.Now().UnixNano()))
 	return a
 }
@@ -69,6 +69,9 @@ const (
 	hotdLifted = 0x81020 // the routine of a barrel in a thrower's hands
 
 	hotdPlaying = 5
+
+	hotdCheck   = 0x97D10 // Chariot's routine
+	hotdCheckIs = 0x88A42060
 )
 
 // AutoPlayer is a board with the AI Player at its controls.
@@ -76,6 +79,8 @@ type AutoPlayer struct {
 	*model2
 	gun    *gunner
 	eye    m2Watcher
+	view   m2View // the geometrizer's state before the frame
+	fresh  bool   // a frame was played since the last look
 	bodies []hotdBody
 	seen   []gunTarget
 	were   map[uint32][3]float32 // where things were in the last picture
@@ -91,19 +96,32 @@ type AutoPlayer struct {
 // head, then the limbs, each followed by its shadow.
 type hotdBody struct{ chest, head m2Object }
 
-// Board is the game without the AI Player.
-func (a *AutoPlayer) Board() Game { return a.model2 }
+// Input is what the player does in the next frame.
+func (a *AutoPlayer) Input() Input {
+	a.look()
+	in := a.controls()
+	a.view, a.fresh = viewOf(a.geo), true
+	return in
+}
 
 // RunFrame plays one frame. The person's coin, Start, service and test
 // switches still work; the gun is the AI Player's.
 func (a *AutoPlayer) RunFrame(in Input) {
-	play := a.controls()
+	play := a.Input()
 	play.Coin1 = play.Coin1 || in.Coin1
 	play.Coin2, play.Svc, play.Test = in.Coin2, in.Svc, in.Test
 	play.P1 |= in.P1 & InStart
 	play.P2 = in.P2
-	view := viewOf(a.geo)
 	a.model2.RunFrame(play)
+	a.look()
+}
+
+// look sees what the last frame brought.
+func (a *AutoPlayer) look() {
+	if !a.fresh {
+		return
+	}
+	a.fresh = false
 	a.tick++
 	a.gun.place = gunPlace{a.vec(hotdCamera), a.vec(hotdTurn + 24)}
 	if n := a.Read32(hotdLives); n != a.lives {
@@ -123,8 +141,8 @@ func (a *AutoPlayer) RunFrame(in Input) {
 		a.state = s
 	}
 	if a.videoCtl&1 == 0 || a.frameNum&1 == 0 { // a new picture was drawn
-		a.bodies = hotdBodies(a.eye.look(a.model2, view), a.bodies[:0])
-		a.seen = a.targets(view)
+		a.bodies = hotdBodies(a.eye.look(a.model2, a.view), a.bodies[:0])
+		a.seen = a.targets(a.view)
 	}
 }
 

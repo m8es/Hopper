@@ -5,7 +5,9 @@ import (
 	"fmt"
 
 	"leapemu/core/i960"
+	"leapemu/core/mb86233"
 	"leapemu/core/mb86235"
+	"leapemu/core/sharc"
 )
 
 // Sega Model 2 (1994-1998): an Intel i960KB main processor, a geometry
@@ -42,7 +44,11 @@ func init() {
 		)
 		register(&Set{Name: name, Title: title, Year: "1997", Maker: "Sega", Parent: parent,
 			ROMs: roms, Board: "Model 2C-CRX", New: func(rs Regions, dips uint32) (Game, error) {
-				return newModel2(rs)
+				g, err := newModel2(rs)
+				if err == nil {
+					g.(*model2).hotd = true
+				}
+				return g, err
 			}})
 	}
 	hotd("hotd", "The House of the Dead (Revision A)", "epr-19696a.15", "epr-19697a.16", "")
@@ -60,23 +66,26 @@ const (
 )
 
 type model2 struct {
-	cpu   *i960.CPU
-	copro *mb86235.CPU
-	prog  []byte
-	data  []byte // 32 MB: the last 8 MB repeat the small data EPROMs
-	cdata []byte // the TGPx4's data ROM
-	poly  []byte // the polygon (model) ROMs
-	tex   []byte // the texture ROMs
-	ram   []byte // 0x00200000 (256 KB)
-	ram2  []byte // 0x00500000 (1 MB)
-	back  []byte // 0x01D00000 backup RAM
-	buf   []byte // 0x00900000 the geometry buffer (shared with the TGPx4)
-	tile  []byte // 0x01000000 the tile generator's memory
-	char  []byte // 0x01080000 its characters
-	pal   []byte // 0x01800000 palette
-	xlat  []byte // 0x01810000 colour tables
-	luma  []byte // 0x11400000
-	texR  []byte // 0x11000000 texture RAM (0 and 1)
+	cpu    *i960.CPU
+	copro  *mb86235.CPU // Model 2C's geometry processor, or
+	sharc  *sharc.CPU   // Model 2B's, or
+	tgp    *mb86233.CPU // Model 2A's and the original's
+	prog   []byte
+	data   []byte // 32 MB: the last 8 MB repeat the small data EPROMs
+	cdata  []byte // the TGPx4's data ROM
+	tgpBus *m2TGPBus
+	poly   []byte // the polygon (model) ROMs
+	tex    []byte // the texture ROMs
+	ram    []byte // 0x00200000 (256 KB)
+	ram2   []byte // 0x00500000 (1 MB)
+	back   []byte // 0x01D00000 backup RAM
+	buf    []byte // 0x00900000 the geometry buffer (shared with the TGPx4)
+	tile   []byte // 0x01000000 the tile generator's memory
+	char   []byte // 0x01080000 its characters
+	pal    []byte // 0x01800000 palette
+	xlat   []byte // 0x01810000 colour tables
+	luma   []byte // 0x11400000
+	texR   []byte // 0x11000000 texture RAM (0 and 1)
 
 	irqSt, irqEn uint32
 	timer        [4]int // remaining 25 MHz clocks (0: stopped)
@@ -86,6 +95,10 @@ type model2 struct {
 
 	coproCtl uint32
 	coproCnt int
+	iopWide  bool // the SHARC's registers are written whole, not by halves
+	iopHalf  bool
+	iopLow   uint32
+	prot     *m2Prot // a protection chip; nil: none
 	fifoIn   []uint32
 	fifoOut  []uint32
 	geoCtl   uint32
@@ -94,6 +107,8 @@ type model2 struct {
 
 	geo          *m2Geo
 	snd          *m2sound
+	m1snd        *m1sound   // the original Model 2's sound board, instead
+	ctl          *m1Control // and its control board
 	sndFrac      float64
 	uartMode     bool   // the UART's next control write is a mode byte
 	uartTx       bool   // transmitting is enabled
@@ -105,6 +120,16 @@ type model2 struct {
 	gunMux       uint8   // the light guns' serial multiplexer
 	gunX, gunY   float32 // player 1's aim, 0-1 across the screen
 	crtcX, crtcY int     // the 3D's screen offsets, from the sync registers
+
+	cab    *m2Cabinet // the control panel; nil: The House of the Dead's
+	panel  m2Panel
+	anChan uint8  // the I/O chip's next analog input
+	net    *m2net // the network board; nil: none
+	fb     []byte // 0x11600000 the frame buffer (memory only)
+	keepNV bool   // the backup RAM and EEPROM are kept with the power off
+	kept   []byte // what was last kept
+
+	hotd bool // The House of the Dead (it has an AI player)
 
 	unmapped map[uint32]int // debugging: unknown addresses touched
 	in       Input
@@ -118,9 +143,9 @@ func newModel2(rs Regions) (Game, error) {
 		d := make([]byte, 0x2000000)
 		copy(d, data)
 		data = d
-	}
-	for o := 0x1900000; o < 0x2000000; o += 0x100000 {
-		copy(data[o:o+0x100000], data[0x1800000:0x1900000])
+		for o := 0x1900000; o < 0x2000000; o += 0x100000 {
+			copy(data[o:o+0x100000], data[0x1800000:0x1900000])
+		}
 	}
 	g := &model2{prog: rs["prog"], data: data, cdata: rs["copro"], poly: rs["poly"], tex: rs["tex"],
 		ram: make([]byte, 0x40000), ram2: make([]byte, 0x100000), back: make([]byte, 0x4000),
@@ -133,6 +158,12 @@ func newModel2(rs Regions) (Game, error) {
 	g.geo = &m2Geo{owner: g, zClip: 0xFF}
 	g.eeprom = newEEPROM93C46()
 	g.snd = newM2Sound(rs["sndcpu"], rs["samples"])
+	switch {
+	case len(rs["dsbz80"]) > 0:
+		g.snd.dsb1 = newM3DSB1(rs["dsbz80"], rs["mpeg"])
+	case len(rs["dsb68k"]) > 0:
+		g.snd.dsb2 = newM3DSB(rs["dsb68k"], rs["mpeg"])
+	}
 	g.uartMode = true
 	g.ioCfg = 0xFF
 	g.gunX, g.gunY = 0.5, 0.5
@@ -147,7 +178,12 @@ func newModel2(rs Regions) (Game, error) {
 }
 
 func (g *model2) FrameRate() float64 { return m2FPS }
-func (g *model2) TakeAudio() []byte  { return g.snd.take() }
+func (g *model2) TakeAudio() []byte {
+	if g.m1snd != nil {
+		return g.m1snd.take()
+	}
+	return g.snd.take()
+}
 
 func (g *model2) note(a uint32, what string) {
 	k := a &^ 3
@@ -165,6 +201,8 @@ func (g *model2) mem(a uint32) []byte {
 	switch {
 	case a < 0x200000:
 		return g.prog[a:]
+	case a >= 0x220000 && a < 0x240000 && g.ctl != nil: // the original has half the RAM, and program ROM after it
+		return g.prog[a-0x200000:]
 	case a >= 0x200000 && a < 0x240000:
 		return g.ram[a-0x200000:]
 	case a >= 0x500000 && a < 0x600000:
@@ -182,8 +220,12 @@ func (g *model2) mem(a uint32) []byte {
 		return g.pal[a-0x01800000:]
 	case a >= 0x01810000 && a < 0x0181C000:
 		return g.xlat[a-0x01810000:]
+	case a >= 0x01A00000 && a < 0x01A20000 && a&0xFFFF < 0x4000 && g.net != nil:
+		return g.net.ram[a&0xFFFF:]
 	case a >= 0x01D00000 && a < 0x01D04000:
 		return g.back[a-0x01D00000:]
+	case a >= 0x01D80000 && a < 0x01D90000 && g.prot != nil:
+		return g.prot.mem(a - 0x01D80000)
 	case a >= 0x02000000 && a < 0x04000000:
 		return g.data[a-0x02000000:]
 	case a >= 0x06000000 && a < 0x07000000:
@@ -192,6 +234,8 @@ func (g *model2) mem(a uint32) []byte {
 		return g.texR[a-0x11000000:]
 	case a >= 0x11400000 && a < 0x11410000:
 		return g.luma[a-0x11400000:]
+	case a >= 0x11600000 && a < 0x11600000+uint32(len(g.fb)):
+		return g.fb[a-0x11600000:]
 	}
 	return nil
 }
@@ -207,6 +251,11 @@ func (g *model2) Read16(a uint32) uint16 {
 	if m := g.mem(a); len(m) >= 2 {
 		return binary.LittleEndian.Uint16(m)
 	}
+	if g.prot != nil && a >= 0x01D80000 && a < 0x01D90010 { // each read takes a word
+		if v, ok := g.prot.read16(a - 0x01D80000); ok {
+			return v
+		}
+	}
 	return uint16(g.io32(a&^3) >> (8 * (a & 2)))
 }
 
@@ -218,7 +267,7 @@ func (g *model2) Read8(a uint32) uint8 {
 }
 
 func (g *model2) writable(a uint32) []byte {
-	if a < 0x200000 || a >= 0x02000000 && a < 0x08000000 {
+	if a < 0x200000 || a >= 0x02000000 && a < 0x08000000 || a >= 0x220000 && a < 0x240000 && g.ctl != nil {
 		return nil
 	}
 	return g.mem(a)
@@ -261,10 +310,17 @@ func (g *model2) io32(a uint32) uint32 {
 	case a == 0x00E80004:
 		return g.irqEn
 	case a >= 0x00F00000 && a < 0x00F00010:
-		return uint32(g.timer[a>>2&3]/2) & 0xFFFFF
+		t := g.timer[a>>2&3]
+		if t <= 0 { // run out: the 20-bit count has gone past 0
+			return 0xFFFFF
+		}
+		return uint32(t)
 	case a == 0x00980000:
 		return g.coproCtl
 	case a == 0x00980004: // bit 0: the TGPx4's output FIFO is empty
+		if g.ctl != nil { // the original has nothing here
+			return 0xFFFFFFFF
+		}
 		if len(g.fifoOut) == 0 {
 			return 1
 		}
@@ -288,15 +344,39 @@ func (g *model2) io32(a uint32) uint32 {
 		return g.geoRead
 	case a >= 0x10000000 && a < 0x10200000:
 		return g.renderMode
+	case a >= 0x01C00000 && a < 0x01C01000 && g.ctl != nil: // the control board's memory, likewise
+		n := (a - 0x01C00000) / 2
+		return uint32(g.ctl.ram[n]) | uint32(g.ctl.ram[n+1])<<16
 	case a >= 0x01C00000 && a < 0x01C00020: // the I/O chip: a register in bytes 0 and 2
 		n := (a - 0x01C00000) / 2
 		return uint32(g.ioRead(n)) | uint32(g.ioRead(n+1))<<16
+	case a >= 0x12000000 && a < 0x12800000 && g.tgp != nil: // the texture RAMs, a word in four bytes
+		return uint32(binary.LittleEndian.Uint16(g.texR[a>>1&0x200000|a>>1&0xFFFFE:]))
+	case a >= 0x10400000 && a < 0x10600000 && g.cab != nil: // the polygons in the last list
+		return uint32(len(g.geo.polys))
+	case a >= 0x12800000 && a < 0x12820000 && g.cab != nil: // the luma tables again, a word in four bytes
+		return uint32(binary.LittleEndian.Uint16(g.luma[(a-0x12800000)/2:]))
+	case a&^0x10000 == 0x01A04000 && g.net != nil: // the network board's registers
+		return g.net.status()
 	case a == 0x01C80000: // the sound board's UART: data, then status
 		st := uint32(0x80) // DSR
 		if g.uartHold == 0 {
 			st |= 0x05 // TxRDY, TxEMPTY
 		}
+		if g.m1snd != nil && len(g.m1snd.reply) > 0 {
+			st |= 0x02 // RxRDY
+			return st<<16 | uint32(g.m1snd.reply[0])
+		}
 		return st << 16
+	}
+	if g.prot != nil && a >= 0x01D80000 && a < 0x01D90010 {
+		if v, ok := g.prot.read16(a - 0x01D80000); ok {
+			if a != 0x01D87FF8 {
+				return uint32(v)
+			}
+			lo, _ := g.prot.read16(a - 0x01D80000)
+			return uint32(v)<<16 | uint32(lo)
+		}
 	}
 	g.note(a, "read")
 	return 0
@@ -317,16 +397,15 @@ func (g *model2) ioW32(a, v, mask uint32) {
 	case a >= 0x00E00000 && a < 0x00E00038: // wait states
 		return
 	case a >= 0x00F00000 && a < 0x00F00010: // a timer starts: a count of 25 MHz clocks
-		g.timer[a>>2&3] = int(v&0xFFFFF)*2 + 1
+		g.timer[a>>2&3] = max(int(v&0xFFFFF), 1)
 		return
 	case a == 0x00980000:
 		if (v^g.coproCtl)&0x80000000 != 0 {
 			if v&0x80000000 != 0 { // program upload begins
 				g.coproCnt = 0
-				g.copro.Halted = true
-			} else { // and the TGPx4 starts
-				g.copro.Reset()
-				g.copro.Halted = false
+				g.haltCopro()
+			} else { // and the processor starts
+				g.startCopro()
 			}
 		}
 		g.coproCtl = v
@@ -341,7 +420,13 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		g.fifoIn = append(g.fifoIn, v&0x800FFFFF|((a>>4)&0xFF)<<23)
 		return
 	case a >= 0x00884000 && a < 0x00888000:
-		if g.coproCtl&0x80000000 != 0 { // the program, two words an instruction
+		if g.coproCtl&0x80000000 != 0 && g.tgp != nil {
+			g.tgp.Prog[g.coproCnt&0xFFF] = v
+			g.coproCnt++
+		} else if g.coproCtl&0x80000000 != 0 && g.sharc != nil {
+			g.sharc.HostDMA(uint32(g.coproCnt), v)
+			g.coproCnt++
+		} else if g.coproCtl&0x80000000 != 0 { // the program, two words an instruction
 			i := g.coproCnt / 2 & 0xFFF
 			if g.coproCnt&1 != 0 {
 				g.copro.Prog[i] = g.copro.Prog[i]&0xFFFFFFFF | uint64(v)<<32
@@ -352,6 +437,9 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		} else {
 			g.fifoIn = append(g.fifoIn, v)
 		}
+		return
+	case a >= 0x008C0000 && a < 0x008C1000 && g.sharc != nil:
+		g.writeIOP((a-0x008C0000)/4, v)
 		return
 	case a >= 0x00804000 && a < 0x00808000: // the geometrizer's program (ignored) or data
 		if g.geoCtl&0x80000000 == 0 {
@@ -371,7 +459,7 @@ func (g *model2) ioW32(a, v, mask uint32) {
 			g.pushGeo(v&0x800FFFFF | fn<<23)
 		case a&0xF == 0:
 			r := v&0xFFFFF | fn<<23
-			if (a>>4)&0xC0 != 0 && fn == 1 {
+			if (a>>4)&0xC0 != 0 && fn&0xF == 1 {
 				r |= (a >> 10 & 3) << 29
 			}
 			g.pushGeo(r)
@@ -382,10 +470,41 @@ func (g *model2) ioW32(a, v, mask uint32) {
 	case a >= 0x10000000 && a < 0x10200000:
 		g.renderMode = v
 		return
+	case a >= 0x12000000 && a < 0x12800000 && g.tgp != nil: // the texture RAMs, a word in four bytes
+		t := g.texR[a>>1&0x200000|a>>1&0xFFFFE:]
+		if mask&0xFF != 0 {
+			t[0] = uint8(v)
+		}
+		if mask&0xFF00 != 0 {
+			t[1] = uint8(v >> 8)
+		}
+		return
+	case a >= 0x12800000 && a < 0x12820000 && g.cab != nil:
+		l := g.luma[(a-0x12800000)/2:]
+		if mask&0xFF != 0 {
+			l[0] = uint8(v)
+		}
+		if mask&0xFF00 != 0 {
+			l[1] = uint8(v >> 8)
+		}
+		return
+	case a&^0x10000 == 0x01A04000 && g.net != nil:
+		if mask&0xFF != 0 {
+			g.net.enable(v&1 != 0)
+		}
+		if mask&0xFF0000 != 0 {
+			g.net.fg = uint8(v>>16) & 1
+		}
+		return
 	case a == 0x01C80000: // the sound board's UART
 		if mask&0xFF != 0 { // data: on to the sound board; busy for a byte's time
-			g.snd.midi(uint8(v))
 			g.uartHold = g.cpu.Cycles + 2000
+			if g.m1snd != nil {
+				g.m1snd.midi(uint8(v))
+				g.uartHold += 2000
+			} else {
+				g.snd.midi(uint8(v))
+			}
 		}
 		if mask&0xFF0000 != 0 { // mode, then commands (bit 0 transmit enable, bit 6 reset)
 			c := uint8(v >> 16)
@@ -399,6 +518,15 @@ func (g *model2) ioW32(a, v, mask uint32) {
 			}
 		}
 		g.soundIRQ()
+		return
+	case a >= 0x01C00000 && a < 0x01C01000 && g.ctl != nil:
+		n := (a - 0x01C00000) / 2
+		if mask&0xFF != 0 {
+			g.ctl.ram[n] = uint8(v)
+		}
+		if mask&0xFF0000 != 0 {
+			g.ctl.ram[n+1] = uint8(v >> 16)
+		}
 		return
 	case a >= 0x01C00000 && a < 0x01C00020:
 		n := (a - 0x01C00000) / 2
@@ -421,6 +549,9 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		g.geo.zClip = v
 		return
 	}
+	if g.prot != nil && a >= 0x01D80000 && a < 0x01D90010 && g.prot.write(a-0x01D80000, v, mask) {
+		return
+	}
 	g.note(a, fmt.Sprintf("write %08x to", v))
 }
 
@@ -433,7 +564,7 @@ func (g *model2) pushGeo(v uint32) {
 // FIFO, so the TGPx4 runs until it has written something.
 func (g *model2) popOut() uint32 {
 	for tries := 0; len(g.fifoOut) == 0 && tries < 400; tries++ {
-		if g.copro.Halted || g.copro.Run(m2Slice) == 0 {
+		if g.runCopro(m2Slice/2) == 0 {
 			break
 		}
 	}
@@ -478,6 +609,12 @@ func (g *model2) ioRead(n uint32) uint8 {
 		return g.gunRead()
 	case n == 0x0D: // the serial status: receive buffers full, transmit empty
 		return 0x0C
+	case n == 0x0F && g.cab != nil: // the analog inputs, one after another
+		c := g.anChan
+		g.anChan = (c + 1) & 7
+		if c < 4 {
+			return g.cab.analog(&g.panel)[c]
+		}
 	}
 	return 0xFF
 }
@@ -486,6 +623,9 @@ func (g *model2) ioWrite(n uint32, v uint8) {
 	switch {
 	case n <= 6:
 		g.ioPort[n] = v
+		if n == 4 {
+			g.panel.out = v
+		}
 		if n == 0 { // port A: the EEPROM's lines
 			g.ioCtrl = v&1 != 0
 			g.eeprom.write(v&0x40 != 0, v&0x80 != 0, v&0x20 != 0)
@@ -494,12 +634,17 @@ func (g *model2) ioWrite(n uint32, v uint8) {
 		g.ioCfg = v
 	case n == 0x0A:
 		g.gunMux = v
+	case n == 0x0F:
+		g.anChan = v & 7
 	}
 }
 
 // ioInput is the cabinet: port B the coins, test, service and starts
 // (or the EEPROM), port C the guns' triggers; all active low.
 func (g *model2) ioInput(n uint32) uint8 {
+	if g.cab != nil {
+		return g.cabInput(n)
+	}
 	in := g.in
 	bit := func(on bool, b uint) uint8 {
 		if on {
@@ -532,6 +677,10 @@ func (g *model2) gunValues() (p1x, p1y uint16, off bool) {
 	off = g.in.P1&InB2 != 0 || x < 0.02 || x > 0.98 || y < 0.02 || y > 0.98
 	if g.in.P1&InB2 != 0 {
 		x, y = 0, 0
+	}
+	if g.cab != nil && g.cab.guns != nil {
+		r := g.cab.guns
+		return uint16(r[0] + x*(r[1]-r[0]) + 0.5), uint16(r[2] + y*(r[3]-r[2]) + 0.5), off
 	}
 	// the calibration marks lie 32 pixels in from the screen's sides and
 	// 33 from its top and bottom
@@ -624,17 +773,26 @@ func (f *m2FIFOs) ClearOut()      { f.g.fifoOut = f.g.fifoOut[:0] }
 // --- running ---
 
 func (g *model2) RunFrame(in Input) {
+	if g.cab != nil && g.cab.boot != nil {
+		g.cab.boot(g.frames, &in)
+	}
 	g.in = in
 	g.aim(in)
+	if g.cab != nil {
+		if g.cab.move != nil {
+			g.cab.move(&g.panel, in)
+		}
+		g.panel.gunX, g.panel.gunY = uint8(g.gunX*255), uint8(g.gunY*255)
+	}
+	if g.ctl != nil {
+		g.controlBoard()
+	}
 	per := m2Clock / 2 / 57
-	coproSlice := m2Copro / 57 * m2Slice / per
 	for i := 0; i < per; i += m2Slice {
 		for k := 0; k < m2Slice; k++ {
 			g.cpu.Step()
 		}
-		if !g.copro.Halted {
-			g.copro.Run(coproSlice)
-		}
+		g.runCopro(m2Slice)
 		if g.uartHold > 0 && g.cpu.Cycles >= g.uartHold {
 			g.uartHold = 0
 			g.soundIRQ()
@@ -651,6 +809,9 @@ func (g *model2) RunFrame(in Input) {
 			}
 		}
 	}
+	if g.net != nil {
+		g.net.frame()
+	}
 	g.frameNum++
 	if g.videoCtl&1 == 0 || g.frameNum&1 == 0 { // the geometrizer starts the next frame
 		g.geoParse()
@@ -659,10 +820,18 @@ func (g *model2) RunFrame(in Input) {
 		g.irqSt |= 1
 		g.irqLines()
 	}
-	g.sndFrac += m3SndRate / m2FPS
+	rate := float64(m3SndRate)
+	if g.m1snd != nil {
+		rate = m1SndRate
+	}
+	g.sndFrac += rate / m2FPS
 	ns := int(g.sndFrac)
 	g.sndFrac -= float64(ns)
-	g.snd.run(ns)
+	if g.m1snd != nil {
+		g.m1snd.run(ns)
+	} else {
+		g.snd.run(ns)
+	}
 	g.frames++
 }
 

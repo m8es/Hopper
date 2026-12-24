@@ -158,10 +158,7 @@ func TestAutoShootsHeads(t *testing.T) {
 	at := [3]float32{-8, -5, 30}
 	scene(g, [][3]float32{at})
 	attackers(g, 0x77400, at)
-	p := AutoPlay(sets["hotdo"].Title, g)
-	if p == nil {
-		t.Fatal("the AI Player doesn't know the game")
-	}
+	p := newAutoPlayer(g)
 	p.Seed(1)
 	p.gun.skill.HeadShare = 1
 	shots, hits, pulled := 0, 0, false
@@ -181,9 +178,6 @@ func TestAutoShootsHeads(t *testing.T) {
 	if shots < 12 || hits*10 < shots*6 {
 		t.Errorf("only %d of %d shots on the head", hits, shots)
 	}
-	if p.Board() != Game(g) {
-		t.Error("the board isn't given back")
-	}
 }
 
 // TestAutoSparesPeople: someone to be rescued isn't shot at.
@@ -192,7 +186,7 @@ func TestAutoSparesPeople(t *testing.T) {
 	at := [3]float32{-8, -5, 30}
 	scene(g, [][3]float32{at})
 	attackers(g, 0x5B450, at)
-	p := AutoPlay(sets["hotdo"].Title, g)
+	p := newAutoPlayer(g)
 	for i := 0; i < 150; i++ {
 		p.RunFrame(Input{})
 	}
@@ -276,7 +270,7 @@ func TestGunnerFollows(t *testing.T) {
 // restored as the board alone is.
 func TestAutoSaveState(t *testing.T) {
 	g := newTestModel2(t)
-	p := AutoPlay(sets["hotdo"].Title, g)
+	p := newAutoPlayer(g)
 	s, ok := Game(p).(Snapshotter)
 	if !ok {
 		t.Fatal("no save states with the AI Player on")

@@ -80,6 +80,14 @@ type Game interface {
 	FrameRate() float64
 }
 
+// AI plays a game by itself: Input is called before each frame, instead of
+// the player's controls.
+type AI interface{ Input() Input }
+
+// AIGame is a Game that has an AI player (NewAI is nil if this one has
+// none).
+type AIGame interface{ NewAI() AI }
+
 // NVRAM is a Game whose board keeps memory with the power off (backup RAM,
 // an EEPROM: settings, bookkeeping, high scores).
 type NVRAM interface {
@@ -297,6 +305,28 @@ func (s *Set) LoadZip(path string) (Regions, error) {
 	}
 	if s.Parent != "" {
 		read(filepath.Join(dir, s.Parent+".zip")) // optional: the set may hold everything itself
+	}
+	// chips that games share (Sega's lookup tables) may lie in another
+	// game's zip beside this one
+	lacking := func() bool {
+		for _, r := range s.ROMs {
+			ok := false
+			for _, n := range r.names() {
+				ok = ok || files[n] != nil
+			}
+			if !ok {
+				return true
+			}
+		}
+		return false
+	}
+	if lacking() {
+		beside, _ := filepath.Glob(filepath.Join(dir, "*.zip"))
+		for _, z := range beside {
+			if read(z); !lacking() {
+				break
+			}
+		}
 	}
 	sizes := map[string]int{}
 	for _, r := range s.ROMs {

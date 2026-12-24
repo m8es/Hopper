@@ -15,7 +15,7 @@ Developer tools (any OS):
     go build -o statetest ./cmd/statetest   # save a state in a live session, run on, load it back, check
     go build -o clickhead ./cmd/clickhead   # ClickStart without a window: -bios -cart -frames -shot -in -io -voice
     go build -o clicktest ./cmd/clicktest   # ClickStart through the session layer (pointer, keys), saving pictures
-    go build -o arcadehead ./cmd/arcadehead # an arcade game without a window, or played by the AI Player: -game -frames -ai -shot -marks -objects
+    go build -o arcadehead ./cmd/arcadehead # an arcade game without a window, or played by the AI Player: -game -frames -ai -shot -marks -objects -learn
 
 Examples:
 

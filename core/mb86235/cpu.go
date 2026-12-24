@@ -492,10 +492,13 @@ func (c *CPU) aluOp(op, s1, s2, imm, dst uint32) {
 		c.setResult(dst, uint32(r))
 	case 0x14: // CMP
 		c.flagsI(int32(s2) - int32(s1))
-	case 0x15: // ABS (of a float's bits)
-		v := s1 & 0x7FFFFFFF
-		c.flagsD(v)
-		c.setResult(dst, v)
+	case 0x15: // ABS (Top Skater takes the size of a difference of angles)
+		v := int32(s1)
+		if v < 0 {
+			v = -v
+		}
+		c.flagsI(v)
+		c.setResult(dst, uint32(v))
 	case 0x16, 0x17: // ATR, ATRZ
 		if op&1 != 0 {
 			c.ST &^= stZC

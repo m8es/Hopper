@@ -28,6 +28,12 @@ type arcadeCore struct {
 	coin  int      // frames the coin switch stays closed
 	save  string   // where the board's NVRAM is kept, if it has any
 	set   string   // the ROM set's name
+
+	ai    arcade.AI // plays instead of the player, or nil
+	hasAI bool      // the game has an AI player
+	learn string    // where what it learns is kept (arcadeai.go)
+
+	lessons, kept []byte // what it learned, and what of that is written down
 }
 
 // arcadeControls are the controls by name: joystick, buttons 1-6, start,
@@ -77,12 +83,18 @@ func StartArcade(storeDir, path string) (*Session, error) {
 		return nil, err
 	}
 	core := &arcadeCore{g: g, keys: map[string]bool{}, set: name}
+	if a, ok := g.(arcade.AIGame); ok {
+		core.hasAI = a.NewAI() != nil
+	}
 	if nv, ok := g.(arcade.NVRAM); ok && storeDir != "" {
 		os.MkdirAll(storeDir, 0o755)
 		core.save = filepath.Join(storeDir, name+".nv")
 		if b, err := os.ReadFile(core.save); err == nil {
 			nv.SetNVRAM(b)
 		}
+	}
+	if core.hasAI && storeDir != "" {
+		core.learn = filepath.Join(storeDir, name+".ai")
 	}
 	var fc FrameCore = core
 	if _, ok := g.(arcade.Snapshotter); ok {
@@ -130,6 +142,11 @@ func (c *arcadeCore) RunFrame() {
 		}
 	}
 	in.P2 |= c.pad2 &^ (1 << 31)
+	if c.ai != nil { // the player's switches still work
+		me := in
+		in = c.ai.Input()
+		in.Coin1, in.Coin2, in.Test, in.Svc = in.Coin1 || me.Coin1, in.Coin2 || me.Coin2, in.Test || me.Test, in.Svc || me.Svc
+	}
 	if c.coin > 0 {
 		// a coin closes the switch for a few frames, as a real one falls
 		in.Coin1 = true
@@ -148,6 +165,7 @@ func (c *arcadeCore) FrameRate() float64 { return c.g.FrameRate() }
 
 // Keep writes the board's NVRAM when it changed.
 func (c *arcadeCore) Keep() {
+	c.keepLessons()
 	nv, ok := c.g.(arcade.NVRAM)
 	if !ok || c.save == "" {
 		return
@@ -182,6 +200,32 @@ func (s *Session) ArcadeKey(name string, down bool) {
 	s.arcade.mu.Lock()
 	s.arcade.keys[name] = down
 	s.arcade.mu.Unlock()
+}
+
+// ArcadeHasAI reports whether the game has an AI player.
+func (s *Session) ArcadeHasAI() bool {
+	if s.arcade == nil {
+		return false
+	}
+	return s.arcade.hasAI
+}
+
+// ArcadeAI reports whether the AI plays, after switching it to on if set.
+func (s *Session) ArcadeAI(set, on bool) bool {
+	c := s.arcade
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if set {
+		c.takeLessons()
+		c.ai = nil
+		if on {
+			c.ai = c.newAI()
+		}
+	}
+	return c.ai != nil
 }
 
 // ArcadePad sets player 1's controls from the PC controller (arcade.In*
@@ -256,6 +300,11 @@ func (c arcadeStates) ReadState(r io.Reader) ([]byte, func() error, error) {
 			g.Restore(before)
 			return err
 		}
+		c.mu.Lock()
+		if c.ai != nil { // it starts afresh from there
+			c.ai = c.newAI()
+		}
+		c.mu.Unlock()
 		return nil
 	}, nil
 }

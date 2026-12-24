@@ -1929,6 +1929,19 @@ func (a *App) drawScreen(c *Canvas, x, y, w, h int, immersive bool) {
 	}
 }
 
+// toggleAI lets the arcade game's AI player take over, or gives the
+// controls back.
+func (a *App) toggleAI() {
+	if a.Sess == nil || !a.Sess.ArcadeHasAI() {
+		return
+	}
+	if a.Sess.ArcadeAI(true, !a.Sess.ArcadeAI(false, false)) {
+		a.toast("The AI is playing. Press F4 or AI Player to take over")
+	} else {
+		a.toast("You have the controls. Press F4 or AI Player to let the AI play")
+	}
+}
+
 func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 	barH := a.px(62)
 	a.drawScreen(c, x, y, w, h-barH, false)
@@ -1978,6 +1991,13 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 	}
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
+		if a.Sess.ArcadeHasAI() {
+			l := "AI Player: off"
+			if a.Sess.ArcadeAI(false, false) {
+				l = "AI Player: on"
+			}
+			bar = append(bar, barButton{l, a.toggleAI})
+		}
 		if a.Sess.IsN64() { // the first controller's pak: memory card or rumble
 			pak := "Pak: memory"
 			if a.Sess.N64RumblePak(false, false) {
@@ -2210,9 +2230,6 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	y -= a.px(10)
 	if bh := a.ownBanner(c, x, y, w, "HD, screen effect, upscaling and rotation"); bh > 0 {
 		y += bh
-	}
-	if s := a.Sess; s != nil && s.CanAIPlayer() {
-		y += a.toggle(c, x, y, w, "AI Player", "Early work: Hopper plays this game itself. Your coin and Start keys still work.", s.AIPlayer(), func() { s.SetAIPlayer(!s.AIPlayer()) })
 	}
 	a.choice(c, x, y, (w-a.px(24))/2, "HD vectors", "Sharper 3D games.", []string{"Off", "2x", "3x", "4x"}, a.Set.HD-1, func(i int) {
 		a.Set.HD = i + 1
