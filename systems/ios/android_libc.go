@@ -16,6 +16,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 )
 
@@ -648,13 +649,14 @@ func registerAndroid(m *Machine) {
 	// and go on as if it had been posted.)
 	semWait := func(m *Machine, try bool, errno uint32) {
 		p := m.Arg(0)
+		var start time.Time
 		for tries := 0; ; tries++ {
 			if v := m.r32(p); v > 0 {
 				m.w32(p, v-1)
 				m.Ret(0)
 				return
 			}
-			if try || tries > 2000 || m.Halt != "" {
+			if try || m.givesUp(tries, &start) {
 				break
 			}
 			if m.curThread != nil {
@@ -1525,20 +1527,28 @@ func (m *Machine) tlsTable(id uint32) uint32 {
 	if m.tlsTables == nil {
 		m.tlsTables = map[uint32]uint32{}
 	}
-	t := m.malloc(4*androidKeys+4) + 4 // (the thread's id before it)
+	// (before it the thread's id, and before that its errno)
+	t := m.malloc(4*androidKeys+8) + 8
 	clear(m.bytes(t, 4*androidKeys))
 	m.w32(t-4, id)
+	m.w32(t-8, 0)
 	m.tlsTables[id] = t
 	return t
 }
 
 // androidThreadCells points the running processor's thread register at
-// the running thread's table of thread-specific values (its id before it).
+// the running thread's table of thread-specific values (its id before it),
+// and errno at the thread's own. (One errno for them all, and a call that
+// failed on one processor changed what a thread on another was about to
+// read: Mono's collector, told of an interrupted wait, saw some other
+// error and aborted.)
 func (m *Machine) androidThreadCells() {
 	if !m.tlsOn {
 		return
 	}
-	m.CPU.TPIDRURO = m.tlsTable(m.curThreadID())
+	t := m.tlsTable(m.curThreadID())
+	m.CPU.TPIDRURO = t
+	m.errnoP = t - 8
 }
 
 // guestRoutine makes an import a short routine of the app's own kind
