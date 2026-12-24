@@ -103,7 +103,7 @@ func cpsRegister(s *Set, k cpsKind, board string, roms [][]ROM) {
 		g, err := newCPS(rs, dips, &k)
 		if err == errNoKey {
 			name, _, _ := strings.Cut(s.Extra[0].Name, "|")
-			err = fmt.Errorf("%w: put its key file, %s (20 bytes), beside it", err, name)
+			err = fmt.Errorf("%w: put its key file, %s, beside it, or a zip with its decryption tables, named %s-tables.zip", err, name, s.Name)
 		}
 		return g, err
 	}

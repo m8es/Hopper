@@ -336,6 +336,24 @@ func (s *Set) LoadZip(path string) (Regions, error) {
 			}
 		}
 	}
+	// what a set can do without may be in a zip named after it or its
+	// parent, with more to the name: ssf2t-tables.zip
+	found := len(s.Extra) == 0
+	for _, r := range s.Extra {
+		for _, n := range r.names() {
+			found = found || files[n] != nil
+		}
+	}
+	if !found {
+		for _, n := range []string{s.Name, s.Parent} {
+			if n != "" {
+				more, _ := filepath.Glob(filepath.Join(dir, n+"-*.zip"))
+				for _, z := range more {
+					read(z)
+				}
+			}
+		}
+	}
 	sizes := map[string]int{}
 	for _, r := range roms {
 		if e := r.end(); e > sizes[r.Region] {
@@ -368,6 +386,10 @@ func (s *Set) LoadZip(path string) (Regions, error) {
 	if len(missing) > 0 {
 		return nil, errors.New("the ROM set is missing " + strings.Join(missing, ", "))
 	}
+	extra := map[string]int{}
+	for _, r := range s.Extra {
+		extra[r.Region] = max(extra[r.Region], r.end())
+	}
 	for _, r := range s.Extra {
 		for _, n := range r.names() {
 			b := files[n]
@@ -378,7 +400,7 @@ func (s *Set) LoadZip(path string) (Regions, error) {
 			}
 			if len(b) == r.Size {
 				if rs[r.Region] == nil {
-					rs[r.Region] = make([]byte, r.end())
+					rs[r.Region] = make([]byte, extra[r.Region])
 				}
 				r.place(rs[r.Region], b)
 				break

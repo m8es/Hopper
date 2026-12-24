@@ -362,6 +362,15 @@ func TestCPS2KeyFinding(t *testing.T) {
 	if rs := load(p); rs["key"] != nil {
 		t.Errorf("no file: %X", rs["key"])
 	}
+	more := pack(map[string][]byte{"made.key": key})
+	if err := os.Rename(more, filepath.Join(dir, "made-tables.zip")); err != nil {
+		t.Fatal(err)
+	}
+	pack(map[string][]byte{"a.bin": {1, 2, 3, 4}})
+	if rs := load(p); !bytes.Equal(rs["key"], key) {
+		t.Errorf("in another zip: %X", rs["key"])
+	}
+	os.Remove(filepath.Join(dir, "made-tables.zip"))
 	if err := os.WriteFile(filepath.Join(dir, "made.key"), key, 0o644); err != nil {
 		t.Fatal(err)
 	}
