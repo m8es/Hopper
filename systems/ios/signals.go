@@ -1,6 +1,10 @@
 package ios
 
-import "leapemu/core/arm"
+import (
+	"time"
+
+	"leapemu/core/arm"
+)
 
 // Signals between threads, for Android apps: Mono's garbage collector
 // stops the world by signalling each thread (its handler notes where the
@@ -144,7 +148,8 @@ func registerSignals(m *Machine) {
 		t := m.curThread
 		if t == nil {
 			// (the main thread: the others run meanwhile)
-			for i := 0; len(m.mainSigs) == 0 && i < 20000 && m.Halt == ""; i++ {
+			var start time.Time
+			for i := 0; len(m.mainSigs) == 0 && !m.givesUp(i/10, &start); i++ {
 				m.mainWaits()
 				m.runThreads(100000)
 			}

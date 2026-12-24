@@ -107,7 +107,8 @@ func (m *Machine) mutexFree(p uint32) bool {
 // two threads in Mono's loader at once.)
 func (m *Machine) mainRetake(p uint32) {
 	me := uint32(mainThreadID)
-	for tries := 0; tries < 20000 && m.Halt == ""; tries++ {
+	var start time.Time
+	for tries := 0; !m.givesUp(tries/10, &start); tries++ {
 		w := m.r32(p)
 		switch owner := w >> 16 << 8; {
 		case owner == 0:
@@ -125,6 +126,29 @@ func (m *Machine) mainRetake(p uint32) {
 		m.runThreads(100000)
 	}
 	m.mutexTake(p, me) // (rather than hang)
+}
+
+// givesUp says whether a wait that has had tries turns since start has
+// gone on so long that nobody will end it. A turn is a millisecond of the
+// app's time on one processor; with helpers it ends whenever one of them
+// has finished a slice, so 2000 turns could pass in a few milliseconds
+// while a loader held the lock, and the main thread then took it from the
+// thread that was inside it (Blaze: Mono aborted, sooner the faster the
+// PC). Then what counts is how long it really took.
+func (m *Machine) givesUp(tries int, start *time.Time) bool {
+	if m.Halt != "" {
+		return true
+	}
+	if tries <= 2000 {
+		return false
+	}
+	if m.helper == nil {
+		return true
+	}
+	if start.IsZero() {
+		*start = time.Now()
+	}
+	return time.Since(*start) > 10*time.Second
 }
 
 func (m *Machine) curThreadID() uint32 {
@@ -543,6 +567,7 @@ func registerThreads(m *Machine) {
 	lockWord := func(m *Machine, try bool) {
 		p := m.Arg(0)
 		me := m.curThreadID()
+		var start time.Time
 		for tries := 0; ; tries++ {
 			w := m.r32(p)
 			switch owner := w >> 16 << 8; {
@@ -566,7 +591,7 @@ func registerThreads(m *Machine) {
 			if w&mxWaiters == 0 && !m.casWord(p, w, w|mxWaiters) {
 				continue
 			}
-			if tries > 2000 || m.Halt != "" {
+			if m.givesUp(tries, &start) {
 				m.Log("threads: thread %#x takes mutex %#x from %#x after waiting", me, p, w>>16<<8)
 				break
 			}
