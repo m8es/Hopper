@@ -49,7 +49,9 @@ type m2Cabinet struct {
 	analog   func(p *m2Panel) [4]uint8
 	highD    uint8 // port D's switches that are active high
 	swapTest bool  // the test and service switches are the other way round
-	gun      bool  // the analog inputs are guns: draw the crosshair
+	// eeprom is what a new cabinet's EEPROM holds, by word: calibration
+	// the game's own factory settings leave out.
+	eeprom map[int]uint16
 }
 
 // m2Panel is the cabinet's state.
@@ -129,18 +131,19 @@ func (p *m2Panel) drivePorts(in Input) (b, c, d uint8) {
 var m2Cabinets = map[string]*m2Cabinet{
 	"stcc": {move: (*m2Panel).drive, ports: (*m2Panel).drivePorts,
 		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.x, p.gas, p.brake, 0xFF} }},
+	// Over Rev's pedals read high when released.
 	"overrev": {move: (*m2Panel).drive, ports: (*m2Panel).drivePorts,
-		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.x, p.brake, p.gas, 0xFF} }},
+		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.x, ^p.gas, ^p.brake, 0xFF} }},
 
 	// Wave Runner: the handle bar and the ride's roll go together; the
-	// throttle lever is button 1; up and down pitch. Button 4 is the view.
+	// throttle lever is button 1, low when gripped; up and down pitch. Button 4 is the view.
 	// Port D bit 3 is the safety sensor, active high, clear when all is well.
 	"waverunr": {highD: 0x08,
 		move: func(p *m2Panel, in Input) {
 			p.levers(in)
-			p.gas = 0x80
+			p.gas = 0xFF
 			if in.P1&InB1 != 0 {
-				p.gas = 0xFF
+				p.gas = 0
 			}
 		},
 		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
@@ -148,7 +151,8 @@ var m2Cabinets = map[string]*m2Cabinet{
 		},
 		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.x, p.x, p.gas, p.y} }},
 
-	// Top Skater: left and right lean the board (curving), up and down
+	// Top Skater: left and right lean the board (curving, which reads high
+	// to the left), up and down
 	// turn it (slide); button 1 jumps with the front, 2 with the tail;
 	// 4 and 5 select left and right.
 	"topskatr": {move: (*m2Panel).levers,
@@ -156,7 +160,7 @@ var m2Cabinets = map[string]*m2Cabinet{
 			return m2Bit(in.P1&InB5 != 0, 4) | m2Bit(in.P1&InB1 != 0, 5) | m2Bit(in.P1&InStart != 0, 6) | m2Bit(in.P1&InB4 != 0, 7),
 				m2Bit(in.P1&InB2 != 0, 0), 0
 		},
-		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.x, p.y, 0xFF, 0xFF} }},
+		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{^p.x, p.y, 0xFF, 0xFF} }},
 
 	// Sega Water Ski: left and right slide, buttons 1 and 2 pitch left and
 	// right, up and down select and Start sets.
@@ -167,14 +171,18 @@ var m2Cabinets = map[string]*m2Cabinet{
 		},
 		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.x, 0xFF, 0xFF, 0xFF} }},
 
-	// Behind Enemy Lines: mounted guns read as analog inputs, a trigger and
-	// a missile button each.
-	"bel": {gun: true, swapTest: true,
+	// Behind Enemy Lines: mounted guns read as analog inputs (up reads
+	// high), a trigger and a missile button each; the game draws the sights.
+	// Their calibration (each axis's lowest reading, 0, then its range, 255)
+	// is set from the test menu on a real cabinet; the EEPROM keeps the
+	// settings twice.
+	"bel": {swapTest: true,
+		eeprom: map[int]uint16{11: 0x00FF, 12: 0, 13: 0xFF00, 11 + 32: 0x00FF, 12 + 32: 0, 13 + 32: 0xFF00},
 		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
 			return m2Bit(in.P1&InStart != 0, 4) | m2Bit(in.P2&InStart != 0, 5),
 				m2Bit(in.P1&InB1 != 0, 0) | m2Bit(in.P2&InB1 != 0, 1) | m2Bit(in.P1&InB2 != 0, 4) | m2Bit(in.P2&InB2 != 0, 5), 0
 		},
-		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.gunX, 0x80, p.gunY, 0x80} }},
+		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.gunX, 0x80, ^p.gunY, 0x80} }},
 }
 
 func init() {
@@ -190,6 +198,9 @@ func init() {
 				g := gm.(*model2)
 				g.cab = cab
 				g.keepNV = true
+				for i, w := range cab.eeprom {
+					g.eeprom.Mem[i] = w
+				}
 				g.net = &m2net{ram: make([]byte, 0x4000)}
 				g.fb = make([]byte, 0x100000)
 				g.panel = m2Panel{x: 0x80, y: 0x80, gunX: 0x80, gunY: 0x80}

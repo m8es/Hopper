@@ -163,7 +163,7 @@ func TestM2Cabinets(t *testing.T) {
 		t.Errorf("stcc with the EEPROM: %02X", b)
 	}
 
-	g = fakeM2(t, "overrev") // the pedals the other way round
+	g = fakeM2(t, "overrev") // its pedals read high when released
 	hold(g, Input{Stick: true, StickX: 32767, StickY: -32768})
 	if v := analog(g); v != [4]uint8{0xFF, 0xFF, 0, 0xFF} {
 		t.Errorf("overrev: %02X", v)
@@ -177,7 +177,7 @@ func TestM2Cabinets(t *testing.T) {
 	if c, d := g.Read8(io+4), g.Read8(io+6); c != 0xFE || d != 0xF7 {
 		t.Errorf("waverunr: %02X %02X", c, d)
 	}
-	if v := analog(g); v != [4]uint8{0xFF, 0xFF, 0xFF, 0xFF} {
+	if v := analog(g); v != [4]uint8{0xFF, 0xFF, 0, 0xFF} { // the lever reads low when gripped
 		t.Errorf("waverunr: %02X", v)
 	}
 
@@ -186,8 +186,17 @@ func TestM2Cabinets(t *testing.T) {
 	if b, c := g.Read8(io+2), g.Read8(io+4); b != 0x5F || c != 0xFE {
 		t.Errorf("topskatr: %02X %02X", b, c)
 	}
-	if v := analog(g); v != [4]uint8{0, 0x80, 0xFF, 0xFF} {
+	if v := analog(g); v != [4]uint8{0xFF, 0x80, 0xFF, 0xFF} { // high to the left
 		t.Errorf("topskatr: %02X", v)
+	}
+
+	g = fakeM2(t, "bel")
+	if g.eeprom.Mem[12] != 0 || g.eeprom.Mem[13] != 0xFF00 {
+		t.Error("bel: the guns aren't calibrated")
+	}
+	hold(g, Input{Stick: true, StickX: 32767, StickY: 32767})
+	if v := analog(g); v[0] < 0xFE || v[1] != 0x80 || v[2] < 0xFE || v[3] != 0x80 {
+		t.Errorf("bel: %02X", v)
 	}
 
 	// what the board keeps with the power off comes back
