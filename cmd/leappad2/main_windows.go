@@ -376,7 +376,6 @@ func openPlay(title string) {
 		return
 	}
 	hwndPlay = h
-	app.PlayOpen = true
 	playSurf = surface{forceDraw: true}
 	var cr rect
 	pGetClientRect.Call(h, uintptr(unsafe.Pointer(&cr)))
@@ -385,6 +384,7 @@ func openPlay(title string) {
 	}
 	pSetTimer.Call(h, 1, 16, 0)
 	pSetForegroundWnd.Call(h)
+	app.PlayOpened()
 }
 
 func closePlay() {

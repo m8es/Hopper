@@ -48,10 +48,12 @@ var (
 )
 
 type Settings struct {
-	Fill   bool `json:"fillWindow"`
-	Filter int  `json:"filter"`
-	Effect int  `json:"effect"` // screen effect: off, LCD grid, scanlines
-	Rotate int  `json:"rotate"` // quarter turns clockwise for the tablet's menus
+	Fill bool `json:"fillWindow"`
+	// StartFullscreen opens the play window in full screen
+	StartFullscreen bool `json:"startFullscreen"`
+	Filter          int  `json:"filter"`
+	Effect          int  `json:"effect"` // screen effect: off, LCD grid, scanlines
+	Rotate          int  `json:"rotate"` // quarter turns clockwise for the tablet's menus
 	// Games are drawn the other way up from the tablet's menus; this is the
 	// turn used while one runs (see viewRot).
 	GameRotate int `json:"rotateGames"`
@@ -470,6 +472,24 @@ func (a *App) PowerOff() {
 func (a *App) PlayClosed() {
 	a.PlayOpen = false
 	a.endSession()
+}
+
+// PlayOpened is called by the platform when it has made a new play window
+// (not when it brings an open one forward): it goes to full screen if the
+// player wants games to start there.
+func (a *App) PlayOpened() {
+	a.PlayOpen = true
+	if !a.Set.StartFullscreen || a.Fullscreen {
+		return
+	}
+	a.toggleFS()
+	if a.Fullscreen && a.noteLive() {
+		// the console's keys are in the toast: the hint stays as long, and
+		// DrawPlay shows both
+		if end := a.noteAt.Add(a.noteTime() - 3*time.Second); end.After(a.fsHintAt) {
+			a.fsHintAt = end
+		}
+	}
 }
 
 // Launch turns a system on in the play window, with the named cartridge
@@ -1486,7 +1506,7 @@ func (a *App) Stamp() uint64 {
 			mix(11)
 		}
 	}
-	for _, b := range []bool{a.Sess != nil, a.Set.Fill, a.Set.Shell, a.Set.Turbo, a.Set.Mute, a.Set.TiltFlipX, a.Set.TiltFlipY, a.fwOK, a.Set.NoAutoGame, a.Set.KeepNag, a.Set.OneRotate, a.gameView(),
+	for _, b := range []bool{a.Sess != nil, a.Set.Fill, a.Set.StartFullscreen, a.Set.Shell, a.Set.Turbo, a.Set.Mute, a.Set.TiltFlipX, a.Set.TiltFlipY, a.fwOK, a.Set.NoAutoGame, a.Set.KeepNag, a.Set.OneRotate, a.gameView(),
 		a.noteLive()} {
 		h <<= 1
 		if b {
@@ -1682,10 +1702,11 @@ func (a *App) Draw(c *Canvas) {
 		a.drawScrolled(c, rail, &a.pgScroll[a.page], func(pc *Canvas) { a.drawBooks(pc, x0, y0, w0) })
 	}
 	a.drawTip(c, rail)
-	a.drawToast(c, rail)
+	a.drawToast(c, rail, 0)
 }
 
-func (a *App) drawToast(c *Canvas, left int) {
+// drawToast draws the toast right of left, lift above its usual place.
+func (a *App) drawToast(c *Canvas, left, lift int) {
 	if !a.noteLive() {
 		return
 	}
@@ -1700,24 +1721,26 @@ func (a *App) drawToast(c *Canvas, left int) {
 	lh := a.F.Body.Height() + a.px(3)
 	th := a.px(40) - a.F.Body.Height() + lh*len(lines) - a.px(3)
 	tx := left + (c.W-left-tw)/2
-	ty := c.H - a.px(24) - th
+	ty := c.H - a.px(24) - th - lift
 	c.Outline(tx, ty, tw, th, min(a.px(20), th/2), 1, cLine, cToast)
 	for i, l := range lines {
 		c.Text(a.F.Body, tx+a.px(20), ty+(a.px(40)-a.F.Body.Height())/2+i*lh, l, 0xFFFFFF)
 	}
 }
 
-// noteLive reports whether the toast is still showing: four seconds, and
-// longer for a long message so that it can be read.
-func (a *App) noteLive() bool {
-	if a.note == "" {
-		return false
-	}
+// noteTime is how long the toast shows: four seconds, and longer for a long
+// message so that it can be read.
+func (a *App) noteTime() time.Duration {
 	d := 4 * time.Second
 	if long := time.Duration(len(a.note)) * 60 * time.Millisecond; long > d {
 		d = long
 	}
-	return time.Since(a.noteAt) < d
+	return d
+}
+
+// noteLive reports whether the toast is still showing.
+func (a *App) noteLive() bool {
+	return a.note != "" && time.Since(a.noteAt) < a.noteTime()
 }
 
 // DrawPlay draws the play window: the tablet's picture and its control bar,
@@ -1752,12 +1775,13 @@ func (a *App) DrawPlay(c *Canvas) {
 			tw := a.F.Body.Width(msg) + a.px(40)
 			c.RoundRect((c.W-tw)/2, c.H-a.px(72), tw, a.px(40), a.px(20), cToast)
 			c.Text(a.F.Body, (c.W-tw)/2+a.px(20), c.H-a.px(72)+(a.px(40)-a.F.Body.Height())/2, msg, 0xFFFFFF)
+			a.drawToast(c, 0, a.px(60))
 		}
 		return
 	}
 	c.Fill(0, 0, c.W, c.H, cPaper)
 	a.drawPlay(c, 0, 0, c.W, c.H)
-	a.drawToast(c, 0)
+	a.drawToast(c, 0, 0)
 }
 
 func (a *App) heading(c *Canvas, x, y, w int, title, sub string) int {
@@ -2229,6 +2253,7 @@ func (a *App) drawEnh(c *Canvas, x, y, w int) {
 	x2 := x + half + a.px(24)
 	a.choice(c, x, y, half, "Turn menus", "Sign-in and home screens.", []string{"0°", "90°", "180°", "270°"}, a.Set.Rotate, func(i int) { a.Set.Rotate = i; a.save() })
 	y += a.choice(c, x2, y, half, "Turn games", "Hopper switches by itself.", []string{"0°", "90°", "180°", "270°"}, a.Set.GameRotate, func(i int) { a.Set.GameRotate = i; a.save() })
+	y += a.toggle(c, x, y, w, "Start in Fullscreen", "Games open in full screen. Esc goes back to a window.", a.Set.StartFullscreen, func() { a.Set.StartFullscreen = !a.Set.StartFullscreen; a.save() })
 	y0 := y
 	y += a.toggle(c, x, y, half, "Fill the window", "Make the picture as large as the window allows.", a.Set.Fill, func() { a.Set.Fill = !a.Set.Fill; a.save() })
 	y += a.toggle(c, x, y, half, "Show the tablet's shell", "Draw the tablet's body around the picture.", a.Set.Shell, func() { a.Set.Shell = !a.Set.Shell; a.save() })
