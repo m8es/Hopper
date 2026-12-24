@@ -374,3 +374,15 @@ func TestCPS2KeyFinding(t *testing.T) {
 		t.Errorf("without a key: %v", err)
 	}
 }
+
+// A table is named after its chip, and undoes the cipher word by word.
+func TestCPS2Table(t *testing.T) {
+	if n := cps2TableNames("sfxe.03c|sfxe-03.3c"); n != "sfxex.03c|sfxe-03x.3c" {
+		t.Error(n)
+	}
+	rom := []uint16{0x1234, 0x5678, 0x9ABC}
+	code := cps2Table(rom, []byte{0x00, 0xFF, 0x10, 0x01})
+	if code[0] != 0x12CB || code[1] != 0x4679 || code[2] != 0x9ABC || rom[0] != 0x1234 {
+		t.Errorf("%04X from %04X", code, rom)
+	}
+}

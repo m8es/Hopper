@@ -1,6 +1,10 @@
 package arcade
 
-import "errors"
+import (
+	"encoding/binary"
+	"errors"
+	"strings"
+)
 
 // The CPS-2's encryption. The program ROMs hold words encrypted with a key
 // of 64 bits that a battery keeps in the board; the processor gets them
@@ -122,4 +126,25 @@ func cps2KeyFile(b []byte) (key [2]uint32, limit uint32) {
 		return key, 0
 	}
 	return [2]uint32{w[0]<<16 | w[1], w[2]<<16 | w[3]}, (^w[9]&0x3FF)<<14 + 0x4000
+}
+
+// Before the cipher was understood, sets came with a table for each program
+// chip: what to XOR each word with to have it as the processor runs it. It
+// is named like the chip, with an x more: sfxex.03c for sfxe.03c.
+
+func cps2TableNames(chip string) string {
+	l := strings.Split(chip, "|")
+	for i, n := range l {
+		a, b, _ := strings.Cut(n, ".")
+		l[i] = a + "x." + b
+	}
+	return strings.Join(l, "|")
+}
+
+func cps2Table(rom []uint16, table []byte) []uint16 {
+	code := append([]uint16(nil), rom...)
+	for i := range min(len(code), len(table)/2) {
+		code[i] ^= binary.BigEndian.Uint16(table[2*i:])
+	}
+	return code
 }

@@ -81,6 +81,16 @@ func cps1(s *Set, k cpsKind, roms ...[]ROM) { cpsRegister(s, k, "CPS-1", roms) }
 func cps2(s *Set, k cpsKind, roms ...[]ROM) {
 	k.flags |= cpsTwo
 	k.b, k.mapper, k.hz = cpsB21DEF, cpsPalCps2, cps2Hz
+	if k.flags&cpsDead == 0 { // or a table for each program chip, instead of the key
+		for _, l := range roms {
+			for _, r := range l {
+				if r.Region == "maincpu" {
+					r.Name, r.Region = cps2TableNames(r.Name), "table"
+					s.Extra = append(s.Extra, r)
+				}
+			}
+		}
+	}
 	cpsRegister(s, k, "CPS-2", roms)
 }
 
@@ -205,11 +215,15 @@ func newCPS(rs Regions, dips uint32, k *cpsKind) (Game, error) {
 	}
 	if g.two {
 		if k.flags&cpsDead == 0 {
-			if len(rs["key"]) != 20 {
+			switch {
+			case len(rs["key"]) == 20:
+				key, limit := cps2KeyFile(rs["key"])
+				g.code = cps2Decrypt(g.prog, key, limit)
+			case rs["table"] != nil:
+				g.code = cps2Table(g.prog, rs["table"])
+			default:
 				return nil, errNoKey
 			}
-			key, limit := cps2KeyFile(rs["key"])
-			g.code = cps2Decrypt(g.prog, key, limit)
 			g.cpu.Code = func(a uint32) uint16 {
 				if i := int(a >> 1); i < len(g.code) {
 					return g.code[i]
