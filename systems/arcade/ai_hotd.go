@@ -20,7 +20,8 @@ const (
 
 // hotdWeak are the parts to shoot of the bosses, whose heads take no harm.
 var hotdWeak = map[uint32]bool{
-	0xAB9D52: true, // Chariot's chest
+	0xAB9D52: true,                 // Chariot's chest
+	0xE04EF2: true, 0xE01D60: true, // the Hermit's (the spider's) face and body
 }
 
 type aiHotdPlayer struct {
@@ -218,8 +219,22 @@ func (a *aiHotdPlayer) Input() Input {
 	if danger > 50 { // time enough for the zombies first
 		far, flying, part = flying, false, 0
 	}
+	if !flying { // a boss that isn't put together like a person
+		for i := range g.geo.objs {
+			o := &g.geo.objs[i]
+			if !hotdWeak[o.model] || o.pos[2] <= 0 {
+				continue
+			}
+			x0, y0, x1, y1 := g.screenBox(o)
+			x, y := (x0+x1)/2, (y0+y1)/2
+			if x > 12 && x < m2W-12 && y > 12 && y < m2H-12 {
+				part, who, bx, by, bz = o.model, o.model, x, y, 0
+				break
+			}
+		}
+	}
 	for i := range cs {
-		if flying {
+		if flying || part != 0 && bz == 0 {
 			break
 		}
 		c := &cs[i]
