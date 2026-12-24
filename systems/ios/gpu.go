@@ -26,6 +26,8 @@ type gpuAttr struct {
 	on, client      bool
 	size, typ, norm uint32
 	stride, ptr     uint32
+	buf             uint32 // the buffer it reads from
+	lost            bool   // which has been deleted since
 }
 
 type gpuState struct {
@@ -679,6 +681,11 @@ func (m *Machine) registerGPU() {
 			if s.arrayBuf == id {
 				s.arrayBuf = 0
 			}
+			for j := range s.attr {
+				if a := &s.attr[j]; id != 0 && a.buf == id {
+					a.lost = true
+				}
+			}
 			if s.elemBuf == id {
 				s.elemBuf = 0
 			}
@@ -698,6 +705,18 @@ func (m *Machine) registerGPU() {
 			s.elems[s.elemBuf] = b
 		}
 		s.call("glBufferData", "ilpi", uintptr(target), sx(size), m.hostPtr(data), uintptr(m.Arg(3)))
+		// Unity remembers which buffer an array was pointed at by its number
+		// alone. The number of a deleted buffer can come back for a new one:
+		// then Unity doesn't point the array again and expects it to read the
+		// new one, where the card has let go of the old.
+		if target == 0x8892 && s.arrayBuf != 0 && m.Android != nil {
+			for i := range s.attr {
+				if a := &s.attr[i]; a.lost && !a.client && a.buf == s.arrayBuf {
+					a.lost = false
+					s.call("glVertexAttribPointer", "iiiiil", uintptr(i), uintptr(a.size), uintptr(a.typ), uintptr(a.norm), uintptr(a.stride), uintptr(a.ptr))
+				}
+			}
+		}
 	})
 	reg("glBufferSubData", func(m *Machine) {
 		target, off, size, data := m.Arg(0), m.Arg(1), m.Arg(2), m.Arg(3)
@@ -731,6 +750,7 @@ func (m *Machine) registerGPU() {
 		a := &s.attr[i]
 		a.size, a.typ, a.norm, a.stride, a.ptr = size, typ, norm, stride, ptr
 		a.client = s.arrayBuf == 0
+		a.buf, a.lost = s.arrayBuf, false
 		if a.client {
 			return // sent when drawn
 		}
