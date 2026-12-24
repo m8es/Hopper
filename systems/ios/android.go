@@ -593,7 +593,7 @@ func (m *Machine) linuxSyscall(c *arm.CPU) {
 		m.codeWritten(c.R[0], c.R[1])
 		c.R[0] = 0
 	case 224: // gettid
-		c.R[0] = 1000 + m.curThreadID()
+		c.R[0] = tidBase + m.curThreadID()
 	case 20: // getpid
 		c.R[0] = androidPID
 	default:

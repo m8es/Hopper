@@ -8,7 +8,8 @@ import "leapemu/core/arm"
 // until a second signal lets it go on). A signal for another thread waits
 // until that thread next runs; it then runs the handler on its own stack,
 // above a Linux signal frame holding its registers, and carries on from
-// the registers in that frame when the handler returns.
+// the registers in that frame when the handler returns. The main thread's
+// handler runs at its next system call, or while it waits in one.
 
 // sigAction is a handler set with sigaction.
 type sigAction struct {
@@ -20,6 +21,9 @@ const (
 	saSiginfo = 4
 	sigIgn    = 1
 )
+
+// tidBase is what a thread's kernel number (gettid) has over its handle.
+const tidBase = 1000
 
 // sigFrame is a thread's state while a handler runs.
 type sigFrame struct {
@@ -87,36 +91,44 @@ func registerSignals(m *Machine) {
 		s := m.Arg(1) - 1
 		m.Ret(b2u(s < 64 && m.r32(m.Arg(0)+s/32*4)&(1<<(s%32)) != 0))
 	})
-	reg("_pthread_kill", func(m *Machine) {
-		id, sig := m.Arg(0), m.Arg(1)
+	// kill sends thread id a signal; the result is 0 or an errno.
+	kill := func(m *Machine, id, sig uint32) uint32 {
 		if sig == 0 {
-			m.Ret(0) // "is it alive?"
-			return
+			return 0 // "is it alive?"
 		}
 		a := acts[sig]
 		if a.handler <= sigIgn {
-			m.Ret(0)
-			return
+			return 0
 		}
 		if id == m.curThreadID() { // to itself: now
 			m.Call(a.handler, sig, 0, 0)
-			m.Ret(0)
-			return
+			return 0
+		}
+		if id == mainThreadID {
+			m.mainSigs = append(m.mainSigs, sig)
+			return 0
 		}
 		for _, t := range m.threads {
 			if t.id == id && !t.done {
 				t.sigPending = append(t.sigPending, sig)
 				m.kickHelper()
-				m.Ret(0)
-				return
+				return 0
 			}
 		}
-		if id == mainThreadID {
-			m.logOnce("android: a signal for the main thread is not delivered")
+		return 3 // ESRCH
+	}
+	reg("_pthread_kill", func(m *Machine) { m.Ret(kill(m, m.Arg(0), m.Arg(1))) })
+	// tkill names the thread by the kernel's number for it (gettid): the
+	// one Mono's collector uses. A thread it does not reach is not
+	// stopped, and what only its stack holds is taken for garbage.
+	reg("_tkill", func(m *Machine) {
+		if e := kill(m, m.Arg(0)-tidBase, m.Arg(1)); e != 0 {
+			m.w32(m.errnoP, e)
+			m.Ret(^uint32(0))
+			return
 		}
-		m.Ret(3) // ESRCH
+		m.Ret(0)
 	})
-	reg("_tkill", m.importFn("_pthread_kill"))
 	reg("_raise", func(m *Machine) {
 		sig := m.Arg(0)
 		if a := acts[sig]; a.handler > sigIgn {
@@ -131,7 +143,19 @@ func registerSignals(m *Machine) {
 	reg("_sigsuspend", func(m *Machine) {
 		t := m.curThread
 		if t == nil {
-			m.w32(m.errnoP, 4)
+			// (the main thread: the others run meanwhile)
+			for i := 0; len(m.mainSigs) == 0 && i < 20000 && m.Halt == ""; i++ {
+				m.mainWaits()
+				m.runThreads(100000)
+			}
+			if len(m.mainSigs) > 0 {
+				sig := m.mainSigs[0]
+				m.mainSigs = m.mainSigs[1:]
+				if a := acts[sig]; a.handler > sigIgn {
+					m.Call(a.handler, sig, 0, 0)
+				}
+			}
+			m.w32(m.errnoP, 4) // EINTR
 			m.Ret(^uint32(0))
 			return
 		}
@@ -171,6 +195,33 @@ func registerSignals(m *Machine) {
 		c.Restore(ctx)
 		c.D, c.FPSCR = f.d, f.fpscr
 	})
+}
+
+// deliverMainSignal runs the main thread's handler for its first pending
+// signal, on its own stack with its registers above, where a collector
+// looks for what they point at.
+func (m *Machine) deliverMainSignal() {
+	if len(m.mainSigs) == 0 || m.inMainSig || m.curThread != nil {
+		return
+	}
+	sig := m.mainSigs[0]
+	m.mainSigs = m.mainSigs[1:]
+	a := m.sigActs[sig]
+	if a.handler <= sigIgn {
+		return
+	}
+	m.inMainSig = true
+	c := m.CPU
+	ctx, d, fpscr := c.Save(), c.D, c.FPSCR
+	c.R[13] = (c.R[13] - 64) &^ 7
+	for i, r := range ctx.R {
+		m.w32(c.R[13]+uint32(i)*4, r)
+	}
+	m.Call(a.handler, sig, 0, 0)
+	halted := c.Halted
+	c.Restore(ctx)
+	c.D, c.FPSCR, c.Halted = d, fpscr, halted
+	m.inMainSig = false
 }
 
 // deliverSignal starts thread t's handler for its first pending signal,

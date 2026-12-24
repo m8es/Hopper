@@ -91,10 +91,13 @@ type Machine struct {
 	glWrap         bool      // GL calls registered from now on draw the queue first
 	egl            *eglState // Android's EGL (egl.go)
 	sigActs        map[uint32]sigAction
+	mainSigs       []uint32 // signals waiting for the main thread
+	inMainSig      bool     // it is in a handler for one
 	segvFrames     []uint32 // the frames of SIGSEGV handlers running (androidsegv.go), innermost last
 	javaQueue      []func() // Java work posted to other threads (android_java.go)
 	inJavaQueue    bool
 	activity       uint32  // the activity object's handle
+	dpadHeld       [4]bool // D-pad buttons a controller's stick stands in for (see leanStick)
 	frameCallbacks []*jobj // Choreographer frame callbacks waiting for the next frame
 	Exe            *MachO
 	Log            func(format string, a ...any)
@@ -445,6 +448,7 @@ func (m *Machine) svc(c *arm.CPU, imm uint32) {
 		m.stop(fmt.Sprintf("stray SVC #%d at %#x", imm, c.R[15]))
 		return
 	}
+	m.deliverMainSignal()
 	s := &m.imports[imm-1]
 	s.n++
 	if m.Trace {
@@ -558,6 +562,7 @@ func (m *Machine) Call(fn uint32, args ...uint32) (uint32, uint32) {
 			// the main thread is busy (perhaps waiting on a worker in a
 			// loop): let the workers have a turn
 			m.runThreads(200000)
+			m.deliverMainSignal()
 		}
 		if m.depth > 200 {
 			m.stop("calls nested too deeply")
