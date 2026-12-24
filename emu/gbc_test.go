@@ -47,3 +47,32 @@ func TestGBC(t *testing.T) {
 		t.Errorf("the battery's memory wasn't kept: %v", err)
 	}
 }
+
+// The same cartridge in the original Game Boy.
+func TestGB(t *testing.T) {
+	b := make([]byte, 0x8000)
+	copy(b[0x100:], []byte{0x00, 0xC3, 0x50, 0x01, 0xCE, 0xED, 0x66, 0x66, 0xCC, 0x0D, 0x00, 0x0B})
+	copy(b[0x150:], []byte{0x18, 0xFE})
+	dir := t.TempDir()
+	for _, c := range []struct {
+		name  string
+		color byte
+		ok    bool
+	}{{"old.gb", 0, true}, {"both.gb", 0x80, true}, {"only.gb", 0xC0, false}, {"other.gbc", 0x80, false}} {
+		b[0x143] = c.color
+		p := filepath.Join(dir, c.name)
+		os.WriteFile(p, b, 0o644)
+		if got := GBCartOK(p); got != c.ok {
+			t.Errorf("%s: taken %v, want %v", c.name, got, c.ok)
+		}
+	}
+	s, err := StartGB(dir, filepath.Join(dir, "both.gb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	if !s.IsGBC() || !s.IsOriginalGB() {
+		t.Error("not an original Game Boy")
+	}
+	s.GBGreen(true)
+}

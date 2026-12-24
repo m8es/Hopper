@@ -52,6 +52,13 @@ func (m *Machine) apuReset() {
 	for i := 0x20; i < 0x30; i += 2 {
 		a.Reg[i+1] = 0xFF
 	}
+	if !m.Color {
+		copy(a.Reg[0x20:], firstWave[:])
+		// the first channel has just played the start-up program's chime,
+		// and some games go on with its settings (Wheel of Fortune)
+		a.Reg[0], a.Reg[1], a.Reg[2] = 0x80, 0xBF, 0xF3
+		a.Ch[0] = Channel{On: true, DAC: true, Freq: 0x7C1, Timer: 1, Len: 1}
+	}
 }
 
 // unread are the bits that always read as 1.
@@ -81,6 +88,9 @@ func (m *Machine) apuRead(at uint16) byte {
 	r := at - 0xFF10
 	if r >= 0x20 {
 		if c := &a.Ch[2]; c.On {
+			if !m.Color && !a.waveOpen() {
+				return 0xFF
+			}
 			return a.Reg[0x20+c.Pos>>1&15]
 		}
 		return a.Reg[r]
@@ -94,6 +104,9 @@ func (m *Machine) apuWrite(at uint16, v byte) {
 	r := at - 0xFF10
 	if r >= 0x20 {
 		if c := &a.Ch[2]; c.On {
+			if !m.Color && !a.waveOpen() {
+				return
+			}
 			r = 0x20 + uint16(c.Pos>>1&15)
 		}
 		a.Reg[r] = v
@@ -118,6 +131,13 @@ func (m *Machine) apuWrite(at uint16, v byte) {
 		return
 	}
 	if !a.On {
+		if n := r / 5; !m.Color && r%5 == 1 && n < 4 { // the original still takes the lengths
+			if n == 2 {
+				a.Ch[n].Len = 256 - uint16(v)
+			} else {
+				a.Ch[n].Len = 64 - uint16(v&63)
+			}
+		}
 		return
 	}
 	old := a.Reg[r]
@@ -145,6 +165,9 @@ func (m *Machine) apuWrite(at uint16, v byte) {
 		}
 	case 2:
 		if n != 2 {
+			if !m.Color && c.On {
+				c.nudge(old, v)
+			}
 			if c.DAC = v&0xF8 != 0; !c.DAC {
 				c.On = false
 			}
@@ -161,6 +184,9 @@ func (m *Machine) apuWrite(at uint16, v byte) {
 			}
 		}
 		if v&0x80 != 0 {
+			if n == 2 && !m.Color {
+				a.waveClash()
+			}
 			a.trigger(int(n))
 		}
 	}
@@ -378,14 +404,16 @@ func (m *Machine) apuSync() {
 // doesn't change taken out as the console's capacitors do.
 func (m *Machine) sample() {
 	a := &m.APU
-	n := ClockHz / AudioRate
-	if a.Phase >= AudioRate { // 131.072 clocks a sample
-		a.Phase -= AudioRate
-		n++
+	// The sample that ends here was a clock longer than most if the last call
+	// made it so, which leaves the phase this low. Without this a channel at
+	// rest gives a spike there, 2300 a second: a faint whistle.
+	long := float64(ClockHz / AudioRate)
+	if a.Phase < 2*(ClockHz%AudioRate) {
+		long++
 	}
 	v := a.Reg[0x14]
-	l := float64(a.SumL) / float64(ClockHz/AudioRate) * float64(v>>4&7+1)
-	r := float64(a.SumR) / float64(ClockHz/AudioRate) * float64(v&7+1)
+	l := float64(a.SumL) / long * float64(v>>4&7+1)
+	r := float64(a.SumR) / long * float64(v&7+1)
 	a.SumL, a.SumR = 0, 0
 	const keep = 0.9987 // a cut at about 7 Hz
 	outL, outR := l-a.CapL, r-a.CapR
@@ -393,6 +421,11 @@ func (m *Machine) sample() {
 	a.CapR += outR * (1 - keep)
 	const loud = 32767.0 / (4 * 15 * 8) * 0.6
 	m.samples = append(m.samples, clip(outL*loud), clip(outR*loud))
+	n := ClockHz / AudioRate
+	if a.Phase >= AudioRate { // 131.072 clocks a sample
+		a.Phase -= AudioRate
+		n++
+	}
 	a.Phase += ClockHz % AudioRate
 	a.SmpAt += uint64(n)
 }

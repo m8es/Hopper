@@ -36,6 +36,7 @@ type coreState struct {
 	yielded     bool
 	inThreadRun bool
 	parkNow     bool
+	errnoP      uint32
 }
 
 // helperCore is the helper processors (one or more) and what they share
@@ -111,11 +112,13 @@ func signal(ch chan struct{}) {
 func (m *Machine) saveCore(st *coreState) {
 	st.cpu, st.curThread, st.mainSaved, st.retDone = m.CPU, m.curThread, m.mainSaved, m.retDone
 	st.depth, st.threadDepth, st.yielded, st.inThreadRun, st.parkNow = m.depth, m.threadDepth, m.yielded, m.inThreadRun, m.parkNow
+	st.errnoP = m.errnoP
 }
 
 func (m *Machine) loadCore(st *coreState) {
 	m.CPU, m.curThread, m.mainSaved, m.retDone = st.cpu, st.curThread, st.mainSaved, st.retDone
 	m.depth, m.threadDepth, m.yielded, m.inThreadRun, m.parkNow = st.depth, st.threadDepth, st.yielded, st.inThreadRun, st.parkNow
+	m.errnoP = st.errnoP
 }
 
 // mainCPU is the main thread's processor (the app's clock counts its

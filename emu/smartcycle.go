@@ -123,6 +123,10 @@ func StartSmartCycle(path, storageDir string) (*Session, error) {
 		gl, seen := m.GPULog, map[string]bool{}
 		var mu sync.Mutex
 		m.Log = func(format string, args ...any) {
+			if strings.HasPrefix(format, "ios: before the abort") || strings.HasPrefix(format, "ios: abort") || strings.HasPrefix(format, "ios:   on its stack") {
+				gl(strings.TrimPrefix(fmt.Sprintf(format, args...), "ios: ")) // why it stopped
+				return
+			}
 			if !strings.HasPrefix(format, "android: ") || len(args) == 0 || args[0] != "E" && args[0] != "F" {
 				return
 			}

@@ -477,6 +477,11 @@ func (a *App) scanList(old map[string]*game, beenaJP bool) ([]*game, map[string]
 							return false
 						}
 						g.readable = true
+					} else if sys.ID == "gb" {
+						if !emu.GBCartOK(p) {
+							return false
+						}
+						g.readable = true
 					} else if sys.ID == "gbc" {
 						if !emu.GBCCartOK(p) {
 							return false
@@ -1341,7 +1346,7 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = ok, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
-	case "ios", "smartcycle", "leapfrogapps", "innotabapps", "leappad1", "plugnplay", "telestory", "smartv", "n64", "pico", "nes", "snes", "gbc", "arcade":
+	case "ios", "smartcycle", "leapfrogapps", "innotabapps", "leappad1", "plugnplay", "telestory", "smartv", "n64", "pico", "nes", "snes", "gb", "gbc", "arcade":
 		return true // no firmware: Hopper supplies iOS itself; LeapPad books carry their own
 	case "vsmile", "vsmilemotion":
 		_, err := emu.FindVSmileBIOS(filepath.Join(a.Dir, "Firmware", sys.Folder))
@@ -1575,7 +1580,7 @@ func (a *App) hasExtraVersions(sysID string) bool {
 // consoleShape is the family a console's picture is drawn from.
 func consoleShape(id string) string {
 	switch id {
-	case "leapstergs", "explorer", "didj", "mobigo", "mobigo2", "pixter", "pixterclassic", "pixtermulti", "vreader":
+	case "gb", "gbc", "leapstergs", "explorer", "didj", "mobigo", "mobigo2", "pixter", "pixterclassic", "pixtermulti", "vreader":
 		return "handheld"
 	case "clickstart", "vsmile", "vsmilemotion", "vsmilebaby", "plugnplay", "smartv", "beena", "vflash", "telestory":
 		return "tv"

@@ -26,6 +26,9 @@ func (m *Machine) WriteState(w io.Writer) error {
 	for _, c := range m.Picture {
 		bw.Write([]byte{byte(c), byte(c >> 8)})
 	}
+	if err := binary.Write(bw, binary.LittleEndian, &m.More); err != nil {
+		return err
+	}
 	return bw.Flush()
 }
 
@@ -54,7 +57,11 @@ func (m *Machine) ReadState(r io.Reader) error {
 	if _, err := io.ReadFull(br, rest); err != nil {
 		return err
 	}
-	m.State = s
+	var more More
+	if err := binary.Read(br, binary.LittleEndian, &more); err != nil && err != io.EOF {
+		return err // none at all: a state from before there was more
+	}
+	m.State, m.More = s, more
 	rest = rest[copy(m.RAM, rest):]
 	for i := range m.Picture {
 		m.Picture[i] = uint16(rest[i*2]) | uint16(rest[i*2+1])<<8
