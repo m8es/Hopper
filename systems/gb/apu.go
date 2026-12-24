@@ -378,14 +378,16 @@ func (m *Machine) apuSync() {
 // doesn't change taken out as the console's capacitors do.
 func (m *Machine) sample() {
 	a := &m.APU
-	n := ClockHz / AudioRate
-	if a.Phase >= AudioRate { // 131.072 clocks a sample
-		a.Phase -= AudioRate
-		n++
+	// The sample that ends here was a clock longer than most if the last call
+	// made it so, which leaves the phase this low. Without this a channel at
+	// rest gives a spike there, 2300 a second: a faint whistle.
+	long := float64(ClockHz / AudioRate)
+	if a.Phase < 2*(ClockHz%AudioRate) {
+		long++
 	}
 	v := a.Reg[0x14]
-	l := float64(a.SumL) / float64(ClockHz/AudioRate) * float64(v>>4&7+1)
-	r := float64(a.SumR) / float64(ClockHz/AudioRate) * float64(v&7+1)
+	l := float64(a.SumL) / long * float64(v>>4&7+1)
+	r := float64(a.SumR) / long * float64(v&7+1)
 	a.SumL, a.SumR = 0, 0
 	const keep = 0.9987 // a cut at about 7 Hz
 	outL, outR := l-a.CapL, r-a.CapR
@@ -393,6 +395,11 @@ func (m *Machine) sample() {
 	a.CapR += outR * (1 - keep)
 	const loud = 32767.0 / (4 * 15 * 8) * 0.6
 	m.samples = append(m.samples, clip(outL*loud), clip(outR*loud))
+	n := ClockHz / AudioRate
+	if a.Phase >= AudioRate { // 131.072 clocks a sample
+		a.Phase -= AudioRate
+		n++
+	}
 	a.Phase += ClockHz % AudioRate
 	a.SmpAt += uint64(n)
 }
