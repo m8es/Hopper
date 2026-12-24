@@ -273,6 +273,10 @@ func (g *model2) geoObject(a, count uint32, bare bool) {
 	for i := uint32(0); i < count; i++ {
 		attr := g.geoWord(a)
 		a++
+		// How the next polygon links to this one is in bits 23-24. Bits 8-9,
+		// where the rasterizer has it, are a copy that some of Dead or
+		// Alive's models have wrong.
+		attr = attr&^0x300 | attr>>15&0x300
 		ge.push(attr & 0x3FFFF)
 		var nx, ny, nz float32
 		if !bare {

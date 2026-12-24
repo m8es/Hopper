@@ -225,6 +225,9 @@ func (g *model2) mem(a uint32) []byte {
 	case a >= 0x06000000 && a < 0x07000000:
 		return g.data[a-0x06000000+0x1000000:]
 	case a >= 0x11000000 && a < 0x11400000:
+		if g.sharc != nil { // 2B: each texture RAM shows up twice
+			a &^= 0x100000
+		}
 		return g.texR[a-0x11000000:]
 	case a >= 0x11400000 && a < 0x11410000:
 		return g.luma[a-0x11400000:]
@@ -298,11 +301,17 @@ func (g *model2) Write8(a uint32, v uint8) {
 
 // io32 reads the registers.
 func (g *model2) io32(a uint32) uint32 {
+	if a&^0xFFFF == 0x009C0000 && g.ctl == nil { // the UART again, with nothing after it
+		if a != 0x009C0000 {
+			return 0xFFFFFFFF
+		}
+		a = 0x01C80000
+	}
 	switch {
 	case a == 0x00E80000:
 		return g.irqSt
-	case a == 0x00E80004:
-		return g.irqEn
+	case a == 0x00E80004: // the enabled requests (every handler tests its bits here)
+		return g.irqSt & g.irqEn
 	case a >= 0x00F00000 && a < 0x00F00010:
 		t := g.timer[a>>2&3]
 		if t <= 0 { // run out: the 20-bit count has gone past 0
@@ -378,6 +387,12 @@ func (g *model2) io32(a uint32) uint32 {
 
 // ioW32 writes the registers (mask: the bytes written).
 func (g *model2) ioW32(a, v, mask uint32) {
+	if a&^0xFFFF == 0x009C0000 && g.ctl == nil {
+		if a != 0x009C0000 {
+			return
+		}
+		a = 0x01C80000
+	}
 	switch {
 	case a == 0x00E80000: // zero bits acknowledge
 		g.irqSt &= v | ^mask
@@ -778,15 +793,15 @@ func (g *model2) RunFrame(in Input) {
 		}
 		g.panel.gunX, g.panel.gunY = uint8(g.gunX*255), uint8(g.gunY*255)
 	}
-	if g.ctl != nil {
-		g.controlBoard()
-	}
 	per := m2Clock / 2 / 57
 	for i := 0; i < per; i += m2Slice {
 		for k := 0; k < m2Slice; k++ {
 			g.cpu.Step()
 		}
 		g.runCopro(m2Slice)
+		if g.ctl != nil {
+			g.ctl.run(2 * m2Slice)
+		}
 		if g.uartHold > 0 && g.cpu.Cycles >= g.uartHold {
 			g.uartHold = 0
 			g.soundIRQ()

@@ -144,7 +144,7 @@ func (c *CPU) exec(op uint64) {
 			c.call(a, delayed)
 			return
 		}
-		if f := cc & 0xF; f >= 9 && f <= 12 && c.PC-a < 2 {
+		if isFlag(cc) && c.PC-a < 2 {
 			c.spin = true // waiting for a flag, which the host changes
 		}
 		c.leave(op)

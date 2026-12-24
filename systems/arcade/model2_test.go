@@ -238,7 +238,7 @@ func TestM2Cabinets(t *testing.T) {
 	g = fakeM2(t, "rchase2")
 	hold(g, Input{Stick: true, StickX: -32768, StickY: 32767})
 	g.Write8(io+8, 0xB0) // the ride is asked
-	if v := analog(g); v[1] != 0xFF || v[3] != 0xFF || g.Read8(io+6) != 0xFB {
+	if v := analog(g); v[1] != 0xC2 || v[3] != 0xC5 || g.Read8(io+6) != 0xFB {
 		t.Errorf("rchase2: %02X, the ride %02X", v, g.Read8(io+6))
 	}
 
@@ -444,43 +444,62 @@ func TestM2TGP(t *testing.T) {
 	}
 }
 
-// The original Model 2's control board leaves the controls and the EEPROM
-// in memory it shares with the i960, and half the RAM is program ROM.
+// The original's control board: its Z80, here with a small program of its
+// own, puts the controls in the memory it shares with the i960.
 func TestM2ControlBoard(t *testing.T) {
 	const io = 0x01C00000
-	g := fakeM2(t, "daytona")
-	g.eeprom.Mem[1] = 0x1234
+	board := func(name string, at map[int][]byte) *model2 {
+		g := fakeM2(t, name)
+		for a, b := range at {
+			copy(g.ctl.rom[a:], b)
+		}
+		return g
+	}
+	loop := []byte{0x3E, 0x7E, 0x32, 0x08, 0x80} // port A an output, the rest inputs
+	for n := byte(1); n <= 2; n++ {              // ports B and C to bytes 0 and 1
+		loop = append(loop, 0x3A, n, 0x80, 0x32, 0x0A, 0x80, 0x3E, 0x6F+n, 0x32, 0x09, 0x80)
+	}
+	for n := byte(0); n <= 2; n++ { // inputs 0 to 2 of the converter, a bit at a time, to bytes 2 to 4
+		loop = append(loop, 0x32, n, 0xC0, 0x06, 8, 0x3A, 0, 0xC0, 0x1F, 0xCB, 0x11, 0x10, 0xF8,
+			0x79, 0x32, 0x0A, 0x80, 0x3E, 0x72+n, 0x32, 0x09, 0x80)
+	}
+	loop = append(loop, 0xC3, 0, 0)
+
+	g := board("daytona", map[int][]byte{0: loop})
 	in := Input{P1: InB1 | InB4 | InUp | InRight, Coin1: true}
 	for i := 0; i < 30; i++ {
 		g.RunFrame(in)
 	}
-	if v := g.Read32(io); v != 0x00FF00FF {
-		t.Errorf("wheel and gas: %08X", v)
-	}
-	// second gear (1), the second view button
-	if v := g.Read32(io + 0x10); v != 0x009F00BE {
-		t.Errorf("switches: %08X", v)
-	}
-	if v := g.Read32(io + 0x204); v != 0x00340012 { // the EEPROM's second word
-		t.Errorf("settings: %08X", v)
-	}
-	g.Write16(io+0x208, 0x5A) // kept as the EEPROM
-	g.RunFrame(Input{})
-	if g.eeprom.Mem[1] != 0x1234 || g.eeprom.Mem[2] != 0x5AFF {
-		t.Errorf("the EEPROM has %04X", g.eeprom.Mem[:4])
+	// a coin and the second view button, second gear (1); the wheel and gas
+	if v, w := g.Read32(io), g.Read32(io+4); v != 0x009F00BE || w != 0x00FF00FF {
+		t.Errorf("daytona: %08X %08X", v, w)
 	}
 	g.prog[0x20010] = 0x77
 	if g.Write8(0x00220010, 1); g.Read8(0x00220010) != 0x77 || g.Read32(0x00980004) != 0xFFFFFFFF {
 		t.Error("the program ROM isn't after the RAM")
 	}
 
-	g = fakeM2(t, "desert")
+	g = board("desert", map[int][]byte{0: loop})
 	g.RunFrame(Input{P1: InB2 | InB3 | InDown})
-	if v := g.Read32(io + 4); v&0xFF != 0xFF { // the brake
-		t.Errorf("desert: brake %08X", v)
+	if v, w := g.Read8(io+2), g.Read8(io+8); v != 0xDE || w != 0xFF { // reverse, the cannon; the brake
+		t.Errorf("desert: %02X %02X", v, w)
 	}
-	if v := g.Read8(io + 0x12); v != 0xDE { // reverse, the cannon
-		t.Errorf("desert: %02X", v)
+
+	// Virtua Cop's: a timer's interrupt copies where the gun points, once
+	// the gate array has its configuration.
+	g = board("vcop", map[int][]byte{
+		0: {0x01, 0, 0x14, 0x32, 0, 0x81, 0x0B, 0x78, 0xB1, 0x20, 0xF8, // 1400h bytes to 8100
+			0x31, 0, 0, 0x3E, 1, 0xED, 0x47, 0xED, 0x5E, // SP = 0, I = 1, IM 2
+			0x3E, 0x10, 0xD3, 0x10, 0x3E, 0xA7, 0xD3, 0x11, 0x3E, 10, 0xD3, 0x11, // vector 10h; channel 1 every 2560
+			0xFB, 0x76, 0x18, 0xFD}, // EI, HALT for ever
+		0x112: {0, 2},
+		0x200: {0x3A, 2, 0x81, 0x32, 0x0A, 0x80, 0x3E, 0x70, 0x32, 0x09, 0x80,
+			0x3A, 3, 0x81, 0x32, 0x0A, 0x80, 0x3E, 0x71, 0x32, 0x09, 0x80, 0xFB, 0xED, 0x4D}})
+	for i := 0; i < 3; i++ {
+		g.RunFrame(Input{Stick: true})
+	}
+	if v := g.Read32(io); v != 0x0001007D {
+		t.Errorf("vcop: %08X", v)
 	}
 }
 
