@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"leapemu/core/i960"
+	"leapemu/core/mb86233"
 	"leapemu/core/mb86235"
 	"leapemu/core/sharc"
 )
@@ -65,25 +66,26 @@ const (
 )
 
 type model2 struct {
-	cpu   *i960.CPU
-	copro *mb86235.CPU // Model 2C's geometry processor, or
-	sharc *sharc.CPU   // Model 2B's, or
-	tgp   *m2TGP       // Model 2A's
-	prog  []byte
-	data  []byte // 32 MB: the last 8 MB repeat the small data EPROMs
-	cdata []byte // the TGPx4's data ROM
-	poly  []byte // the polygon (model) ROMs
-	tex   []byte // the texture ROMs
-	ram   []byte // 0x00200000 (256 KB)
-	ram2  []byte // 0x00500000 (1 MB)
-	back  []byte // 0x01D00000 backup RAM
-	buf   []byte // 0x00900000 the geometry buffer (shared with the TGPx4)
-	tile  []byte // 0x01000000 the tile generator's memory
-	char  []byte // 0x01080000 its characters
-	pal   []byte // 0x01800000 palette
-	xlat  []byte // 0x01810000 colour tables
-	luma  []byte // 0x11400000
-	texR  []byte // 0x11000000 texture RAM (0 and 1)
+	cpu    *i960.CPU
+	copro  *mb86235.CPU // Model 2C's geometry processor, or
+	sharc  *sharc.CPU   // Model 2B's, or
+	tgp    *mb86233.CPU // Model 2A's and the original's
+	prog   []byte
+	data   []byte // 32 MB: the last 8 MB repeat the small data EPROMs
+	cdata  []byte // the TGPx4's data ROM
+	tgpBus *m2TGPBus
+	poly   []byte // the polygon (model) ROMs
+	tex    []byte // the texture ROMs
+	ram    []byte // 0x00200000 (256 KB)
+	ram2   []byte // 0x00500000 (1 MB)
+	back   []byte // 0x01D00000 backup RAM
+	buf    []byte // 0x00900000 the geometry buffer (shared with the TGPx4)
+	tile   []byte // 0x01000000 the tile generator's memory
+	char   []byte // 0x01080000 its characters
+	pal    []byte // 0x01800000 palette
+	xlat   []byte // 0x01810000 colour tables
+	luma   []byte // 0x11400000
+	texR   []byte // 0x11000000 texture RAM (0 and 1)
 
 	irqSt, irqEn uint32
 	timer        [4]int // remaining 25 MHz clocks (0: stopped)
@@ -348,6 +350,8 @@ func (g *model2) io32(a uint32) uint32 {
 	case a >= 0x01C00000 && a < 0x01C00020: // the I/O chip: a register in bytes 0 and 2
 		n := (a - 0x01C00000) / 2
 		return uint32(g.ioRead(n)) | uint32(g.ioRead(n+1))<<16
+	case a >= 0x12000000 && a < 0x12800000 && g.tgp != nil: // the texture RAMs, a word in four bytes
+		return uint32(binary.LittleEndian.Uint16(g.texR[a>>1&0x200000|a>>1&0xFFFFE:]))
 	case a >= 0x10400000 && a < 0x10600000 && g.cab != nil: // the polygons in the last list
 		return uint32(len(g.geo.polys))
 	case a >= 0x12800000 && a < 0x12820000 && g.cab != nil: // the luma tables again, a word in four bytes
@@ -417,7 +421,7 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		return
 	case a >= 0x00884000 && a < 0x00888000:
 		if g.coproCtl&0x80000000 != 0 && g.tgp != nil {
-			g.tgp.cpu.Prog[g.coproCnt&0xFFF] = v
+			g.tgp.Prog[g.coproCnt&0xFFF] = v
 			g.coproCnt++
 		} else if g.coproCtl&0x80000000 != 0 && g.sharc != nil {
 			g.sharc.HostDMA(uint32(g.coproCnt), v)
@@ -455,7 +459,7 @@ func (g *model2) ioW32(a, v, mask uint32) {
 			g.pushGeo(v&0x800FFFFF | fn<<23)
 		case a&0xF == 0:
 			r := v&0xFFFFF | fn<<23
-			if (a>>4)&0xC0 != 0 && fn == 1 {
+			if (a>>4)&0xC0 != 0 && fn&0xF == 1 {
 				r |= (a >> 10 & 3) << 29
 			}
 			g.pushGeo(r)
@@ -769,6 +773,9 @@ func (f *m2FIFOs) ClearOut()      { f.g.fifoOut = f.g.fifoOut[:0] }
 // --- running ---
 
 func (g *model2) RunFrame(in Input) {
+	if g.cab != nil && g.cab.boot != nil {
+		g.cab.boot(g.frames, &in)
+	}
 	g.in = in
 	g.aim(in)
 	if g.cab != nil {

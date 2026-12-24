@@ -84,7 +84,7 @@ func (g *model2) writeIOP(n, v uint32) {
 func (g *model2) haltCopro() {
 	switch {
 	case g.tgp != nil:
-		g.tgp.cpu.Halted = true
+		g.tgp.Halted = true
 	case g.sharc == nil:
 		g.copro.Halted = true
 	case !g.sharc.Halted:
@@ -96,8 +96,8 @@ func (g *model2) haltCopro() {
 func (g *model2) startCopro() {
 	switch {
 	case g.tgp != nil:
-		g.tgp.cpu.Reset()
-		g.tgp.cpu.Halted = false
+		g.tgp.Reset()
+		g.tgp.Halted = false
 	case g.sharc != nil:
 		g.sharc.Halted = false
 	default:
@@ -113,7 +113,7 @@ func (g *model2) runCopro(n int) int {
 		return g.sharc.Run(n * (m2SharcClock / 1000) / (m2Clock / 2 / 1000))
 	}
 	if g.tgp != nil {
-		return g.tgp.cpu.Run(n * (m2TGPClock / 1000) / (m2Clock / 2 / 1000))
+		return g.tgp.Run(n * (m2TGPClock / 1000) / (m2Clock / 2 / 1000))
 	}
 	if g.copro.Halted {
 		return 0

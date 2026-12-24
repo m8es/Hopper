@@ -3,166 +3,144 @@ package arcade
 import (
 	"encoding/binary"
 
-	"leapemu/core/mb86234"
+	"leapemu/core/mb86233"
 )
 
-// Model 2A: Fujitsu's MB86234 "TGP" as the geometry processor, with tables
-// of sines, arc tangents, reciprocals and reciprocal square roots in ROM
-// that logic beside it looks up.
+// The Model 2A's (and first Model 2's) coprocessor: Fujitsu's TGP, with
+// its FIFOs, a banked window on the board's memories, and Sega's lookup
+// tables for sine, arc tangent, 1/x and 1/sqrt(x) in ROM.
 
-const m2TGPClock = 16000000
+const m2TGPClock = 50000000 / 3 // instructions a second
 
+// m2TGPTables are the ROMs that hold those tables.
 var m2TGPTables = []ROM{
 	{Name: "opr-14742a.45", Size: 0x20000, Region: "tables", Stride: 4, Chunk: 2},
 	{Name: "opr-14743a.46", Size: 0x20000, Region: "tables", Offset: 2, Stride: 4, Chunk: 2},
 }
 
-// m2TGP is the MB86234 and that logic.
-type m2TGP struct {
-	cpu    *mb86234.CPU
-	tables []byte
-
-	bank         uint32 // the top bits of the external address
-	angle        uint32
-	atan         [4]uint32
-	inv, invSqrt uint32
-}
-
-func (g *model2) useTGP(tables []byte) {
-	g.copro = nil
-	g.tgp = &m2TGP{tables: tables}
-	g.tgp.cpu = mb86234.New(&m2TGPBus{g, g.tgp})
-}
-
-// table is word i of table n: 0 sine, 1 arc tangent, 2 1/x, 3 1/sqrt(x).
-func (t *m2TGP) table(n, i uint32) uint32 {
-	return binary.LittleEndian.Uint32(t.tables[(n<<14|i&0x3FFF)*4:])
-}
-
 type m2TGPBus struct {
-	g *model2
-	t *m2TGP
+	g     *model2
+	table []byte // the lookup ROMs: 64K words
+
+	bank  uint32
+	angle uint32
+	inv   uint32
+	isqrt uint32
+	atan  [4]uint32
 }
 
-func (b *m2TGPBus) memory() bool { return b.t.bank&0xC00000 != 0 }
+func (b *m2TGPBus) lookup(i uint32) uint32 {
+	return binary.LittleEndian.Uint32(b.table[(i&0xFFFF)*4:])
+}
 
 func (b *m2TGPBus) ReadIO(a uint16) uint32 {
-	g, t := b.g, b.t
-	if b.memory() {
-		w := t.bank&0xFF0000 | uint32(a)
-		if w&0x800000 != 0 {
-			if len(g.cdata) == 0 {
-				return 0
+	if b.bank&0xC00000 != 0 {
+		at := b.bank&0xFF0000 | uint32(a)
+		if at&0x800000 != 0 {
+			if n := uint32(len(b.g.cdata) / 4); n > 0 {
+				return binary.LittleEndian.Uint32(b.g.cdata[(at&(n-1))*4:])
 			}
-			return binary.LittleEndian.Uint32(g.cdata[int(w&0x7FFFFF)*4%len(g.cdata):])
+			return 0
 		}
-		return binary.LittleEndian.Uint32(g.buf[w*4&(m2BufSize-4):])
+		return binary.LittleEndian.Uint32(b.g.buf[(at&0x7FFF)*4:])
 	}
-	switch a {
-	case 0x20, 0x21, 0x22, 0x23:
-		return t.sine(t.angle + uint32(a&3)<<14)
-	case 0x24, 0x25, 0x26, 0x27:
-		return t.arcTan()
-	case 0x28, 0x29:
-		return t.reciprocal(uint32(a & 1))
-	case 0x2A, 0x2B:
-		return t.reciprocalSqrt(uint32(a & 1))
-	}
-	return 0
-}
-
-func (b *m2TGPBus) WriteIO(a uint16, v uint32) {
-	g, t := b.g, b.t
-	if b.memory() {
-		if w := t.bank&0xFF0000 | uint32(a); w&0x400000 != 0 {
-			binary.LittleEndian.PutUint32(g.buf[w*4&(m2BufSize-4):], v)
+	n := uint32(a)
+	switch {
+	case n >= 0x20 && n < 0x24: // sine, and a quarter turn on for each address
+		ang := b.angle + (n-0x20)*0x4000
+		i := ang & 0x3FFF
+		if ang&0x4000 != 0 {
+			i ^= 0x3FFF
 		}
-		return
-	}
-	switch a {
-	case 0x20, 0x21, 0x22, 0x23:
-		t.angle = v
-	case 0x24, 0x25, 0x26, 0x27:
-		t.atan[a&3] = v
-	case 0x28, 0x29:
-		t.inv = v
-	case 0x2A, 0x2B:
-		t.invSqrt = v
-	}
-}
-
-// The external registers: 1 the input FIFO, 2 the output FIFO, 3 the bank.
-func (b *m2TGPBus) ReadRF(n uint32) uint32 {
-	if g := b.g; n == 1 && len(g.fifoIn) > 0 {
-		v := g.fifoIn[0]
-		g.fifoIn = g.fifoIn[1:]
+		return b.lookup(i) ^ ang&0x8000<<16
+	case n >= 0x24 && n < 0x28:
+		return b.arctan()
+	case n == 0x28 || n == 0x29: // 1/x: a first guess and its slope
+		v := b.lookup(0x8000 | b.inv>>9&0x3FFE | n&1)
+		e := v>>23 + 0x7F - b.inv>>23&0xFF
+		return (v&0x807FFFFF | e&0xFF<<23) ^ b.inv&(1<<31)
+	case n == 0x2A || n == 0x2B: // 1/sqrt(x)
+		v := b.lookup(0xC000 | 0x2000 ^ (b.isqrt>>10&0x3FFE | n&1))
+		e := v>>23 + 0x3F - b.isqrt>>24&0x7F
+		v = v&0x807FFFFF | e&0xFF<<23
+		if n&1 == 0 {
+			v &= 0x7FFFFFFF
+		}
 		return v
 	}
 	return 0
 }
 
-func (b *m2TGPBus) WriteRF(n, v uint32) {
+// arctan looks up the angle of the quotient in atan[3], and turns it into
+// the octant that the two sides' signs and sizes give.
+func (b *m2TGPBus) arctan() uint32 {
+	x, y := b.atan[0], b.atan[1]
+	shift := uint8(0x88 - b.atan[3]>>23)
+	i := uint32(0)
+	if shift <= 0x17 {
+		i = min((b.atan[3]&0x7FFFFF|0x800000)>>shift, 0x3FFF)
+	}
+	xn, yn, steep := x>>31 != 0, y>>31 != 0, x&0x7FFFFFFF <= y&0x7FFFFFFF
+	v := b.lookup(0x4000 | i)
+	if xn != yn != steep {
+		v >>= 16
+	}
+	if steep {
+		v += 0x4000
+	}
+	if xn && !steep || yn && steep {
+		v += 0x8000
+	}
+	return v & 0xFFFF
+}
+
+func (b *m2TGPBus) WriteIO(a uint16, v uint32) {
+	if b.bank&0xC00000 != 0 {
+		if b.bank&0x400000 != 0 {
+			binary.LittleEndian.PutUint32(b.g.buf[uint32(a)&0x7FFF*4:], v)
+		}
+		return
+	}
+	switch {
+	case a >= 0x20 && a < 0x24:
+		b.angle = v
+	case a >= 0x24 && a < 0x28:
+		b.atan[a&3] = v
+		b.g.tgp.GPIO[0] = b.atan[0]&0x7FFFFFFF <= b.atan[1]&0x7FFFFFFF
+	case a == 0x28 || a == 0x29:
+		b.inv = v
+	case a == 0x2A || a == 0x2B:
+		b.isqrt = v
+	}
+}
+
+func (b *m2TGPBus) ReadRF(n uint32) (uint32, bool) {
+	g := b.g
+	if n != 1 {
+		return 0, true
+	}
+	if len(g.fifoIn) == 0 {
+		return 0, false
+	}
+	v := g.fifoIn[0]
+	g.fifoIn = g.fifoIn[1:]
+	return v, true
+}
+
+func (b *m2TGPBus) WriteRF(n uint32, v uint32) {
 	switch n {
 	case 2:
 		b.g.fifoOut = append(b.g.fifoOut, v)
 	case 3:
-		b.t.bank = v
+		b.bank = v
 	}
 }
 
-func (b *m2TGPBus) Ready(n uint32, write bool) bool {
-	return !(n == 1 && !write && len(b.g.fifoIn) == 0 || n == 2 && write && len(b.g.fifoOut) >= m2OutSize)
-}
+func (b *m2TGPBus) Full() bool { return len(b.g.fifoOut) >= 8 }
 
-// Pin 0 compares the arc tangent's two arguments.
-func (b *m2TGPBus) Pin(n int) bool { return n == 0 && b.t.steep() }
-
-func (t *m2TGP) steep() bool { return t.atan[0]&0x7FFFFFFF <= t.atan[1]&0x7FFFFFFF }
-
-// sine of a 16-bit angle: the table is a quarter turn.
-func (t *m2TGP) sine(a uint32) uint32 {
-	i := a & 0x3FFF
-	if a&0x4000 != 0 {
-		i ^= 0x3FFF
-	}
-	return t.table(0, i) ^ a<<16&0x80000000
-}
-
-// arcTan is the 16-bit angle of the point whose coordinates are the first
-// two arguments, the fourth being the smaller over the larger. The table
-// holds angles up to an eighth of a turn, and in its top halves their
-// negatives.
-func (t *m2TGP) arcTan() uint32 {
-	i := uint32(0)
-	if by := 0x88 - t.atan[3]>>23&0xFF; by <= 0x17 { // to a fraction of 14 bits
-		i = min((t.atan[3]&0x7FFFFF|0x800000)>>by, 0x3FFF)
-	}
-	r := t.table(1, i)
-	left, down, steep := t.atan[0]>>31 != 0, t.atan[1]>>31 != 0, t.steep()
-	if left != down != steep {
-		r >>= 16
-	}
-	if steep {
-		r += 0x4000
-	}
-	if left && !steep || down && steep {
-		r += 0x8000
-	}
-	return r & 0xFFFF
-}
-
-// reciprocal is one of the two words, for interpolating, that the table
-// has for 1/inv: it holds the mantissas, and the exponent is worked out.
-func (t *m2TGP) reciprocal(second uint32) uint32 {
-	r := t.table(2, t.inv>>9&0x3FFE|second)
-	return (r&0x807FFFFF | (r>>23+0x7F-t.inv>>23&0xFF)&0xFF<<23) ^ t.inv&0x80000000
-}
-
-func (t *m2TGP) reciprocalSqrt(second uint32) uint32 {
-	r := t.table(3, t.invSqrt>>10&0x3FFE|second^0x2000)
-	r = r&0x807FFFFF | (r>>23+0x3F-t.invSqrt>>24&0x7F)&0xFF<<23
-	if second == 0 {
-		r &= 0x7FFFFFFF
-	}
-	return r
+// useTGP makes the board a Model 2A.
+func (g *model2) useTGP(table []byte) {
+	g.copro = nil
+	g.tgpBus = &m2TGPBus{g: g, table: table}
+	g.tgp = mb86233.New(g.tgpBus)
 }

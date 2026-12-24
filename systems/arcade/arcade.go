@@ -306,6 +306,28 @@ func (s *Set) LoadZip(path string) (Regions, error) {
 	if s.Parent != "" {
 		read(filepath.Join(dir, s.Parent+".zip")) // optional: the set may hold everything itself
 	}
+	// chips that games share (Sega's lookup tables) may lie in another
+	// game's zip beside this one
+	lacking := func() bool {
+		for _, r := range s.ROMs {
+			ok := false
+			for _, n := range r.names() {
+				ok = ok || files[n] != nil
+			}
+			if !ok {
+				return true
+			}
+		}
+		return false
+	}
+	if lacking() {
+		beside, _ := filepath.Glob(filepath.Join(dir, "*.zip"))
+		for _, z := range beside {
+			if read(z); !lacking() {
+				break
+			}
+		}
+	}
 	sizes := map[string]int{}
 	for _, r := range s.ROMs {
 		if e := r.end(); e > sizes[r.Region] {

@@ -383,7 +383,7 @@ func TestM2Protection(t *testing.T) {
 // functions up in the table ROMs: made-up ones here, from the functions.
 func TestM2TGP(t *testing.T) {
 	g := fakeM2(t, "vf2")
-	tab := func(n, i int, v uint32) { binary.LittleEndian.PutUint32(g.tgp.tables[(n<<14+i)*4:], v) }
+	tab := func(n, i int, v uint32) { binary.LittleEndian.PutUint32(g.tgpBus.table[(n<<14+i)*4:], v) }
 	bits := math.Float32bits
 	for i := 0; i < 0x4000; i++ {
 		tab(0, i, bits(float32(math.Sin(float64(i)/0x3FFF*math.Pi/2))))
@@ -396,7 +396,7 @@ func TestM2TGP(t *testing.T) {
 		}
 		tab(3, i, bits(float32(1/math.Sqrt(x))))
 	}
-	b := &m2TGPBus{g, g.tgp}
+	b := g.tgpBus
 	near := func(what string, got uint32, want float64) {
 		if v := float64(math.Float32frombits(got)); math.Abs(v-want) > math.Abs(want)*0.001+0.001 {
 			t.Errorf("%s = %g, want %g", what, v, want)
@@ -435,8 +435,8 @@ func TestM2TGP(t *testing.T) {
 	g.Write32(0x00980000, 0)
 	g.Write32(0x00884000, 5)
 	g.Write32(0x00884000, 7)
-	if a, b := g.Read32(0x00884000), g.Read32(0x00884000); a != 1005 || b != 1007 || g.tgp.cpu.Bad != 0 {
-		t.Errorf("%d %d, %d bad", a, b, g.tgp.cpu.Bad)
+	if a, b := g.Read32(0x00884000), g.Read32(0x00884000); a != 1005 || b != 1007 || g.tgp.Bad != 0 {
+		t.Errorf("%d %d, %d bad", a, b, g.tgp.Bad)
 	}
 	g.Write32(0x12400004, 0xABCD) // texture RAM 1, its second word
 	if v := binary.LittleEndian.Uint16(g.texR[0x200002:]); v != 0xABCD {

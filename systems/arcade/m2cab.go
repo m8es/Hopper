@@ -48,6 +48,7 @@ func (d *m2Def) regions(rs Regions) Regions {
 // are the coins, test and service everywhere), C and D; analog is its
 // analog inputs.
 type m2Cabinet struct {
+	boot   func(frame int, in *Input) // what must be pressed to start it up
 	move   func(p *m2Panel, in Input)
 	ports  func(p *m2Panel, in Input) (b, c, d uint8) // 1: closed
 	analog func(p *m2Panel) [4]uint8
@@ -371,7 +372,13 @@ var m2Cabinets = map[string]*m2Cabinet{
 	// Manx TT and Motor Raid: left and right lean the bike; the throttle
 	// and brake are as the racing games', and up and down shift. Motor
 	// Raid punches with button 3 and kicks with button 4 instead.
-	"manxtt": {move: (*m2Panel).drive, analog: (*m2Panel).bike,
+	// The wait for Manx TT's moving bike is passed by a visit to the test
+	// menu.
+	"manxtt": {boot: func(frame int, in *Input) {
+		if frame >= 600 && frame < 606 || frame >= 700 && frame < 706 {
+			in.Test = true
+		}
+	}, move: (*m2Panel).drive, analog: (*m2Panel).bike,
 		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
 			_, c, _ = p.drivePorts(in)
 			return m2Bit(in.P1&InStart != 0, 6), c & 0x30, 0
@@ -381,13 +388,13 @@ var m2Cabinets = map[string]*m2Cabinet{
 			return m2Bit(in.P1&InStart != 0, 6), m2Bit(in.P1&InB3 != 0, 4) | m2Bit(in.P1&InB4 != 0, 5), 0
 		}},
 
-	// Sky Target: a flight stick (high to the left), the machine gun,
+	// Sky Target: a flight stick (low to the top, high to the left), the machine gun,
 	// missiles and the view.
 	"skytargt": {move: (*m2Panel).levers,
 		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
 			return m2Bit(in.P1&InB3 != 0, 5) | m2Bit(in.P1&InStart != 0, 6), m2Bit(in.P1&InB1 != 0, 4) | m2Bit(in.P1&InB2 != 0, 5), 0
 		},
-		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.y, 0xFF, ^p.x, 0xFF} }},
+		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{^p.y, 0xFF, ^p.x, 0xFF} }},
 
 	// Dynamite Baseball: button 3 swings the bat.
 	"dynabb": {
