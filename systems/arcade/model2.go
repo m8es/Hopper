@@ -283,7 +283,7 @@ func (g *model2) io32(a uint32) uint32 {
 		if t <= 0 { // run out: the 20-bit count has gone past 0
 			return 0xFFFFF
 		}
-		return uint32(t/2) & 0xFFFFF
+		return uint32(t)
 	case a == 0x00980000:
 		return g.coproCtl
 	case a == 0x00980004: // bit 0: the TGPx4's output FIFO is empty
@@ -345,7 +345,7 @@ func (g *model2) ioW32(a, v, mask uint32) {
 	case a >= 0x00E00000 && a < 0x00E00038: // wait states
 		return
 	case a >= 0x00F00000 && a < 0x00F00010: // a timer starts: a count of 25 MHz clocks
-		g.timer[a>>2&3] = int(v&0xFFFFF)*2 + 1
+		g.timer[a>>2&3] = max(int(v&0xFFFFF), 1)
 		return
 	case a == 0x00980000:
 		if (v^g.coproCtl)&0x80000000 != 0 {

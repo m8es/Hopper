@@ -221,6 +221,15 @@ func TestM2Timer(t *testing.T) {
 	if v := g.Read32(0x00F0000C); v != 0x1234 {
 		t.Fatalf("running: %x", v)
 	}
+	// it counts at 25 MHz: a frame's worth runs out in a frame, twice as
+	// much doesn't
+	const frame = m2Clock / 57
+	g.Write32(0x00F00000, frame-1000)
+	g.Write32(0x00F00004, 2*frame-1000)
+	g.RunFrame(Input{})
+	if g.timer[0] != 0 || g.timer[1] < frame-3000 || g.timer[1] > frame {
+		t.Fatalf("after a frame: %d %d", g.timer[0], g.timer[1])
+	}
 	g.timer[3] = 0
 	if v := g.Read32(0x00F0000C); v != 0xFFFFF {
 		t.Fatalf("run out: %x", v)
