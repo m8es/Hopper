@@ -242,7 +242,6 @@ var galROMs21 = []ROM{
 	{"xvi-6.4f", 0x200, "proms", 0x500, 0, 0, false},
 	{"xvi-4.3l", 0x200, "proms", 0x700, 0, 0, false},
 	{"xvi-5.3m", 0x200, "proms", 0x900, 0, 0, false},
-	{"xvi-3.1f", 0x117, "pals_vidbd", 0x0, 0, 0, false},
 	{"xvi-2.7n", 0x100, "namco", 0x0, 0, 0, false},
 }
 

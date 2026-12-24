@@ -601,9 +601,9 @@ func (g *galaga) controls(in Input) {
 		return 1 << n
 	}
 	g.inputs = [4]byte{
+		stick(p1), stick(p2),
 		open(in.P1&InB1 != 0, 0) | open(in.P2&InB1 != 0, 1) | open(in.P1&InStart != 0, 2) | open(in.P2&InStart != 0, 3),
 		open(in.Coin1, 0) | open(in.Coin2, 1) | open(in.Svc, 2) | open(in.Test, 3),
-		stick(p1), stick(p2),
 	}
 	if g.board == galXevious { // the bomb buttons are among the DIP switches
 		g.dips |= 0x1100
@@ -726,7 +726,7 @@ func (g *galaga) sample() {
 	if g.nsum++; g.nsum < 3 {
 		return
 	}
-	s := uint16(int16(max(-32768, min(32767, g.sum/3))))
+	s := uint16(int16(max(-32768, min(32767, g.sum*0.3))))
 	g.sum, g.nsum = 0, 0
 	g.audio = binary.LittleEndian.AppendUint16(g.audio, s)
 	g.audio = binary.LittleEndian.AppendUint16(g.audio, s)
