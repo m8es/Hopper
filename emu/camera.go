@@ -137,8 +137,8 @@ func coverScale(img image.Image, w, h int) []uint32 {
 	return out
 }
 
-// SetCameraFolder points the console's camera (the InnoTab 2's or the
-// LeapPad2's) at a folder: the newest picture in it is what the camera sees.
+// SetCameraFolder points the console's camera (the InnoTab 2's, the
+// LeapPad2's or the Game Boy Camera) at a folder: the newest picture in it is what the camera sees.
 func (s *Session) SetCameraFolder(dir string) {
 	cam := newCamera(dir)
 	s.mu.Lock()
@@ -148,5 +148,7 @@ func (s *Session) SetCameraFolder(dir string) {
 		s.it.m.Camera = cam.frame
 	case s.m != nil:
 		s.m.Camera = cam.frame
+	case s.gbc != nil:
+		s.gbc.m.Camera = cam.frame
 	}
 }

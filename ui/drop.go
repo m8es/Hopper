@@ -32,6 +32,7 @@ const (
 	dropInnoTabReg = "InnoTab 2 chip registers"
 	dropArchive    = "7z archive"
 	dropExplorer   = "Leapster Explorer package"
+	dropCollection = "zip of games" // see collection.go
 )
 
 const (
@@ -136,6 +137,9 @@ func identifyZip(p string) (kind, sys string, err error) {
 		return "", "", fmt.Errorf("%s is not a zip Hopper can read", filepath.Base(p))
 	}
 	defer z.Close()
+	if isCollection(z.File) {
+		return dropCollection, "", nil
+	}
 	var kernel, rootfs, mg2 bool
 	var eight *zip.File
 	for _, f := range z.File {
@@ -362,6 +366,8 @@ func (a *App) addDropped(p string, say func(string)) (string, error) {
 		return a.addInnoTabRegs(p)
 	case "folder":
 		return a.addFolder(p, say)
+	case dropCollection:
+		return a.addCollection(p, say)
 	case dropArchive:
 		return a.addArchive(p, say)
 	}
