@@ -153,6 +153,18 @@ func (a *AutoPlayer) fromCamera(p [3]float32) (q [3]float32) {
 // dropping from the ceiling.
 func (a *AutoPlayer) targets(v m2View) []gunTarget {
 	var l []gunTarget
+	was := a.were
+	a.were = map[uint32][3]float32{}
+	// how fast a thing comes nearer by its own movement
+	speed := func(who uint32) float32 {
+		pos := a.vec(who + hotdPos)
+		a.were[who] = pos
+		old, ok := was[who]
+		if !ok {
+			return 0
+		}
+		return a.fromCamera(old)[2] - a.fromCamera(pos)[2]
+	}
 	held := map[uint32]bool{}
 	for i := uint32(0); i < hotdAttackN; i++ {
 		at := hotdAttack + i*hotdAttackL
@@ -163,36 +175,29 @@ func (a *AutoPlayer) targets(v m2View) []gunTarget {
 		held[who] = true
 		p := a.fromCamera(a.vec(who + hotdChest))
 		if t, ok := a.target(v, who, p, 6); ok {
+			if speed(who) > 0.6 { // it leaps
+				t.z, t.quick = t.z/2, true
+			}
 			l = append(l, t)
 		}
 	}
-	was := a.were
-	a.were = map[uint32][3]float32{}
 	for i, who := 0, a.Read32(hotdFirst+hotdNext); i < 400 && hotdRecord(who) && who != hotdFirst; i, who = i+1, a.Read32(who+hotdNext) {
-		if hotdHarmless(a.Read32(who)) {
+		if held[who] || hotdHarmless(a.Read32(who)) {
 			continue
 		}
-		pos := a.vec(who + hotdPos)
-		old, ok := was[who]
-		a.were[who] = pos
-		if !ok || held[who] {
-			continue
-		}
+		speed := speed(who)
 		if hotdHanging(a.Read32(who)) {
 			// it holds no place and doesn't come nearer, but it strikes
 			if p := a.fromCamera(a.vec(who + hotdChest)); p[2] < 60 {
 				if t, ok := a.target(v, who, p, 6); ok {
+					t.z, t.quick = t.z/2, true
 					l = append(l, t)
 				}
 			}
 			continue
 		}
-		if pos == old {
-			continue
-		}
-		// is it on its way here, by its own movement?
-		p, q := a.fromCamera(pos), a.fromCamera(old)
-		speed := q[2] - p[2]
+		// is it on its way here?
+		p, q := a.fromCamera(a.vec(who+hotdPos)), a.fromCamera(was[who])
 		if p[2] < 3 || speed < 0.15 || speed > 8 || p[2]/speed > 150 {
 			continue
 		}

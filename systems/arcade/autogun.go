@@ -133,6 +133,9 @@ func (p *gunner) choose(ts []gunTarget) *gunTarget {
 	for i := range ts {
 		t := &ts[i]
 		m := p.memo[t.id]
+		if m == nil && t.r > 0.15 { // right in front, all of a sudden
+			t.quick = true
+		}
 		if m == nil {
 			m = &gunMemo{since: p.tick, react: p.about(p.skill.React), body: p.rnd.Float64() > p.skill.HeadShare}
 			if t.quick {
