@@ -124,7 +124,7 @@ func (g *model2) geoCommand(op uint32, p int, rd func(int) uint32) (int, bool) {
 			obc = 0xFFFFF
 		}
 		from := len(ge.polys)
-		g.geoObject(oba, obc)
+		g.geoObject(oba, obc, op>>23&0x10 != 0)
 		if ge.watch && len(ge.polys) > from {
 			ge.objs = append(ge.objs, m2Obj{model: oba, pos: [3]float32(ge.matrix[9:12]), rot: [9]float32(ge.matrix[:9]), from: from, to: len(ge.polys)})
 		}
@@ -265,9 +265,11 @@ func (ge *m2Geo) xformVec(x, y, z float32) (float32, float32, float32) {
 }
 
 // geoObject transforms and lights an object's polygons (count links).
-func (g *model2) geoObject(a, count uint32) {
+// Command 11's objects are compact: no words for normals, and triangles
+// take only their one point (Top Skater).
+func (g *model2) geoObject(a, count uint32, compact bool) {
 	ge := g.geo
-	normals := ge.mode&2 == 0
+	normals := ge.mode&2 == 0 && !compact
 	spec := ge.mode&1 != 0
 	rd := func() float32 { v := m2f(g.geoWord(a)); a++; return v }
 	type pt struct{ x, y, z float32 }
@@ -289,9 +291,12 @@ func (g *model2) geoObject(a, count uint32) {
 		attr := g.geoWord(a)
 		a++
 		ge.push(attr & 0x3FFFF)
-		nx, ny, nz := rd(), rd(), rd()
 		if attr&3 == 0 {
 			break
+		}
+		var nx, ny, nz float32
+		if !compact {
+			nx, ny, nz = rd(), rd(), rd()
 		}
 		p2 := readPt()
 		if normals {
@@ -347,7 +352,9 @@ func (g *model2) geoObject(a, count uint32) {
 			p3 = readPt()
 			pushPt(p3)
 		} else {
-			a += 3
+			if !compact {
+				a += 3
+			}
 			p3 = p2
 		}
 		if !normals { // the points the next polygon links to

@@ -42,6 +42,12 @@ func init() {
 		)
 		register(&Set{Name: name, Title: title, Year: "1997", Maker: "Sega", Parent: parent,
 			ROMs: roms, Board: "Model 2C-CRX", New: func(rs Regions, dips uint32) (Game, error) {
+				data := make([]byte, 0x2000000)
+				copy(data, rs["data"])
+				for o := 0x1900000; o < len(data); o += 0x100000 { // the data EPROMs repeat through the last 8 MB
+					copy(data[o:o+0x100000], data[0x1800000:0x1900000])
+				}
+				rs["data"] = data
 				g, err := newModel2(rs)
 				if err == nil {
 					g.(*model2).hotd = true
@@ -96,6 +102,7 @@ type model2 struct {
 	geoWrite uint32 // where geometry commands go in the buffer
 	geoRead  uint32
 
+	link         m2link
 	geo          *m2Geo
 	snd          *m2sound
 	sndFrac      float64
@@ -110,7 +117,10 @@ type model2 struct {
 	gunX, gunY   float32 // player 1's aim, 0-1 across the screen
 	crtcX, crtcY int     // the 3D's screen offsets, from the sync registers
 
-	hotd bool // The House of the Dead (it has an AI player)
+	cab  string   // the cabinet's controls, when not The House of the Dead's
+	adc  [8]uint8 // their analog readings
+	adcN uint8    // the next one read
+	hotd bool     // The House of the Dead (it has an AI player)
 
 	unmapped map[uint32]int // debugging: unknown addresses touched
 	in       Input
@@ -120,13 +130,10 @@ type model2 struct {
 
 func newModel2(rs Regions) (Game, error) {
 	data := rs["data"]
-	if len(data) < 0x2000000 { // the data EPROMs repeat through the last 8 MB
+	if len(data) < 0x2000000 {
 		d := make([]byte, 0x2000000)
 		copy(d, data)
 		data = d
-	}
-	for o := 0x1900000; o < 0x2000000; o += 0x100000 {
-		copy(data[o:o+0x100000], data[0x1800000:0x1900000])
 	}
 	g := &model2{prog: rs["prog"], data: data, cdata: rs["copro"], poly: rs["poly"], tex: rs["tex"],
 		ram: make([]byte, 0x40000), ram2: make([]byte, 0x100000), back: make([]byte, 0x4000),
@@ -267,6 +274,9 @@ func (g *model2) io32(a uint32) uint32 {
 	case a == 0x00E80004:
 		return g.irqEn
 	case a >= 0x00F00000 && a < 0x00F00010:
+		if g.timer[a>>2&3] == 0 { // stopped
+			return 0xFFFFF
+		}
 		return uint32(g.timer[a>>2&3]/2) & 0xFFFFF
 	case a == 0x00980000:
 		return g.coproCtl
@@ -294,6 +304,10 @@ func (g *model2) io32(a uint32) uint32 {
 		return g.geoRead
 	case a >= 0x10000000 && a < 0x10200000:
 		return g.renderMode
+	case a >= 0x10400000 && a < 0x10600000: // the polygons drawn
+		return uint32(len(g.geo.polys))
+	case a&^0x10000 >= 0x01A00000 && a&^0x10000 < 0x01A04004: // the link board
+		return g.link.read(a & 0xFFFF)
 	case a >= 0x01C00000 && a < 0x01C00020: // the I/O chip: a register in bytes 0 and 2
 		n := (a - 0x01C00000) / 2
 		return uint32(g.ioRead(n)) | uint32(g.ioRead(n+1))<<16
@@ -377,7 +391,7 @@ func (g *model2) ioW32(a, v, mask uint32) {
 			g.pushGeo(v&0x800FFFFF | fn<<23)
 		case a&0xF == 0:
 			r := v&0xFFFFF | fn<<23
-			if (a>>4)&0xC0 != 0 && fn == 1 {
+			if (a>>4)&0xC0 != 0 && fn&0xF == 1 {
 				r |= (a >> 10 & 3) << 29
 			}
 			g.pushGeo(r)
@@ -405,6 +419,9 @@ func (g *model2) ioW32(a, v, mask uint32) {
 			}
 		}
 		g.soundIRQ()
+		return
+	case a&^0x10000 >= 0x01A00000 && a&^0x10000 < 0x01A04004:
+		g.link.write(a&0xFFFF, v, mask)
 		return
 	case a >= 0x01C00000 && a < 0x01C00020:
 		n := (a - 0x01C00000) / 2
@@ -484,6 +501,10 @@ func (g *model2) ioRead(n uint32) uint8 {
 		return g.gunRead()
 	case n == 0x0D: // the serial status: receive buffers full, transmit empty
 		return 0x0C
+	case n == 0x0F: // the analog inputs, one after another
+		v := g.adc[g.adcN]
+		g.adcN = (g.adcN + 1) & 7
+		return v
 	}
 	return 0xFF
 }
@@ -500,6 +521,8 @@ func (g *model2) ioWrite(n uint32, v uint8) {
 		g.ioCfg = v
 	case n == 0x0A:
 		g.gunMux = v
+	case n == 0x0F:
+		g.adcN = v & 7
 	}
 }
 
@@ -512,6 +535,16 @@ func (g *model2) ioInput(n uint32) uint8 {
 			return 1 << b
 		}
 		return 0
+	}
+	if g.cab != "" {
+		v := g.cabInput(n)
+		if n == 1 && g.ioCtrl {
+			v = 0xD0 | v&0x0F
+			if g.eeprom.readDO() {
+				v |= 0x20
+			}
+		}
+		return v
 	}
 	switch n {
 	case 1:
@@ -632,6 +665,9 @@ func (f *m2FIFOs) ClearOut()      { f.g.fifoOut = f.g.fifoOut[:0] }
 func (g *model2) RunFrame(in Input) {
 	g.in = in
 	g.aim(in)
+	if g.cab != "" {
+		g.controls(in)
+	}
 	per := m2Clock / 2 / 57
 	coproSlice := m2Copro / 57 * m2Slice / per
 	for i := 0; i < per; i += m2Slice {
@@ -657,6 +693,7 @@ func (g *model2) RunFrame(in Input) {
 			}
 		}
 	}
+	g.link.frame()
 	g.frameNum++
 	if g.videoCtl&1 == 0 || g.frameNum&1 == 0 { // the geometrizer starts the next frame
 		g.geoParse()

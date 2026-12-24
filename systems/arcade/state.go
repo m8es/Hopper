@@ -56,10 +56,19 @@ func decodeState(b []byte, g any) ([]byte, error) {
 	return stateCodec.Decode(b[8:], g)
 }
 
-func (g *model2) Snapshot(b []byte) []byte { return encodeState(b, g) }
+func (g *model2) Snapshot(b []byte) []byte {
+	b = encodeState(b, g)
+	if d, ok := g.snd.music.(*m3dsb1); ok { // behind an interface
+		b = encodeState(b, d)
+	}
+	return b
+}
 
 func (g *model2) Restore(b []byte) error {
-	_, err := decodeState(b, g)
+	b, err := decodeState(b, g)
+	if d, ok := g.snd.music.(*m3dsb1); ok && err == nil {
+		_, err = decodeState(b, d)
+	}
 	g.snd.chip.ram = g.snd.ram
 	return err
 }

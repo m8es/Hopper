@@ -21,6 +21,12 @@ type m2sound struct {
 	debt     int
 	out      []int32
 	resample float64
+
+	dsb   *m3dsb // the music board's decoder, if the game has one
+	music interface {
+		send(b byte)
+		runFrame(n44 int)
+	}
 }
 
 func newM2Sound(prog, samples []byte) *m2sound {
@@ -90,10 +96,18 @@ func (s *m2sound) Write16(a uint32, v uint16) {
 	s.Write8(a+1, uint8(v))
 }
 
-func (s *m2sound) midi(b byte) { s.chip.midiIn(b) }
+func (s *m2sound) midi(b byte) {
+	s.chip.midiIn(b)
+	if s.music != nil {
+		s.music.send(b)
+	}
+}
 
 // run makes n samples at 44.1 kHz, running the 68000 between them.
 func (s *m2sound) run(n int) {
+	if s.music != nil {
+		defer s.music.runFrame(n)
+	}
 	for i := 0; i < n; i++ {
 		var l, r int32
 		for sl := 0; sl < 32; sl++ {
@@ -126,6 +140,11 @@ func (s *m2sound) take() []byte {
 		f := s.resample - float64(i)
 		l := float64(in[2*i])*(1-f) + float64(in[2*i+2])*f
 		r := float64(in[2*i+1])*(1-f) + float64(in[2*i+3])*f
+		if s.dsb != nil && len(s.dsb.out) >= 2 {
+			l += float64(s.dsb.out[0])
+			r += float64(s.dsb.out[1])
+			s.dsb.out = s.dsb.out[2:]
+		}
 		li := int16(min(max(l, -32768), 32767))
 		ri := int16(min(max(r, -32768), 32767))
 		b = append(b, byte(li), byte(li>>8), byte(ri), byte(ri>>8))
@@ -133,5 +152,8 @@ func (s *m2sound) take() []byte {
 	used := int(s.resample)
 	s.resample -= float64(used)
 	s.out = append(s.out[:0], in[2*used:]...)
+	if s.dsb != nil && len(s.dsb.out) > 32000 { // never let the music lag
+		s.dsb.out = s.dsb.out[len(s.dsb.out)-8000:]
+	}
 	return b
 }
