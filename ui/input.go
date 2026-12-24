@@ -868,7 +868,8 @@ func (a *App) PadState(in PadInput) {
 		case 3:
 			dx, dy = -dy, dx
 		}
-		a.ptrX, a.ptrY = clampF(a.ptrX+dx, 0, 479), clampF(a.ptrY+dy, 0, 271)
+		w, h := a.Sess.NativeSize()
+		a.ptrX, a.ptrY = clampF(a.ptrX+dx, 0, float64(w-1)), clampF(a.ptrY+dy, 0, float64(h-1))
 		a.ptrSeen = now
 		if a.ptrDown {
 			a.Sess.Touch(int(a.ptrX), int(a.ptrY), true)
@@ -1075,7 +1076,7 @@ func (a *App) drawControls(c *Canvas, x, y, w int) {
 		"V.Reader: click or drag to touch; letters, digits, Space and Backspace type; Enter is OK, the arrows are its arrows, Esc or * is Exit (back to the game's menu), F2 Help, = and - volume, F3 brightness, F4 music, Insert Backpack, Home Game; hold End for power.",
 		"Didj and Leapster Explorer: the arrows are the direction pad, Z and X are A and B, Q and E the shoulder buttons, P Pause, H Hint, Home the Home button, Page Up and Page Down volume. A Leapster Explorer game on the LeapPad2 takes the same A, B, shoulder, Pause and Hint keys, and Backspace for its Back arrow (they press the buttons the tablet draws beside the game), and full screen shows the game alone.",
 		"InnoTab 2: click or drag to touch; Esc or Home is its Home button, F1 Help, = and - volume, F3 and F4 brightness, F5 the camera's shutter, End power. Its menus are drawn for holding it upright: Rotate (F9) turns the picture.",
-		"iXL: click or drag to touch; Home is its Home button, Page Up and Page Down its volume. Stories are read with the iXL on its side: Rotate (F9) turns the picture.",
+		"iXL: click or drag to touch; Home is its Home button, Page Up and Page Down its volume. The picture turns by itself for games, stories and menus; Rotate (F9) turns it further.",
 		"LeapPad: click the page pictures to touch them with the pen; Left and Right (or Page Up and Page Down) turn the pictures, G touches GO for the page shown, End is the power button.",
 		"V.Smile and V.Smile Motion: the arrows are the joystick, Enter or Space OK, Z X C V the red, yellow, green and blue buttons, H Help, Esc or Backspace Quit, A ABC. On a controller: A OK, B Quit, X Y and the bumpers red, yellow, green, blue, left trigger Help, Start ABC.",
 		"V.Flash: the arrows are the joystick, Enter or Space Enter, Z X C V the red, yellow, green and blue buttons, H Help, Esc or Backspace Exit, A the L/R button. On a controller: A Enter, B Exit, X Y and the bumpers red, yellow, green, blue. There is no sound yet.",

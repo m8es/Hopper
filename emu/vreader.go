@@ -43,6 +43,7 @@ type vreaderCore struct {
 	// with this one listed next, so Hopper taps the menu's up arrow once
 	// when the menu first shows (see ixlOpenTitle)
 	ixlPick ixlPicker
+	ixlTurn ixlTurner // which way up the iXL is held
 	// the sound, resampled to AudioRate
 	rs     *sincResampler
 	rsRate int
@@ -376,6 +377,7 @@ func (s *Session) vreaderLoop() {
 			c.frames++
 			if c.ixl {
 				c.ixlPick.step(m, c.px)
+				c.ixlTurn.step(m)
 			}
 			if picChange(c.pix, &c.picHash) {
 				c.picGen++
