@@ -51,6 +51,10 @@ type CPU struct {
 	qSet    bool
 
 	bus Bus
+
+	// Opcode, if set, reads the bytes the processor marks as opcodes, on a
+	// board whose program is encrypted.
+	Opcode func(a uint16) byte
 }
 
 // New makes a processor on bus. It starts reset.
@@ -105,6 +109,16 @@ func (c *CPU) wr16(a uint16, v uint16) {
 }
 func (c *CPU) fetch() byte {
 	v := c.rd(c.PC)
+	c.PC++
+	return v
+}
+
+// fetchOp fetches an opcode, or its prefix.
+func (c *CPU) fetchOp() byte {
+	if c.Opcode == nil {
+		return c.fetch()
+	}
+	v := c.Opcode(c.PC)
 	c.PC++
 	return v
 }
@@ -551,7 +565,7 @@ func (c *CPU) cond(y int) bool {
 }
 
 func (c *CPU) exec() int {
-	op := c.fetch()
+	op := c.fetchOp()
 	c.incR()
 	idx := 0
 	extra := 0
@@ -562,7 +576,7 @@ func (c *CPU) exec() int {
 			idx = 2
 		}
 		extra += 4
-		op = c.fetch()
+		op = c.fetchOp()
 		c.incR()
 	}
 	switch op {
@@ -902,7 +916,7 @@ func (c *CPU) bitFlags(n int, v byte, xy byte) {
 }
 
 func (c *CPU) execCB() int {
-	op := c.fetch()
+	op := c.fetchOp()
 	c.incR()
 	x, y, z := int(op>>6), int(op>>3&7), int(op&7)
 	if z == 6 {
@@ -964,7 +978,7 @@ func (c *CPU) execIndexCB(idx int) int {
 }
 
 func (c *CPU) execED() int {
-	op := c.fetch()
+	op := c.fetchOp()
 	c.incR()
 	x, y, z := int(op>>6), int(op>>3&7), int(op&7)
 	p, q := y>>1, y&1

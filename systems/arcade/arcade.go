@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -166,6 +167,10 @@ type Set struct {
 	// beside the games'.
 	BIOS     string // its name, without .zip
 	BIOSROMs []ROM
+
+	// Extra are files the set can do without; a region that none of them
+	// fills isn't there. They may also lie loose beside the zip.
+	Extra []ROM
 }
 
 // Regions are the loaded ROM areas by name ("maincpu", "gfx1", ...).
@@ -266,9 +271,11 @@ func (s *Set) LoadZip(path string) (Regions, error) {
 	files := map[string][]byte{}
 	wanted := map[string]bool{}
 	roms := append(s.ROMs[:len(s.ROMs):len(s.ROMs)], s.BIOSROMs...)
-	for _, r := range roms {
-		for _, n := range r.names() {
-			wanted[n] = true
+	for _, l := range [][]ROM{roms, s.Extra} {
+		for _, r := range l {
+			for _, n := range r.names() {
+				wanted[n] = true
+			}
 		}
 	}
 	read := func(zp string) error {
@@ -360,6 +367,23 @@ func (s *Set) LoadZip(path string) (Regions, error) {
 	}
 	if len(missing) > 0 {
 		return nil, errors.New("the ROM set is missing " + strings.Join(missing, ", "))
+	}
+	for _, r := range s.Extra {
+		for _, n := range r.names() {
+			b := files[n]
+			if b == nil {
+				if fi, err := os.Stat(filepath.Join(dir, n)); err == nil && fi.Size() == int64(r.Size) {
+					b, _ = os.ReadFile(filepath.Join(dir, n))
+				}
+			}
+			if len(b) == r.Size {
+				if rs[r.Region] == nil {
+					rs[r.Region] = make([]byte, r.end())
+				}
+				r.place(rs[r.Region], b)
+				break
+			}
+		}
 	}
 	return rs, nil
 }

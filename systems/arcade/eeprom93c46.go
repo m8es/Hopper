@@ -18,6 +18,8 @@ type eeprom93c46 struct {
 	pendData bool
 	prog     bool // a write or erase was taken: busy once chip select drops
 	busy     int  // the reads for which DO still says busy
+
+	bytes int // 1 if the chip is wired for 128 bytes, not 64 words
 }
 
 func newEEPROM93C46() *eeprom93c46 {
@@ -26,6 +28,31 @@ func newEEPROM93C46() *eeprom93c46 {
 		e.Mem[i] = 0xFFFF
 	}
 	return e
+}
+
+// newEEPROM93C46x8 is the chip wired to hold 128 bytes, with seven address
+// bits. Mem has the even bytes high.
+func newEEPROM93C46x8() *eeprom93c46 {
+	e := newEEPROM93C46()
+	e.bytes = 1
+	return e
+}
+
+func (e *eeprom93c46) load(addr int) uint16 {
+	if e.bytes == 0 {
+		return e.Mem[addr]
+	}
+	return e.Mem[addr>>1] >> (8 * (^addr & 1)) & 0xFF
+}
+
+func (e *eeprom93c46) store(addr int, v uint16) {
+	if e.bytes != 0 {
+		sh := 8 * (^addr & 1)
+		addr >>= 1
+		v = e.Mem[addr]&^(0xFF<<sh) | v&0xFF<<sh
+	}
+	e.Mem[addr] = v
+	e.Dirty, e.prog = true, true
 }
 
 // readDO reads the data out line; while programming (chip selected), the
@@ -77,46 +104,42 @@ func (e *eeprom93c46) rise(di bool) {
 		e.shift |= 1
 	}
 	e.n++
+	bits := 16 >> e.bytes
 	if e.pendData {
-		if e.n == 16+1 { // the start bit counted once
+		if e.n == bits+1 { // the start bit counted once
 			v := uint16(e.shift)
 			if e.writeOK {
 				if e.pendWr < 0 {
-					for i := range e.Mem {
-						e.Mem[i] = v
-					}
+					e.fill(v)
 				} else {
-					e.Mem[e.pendWr] = v
+					e.store(e.pendWr, v)
 				}
-				e.Dirty = true
-				e.prog = true
 			}
 			e.pendData, e.n, e.shift = false, 0, 0
 			e.do = true
 		}
 		return
 	}
-	if e.n < 9 {
+	abits := 6 + e.bytes
+	if e.n < 3+abits {
 		return
 	}
-	op := e.shift >> 6 & 3
-	addr := int(e.shift & 63)
+	op := e.shift >> abits & 3
+	addr := int(e.shift) & (1<<abits - 1)
 	e.n, e.shift = 0, 0
 	switch op {
 	case 2: // READ: a dummy 0, then the word
-		e.out = e.Mem[addr]
-		e.outN = 16
+		e.out = e.load(addr)
+		e.outN = bits
 		e.do = false
 	case 1: // WRITE
 		e.pendWr, e.pendData, e.n = addr, true, 1
 	case 3: // ERASE
 		if e.writeOK {
-			e.Mem[addr] = 0xFFFF
-			e.Dirty = true
-			e.prog = true
+			e.store(addr, 0xFFFF)
 		}
 	case 0:
-		switch addr >> 4 {
+		switch addr >> (abits - 2) {
 		case 0: // EWDS
 			e.writeOK = false
 		case 3: // EWEN
@@ -125,12 +148,14 @@ func (e *eeprom93c46) rise(di bool) {
 			e.pendWr, e.pendData, e.n = -1, true, 1
 		case 2: // ERAL
 			if e.writeOK {
-				for i := range e.Mem {
-					e.Mem[i] = 0xFFFF
-				}
-				e.Dirty = true
-				e.prog = true
+				e.fill(0xFFFF)
 			}
 		}
+	}
+}
+
+func (e *eeprom93c46) fill(v uint16) {
+	for i := range 64 << e.bytes {
+		e.store(i, v)
 	}
 }

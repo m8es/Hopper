@@ -45,6 +45,11 @@ type CPU struct {
 	bus     Bus
 	cyc     int // this instruction's clocks
 	lastNMI bool
+
+	// Code, if set, reads the words the processor marks as program: opcodes,
+	// their extension words and what is read relative to the program
+	// counter. Boards whose program is encrypted need it.
+	Code func(a uint32) uint16
 }
 
 // New makes a processor on bus; call Reset before running.
@@ -56,8 +61,8 @@ func (c *CPU) SetBus(b Bus) { c.bus = b }
 // Reset loads the stack pointer and program counter from the vectors.
 func (c *CPU) Reset() {
 	c.SR = 0x2700
-	c.A[7] = c.read32(0)
-	c.PC = c.read32(4)
+	c.A[7] = c.code16(0)<<16 | c.code16(2) // read as program, not data
+	c.PC = c.code16(4)<<16 | c.code16(6)
 	c.Stopped = false
 }
 
@@ -93,9 +98,18 @@ func (c *CPU) write32(a uint32, v uint32) {
 }
 
 func (c *CPU) fetch16() uint32 {
-	v := c.read16(c.PC)
+	v := c.code16(c.PC)
 	c.PC += 2
 	return v
+}
+
+// code16 reads a word of the program.
+func (c *CPU) code16(a uint32) uint32 {
+	if c.Code == nil {
+		return c.read16(a)
+	}
+	c.cyc += 4
+	return uint32(c.Code(a & 0xFFFFFE))
 }
 
 func (c *CPU) fetch32() uint32 {
@@ -226,6 +240,7 @@ const (
 
 type operand struct {
 	kind opKind
+	code bool // memory read relative to the program counter
 	reg  int
 	addr uint32
 	imm  uint32
@@ -288,9 +303,9 @@ func (c *CPU) ea(mode, reg uint32, sz int) operand {
 		return operand{kind: okM, addr: c.fetch32()}
 	case 2:
 		base := c.PC
-		return operand{kind: okM, addr: base + sext(c.fetch16(), 2)}
+		return operand{kind: okM, code: true, addr: base + sext(c.fetch16(), 2)}
 	case 3:
-		return operand{kind: okM, addr: c.index(c.PC)}
+		return operand{kind: okM, code: true, addr: c.index(c.PC)}
 	case 4:
 		switch sz {
 		case 1:
@@ -312,6 +327,15 @@ func (c *CPU) rd(o operand, sz int) uint32 {
 		return c.A[o.reg] & mask(sz)
 	case okI:
 		return o.imm & mask(sz)
+	}
+	if o.code && c.Code != nil {
+		switch sz {
+		case 1:
+			return c.code16(o.addr) >> (8 * (^o.addr & 1)) & 0xFF
+		case 2:
+			return c.code16(o.addr)
+		}
+		return c.code16(o.addr)<<16 | c.code16(o.addr+2)
 	}
 	switch sz {
 	case 1:
@@ -993,10 +1017,15 @@ func (c *CPU) movemIn(op uint32) {
 	list := c.fetch16()
 	mode, reg := op>>3&7, op&7
 	var a uint32
+	read := c.read16
 	if mode == 3 {
 		a = c.A[reg]
 	} else {
-		a = c.ea(mode, reg, sz).addr
+		o := c.ea(mode, reg, sz)
+		a = o.addr
+		if o.code {
+			read = c.code16
+		}
 	}
 	for i := 0; i < 16; i++ {
 		if list>>uint(i)&1 == 0 {
@@ -1004,9 +1033,9 @@ func (c *CPU) movemIn(op uint32) {
 		}
 		var v uint32
 		if sz == 2 {
-			v = sext(c.read16(a), 2)
+			v = sext(read(a), 2)
 		} else {
-			v = c.read32(a)
+			v = read(a)<<16 | read(a+2)
 		}
 		if i >= 8 {
 			c.A[i-8] = v
@@ -1015,7 +1044,7 @@ func (c *CPU) movemIn(op uint32) {
 		}
 		a += uint32(sz)
 	}
-	c.read16(a) // the 68000 reads one word more
+	read(a) // the 68000 reads one word more
 	if mode == 3 {
 		c.A[reg] = a
 	}

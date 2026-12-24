@@ -32,7 +32,9 @@ var stateCodec = &snap.Codec{
 		"pacman.rom": true, "pacman.tile": true, "pacman.sprt": true, "pacman.pal": true, "pacman.look": true, "pacman.wave": true,
 		"neogeo.prog": true, "neogeo.bios": true, "neogeo.m1": true, "neogeo.sm1": true, "neogeo.sprites": true,
 		"neogeo.fix": true, "neogeo.sfix": true, "neogeo.shrink": true, "neogeo.sramOld": true, "neogeo.pix": true,
-		"ngCart.sma": true, "Chip.RomA": true, "Chip.RomB": true,
+		"ngCart.sma": true, "Chip.RomA": true, "Chip.RomB": true, "Chip.Rom": true,
+		"cps.k": true, "cps.prog": true, "cps.code": true, "cps.zrom": true, "cps.zop": true, "cps.zraw": true,
+		"cps.gfx": true, "cps.stars": true, "cps.sprites": true, "cps.pix": true,
 		// the sound chips' RAM is the sound board's; its counter too
 		"scsp.ram": true, "scsp.sampleCounter": true,
 		"model2.cab": true, "model2.kept": true, // the set's control panel, and what the disk holds
@@ -44,6 +46,8 @@ var stateCodec = &snap.Codec{
 		"real3d.tex":  true, // written apart: it is large
 		"m2Geo.polys": true,
 	},
+	// how a board is wired, set when it is made
+	Transient: map[string]bool{"CPU.Code": true, "CPU.Opcode": true, "eeprom93c46.bytes": true},
 	SkipTypes: map[string]bool{"arcade.model2": true, "arcade.model3": true},
 }
 
@@ -81,6 +85,13 @@ func (g *pacman) Restore(b []byte) error {
 func (g *neogeo) Snapshot(b []byte) []byte { return encodeState(b, g) }
 
 func (g *neogeo) Restore(b []byte) error {
+	_, err := decodeState(b, g)
+	return err
+}
+
+func (g *cps) Snapshot(b []byte) []byte { return encodeState(b, g) }
+
+func (g *cps) Restore(b []byte) error {
 	_, err := decodeState(b, g)
 	return err
 }
