@@ -707,6 +707,7 @@ type motion struct {
 	action int32 // 0 down, 1 up, 2 move
 	x, y   float32
 	time   int64 // ms
+	stick  bool  // a controller's stick: x and y are its lean, -1 to 1
 }
 
 // AndroidTouch passes a touch on the screen (x, y in screen pixels) to the
@@ -723,8 +724,18 @@ func init() {
 	mo := func(c *jcall) *motion { v, _ := c.this.val.(*motion); return v }
 	f32 := func(f float32) uint64 { return uint64(math.Float32bits(f)) }
 	for _, k := range []string{me, "android/view/InputEvent"} {
-		jm[k+".getSource()I"] = func(c *jcall) uint64 { return 0x1002 } // touchscreen
-		jm[k+".getDeviceId()I"] = func(c *jcall) uint64 { return 1 }
+		jm[k+".getSource()I"] = func(c *jcall) uint64 {
+			if e := mo(c); e != nil && e.stick {
+				return 0x01000010 // joystick
+			}
+			return 0x1002 // touchscreen
+		}
+		jm[k+".getDeviceId()I"] = func(c *jcall) uint64 {
+			if e := mo(c); e != nil && e.stick {
+				return 2 // the controller, as its buttons' (see AndroidKey)
+			}
+			return 1
+		}
 		jm[k+".getEventTime()J"] = func(c *jcall) uint64 {
 			if e := mo(c); e != nil {
 				return uint64(e.time)
@@ -757,6 +768,7 @@ func init() {
 		}
 		return 0
 	}
+	jm[me+".getAxisValue(I)F"] = jm[me+".getAxisValue(II)F"]
 	jm[me+".obtain(Landroid/view/MotionEvent;)Landroid/view/MotionEvent;"] = func(c *jcall) uint64 {
 		if o := c.Obj(0); o != nil {
 			cp := *o.val.(*motion)
@@ -852,9 +864,45 @@ type keyPress struct {
 	time   int64 // ms
 }
 
+// arrowShortcuts are the apps whose makers left test shortcuts on the arrow
+// keys, which a D-pad presses too: in Hot Wheels right starts a race
+// wherever the car is (in the middle of the sums it never ends), in Blaze
+// up is a free boost. A stick moves through their screens as well and
+// presses no arrow key.
+var arrowShortcuts = map[string]bool{
+	"com.fisherprice.smartcyclehotwheelsGoogle":    true,
+	"com.fisherprice.smartcycleblazeGoogle":        true,
+	"com.fisherprice.smartcycleblazeandthemonster": true,
+}
+
+// leanStick leans a controller's left stick the way of a D-pad button
+// (KEYCODE_DPAD_UP, DOWN, LEFT, RIGHT: 19 to 22), or lets it go.
+func (m *Machine) leanStick(code int, down bool) {
+	i := code - 19
+	m.dpadHeld[i] = down
+	v := func(neg, pos int) (f float32) {
+		if m.dpadHeld[neg] {
+			f--
+		}
+		if m.dpadHeld[pos] {
+			f++
+		}
+		return f
+	}
+	ev := m.jni.ref(&jobj{cls: "android/view/MotionEvent", val: &motion{action: 2, x: v(2, 3), y: v(0, 1), stick: true, time: int64(m.clock() * 1000)}})
+	m.CallNative("com/unity3d/player/UnityPlayer.nativeInjectEvent(Landroid/view/InputEvent;)Z", 0, ev)
+	// the screens show what is chosen only once a key was pressed: the
+	// stick's own button, which the games have no use for, goes with it
+	m.AndroidKey(106, down, true) // KEYCODE_BUTTON_THUMBL
+}
+
 // AndroidKey passes a key or controller button (an Android KEYCODE_*) to
 // the app, as a game controller's when pad is set.
 func (m *Machine) AndroidKey(code int, down, pad bool) {
+	if code >= 19 && code <= 22 && m.Android != nil && arrowShortcuts[m.Android.Package] {
+		m.leanStick(code, down)
+		return
+	}
 	k := &keyPress{code: int32(code), time: int64(m.clock() * 1000), source: 0x101} // keyboard
 	if code >= 19 && code <= 23 {
 		k.source = 0x201 // the D-pad (a TV remote's)

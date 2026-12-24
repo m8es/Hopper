@@ -97,6 +97,7 @@ type Machine struct {
 	javaQueue      []func() // Java work posted to other threads (android_java.go)
 	inJavaQueue    bool
 	activity       uint32  // the activity object's handle
+	dpadHeld       [4]bool // D-pad buttons a controller's stick stands in for (see leanStick)
 	frameCallbacks []*jobj // Choreographer frame callbacks waiting for the next frame
 	Exe            *MachO
 	Log            func(format string, a ...any)
