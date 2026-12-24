@@ -98,9 +98,18 @@ type State struct {
 	Broken       bool // the processor met an instruction that isn't one, and stopped
 }
 
+// More is what else changes. It goes after everything else in a save state,
+// so that those from before it was there still load.
+type More struct {
+	Cam    [0x36]byte // the Game Boy Camera's registers
+	CamEnd uint64     // when it has taken its picture
+	LYSame bool       // whether LY was LYC as the screen went off
+}
+
 // Machine is a console with a cartridge in.
 type Machine struct {
 	State
+	More
 	Cart *Cart
 	RAM  []byte // the cartridge's
 
@@ -111,7 +120,12 @@ type Machine struct {
 	draw    [Width * Height]uint16 // the picture being drawn
 	Picture [Width * Height]uint16 // the last whole one: 5 bits each of red (low), green and blue
 	samples []int16
+	Green   bool // Screen gives an original Game Boy the green of its own screen
 	quiet   bool // no picture or sound is wanted
+
+	// Camera, if set, fills pix (w x h, 0xRRGGBB) with what the Game Boy
+	// Camera sees; false if there is nothing.
+	Camera func(w, h int, pix []uint32) bool
 }
 
 // New makes a console with the cartridge image in.
@@ -136,6 +150,7 @@ func NewWithCart(c *Cart) *Machine {
 // Reset turns the console off and on.
 func (m *Machine) Reset() {
 	m.State = State{Color: m.Cart.Color, ROMBank: 1, WBank: 1, JOYP: 0x30, SerNext: never, TimNext: never}
+	m.More = More{}
 	c := &m.CPU
 	c.PC, c.SP = 0x100, 0xFFFE
 	if m.Color {

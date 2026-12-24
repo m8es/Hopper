@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"leapemu/systems/gb"
@@ -21,6 +22,8 @@ import (
 type gbcCore struct {
 	m    *gb.Machine
 	save string // where a battery-backed cartridge's RAM is kept
+
+	green atomic.Bool // an original Game Boy's screen in its own green
 
 	mu    sync.Mutex
 	keys  map[string]bool // keyboard
@@ -51,6 +54,52 @@ func GBCCartOK(path string) bool {
 	}
 	_, err = gb.ParseROM(b)
 	return err == nil
+}
+
+// GBCartOK checks that a file looks like an original Game Boy cartridge
+// image (.gb, or a .zip holding one); one for the Game Boy Color alone
+// isn't.
+func GBCartOK(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".gb", ".zip":
+	default:
+		return false
+	}
+	b, err := readGBCFile(path)
+	if err != nil {
+		return false
+	}
+	c, err := gb.ParseROM(b)
+	return err == nil && !c.Only
+}
+
+// GameBoyKind is ".gb" or ".gbc" for a cartridge image of the Game Boy or the
+// Game Boy Color, itself or in a .zip, and "" for anything else. What its
+// file is called decides: many cartridges play on both.
+func GameBoyKind(path string) string {
+	kind := strings.ToLower(filepath.Ext(path))
+	switch kind {
+	case ".gb", ".gbc":
+	case ".zip":
+		z, err := zip.OpenReader(path)
+		if err != nil {
+			return ""
+		}
+		kind = ""
+		for _, f := range z.File {
+			if e := strings.ToLower(filepath.Ext(f.Name)); e == ".gb" || e == ".gbc" {
+				kind = e // the one readGBCFile takes
+				break
+			}
+		}
+		z.Close()
+	default:
+		return ""
+	}
+	if kind == "" || !GBCCartOK(path) {
+		return ""
+	}
+	return kind
 }
 
 // readGBCFile reads a cartridge image, looking inside a .zip if that is
@@ -96,6 +145,18 @@ func StartGBC(storeDir, cart string) (*Session, error) {
 	if cart == "" {
 		return nil, errors.New("choose a cartridge: the Game Boy Color does nothing without one")
 	}
+	return startGB(storeDir, cart, gb.NewWithCart)
+}
+
+// StartGB turns on an original Game Boy.
+func StartGB(storeDir, cart string) (*Session, error) {
+	if cart == "" {
+		return nil, errors.New("choose a cartridge: the Game Boy does nothing without one")
+	}
+	return startGB(storeDir, cart, gb.NewOriginal)
+}
+
+func startGB(storeDir, cart string, console func(*gb.Cart) *gb.Machine) (*Session, error) {
 	rom, err := readGBCFile(cart)
 	if err != nil {
 		return nil, err
@@ -104,7 +165,7 @@ func StartGBC(storeDir, cart string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := gb.NewWithCart(c)
+	m := console(c)
 	core := &gbcCore{m: m, keys: map[string]bool{}}
 	if storeDir != "" && c.Battery {
 		os.MkdirAll(storeDir, 0o755)
@@ -133,6 +194,7 @@ func (c *gbcCore) RunFrame() {
 	b = c.seated(b)
 	c.mu.Unlock()
 	c.m.Buttons = b
+	c.m.Green = c.green.Load()
 	c.m.RunFrame()
 }
 
@@ -189,6 +251,18 @@ func (c *gbcCore) unpack(b []byte) {
 
 // IsGBC reports whether this session is a Game Boy Color.
 func (s *Session) IsGBC() bool { return s.gbc != nil }
+
+// IsOriginalGB reports whether this session is an original Game Boy, or a
+// Game Boy Color with an original's cartridge in.
+func (s *Session) IsOriginalGB() bool { return s.gbc != nil && !s.gbc.m.Color }
+
+// GBGreen makes an original Game Boy's picture the green of its own screen,
+// or grey.
+func (s *Session) GBGreen(on bool) {
+	if s.gbc != nil {
+		s.gbc.green.Store(on)
+	}
+}
 
 // GBCKey presses or lets go of a controller button by name ("a", "b",
 // "select", "start", "up", "down", "left", "right")

@@ -1958,7 +1958,7 @@ func (a *App) snesKey(vk uint32, down bool) bool {
 	return true
 }
 
-// gbcKey passes the PC keyboard to a Game Boy Color game: arrows the
+// gbcKey passes the PC keyboard to a Game Boy or Game Boy Color game: arrows the
 // d-pad, X A, Z B, Enter Start and Shift Select.
 func (a *App) gbcKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsGBC() || !a.PlayOpen {
@@ -1972,7 +1972,11 @@ func (a *App) gbcKey(vk uint32, down bool) bool {
 	if name == "" {
 		return false
 	}
-	a.testKeySent("Game Boy Color", name, down)
+	console := "Game Boy Color"
+	if a.Sess.IsOriginalGB() {
+		console = "Game Boy"
+	}
+	a.testKeySent(console, name, down)
 	a.Sess.GBCKey(name, down)
 	return true
 }

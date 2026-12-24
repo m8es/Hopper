@@ -46,6 +46,12 @@ func (m *Machine) ppuReset() {
 	p.LY = 144
 	p.LineAt = m.Clock
 	p.Next = m.Clock + lineClocks
+	if !m.Color { // the original is let go of near the end of a picture
+		p.Line, p.LY = 153, 0
+		p.LineAt = m.Clock - 396
+		p.Next = p.LineAt + lineClocks
+		m.bootPicture()
+	}
 }
 
 // ppuEvent goes on to the next mode.
@@ -148,7 +154,11 @@ func (m *Machine) ppuRead(a uint16) byte {
 		if p.LCDC&0x80 != 0 {
 			v |= p.Mode
 		}
-		if p.LY == p.LYC {
+		same := p.LY == p.LYC
+		if p.LCDC&0x80 == 0 && !m.Color {
+			same = m.LYSame
+		}
+		if same {
 			v |= 4
 		}
 		return v
@@ -191,6 +201,7 @@ func (m *Machine) ppuWrite(a uint16, v byte) {
 		p.LCDC = v
 		switch {
 		case was&0x80 != 0 && v&0x80 == 0:
+			m.LYSame = p.LY == p.LYC // nothing compares them while it is off (Mr. Do! waits for this)
 			p.Line, p.LY, p.Mode = 0, 0, 0
 			p.WLine, p.WSeen = 0, false
 			p.Next = m.Clock + frameClocks
@@ -209,6 +220,9 @@ func (m *Machine) ppuWrite(a uint16, v byte) {
 			m.statCheck()
 		}
 	case 0xFF41:
+		if !m.Color {
+			m.statGlitch()
+		}
 		p.STAT = v & 0x78
 		m.statCheck()
 	case 0xFF42:
@@ -345,6 +359,9 @@ func color(pal *[64]byte, n int) uint16 {
 
 var greys = [4]uint16{0x7FFF, 0x56B5, 0x294A, 0}
 
+// greens are the four shades on the original's own screen, lightest first.
+var greens = [4][3]uint32{{0x9B, 0xBC, 0x0F}, {0x77, 0x9A, 0x1C}, {0x30, 0x62, 0x30}, {0x0F, 0x38, 0x0F}}
+
 // drawTo draws the line's pixels up to x1.
 func (m *Machine) drawTo(x1 int32) {
 	p := &m.PPU
@@ -418,7 +435,7 @@ func (m *Machine) drawTo(x1 int32) {
 			}
 			continue
 		}
-		if p.LCDC&1 == 0 {
+		if p.LCDC&1 == 0 { // no background: all of it colour 0, whatever shade that is
 			c = 0
 		}
 		if sc != 0 && (sa&0x80 == 0 || c == 0) {
@@ -427,8 +444,6 @@ func (m *Machine) drawTo(x1 int32) {
 				pal = p.OBP1
 			}
 			row[x] = greys[pal>>(sc*2)&3]
-		} else if p.LCDC&1 == 0 {
-			row[x] = greys[0]
 		} else {
 			row[x] = greys[p.BGP>>(c*2)&3]
 		}
@@ -447,6 +462,9 @@ func (m *Machine) Screen(dst []byte) ([]byte, int, int) {
 		if m.Color {
 			r, g, b = r*26+g*4+b*2, g*24+b*8, r*6+g*4+b*22 // 0 to 992
 			r, g, b = r*255/992, g*255/992, b*255/992
+		} else if m.Green {
+			s := greens[3-(r+5)/10]
+			r, g, b = s[0], s[1], s[2]
 		} else {
 			r, g, b = r*255/31, g*255/31, b*255/31
 		}
