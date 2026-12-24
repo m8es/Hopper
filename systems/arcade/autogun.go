@@ -27,7 +27,7 @@ type gunSkill struct {
 }
 
 var gunHuman = gunSkill{React: 13, MoveBase: 6, MoveBits: 4.5, Scatter: 0.07, Tremor: 0.0022,
-	HeadShare: 0.8, ShotGap: 11, Reload: 13, GiveUp: 18, Rest: 170}
+	HeadShare: 0.8, ShotGap: 9.5, Reload: 13, GiveUp: 18, Rest: 170}
 
 // gunTarget is one thing to shoot, as the game's part tells it.
 type gunTarget struct {
@@ -175,6 +175,7 @@ func (p *gunner) move(x, y, r float64) {
 	if p.hurry { // no time to be careful
 		p.steps = max(p.steps*3/5, 3)
 	}
+	p.steps = max(p.steps, int(d*14)) // as fast as an arm goes
 	p.judge()
 	bow := 0.06 * p.rnd.NormFloat64()
 	p.bowX, p.bowY = -(y-p.y)*bow, (x-p.x)*bow
@@ -244,6 +245,10 @@ func (p *gunner) finger(t *gunTarget, act *gunAct) {
 		p.errY -= 0.3 * t.r * math.Abs(p.rnd.NormFloat64())
 		p.judge()
 		m := p.memo[t.id]
+		if m.body && m.shots%4 == 3 { // still standing: go for the head
+			m.body = false
+			p.cur = -1 // a new movement
+		}
 		if m.shots++; m.shots >= p.skill.GiveUp {
 			m.shots, m.rest = 0, p.tick+p.skill.Rest
 		}

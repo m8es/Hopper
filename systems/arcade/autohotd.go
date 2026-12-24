@@ -216,7 +216,8 @@ func hotdRecord(p uint32) bool { return p >= 0x500000 && p < 0x5FF000 && p&3 == 
 func hotdHarmless(f uint32) bool {
 	switch {
 	case f < 0x3E000, // the game's own tasks and scenery
-		f >= 0x42000 && f < 0x52000, // sparks, blood, smoke
+		f >= 0x42000 && f < 0x46000, // sparks, blood
+		f >= 0x47000 && f < 0x52000, // smoke, chain links (0x46D20 is the ball on the chain)
 		f == 0x76B70,                // the dead
 		f >= 0x95000 && f < 0x97000:
 		return true
@@ -269,8 +270,8 @@ func (a *AutoPlayer) target(v m2View, who uint32, p [3]float32, near float32) (g
 	}
 	if chariot { // weak only low in the chest
 		if b != nil {
-			t.bodyX += 0.6 * (t.bodyX - t.headX)
-			t.bodyY += 0.6 * (t.bodyY - t.headY)
+			t.bodyX += 0.45 * (t.bodyX - t.headX)
+			t.bodyY += 0.45 * (t.bodyY - t.headY)
 		}
 		t.headX, t.headY = t.bodyX, t.bodyY
 	}
