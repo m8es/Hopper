@@ -144,7 +144,7 @@ func (g *model2) compose() {
 			put(i, lut[v&0x1FFF])
 		}
 	}
-	if g.cab == "" || g.cab == "bel" { // the light gun games
+	if g.cab == "" || g.cab == "bel" || g.cab == "vcop2" { // the light gun games
 		g.drawCrosshair()
 	}
 }

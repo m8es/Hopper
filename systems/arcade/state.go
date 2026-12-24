@@ -32,7 +32,7 @@ var stateCodec = &snap.Codec{
 		// the sound chips' RAM is the sound board's; its counter too
 		"scsp.ram": true, "scsp.sampleCounter": true,
 		// caches and finished work
-		"model2.pix": true, "model2.unmapped": true, "model2.hotd": true, "model3.pix": true, "pacman.pix": true,
+		"model2.pix": true, "model2.unmapped": true, "model2.hotd": true, "m2TGPBus.table": true, "model3.pix": true, "pacman.pix": true,
 		"CPU.ifc": true, "CPU.ifMem": true, "CPU.dc": true, "CPU.gen": true,
 		"real3d.fills": true, "real3d.filling": true, "real3d.nextBand": true, "real3d.depth": true,
 		"real3d.polys": true, "real3d.tris": true, "real3d.was": true, "real3d.texNew": true, "real3d.layerEnd": true,

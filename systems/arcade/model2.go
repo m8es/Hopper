@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"leapemu/core/i960"
+	"leapemu/core/mb86233"
 	"leapemu/core/mb86235"
 )
 
@@ -71,7 +72,8 @@ const (
 
 type model2 struct {
 	cpu   *i960.CPU
-	copro *mb86235.CPU
+	copro *mb86235.CPU // Model 2C's coprocessor
+	tgp   *mb86233.CPU // or the TGP, on a 2A
 	prog  []byte
 	data  []byte // 32 MB: the last 8 MB repeat the small data EPROMs
 	cdata []byte // the TGPx4's data ROM
@@ -103,6 +105,7 @@ type model2 struct {
 	geoRead  uint32
 
 	link         m2link
+	tgpBus       *m2TGPBus
 	geo          *m2Geo
 	snd          *m2sound
 	sndFrac      float64
@@ -117,10 +120,12 @@ type model2 struct {
 	gunX, gunY   float32 // player 1's aim, 0-1 across the screen
 	crtcX, crtcY int     // the 3D's screen offsets, from the sync registers
 
-	cab  string   // the cabinet's controls, when not The House of the Dead's
-	adc  [8]uint8 // their analog readings
-	adcN uint8    // the next one read
-	hotd bool     // The House of the Dead (it has an AI player)
+	cab    string   // the cabinet's controls, when not The House of the Dead's
+	adc    [8]uint8 // their analog readings
+	adcN   uint8    // the next one read
+	gear   int      // a racing cabinet's, from 0
+	prevP1 uint32   // last frame's controls
+	hotd   bool     // The House of the Dead (it has an AI player)
 
 	unmapped map[uint32]int // debugging: unknown addresses touched
 	in       Input
@@ -155,7 +160,11 @@ func newModel2(rs Regions) (Game, error) {
 	g.crtcX, g.crtcY = 84, 130
 	g.cpu = i960.New(g)
 	g.cpu.Reset()
-	g.copro = mb86235.New(&m2CoproBus{g}, &m2FIFOs{g})
+	if t := rs["tgptab"]; len(t) > 0 {
+		newM2TGP(g, t)
+	} else {
+		g.copro = mb86235.New(&m2CoproBus{g}, &m2FIFOs{g})
+	}
 	return g, nil
 }
 
@@ -304,6 +313,10 @@ func (g *model2) io32(a uint32) uint32 {
 		return g.geoRead
 	case a >= 0x10000000 && a < 0x10200000:
 		return g.renderMode
+	case a >= 0x12000000 && a < 0x12800000: // a 2A's texture RAM: 16 bits a word
+		return uint32(binary.LittleEndian.Uint16(g.texR[m2aTexel(a):]))
+	case a >= 0x12800000 && a < 0x12820000:
+		return uint32(g.luma[a>>2&0x7FFF*2])
 	case a >= 0x10400000 && a < 0x10600000: // the polygons drawn
 		return uint32(len(g.geo.polys))
 	case a&^0x10000 >= 0x01A00000 && a&^0x10000 < 0x01A04004: // the link board
@@ -343,10 +356,9 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		if (v^g.coproCtl)&0x80000000 != 0 {
 			if v&0x80000000 != 0 { // program upload begins
 				g.coproCnt = 0
-				g.copro.Halted = true
+				g.coproHalt(true)
 			} else { // and the TGPx4 starts
-				g.copro.Reset()
-				g.copro.Halted = false
+				g.coproHalt(false)
 			}
 		}
 		g.coproCtl = v
@@ -362,13 +374,7 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		return
 	case a >= 0x00884000 && a < 0x00888000:
 		if g.coproCtl&0x80000000 != 0 { // the program, two words an instruction
-			i := g.coproCnt / 2 & 0xFFF
-			if g.coproCnt&1 != 0 {
-				g.copro.Prog[i] = g.copro.Prog[i]&0xFFFFFFFF | uint64(v)<<32
-			} else {
-				g.copro.Prog[i] = g.copro.Prog[i]&^0xFFFFFFFF | uint64(v)
-			}
-			g.coproCnt++
+			g.coproLoad(v)
 		} else {
 			g.fifoIn = append(g.fifoIn, v)
 		}
@@ -401,6 +407,16 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		return
 	case a >= 0x10000000 && a < 0x10200000:
 		g.renderMode = v
+		return
+	case a >= 0x12000000 && a < 0x12800000:
+		if mask&0xFFFF != 0 {
+			binary.LittleEndian.PutUint16(g.texR[m2aTexel(a):], uint16(v))
+		}
+		return
+	case a >= 0x12800000 && a < 0x12820000:
+		if mask&0xFF != 0 {
+			g.luma[a>>2&0x7FFF*2] = byte(v)
+		}
 		return
 	case a == 0x01C80000: // the sound board's UART
 		if mask&0xFF != 0 { // data: on to the sound board; busy for a byte's time
@@ -447,6 +463,9 @@ func (g *model2) ioW32(a, v, mask uint32) {
 	g.note(a, fmt.Sprintf("write %08x to", v))
 }
 
+// m2aTexel is where a 2A's texture RAM address lies in texR.
+func m2aTexel(a uint32) uint32 { return a>>22&1*0x200000 + a>>2&0x7FFFF*2 }
+
 func (g *model2) pushGeo(v uint32) {
 	binary.LittleEndian.PutUint32(g.buf[g.geoWrite&(m2BufSize-4):], v)
 	g.geoWrite += 4
@@ -456,7 +475,7 @@ func (g *model2) pushGeo(v uint32) {
 // FIFO, so the TGPx4 runs until it has written something.
 func (g *model2) popOut() uint32 {
 	for tries := 0; len(g.fifoOut) == 0 && tries < 400; tries++ {
-		if g.copro.Halted || g.copro.Run(m2Slice) == 0 {
+		if g.coproRun(m2Slice) == 0 {
 			break
 		}
 	}
@@ -574,6 +593,9 @@ func (g *model2) gunValues() (p1x, p1y uint16, off bool) {
 	}
 	// the calibration marks lie 32 pixels in from the screen's sides and
 	// 33 from its top and bottom
+	if g.cab == "vcop2" {
+		return uint16(137 + x*(630-137) + 0.5), uint16(36 + y*(425-36) + 0.5), off
+	}
 	p1x = uint16(173 + (x*(m2W-1)-32)*(596-173)/(m2W-64) + 0.5)
 	p1y = uint16(87 + (y*(m2H-1)-33)*(380-87)/(m2H-66) + 0.5)
 	return
@@ -663,6 +685,9 @@ func (f *m2FIFOs) ClearOut()      { f.g.fifoOut = f.g.fifoOut[:0] }
 // --- running ---
 
 func (g *model2) RunFrame(in Input) {
+	if g.cab == "manxtt" && (g.frames >= 600 && g.frames < 606 || g.frames >= 700 && g.frames < 706) {
+		in.Test = true // into the test menu and out: past the wait for the cabinet's moving bike
+	}
 	g.in = in
 	g.aim(in)
 	if g.cab != "" {
@@ -670,13 +695,14 @@ func (g *model2) RunFrame(in Input) {
 	}
 	per := m2Clock / 2 / 57
 	coproSlice := m2Copro / 57 * m2Slice / per
+	if g.tgp != nil {
+		coproSlice = m2TGPClock / 57 * m2Slice / per
+	}
 	for i := 0; i < per; i += m2Slice {
 		for k := 0; k < m2Slice; k++ {
 			g.cpu.Step()
 		}
-		if !g.copro.Halted {
-			g.copro.Run(coproSlice)
-		}
+		g.coproRun(coproSlice)
 		if g.uartHold > 0 && g.cpu.Cycles >= g.uartHold {
 			g.uartHold = 0
 			g.soundIRQ()
