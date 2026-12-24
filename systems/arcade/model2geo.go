@@ -111,7 +111,7 @@ func (g *model2) geoCommand(op uint32, p int, rd func(int) uint32) (int, bool) {
 		if obc == 0 {
 			obc = 0xFFFFF
 		}
-		g.geoObject(oba, obc)
+		g.geoObject(oba, obc, op>>27&1 != 0)
 	case 0x02, 0x12: // direct data
 		push(op>>23 - 1)
 		push(next())
@@ -249,9 +249,10 @@ func (ge *m2Geo) xformVec(x, y, z float32) (float32, float32, float32) {
 }
 
 // geoObject transforms and lights an object's polygons (count links).
-func (g *model2) geoObject(a, count uint32) {
+// Bare objects (command 11h, all of Top Skater's) hold no normals.
+func (g *model2) geoObject(a, count uint32, bare bool) {
 	ge := g.geo
-	normals := ge.mode&2 == 0
+	normals := ge.mode&2 == 0 && !bare
 	spec := ge.mode&1 != 0
 	rd := func() float32 { v := m2f(g.geoWord(a)); a++; return v }
 	type pt struct{ x, y, z float32 }
@@ -273,7 +274,10 @@ func (g *model2) geoObject(a, count uint32) {
 		attr := g.geoWord(a)
 		a++
 		ge.push(attr & 0x3FFFF)
-		nx, ny, nz := rd(), rd(), rd()
+		var nx, ny, nz float32
+		if !bare {
+			nx, ny, nz = rd(), rd(), rd()
+		}
 		if attr&3 == 0 {
 			break
 		}
@@ -331,7 +335,9 @@ func (g *model2) geoObject(a, count uint32) {
 			p3 = readPt()
 			pushPt(p3)
 		} else {
-			a += 3
+			if !bare { // a triangle's fourth point is there, unused
+				a += 3
+			}
 			p3 = p2
 		}
 		if !normals { // the points the next polygon links to

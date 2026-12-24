@@ -109,9 +109,7 @@ type model2 struct {
 	cab    *m2Cabinet // the control panel; nil: The House of the Dead's
 	panel  m2Panel
 	anChan uint8  // the I/O chip's next analog input
-	comm   []byte // 0x01A00000 the network board's shared memory (no network)
-	commCN uint8
-	commFG uint8
+	net    *m2net // the network board; nil: none
 	fb     []byte // 0x11600000 the frame buffer (memory only)
 	keepNV bool   // the backup RAM and EEPROM are kept with the power off
 	kept   []byte // what was last kept
@@ -198,8 +196,8 @@ func (g *model2) mem(a uint32) []byte {
 		return g.pal[a-0x01800000:]
 	case a >= 0x01810000 && a < 0x0181C000:
 		return g.xlat[a-0x01810000:]
-	case a >= 0x01A00000 && a < 0x01A20000 && a&0xFFFF < uint32(len(g.comm)):
-		return g.comm[a&0xFFFF:]
+	case a >= 0x01A00000 && a < 0x01A20000 && a&0xFFFF < 0x4000 && g.net != nil:
+		return g.net.ram[a&0xFFFF:]
 	case a >= 0x01D00000 && a < 0x01D04000:
 		return g.back[a-0x01D00000:]
 	case a >= 0x02000000 && a < 0x04000000:
@@ -315,8 +313,8 @@ func (g *model2) io32(a uint32) uint32 {
 		return uint32(len(g.geo.polys))
 	case a >= 0x12800000 && a < 0x12820000 && g.cab != nil: // the luma tables again, a word in four bytes
 		return uint32(binary.LittleEndian.Uint16(g.luma[(a-0x12800000)/2:]))
-	case a&^0x10000 == 0x01A04000 && g.cab != nil: // the network board's registers
-		return uint32(g.commCN) | uint32(g.commFG)<<16
+	case a&^0x10000 == 0x01A04000 && g.net != nil: // the network board's registers
+		return g.net.status()
 	case a == 0x01C80000: // the sound board's UART: data, then status
 		st := uint32(0x80) // DSR
 		if g.uartHold == 0 {
@@ -417,12 +415,12 @@ func (g *model2) ioW32(a, v, mask uint32) {
 			l[1] = uint8(v >> 8)
 		}
 		return
-	case a&^0x10000 == 0x01A04000 && g.cab != nil:
+	case a&^0x10000 == 0x01A04000 && g.net != nil:
 		if mask&0xFF != 0 {
-			g.commCN = uint8(v)
+			g.net.enable(v&1 != 0)
 		}
 		if mask&0xFF0000 != 0 {
-			g.commFG = uint8(v >> 16)
+			g.net.fg = uint8(v>>16) & 1
 		}
 		return
 	case a == 0x01C80000: // the sound board's UART
@@ -710,6 +708,9 @@ func (g *model2) RunFrame(in Input) {
 				}
 			}
 		}
+	}
+	if g.net != nil {
+		g.net.frame()
 	}
 	g.frameNum++
 	if g.videoCtl&1 == 0 || g.frameNum&1 == 0 { // the geometrizer starts the next frame

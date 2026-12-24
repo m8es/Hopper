@@ -190,7 +190,7 @@ func init() {
 				g := gm.(*model2)
 				g.cab = cab
 				g.keepNV = true
-				g.comm = make([]byte, 0x4000)
+				g.net = &m2net{ram: make([]byte, 0x4000)}
 				g.fb = make([]byte, 0x100000)
 				g.panel = m2Panel{x: 0x80, y: 0x80, gunX: 0x80, gunY: 0x80}
 				return g, nil
