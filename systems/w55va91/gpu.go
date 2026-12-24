@@ -11,11 +11,13 @@ package w55va91
 //	  +0x14, +0x18 position
 //
 // and its control block at 0xFFF0B000: +0x14 the address of the picture it
-// makes (RGB565, the frame buffer's back buffer, 0x480000), +0x10 bit 0
+// makes (15-bit colour, the frame buffer's back buffer, 0x480000), +0x10 bit 0
 // starts it, +0x44 bit 8 says it is done (interrupt 19), cleared by writing
 // the bit to +0x48. Layer 3 is at the back and layer 0 in front. The frame buffer driver then copies the
 // picture to the one on show, so the panel always shows the LCD frame
 // buffer: the menu through the engine, Flash games drawn straight into it.
+// The menu's pictures stay 15-bit on the panel (see lcdCtl): before a Flash
+// game starts, the driver turns the one on show into 16-bit colour itself.
 // The V.Reader never uses it.
 const (
 	gpuReg      = 0xfff04000
@@ -72,11 +74,8 @@ func (m *Machine) gpuStart(v uint32) {
 					if v&0x8000 != 0 {
 						continue
 					}
-					// 15-bit to the frame buffer's 16-bit colour
-					c := v&0x7c00<<1 | v&0x3e0<<1 | v&0x1f
-					c |= c >> 5 & 0x20 // the green's low bit from its high bit
 					o := 2 * (sy*p.W + sx)
-					out[o], out[o+1] = byte(c), byte(c>>8)
+					out[o], out[o+1] = byte(v), byte(v>>8)
 				}
 			}
 		}

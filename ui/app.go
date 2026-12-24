@@ -57,7 +57,7 @@ type Settings struct {
 	// Games are drawn the other way up from the tablet's menus; this is the
 	// turn used while one runs (see viewRot).
 	GameRotate int `json:"rotateGames"`
-	IXLRotate  int `json:"rotateIXL"` // the iXL's picture: stories are drawn sideways
+	IXLRotate  int `json:"turnIXL"` // the iXL's picture, on top of the turns it makes by itself
 	// the InnoTab 2's picture, as quarter turns from upright: it draws its
 	// portrait menus sideways, so 0 here is a quarter turn clockwise
 	InnoTabRotate int  `json:"rotateInnoTab"`
@@ -1375,7 +1375,7 @@ func (a *App) tapHome() {
 // LeapPad2, none for consoles whose picture is always upright.
 func (a *App) viewRot() int {
 	if a.Sess != nil && a.Sess.IsIXL() {
-		return a.Set.IXLRotate & 3
+		return (a.Set.IXLRotate + a.Sess.IXLTurns()) & 3
 	}
 	if a.Sess != nil && a.Sess.IsInnoTab() {
 		return (a.Set.InnoTabRotate + 1) & 3
@@ -2032,7 +2032,7 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 			}
 			bar = append([]barButton{{"Exit", exit}, {"Main menu", a.mobigoMenu}}, bar...)
 		}
-		if a.Sess.IsIXL() { // Home, and stories are read with the iXL turned on its side
+		if a.Sess.IsIXL() { // the picture turns by itself; Rotate is for one that should be another way up
 			bar = append([]barButton{{"Home", a.tapHome}, {"Rotate", a.rotate}}, bar...)
 		}
 		if a.Sess.IsLeapPad() { // turning pages is the book's own
