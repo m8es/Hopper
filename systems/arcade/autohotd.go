@@ -66,6 +66,10 @@ const (
 	hotdMagician2 = 0x71000  //
 	hotdWeak      = 0xEBCB72 // its thigh, which has no armor
 
+	// Chariot's beating heart: a model for each moment of the beat
+	hotdHeart    = 0xACCA00
+	hotdHeartEnd = 0xACDE80
+
 	hotdLifted = 0x81020 // the routine of a barrel in a thrower's hands
 
 	hotdPlaying = 5
@@ -316,12 +320,15 @@ func (a *AutoPlayer) target(v m2View, who uint32, p [3]float32, near float32) (g
 			}
 		}
 	}
-	if chariot { // weak only low in the chest
-		if b != nil {
-			t.bodyX += 0.45 * (t.bodyX - t.headX)
-			t.bodyY += 0.45 * (t.bodyY - t.headY)
-		}
+	if chariot { // weak in the chest, and out of its armor in the heart
 		t.headX, t.headY = t.bodyX, t.bodyY
+		for i := range a.eye.objs {
+			if o := &a.eye.objs[i]; o.addr >= hotdHeart && o.addr < hotdHeartEnd && dist(o.pos, p) < 25 {
+				t.headX, t.headY, t.r = float64(o.sx), float64(o.sy), float64(o.sr)*0.7
+				t.bodyX, t.bodyY = t.headX, t.headY
+				break
+			}
+		}
 	}
 	if !on(t.headX, t.headY) { // the head is out of the picture
 		t.headX, t.headY = t.bodyX, t.bodyY
