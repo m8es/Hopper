@@ -30,10 +30,18 @@ func TestFlashVars(t *testing.T) {
 	copy(m.RAM[ram(letters):], "i\x00n\x00\x00\x00")
 	put(ram(flashHeap+0x700), text, 1) // something else that points to the text
 
-	at := p.FlashVars("storyState")
-	if len(at) != 1 || at[0] != vars {
-		t.Fatalf("found at %x, want %x", at, vars)
+	put(ram(flashHeap+0x720), 0x400dd0d4, 0x10, flashHeap+0x120, name) // the name before it
+
+	check := func(at []uint32) {
+		t.Helper()
+		if len(at) != 1 || at[0] != vars {
+			t.Fatalf("found at %x, want %x", at, vars)
+		}
 	}
+	check(p.FlashVars("storyState"))
+	put(ram(rec+4), 0) // the last name has none after it
+	at := p.FlashVars("storyState")
+	check(at)
 	if s := p.FlashText(at[0]); s != "in" {
 		t.Errorf("its text is %q", s)
 	}

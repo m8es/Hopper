@@ -25,13 +25,18 @@ func (p *Process) FlashVars(name string) []uint32 {
 	var out []uint32
 	for _, s := range p.find(append([]byte(name), 0)) {
 		for _, r := range p.find(leWord(s)) {
-			// a name's record goes on with the address of what follows its
-			// first six words
-			if p.Word(r+4) != r+16 {
+			// a name's record is a small number, the address of its text and
+			// the next record or nothing
+			if n := p.Word(r + 4); p.Word(r-4) >= 0x10000 || n != 0 && (n < flashHeap || n >= flashHeapEnd || n%4 != 0) {
 				continue
 			}
 			for _, k := range p.find(leWord(r - 4)) {
-				out = append(out, k-12)
+				// the record before it points to it too: that has its small
+				// number where a variable has the one before it, or nothing;
+				// and the list of all names has an address for the flags
+				if w := p.Word(k - 8); (w == 0 || w >= flashHeap) && p.Word(k+4) < flashHeap {
+					out = append(out, k-12)
+				}
 			}
 		}
 	}
