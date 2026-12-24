@@ -26,8 +26,8 @@ type gunSkill struct {
 	Rest      int     // frames that target then comes after all others
 }
 
-var gunHuman = gunSkill{React: 13, MoveBase: 6, MoveBits: 4.5, Scatter: 0.07, Tremor: 0.0022,
-	HeadShare: 0.8, ShotGap: 9.5, Reload: 13, GiveUp: 18, Rest: 170}
+var gunHuman = gunSkill{React: 11.5, MoveBase: 5, MoveBits: 3.7, Scatter: 0.055, Tremor: 0.0022,
+	HeadShare: 0.95, ShotGap: 8.5, Reload: 11, GiveUp: 18, Rest: 170}
 
 // gunTarget is one thing to shoot, as the game's part tells it.
 type gunTarget struct {
@@ -281,7 +281,7 @@ func (p *gunner) finger(t *gunTarget, act *gunAct) {
 		if p.reload == 0 {
 			p.rounds, p.wait = p.clip, p.about(p.skill.ShotGap/2)
 		}
-	case p.rounds == 0 || t == nil && (p.rounds <= p.clip/2 || p.cur == gunAwait && p.rounds < p.clip):
+	case p.rounds == 0 || t == nil && (p.rounds <= p.clip/2 || (p.cur == gunAwait || p.quiet > 15) && p.rounds < p.clip):
 		p.reload = 4 + p.about(p.skill.Reload)
 	case p.wait <= 0 && ready:
 		act.trigger = true

@@ -70,7 +70,8 @@ const (
 	hotdHeart    = 0xACCA00
 	hotdHeartEnd = 0xACDE80
 
-	hotdLifted = 0x81020 // the routine of a barrel in a thrower's hands
+	hotdSwinging = 0x46880 // the routine of one about to let an iron ball fly
+	hotdLifted   = 0x81020 // the routine of a barrel in a thrower's hands
 
 	hotdPlaying = 5
 
@@ -215,7 +216,7 @@ func (a *AutoPlayer) targets(v m2View) []gunTarget {
 		held[who] = true
 		p := a.fromCamera(a.vec(who + hotdChest))
 		if t, ok := a.target(v, who, p, 6); ok {
-			if speed(who) > 0.6 { // it leaps
+			if speed(who) > 0.6 || a.Read32(who) == hotdSwinging { // it leaps
 				t.z, t.quick = t.z/2, true
 			}
 			l = append(l, t)
@@ -258,15 +259,14 @@ func (a *AutoPlayer) targets(v m2View) []gunTarget {
 }
 
 // hotdRecord is whether a word can be the address of a thing's record.
-func hotdRecord(p uint32) bool { return p >= 0x500000 && p < 0x5FF000 && p&3 == 0 }
+func hotdRecord(p uint32) bool { return p >= 0x500000 && p < 0x600000 && p&3 == 0 }
 
 // hotdHarmless is whether the routine that moves a thing (the first word
 // of its record) is that of an effect, scenery or a person to be rescued.
 func hotdHarmless(f uint32) bool {
 	switch {
 	case f < 0x3E000, // the game's own tasks and scenery
-		f >= 0x42000 && f < 0x46000, // sparks, blood
-		f >= 0x47000 && f < 0x52000, // smoke, chain links (0x46D20 is the ball on the chain)
+		f >= 0x42000 && f < 0x52000, // sparks, blood, smoke, a ball on a chain (no shot stops it)
 		f == 0x76B70,                // the dead
 		f >= 0x95000 && f < 0x97000:
 		return true
