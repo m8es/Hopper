@@ -36,6 +36,7 @@ var stateCodec = &snap.Codec{
 		"cps.k": true, "cps.prog": true, "cps.code": true, "cps.zrom": true, "cps.zop": true, "cps.zraw": true,
 		"cps.gfx": true, "cps.stars": true, "cps.sprites": true, "cps.pix": true,
 		"galaga.rom": true, "galBus.rom": true, "MB88.rom": true, "galaga.pix": true,
+		"polepos.rom": true, "polepos.prog": true, "polepos.pix": true, "polepos.nvWas": true, "ppSubBus.rom": true,
 		"dkong.rom": true, "dkong.pix": true, "dk2A03.g": true,
 		// the sound chips' RAM is the sound board's; its counter too
 		"scsp.ram": true, "scsp.sampleCounter": true,
@@ -87,6 +88,13 @@ func (g *pacman) Restore(b []byte) error {
 func (g *galaga) Snapshot(b []byte) []byte { return encodeState(b, g) }
 
 func (g *galaga) Restore(b []byte) error {
+	_, err := decodeState(b, g)
+	return err
+}
+
+func (g *polepos) Snapshot(b []byte) []byte { return encodeState(b, g) }
+
+func (g *polepos) Restore(b []byte) error {
 	_, err := decodeState(b, g)
 	return err
 }
