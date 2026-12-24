@@ -69,7 +69,7 @@ func NewWithCart(c *Cart) *Machine {
 
 // Reset is the console's reset button.
 func (m *Machine) Reset() {
-	m.APU.reset()
+	m.APU.Reset()
 	m.PPU.Ctrl, m.PPU.Mask, m.PPU.w = 0, 0, false
 	m.CPU.Reset()
 }
@@ -83,7 +83,7 @@ func (m *Machine) read(a uint16) byte {
 	case a < 0x4000:
 		return m.ppuReadReg(a)
 	case a == 0x4015:
-		return m.apuStatus()
+		return m.APU.Status()
 	case a == 0x4016 || a == 0x4017:
 		i := a - 0x4016
 		if m.strobe {
@@ -125,7 +125,7 @@ func (m *Machine) Write(a uint16, v byte) {
 			m.latch = m.Pads
 		}
 	case a < 0x4018:
-		m.apuWrite(a, v)
+		m.APU.Write(a, v)
 	case a < 0x6000:
 		m.Board.writeLow(a, v)
 	default:
@@ -141,6 +141,12 @@ func (m *Machine) Write(a uint16, v byte) {
 var PCHook func(m *Machine)
 
 // --- running ---
+
+// ReadSample reads a byte for the APU's sample channel.
+func (m *Machine) ReadSample(a uint16) byte {
+	m.stall += 4
+	return m.read(a)
+}
 
 // runCPU runs the CPU (and the APU beside it) up to dot d of the frame.
 func (m *Machine) runCPU(toDot uint64) {
@@ -164,7 +170,7 @@ func (m *Machine) runCPU(toDot uint64) {
 			m.stall = 0
 		}
 		for c := cur; c < m.CPU.Cycles; c++ {
-			m.apuStep()
+			m.APU.Step(m)
 		}
 		m.Board.Cycles(int(m.CPU.Cycles - cur))
 	}
@@ -200,7 +206,7 @@ func (m *Machine) RunFrame() {
 				before := m.CPU.Cycles
 				m.CPU.Run(1)
 				for c := before; c < m.CPU.Cycles; c++ {
-					m.apuStep()
+					m.APU.Step(m)
 				}
 				m.CPU.NMIPending = true
 			}
@@ -241,8 +247,7 @@ func (m *Machine) Screen(dst []byte) ([]byte, int, int) {
 
 // TakeAudio is the sound since the last call: 32 kHz 16-bit stereo.
 func (m *Machine) TakeAudio() []byte {
-	s := m.APU.samples
-	m.APU.samples = m.APU.samples[:0]
+	s := m.APU.TakeSamples()
 	out := make([]byte, len(s)*4)
 	for i, v := range s {
 		binary.LittleEndian.PutUint16(out[i*4:], uint16(v))

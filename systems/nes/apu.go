@@ -105,7 +105,8 @@ var noisePeriods = [16]uint16{4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508
 
 var dmcRates = [16]uint16{428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54}
 
-func (a *APU) reset() {
+// Reset is power-on.
+func (a *APU) Reset() {
 	*a = APU{}
 	a.Noise.lfsr = 1
 	a.Pulse[1].second = true
@@ -113,8 +114,8 @@ func (a *APU) reset() {
 	a.DMC.silence = true
 }
 
-func (m *Machine) apuWrite(r uint16, v byte) {
-	a := &m.APU
+// Write sets register r, 4000-4017.
+func (a *APU) Write(r uint16, v byte) {
 	switch {
 	case r < 0x4008:
 		p := &a.Pulse[(r>>2)&1]
@@ -211,8 +212,8 @@ func (m *Machine) apuWrite(r uint16, v byte) {
 	}
 }
 
-func (m *Machine) apuStatus() byte {
-	a := &m.APU
+// Status reads register 4015.
+func (a *APU) Status() byte {
 	var v byte
 	if a.Pulse[0].length > 0 {
 		v |= 1
@@ -292,9 +293,14 @@ func (p *Pulse) sweepTarget() uint16 {
 
 func (p *Pulse) muted(target uint16) bool { return p.period < 8 || target > 0x7FF }
 
-// step runs the APU for one CPU cycle.
-func (m *Machine) apuStep() {
-	a := &m.APU
+// SampleBus is the memory the delta-modulation channel reads, holding up
+// the CPU for a few cycles.
+type SampleBus interface {
+	ReadSample(a uint16) byte
+}
+
+// Step runs the APU for one CPU cycle.
+func (a *APU) Step(bus SampleBus) {
 	// frame counter (NTSC timings in CPU cycles)
 	a.frameCycle++
 	switch a.frameCycle {
@@ -347,7 +353,7 @@ func (m *Machine) apuStep() {
 		d := &a.DMC
 		if d.timer == 0 {
 			d.timer = d.rate/2 - 1
-			m.dmcClock()
+			a.dmcClock(bus)
 		} else {
 			d.timer--
 		}
@@ -407,12 +413,19 @@ func (m *Machine) apuStep() {
 	}
 }
 
-func (m *Machine) dmcClock() {
-	d := &m.APU.DMC
+// TakeSamples is the sound since the last call, 32 kHz; it is good until
+// the next Step.
+func (a *APU) TakeSamples() []int16 {
+	s := a.samples
+	a.samples = a.samples[:0]
+	return s
+}
+
+func (a *APU) dmcClock(bus SampleBus) {
+	d := &a.DMC
 	if !d.bufFull && d.left > 0 {
-		d.buf = m.read(d.cur)
+		d.buf = bus.ReadSample(d.cur)
 		d.bufFull = true
-		m.stall += 4
 		d.cur++
 		if d.cur == 0 {
 			d.cur = 0x8000
