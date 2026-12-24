@@ -47,6 +47,7 @@ var notes = map[string]note{
 	"set:Start games from their card": {"Start games from their card", "On: clicking a LeapPad2 game signs in on the tablet and opens the game for you. Off: the tablet starts at its own sign-in screen with the cartridge in, as a real one would."},
 	"set:Reverse tilt left / right":   {"Tilt", "Some games are steered by tilting the console. The round Tilt pad in the game window does it with the mouse: press inside it and pull the dot any way you like, top left, straight up, bottom right and so on. Keys on the Controls page tilt too; hold two for a corner. If a game leans the opposite way to the key you press, turn this on."},
 	"set:Reverse tilt up / down":      {"Tilt", "Some games are steered by tilting the tablet (keys on the Controls page do the tilting). If a game leans the opposite way to the key you press, turn this on."},
+	"set:Start in Fullscreen":         {"Start in Fullscreen", "On: every game opens filling the whole screen. Off: games open in a window, and the Full screen button or key (Controls page) switches. Esc goes back to a window for the game you are playing; the next game starts in full screen again."},
 	"set:Show the tablet's shell":     {"The tablet's shell", "Draws a picture of the LeapPad2's body around its screen, with its buttons where they are on the real tablet. Turn it off for just the screen."},
 }
 
