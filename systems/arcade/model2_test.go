@@ -238,7 +238,7 @@ func TestM2Cabinets(t *testing.T) {
 	g = fakeM2(t, "rchase2")
 	hold(g, Input{Stick: true, StickX: -32768, StickY: 32767})
 	g.Write8(io+8, 0xB0) // the ride is asked
-	if v := analog(g); v[1] != 0xFF || v[3] != 0xFF || g.Read8(io+6) != 0xFB {
+	if v := analog(g); v[1] != 0xC2 || v[3] != 0xC5 || g.Read8(io+6) != 0xFB {
 		t.Errorf("rchase2: %02X, the ride %02X", v, g.Read8(io+6))
 	}
 

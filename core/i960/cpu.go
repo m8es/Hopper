@@ -45,6 +45,9 @@ type CPU struct {
 	SAT, PRCB uint32
 	ICR       uint32 // the interrupt control register: a vector per pin
 
+	frames  [4]frame // the innermost callers' local registers, kept on the chip
+	nframes int
+
 	irq [4]bool // the INT0-INT3 pins (dedicated mode)
 
 	Cycles uint64
@@ -74,6 +77,7 @@ func (c *CPU) Reset() {
 	c.AC = 0
 	c.ICR = 0xFF
 	c.R = [32]uint32{}
+	c.nframes = 0
 	c.R[rFP] = c.bus.Read32(c.PRCB + 24) // the interrupt stack
 	c.R[rSP] = c.R[rFP] + 64
 }
@@ -127,9 +131,23 @@ func (c *CPU) cond(mask uint32) bool {
 
 // --- frames ---
 
-// spill writes the local registers to the current frame in memory.
+// frame is a saved set of local registers and the frame it belongs to.
+type frame struct {
+	fp uint32
+	r  [16]uint32
+}
+
+// spill writes the local registers to the current frame in memory, and
+// keeps the innermost four sets: Dead or Alive clears the memory its stack is
+// in from a subroutine, and returns from it.
 func (c *CPU) spill() {
 	fp := c.R[rFP] &^ 15
+	if c.nframes == len(c.frames) {
+		copy(c.frames[:], c.frames[1:])
+		c.nframes--
+	}
+	c.frames[c.nframes] = frame{fp, [16]uint32(c.R[:16])}
+	c.nframes++
 	for i := uint32(0); i < 16; i++ {
 		c.bus.Write32(fp+4*i, c.R[i])
 	}
@@ -137,6 +155,14 @@ func (c *CPU) spill() {
 
 // fill reads the local registers of the frame at fp.
 func (c *CPU) fill(fp uint32) {
+	if c.nframes > 0 {
+		c.nframes--
+		if f := &c.frames[c.nframes]; f.fp == fp {
+			copy(c.R[:16], f.r[:])
+			return
+		}
+		c.nframes = 0 // another stack
+	}
 	for i := uint32(0); i < 16; i++ {
 		c.R[i] = c.bus.Read32(fp + 4*i)
 	}
@@ -684,7 +710,9 @@ func (c *CPU) regOp(insn uint32) {
 		set(old)
 	case 0x660: // calls
 		c.callSystem(s1)
-	case 0x66B, 0x66C, 0x66D, 0x66F: // mark, fmark, flushreg (frames are always in memory), syncf
+	case 0x66D: // flushreg (the frames are always in memory too)
+		c.nframes = 0
+	case 0x66B, 0x66C, 0x66F: // mark, fmark, syncf
 	case 0x670: // emul
 		r := uint64(s1) * uint64(s2)
 		set(uint32(r))
