@@ -457,6 +457,7 @@ func (m *Machine) helperPick() *gThread {
 // until it finishes its slice (or a millisecond), and the app's time goes
 // on by as long as that took.
 func (m *Machine) mainWaits() {
+	m.deliverMainSignal()
 	h := m.helper
 	if h == nil || m.CPU != h.mainC || !h.busy() {
 		m.skew += 0.001

@@ -6,7 +6,7 @@ import (
 )
 
 // allocator is the guest heap: size classes for small blocks (free lists),
-// and first-fit over freed large blocks.
+// and best-fit over runs of free pages for large ones.
 //
 // A freed block is not handed out again at once: it waits in a quarantine
 // until quarantineBytes of later frees have pushed it out. Games that use
@@ -23,9 +23,10 @@ type allocator struct {
 	base      uint32
 	codes     []uint8
 	largeSize map[uint32]uint32
-	// free blocks, by size code; the large ones by size
+	// free blocks, by size code; and the free pages that are no small
+	// block's: runs of them, by address, no two side by side
 	free      [40][]uint32
-	largeFree map[uint32][]uint32
+	runs      []freed
 	used      uint32
 	quar      []freed // freed blocks not yet reusable, oldest first
 	quarHead  int
@@ -45,7 +46,7 @@ func (h *allocator) init(base, limit uint32) {
 	h.codes = make([]uint8, (limit-base+15)/16)
 	h.largeSize = map[uint32]uint32{}
 	h.free = [40][]uint32{}
-	h.largeFree = map[uint32][]uint32{}
+	h.runs = nil
 }
 
 // initInRAM is init with the size codes kept in the guest's own memory,
@@ -137,7 +138,59 @@ func (h *allocator) pushFree(r, p uint32) {
 		h.free[c] = append(h.free[c], p)
 		return
 	}
-	h.largeFree[r] = append(h.largeFree[r], p)
+	h.addRun(p, r)
+}
+
+// addRun keeps free room of any size and place: its whole pages as a run,
+// joined with the runs it touches, and what sticks out as small blocks.
+func (h *allocator) addRun(p, n uint32) {
+	from, to := (p+4095)&^4095, (p+n)&^4095
+	if from >= to {
+		h.pushGap(p, n)
+		return
+	}
+	h.pushGap(p, from-p)
+	h.pushGap(to, p+n-to)
+	i := sort.Search(len(h.runs), func(i int) bool { return h.runs[i].p >= from })
+	left := i > 0 && h.runs[i-1].p+h.runs[i-1].size == from
+	right := i < len(h.runs) && h.runs[i].p == to
+	switch {
+	case left && right:
+		h.runs[i-1].size += to - from + h.runs[i].size
+		h.runs = append(h.runs[:i], h.runs[i+1:]...)
+	case left:
+		h.runs[i-1].size += to - from
+	case right:
+		h.runs[i].p, h.runs[i].size = from, h.runs[i].size+to-from
+	default:
+		h.runs = append(h.runs, freed{})
+		copy(h.runs[i+1:], h.runs[i:])
+		h.runs[i] = freed{from, to - from}
+	}
+}
+
+// takeRun gives r bytes (whole pages) from the smallest run that has them,
+// so that the long runs stay long for the blocks that need them.
+func (h *allocator) takeRun(r uint32) (uint32, bool) {
+	best := -1
+	for i, b := range h.runs {
+		if b.size >= r && (best < 0 || b.size < h.runs[best].size) {
+			if best = i; b.size == r {
+				break
+			}
+		}
+	}
+	if best < 0 {
+		return 0, false
+	}
+	p := h.runs[best].p
+	if h.runs[best].size == r {
+		h.runs = append(h.runs[:best], h.runs[best+1:]...)
+	} else {
+		h.runs[best].p += r
+		h.runs[best].size -= r
+	}
+	return p, true
 }
 
 func (h *allocator) popFree(r uint32) (uint32, bool) {
@@ -148,11 +201,7 @@ func (h *allocator) popFree(r uint32) (uint32, bool) {
 		}
 		return 0, false
 	}
-	if l := h.largeFree[r]; len(l) > 0 {
-		h.largeFree[r] = l[:len(l)-1]
-		return l[len(l)-1], true
-	}
-	return 0, false
+	return h.takeRun(r)
 }
 
 // round gives the block size used for a request: 16-byte steps up to 512,
@@ -187,6 +236,9 @@ func (h *allocator) alloc(n uint32) uint32 {
 	}
 	p := (h.next + align - 1) &^ (align - 1)
 	if uint64(p)+uint64(r) > uint64(h.limit) {
+		if r <= 64<<10 && h.newRoom(roomSize) {
+			return h.alloc(n)
+		}
 		if h.quarHead < len(h.quar) { // out of room: the quarantine goes first
 			for _, q := range h.quar[h.quarHead:] {
 				h.pushFree(q.size, q.p)
@@ -207,63 +259,87 @@ func (h *allocator) alloc(n uint32) uint32 {
 	return p
 }
 
-// fromFreed makes room once the heap has none fresh left: freed blocks
-// that lie side by side are joined, and the largest run becomes
-// the room new blocks are cut from. (Blocks are otherwise reused only at
-// their exact size, so a game that frees and allocates large blocks of
-// ever-changing sizes used the whole heap up with little of it in use.)
+// roomSize is how much room at least small blocks are cut from, once the
+// heap has none fresh left.
+const roomSize = 1 << 20
+
+// newRoom makes the smallest run of at least n bytes the room new blocks
+// are cut from (what is left of the present one becomes a run).
+func (h *allocator) newRoom(n uint32) bool {
+	best := -1
+	for i, b := range h.runs {
+		if b.size >= n && (best < 0 || b.size < h.runs[best].size) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return false
+	}
+	b := h.runs[best]
+	h.runs = append(h.runs[:best], h.runs[best+1:]...)
+	left := freed{h.next, h.limit - h.next}
+	h.next, h.limit = b.p, b.p+b.size
+	if left.size > 0 {
+		h.addRun(left.p, left.size)
+	}
+	return true
+}
+
+// fromFreed makes room when no run has it: all freed blocks, the small ones
+// too, are joined with what lies beside them. (Small freed blocks lying
+// between large ones kept runs apart: Blaze stopped asking for 4 MB with
+// 104 MB in use. And a heap that cut every new block from its longest run
+// used the long ones up: Hot Wheels stopped after some minutes of driving,
+// asking for 1 MB with 157 of 448 MB in use.)
 func (h *allocator) fromFreed(n uint32) uint32 {
-	var runs []freed
+	all := h.runs
 	if h.drain != nil {
 		for _, b := range h.drain() {
 			h.used -= b.size
-			runs = append(runs, b)
+			all = append(all, b)
 		}
 	}
-	// small freed blocks too: lying between large ones, they kept runs
-	// apart (Blaze stopped asking for 4 MB with 104 MB in use)
 	for c := uint8(1); c < uint8(len(h.free)); c++ {
 		for _, p := range h.free[c] {
-			runs = append(runs, freed{p, codeSize(c)})
+			all = append(all, freed{p, codeSize(c)})
 		}
 		h.free[c] = nil
 	}
-	for size, l := range h.largeFree {
-		for _, p := range l {
-			runs = append(runs, freed{p, size})
-		}
-		delete(h.largeFree, size)
+	if h.next < h.limit {
+		all = append(all, freed{h.next, h.limit - h.next})
+		h.limit = h.next
 	}
-	// what's left of the present room is a run too
-	if p := (h.next + 4095) &^ 4095; p < h.limit && h.limit-p >= 4096 {
-		runs = append(runs, freed{p, (h.limit - p) &^ 4095})
-		h.next = h.limit
-	}
-	sort.Slice(runs, func(i, j int) bool { return runs[i].p < runs[j].p })
-	joined := runs[:0]
-	for _, b := range runs {
+	sort.Slice(all, func(i, j int) bool { return all[i].p < all[j].p })
+	joined := all[:0]
+	for _, b := range all {
 		if k := len(joined); k > 0 && joined[k-1].p+joined[k-1].size == b.p {
 			joined[k-1].size += b.size
 		} else {
 			joined = append(joined, b)
 		}
 	}
-	best := -1
-	for i, b := range joined {
-		if best < 0 || b.size > joined[best].size {
-			best = i
-		}
+	h.runs = nil
+	for _, b := range joined {
+		h.addRun(b.p, b.size)
 	}
-	fits := best >= 0 && joined[best].size >= round(n)
-	for i, b := range joined {
-		if i == best && fits {
-			h.next, h.limit = b.p, b.p+b.size
-		} else {
-			h.pushFree(b.size, b.p)
-		}
+	r := round(n)
+	if p, ok := h.popFree(r); ok {
+		h.setSize(p, r)
+		h.used += r
+		return p
 	}
-	if !fits {
+	if r > 64<<10 {
 		return 0
+	}
+	// room for small blocks again: a run of a good size, else the longest
+	if !h.newRoom(roomSize) {
+		longest := uint32(0)
+		for _, b := range h.runs {
+			longest = max(longest, b.size)
+		}
+		if longest < r || !h.newRoom(longest) {
+			return 0
+		}
 	}
 	return h.alloc(n)
 }

@@ -1,6 +1,9 @@
 package ios
 
-import "testing"
+import (
+	"math/rand"
+	"testing"
+)
 
 // A heap with no fresh room left gives large blocks out of freed ones of
 // other sizes, joining neighbours and splitting what's too big.
@@ -78,7 +81,7 @@ func TestAllocSizes(t *testing.T) {
 	for i, p := range ps {
 		freed[p] = round(sizes[i])
 	}
-	for _, n := range sizes[:len(sizes)-1] {
+	for _, n := range sizes[:len(sizes)-2] { // (larger ones join what lies beside them)
 		p := h.alloc(n)
 		if freed[p] != round(n) {
 			t.Errorf("block of %d at %#x, want a freed one of its size again", n, p)
@@ -133,5 +136,51 @@ func TestMemalign(t *testing.T) {
 		if m.heap.used != used || len(m.aligned) != 0 {
 			t.Fatalf("round %d: %d bytes still used (%d before), %d aligned left", k, m.heap.used, used, len(m.aligned))
 		}
+	}
+}
+
+// A heap a third full, whose blocks come and go for a long time, always
+// has room for a large one, and no two blocks ever overlap.
+func TestAllocLongRun(t *testing.T) {
+	var h allocator
+	const base, size = 0x100000, 128 << 20
+	h.init(base, base+size)
+	rnd := rand.New(rand.NewSource(1))
+	type block struct{ p, n uint32 }
+	var held []block
+	owner := make([]uint8, size/16)
+	mark := func(b block, v uint8) {
+		for i := (b.p - base) / 16; i < (b.p-base+round(b.n))/16; i++ {
+			if owner[i] == v {
+				t.Fatalf("%#x is given out twice", base+i*16)
+			}
+			owner[i] = v
+		}
+	}
+	for i := 0; i < 300000; i++ {
+		if h.used > size/3 || len(held) > 0 && rnd.Intn(5) < 2 {
+			k := rnd.Intn(len(held))
+			b := held[k]
+			held[k] = held[len(held)-1]
+			held = held[:len(held)-1]
+			mark(b, 0)
+			if !h.release(b.p) {
+				t.Fatalf("release of %#x failed", b.p)
+			}
+			continue
+		}
+		n := uint32(16 + rnd.Intn(600))
+		switch rnd.Intn(40) {
+		case 0, 1, 2:
+			n = uint32(rnd.Intn(64 << 10))
+		case 3:
+			n = uint32(64<<10 + rnd.Intn(1500<<10))
+		}
+		b := block{h.alloc(n), n}
+		if b.p == 0 {
+			t.Fatalf("step %d: no room for %d bytes with %d of %d MB in use", i, n, h.used>>20, size>>20)
+		}
+		mark(b, 1)
+		held = append(held, b)
 	}
 }

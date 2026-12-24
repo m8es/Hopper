@@ -31,7 +31,8 @@ type iosCore struct {
 		mu sync.Mutex
 		q  []lfKey
 	}
-	bike      *bikeKeys
+	bike *bikeKeys
+	bikeSeat
 	touchDown bool
 	pix       []byte
 	w, h      int
@@ -257,6 +258,7 @@ func (s *Session) iosLoop() {
 						// with it started later
 						helpers = cores - 1
 						c.smooth = smoothFrames()
+						c.openSeat()
 					} else {
 						m.Start()
 					}
@@ -290,7 +292,7 @@ func (s *Session) iosLoop() {
 					for _, k := range c.bike.takeKeys() {
 						m.AndroidKey(k.code, k.down, k.kb)
 					}
-					m.AndroidBike(c.bike.state(iterAt))
+					m.AndroidBike(c.seated(c.bike.state(iterAt), dt))
 					m.AndroidStepFor(dt)
 				} else {
 					m.SetTilt(s.tiltWant[0], s.tiltWant[1]) // the tablet's lean, for its accelerometer

@@ -158,7 +158,7 @@ func registerAndroid(m *Machine) {
 	reg("_bsd_signal", ret0)
 	reg("_memalign", func(m *Machine) { m.Ret(m.memalign(m.Arg(0), m.Arg(1))) })
 	alias("dlmalloc", "malloc")
-	reg("_gettid", func(m *Machine) { m.Ret(1000 + m.curThreadID()) })
+	reg("_gettid", func(m *Machine) { m.Ret(tidBase + m.curThreadID()) })
 	reg("_getpriority", ret0)
 	reg("_setpriority", ret0)
 	reg("_prctl", ret0)
@@ -194,7 +194,7 @@ func registerAndroid(m *Machine) {
 	reg("_syscall", func(m *Machine) {
 		switch m.Arg(0) {
 		case 224: // gettid
-			m.Ret(1000 + m.curThreadID())
+			m.Ret(tidBase + m.curThreadID())
 		case 0xf0002: // cacheflush: new code was written
 			m.codeWritten(m.Arg(1), m.Arg(2))
 			m.Ret(0)
