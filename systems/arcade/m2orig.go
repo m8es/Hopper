@@ -9,51 +9,9 @@ import (
 // The original Model 2 (1993-1994) is Model 2A's processors with two of
 // Model 1's boards in place of the later I/O chip and sound board.
 
-// m1Control stands in for Model 1's control board, whose Z80 reads the
-// controls and the settings EEPROM and leaves them in memory that it
-// shares with the i960. Its program isn't in the games' sets, so what it
-// leaves is written here once a frame: the analog inputs from byte 0, the
-// switches from 8 and the EEPROM's 128 bytes from 0x100.
-type m1Control struct {
-	ram   []byte
-	awake bool // the EEPROM has been read
-}
-
-// controlBoard does the board's work.
-func (g *model2) controlBoard() {
-	c := g.ctl
-	settings := c.ram[0x100:]
-	for i := range g.eeprom.Mem {
-		if c.awake {
-			g.eeprom.Mem[i] = uint16(settings[2*i])<<8 | uint16(settings[2*i+1])
-		} else {
-			settings[2*i], settings[2*i+1] = uint8(g.eeprom.Mem[i]>>8), uint8(g.eeprom.Mem[i])
-		}
-	}
-	c.awake = true
-	an := g.cab.analog(&g.panel)
-	copy(c.ram, an[:])
-	if g.cab.guns != nil {
-		// Where Virtua Cop's board leaves the guns is a guess, until its
-		// program has been seen reading them: in the order the board's own
-		// chip has them, and then whether each is off the screen.
-		for i := uint8(0); i < 8; i++ {
-			g.gunMux = i
-			c.ram[i] = g.gunRead()
-		}
-		g.gunMux = 8
-		c.ram[0x0B] = g.gunRead()
-	}
-	for n := uint32(1); n <= 3; n++ {
-		c.ram[7+n] = g.cabInput(n)
-	}
-	c.ram[0x0E] = 0xF7 // the board's state, which the games wait for
-	c.ram[0x21] = 0x40
-}
-
 // useModel1Boards makes a Model 2A an original Model 2.
 func (g *model2) useModel1Boards(rs Regions) {
-	g.ctl = &m1Control{ram: make([]byte, 0x800)}
+	g.ctl = newM1Control(g, rs["iocpu"], g.cab.guns != nil)
 	g.snd, g.m1snd = nil, newM1Sound(rs["sndcpu"], rs["pcm1"], rs["pcm2"])
 }
 

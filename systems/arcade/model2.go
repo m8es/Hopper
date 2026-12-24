@@ -799,15 +799,15 @@ func (g *model2) RunFrame(in Input) {
 		}
 		g.panel.gunX, g.panel.gunY = uint8(g.gunX*255), uint8(g.gunY*255)
 	}
-	if g.ctl != nil {
-		g.controlBoard()
-	}
 	per := m2Clock / 2 / 57
 	for i := 0; i < per; i += m2Slice {
 		for k := 0; k < m2Slice; k++ {
 			g.cpu.Step()
 		}
 		g.runCopro(m2Slice)
+		if g.ctl != nil {
+			g.ctl.run(2 * m2Slice)
+		}
 		if g.uartHold > 0 && g.cpu.Cycles >= g.uartHold {
 			g.uartHold = 0
 			g.soundIRQ()

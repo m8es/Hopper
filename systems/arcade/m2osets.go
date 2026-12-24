@@ -8,6 +8,7 @@ var m2oDefs = []m2Def{
 		Board:   "Model 2",
 		Repeats: []m2Repeat{{"data", 0x800000, 0x100000, 0x1000000}},
 		ROMs: append([]ROM{
+			{Name: "epr-14869c.25", Size: 0x10000, Region: "iocpu"},
 			{Name: "epr-16722a.12", Size: 0x20000, Region: "prog", Stride: 4, Chunk: 2},
 			{Name: "epr-16723a.13", Size: 0x20000, Region: "prog", Offset: 0x2, Stride: 4, Chunk: 2},
 			{Name: "mpr-16528.10", Size: 0x200000, Region: "data", Stride: 4, Chunk: 2},
@@ -42,6 +43,7 @@ var m2oDefs = []m2Def{
 		Board:   "Model 2",
 		Repeats: []m2Repeat{{"data", 0x800000, 0x100000, 0x1000000}},
 		ROMs: append([]ROM{
+			{Name: "epr-14869c.25", Size: 0x10000, Region: "iocpu"},
 			{Name: "epr-17369a.12", Size: 0x20000, Region: "prog", Stride: 4, Chunk: 2},
 			{Name: "epr-17370a.13", Size: 0x20000, Region: "prog", Offset: 0x2, Stride: 4, Chunk: 2},
 			{Name: "mpr-16528.10", Size: 0x200000, Region: "data", Stride: 4, Chunk: 2},
@@ -76,6 +78,7 @@ var m2oDefs = []m2Def{
 		Board:   "Model 2",
 		Repeats: []m2Repeat{{"data", 0x900000, 0x100000, 0x1000000}},
 		ROMs: append([]ROM{
+			{Name: "epr-14869c.25", Size: 0x10000, Region: "iocpu"},
 			{Name: "epr-16530a.12", Size: 0x20000, Region: "prog", Stride: 4, Chunk: 2},
 			{Name: "epr-16531a.13", Size: 0x20000, Region: "prog", Offset: 0x2, Stride: 4, Chunk: 2},
 			{Name: "mpr-16528.10", Size: 0x200000, Region: "data", Stride: 4, Chunk: 2},
@@ -110,6 +113,7 @@ var m2oDefs = []m2Def{
 		Board:   "Model 2",
 		Repeats: []m2Repeat{{"data", 0x800000, 0x100000, 0x1000000}},
 		ROMs: append([]ROM{
+			{Name: "epr-14869c.25", Size: 0x10000, Region: "iocpu"},
 			{Name: "epr-17965.ic12", Size: 0x20000, Region: "prog", Stride: 4, Chunk: 2},
 			{Name: "epr-17966.ic13", Size: 0x20000, Region: "prog", Offset: 0x2, Stride: 4, Chunk: 2},
 			{Name: "mpr-16528.10", Size: 0x200000, Region: "data", Stride: 4, Chunk: 2},
@@ -144,6 +148,7 @@ var m2oDefs = []m2Def{
 		Board:   "Model 2",
 		Repeats: []m2Repeat{{"data", 0x800000, 0x100000, 0x1000000}},
 		ROMs: append([]ROM{
+			{Name: "epr-14869c.25", Size: 0x10000, Region: "iocpu"},
 			{Name: "turbo1.12", Size: 0x20000, Region: "prog", Stride: 4, Chunk: 2},
 			{Name: "turbo2.13", Size: 0x20000, Region: "prog", Offset: 0x2, Stride: 4, Chunk: 2},
 			{Name: "mpr-16528.10", Size: 0x200000, Region: "data", Stride: 4, Chunk: 2},
@@ -178,6 +183,7 @@ var m2oDefs = []m2Def{
 		Board:   "Model 2",
 		Repeats: []m2Repeat{{"data", 0x800000, 0x100000, 0x1000000}},
 		ROMs: append([]ROM{
+			{Name: "epr-14869c.25", Size: 0x10000, Region: "iocpu"},
 			{Name: "dayturbo.12", Size: 0x20000, Region: "prog", Stride: 4, Chunk: 2},
 			{Name: "dayturbo.13", Size: 0x20000, Region: "prog", Offset: 0x2, Stride: 4, Chunk: 2},
 			{Name: "mpr-16528.10", Size: 0x200000, Region: "data", Stride: 4, Chunk: 2},
@@ -211,6 +217,7 @@ var m2oDefs = []m2Def{
 		Sizes: map[string]int{"prog": 0x200000, "data": 0x2000000, "copro": 0x800000, "poly": 0x800000, "tex": 0x1000000, "sndcpu": 0x40000, "pcm1": 0x400000, "pcm2": 0x400000},
 		Board: "Model 2",
 		ROMs: append([]ROM{
+			{Name: "epr-14869c.25", Size: 0x10000, Region: "iocpu"},
 			{Name: "epr-16976.12", Size: 0x20000, Region: "prog", Stride: 4, Chunk: 2},
 			{Name: "epr-16977.13", Size: 0x20000, Region: "prog", Offset: 0x2, Stride: 4, Chunk: 2},
 			{Name: "epr-16970.14", Size: 0x20000, Region: "prog", Offset: 0x40000, Stride: 4, Chunk: 2},
@@ -238,6 +245,7 @@ var m2oDefs = []m2Def{
 		Sizes: map[string]int{"prog": 0x200000, "data": 0x2000000, "copro": 0x800000, "poly": 0x1000000, "tex": 0x1000000, "sndcpu": 0x40000, "pcm1": 0x400000, "pcm2": 0x400000},
 		Board: "Model 2",
 		ROMs: append([]ROM{
+			{Name: "epr-17181.6|epr-17181.006", Size: 0x10000, Region: "iocpu"},
 			{Name: "epr-17166b.12|epr-17166b.012", Size: 0x20000, Region: "prog", Stride: 4, Chunk: 2},
 			{Name: "epr-17167b.13|epr-17167b.013", Size: 0x20000, Region: "prog", Offset: 0x2, Stride: 4, Chunk: 2},
 			{Name: "epr-17160a.14|epr-17160a.014", Size: 0x20000, Region: "prog", Offset: 0x40000, Stride: 4, Chunk: 2},
@@ -263,6 +271,7 @@ var m2oDefs = []m2Def{
 		Sizes: map[string]int{"prog": 0x200000, "data": 0x2000000, "copro": 0x800000, "poly": 0x1000000, "tex": 0x1000000, "sndcpu": 0x40000, "pcm1": 0x400000, "pcm2": 0x400000},
 		Board: "Model 2",
 		ROMs: append([]ROM{
+			{Name: "epr-17181.6|epr-17181.006", Size: 0x10000, Region: "iocpu"},
 			{Name: "epr-17166a.12|epr-17166a.012", Size: 0x20000, Region: "prog", Stride: 4, Chunk: 2},
 			{Name: "epr-17167a.13|epr-17167a.013", Size: 0x20000, Region: "prog", Offset: 0x2, Stride: 4, Chunk: 2},
 			{Name: "epr-17160a.14|epr-17160a.014", Size: 0x20000, Region: "prog", Offset: 0x40000, Stride: 4, Chunk: 2},

@@ -301,7 +301,7 @@ var m2Cabinets = map[string]*m2Cabinet{
 		},
 		analog: func(p *m2Panel) [4]uint8 {
 			return [4]uint8{m2Aim(p.gunX, 128, 114, 178, 242), 0x80, m2Aim(p.gunY, 128, 29, 97, 165), 0x80}
-		 }},
+		}},
 
 	// Virtua Cop 2: light guns; button 2 shoots off the screen, which
 	// reloads.
@@ -471,6 +471,7 @@ func init() {
 					return nil, err
 				}
 				g := gm.(*model2)
+				g.cab = cab
 				for a, w := range m2Fixes[d.Cabinet] {
 					binary.LittleEndian.PutUint32(g.prog[a:], w)
 				}
@@ -486,7 +487,6 @@ func init() {
 				if d.Key != 0 || d.Cabinet == "doa" {
 					g.prot = newM2Prot(d.Key)
 				}
-				g.cab = cab
 				g.keepNV = true
 				for i, w := range cab.eeprom {
 					g.eeprom.Mem[i] = w
