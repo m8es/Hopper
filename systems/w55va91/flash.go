@@ -14,12 +14,8 @@ import (
 // bytes each; 7 a value kept elsewhere, in the second word there.
 
 const (
-	// what marks a name in memory: a place in a library, which is loaded at
-	// another address each time but always on a whole page
-	flashNameType = 0x400000d4
-	flashNameMask = 0xff000fff
-	flashHeap     = 0x300000  // names, objects and variables are from here
-	flashHeapEnd  = 0x1400000 // to here
+	flashHeap    = 0x300000  // names, objects and variables are from here
+	flashHeapEnd = 0x1400000 // to here
 )
 
 // FlashVars gives where the Flash player p keeps its variables called name,
@@ -29,7 +25,9 @@ func (p *Process) FlashVars(name string) []uint32 {
 	var out []uint32
 	for _, s := range p.find(append([]byte(name), 0)) {
 		for _, r := range p.find(leWord(s)) {
-			if p.Word(r-8)&flashNameMask != flashNameType {
+			// a name's record goes on with the address of what follows its
+			// first six words
+			if p.Word(r+4) != r+16 {
 				continue
 			}
 			for _, k := range p.find(leWord(r - 4)) {
