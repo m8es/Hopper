@@ -504,6 +504,10 @@ func (s *Session) iosStop() {
 
 func (s *Session) iosUptime() time.Duration { return time.Duration(s.io.frames) * time.Second / 60 }
 
+// IsApp reports whether this session is one app and nothing around it: an iOS
+// app, a Smart Cycle game or a LeapFrog tablet app.
+func (s *Session) IsApp() bool { return s.io != nil }
+
 // IsIOS reports whether this session is running an iOS app.
 func (s *Session) IsIOS() bool { return s.io != nil && s.io.droid == nil }
 

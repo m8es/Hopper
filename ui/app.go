@@ -1394,9 +1394,10 @@ func (a *App) viewRot() int {
 }
 
 // gameView reports whether the game rotation is in force: a game is running
-// and the person has not asked for one rotation for everything.
+// (a Smart Cycle game or an app is one from the start, with no menus before
+// it) and the person has not asked for one rotation for everything.
 func (a *App) gameView() bool {
-	return !a.Set.OneRotate && a.Sess != nil && a.Sess.InGame()
+	return !a.Set.OneRotate && a.Sess != nil && (a.Sess.InGame() || a.Sess.IsApp())
 }
 
 // rotate turns whichever picture is showing, the menus or a game; each is
@@ -1942,10 +1943,10 @@ func (a *App) drawScreen(c *Canvas, x, y, w, h int, immersive bool) {
 	} else {
 		c.Fill(sx, sy, dw, dh, 0x0B0F0D)
 		msg := "Press Power on to start the LeapPad2"
-		if !a.fwOK {
-			msg = "No firmware yet. Open Set up to add your files."
-		} else if a.Sess != nil {
+		if a.Sess != nil {
 			msg = "Starting…"
+		} else if !a.fwOK {
+			msg = "No firmware yet. Open Set up to add your files."
 		}
 		if a.F.Body.Width(msg) < dw {
 			c.Text(a.F.Body, sx+(dw-a.F.Body.Width(msg))/2, sy+dh/2-a.F.Body.Height()/2, msg, 0x8FA297)
