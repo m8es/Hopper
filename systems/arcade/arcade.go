@@ -80,14 +80,6 @@ type Game interface {
 	FrameRate() float64
 }
 
-// AI plays a game by itself: Input is called before each frame, instead of
-// the player's controls.
-type AI interface{ Input() Input }
-
-// AIGame is a Game that has an AI player (NewAI is nil if this one has
-// none).
-type AIGame interface{ NewAI() AI }
-
 // NVRAM is a Game whose board keeps memory with the power off (backup RAM,
 // an EEPROM: settings, bookkeeping, high scores).
 type NVRAM interface {

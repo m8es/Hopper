@@ -44,11 +44,7 @@ func init() {
 		)
 		register(&Set{Name: name, Title: title, Year: "1997", Maker: "Sega", Parent: parent,
 			ROMs: roms, Board: "Model 2C-CRX", New: func(rs Regions, dips uint32) (Game, error) {
-				g, err := newModel2(rs)
-				if err == nil {
-					g.(*model2).hotd = true
-				}
-				return g, err
+				return newModel2(rs)
 			}})
 	}
 	hotd("hotd", "The House of the Dead (Revision A)", "epr-19696a.15", "epr-19697a.16", "")
@@ -128,8 +124,6 @@ type model2 struct {
 	fb     []byte // 0x11600000 the frame buffer (memory only)
 	keepNV bool   // the backup RAM and EEPROM are kept with the power off
 	kept   []byte // what was last kept
-
-	hotd bool // The House of the Dead (it has an AI player)
 
 	unmapped map[uint32]int // debugging: unknown addresses touched
 	in       Input

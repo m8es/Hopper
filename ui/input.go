@@ -1844,19 +1844,23 @@ func (a *App) n64Key(vk uint32, down bool) bool {
 	return true
 }
 
+// What some builds add to an arcade game's play page: buttons, and keys
+// before the usual ones. Neither is set in a normal build.
+var (
+	arcadeExtraBar func(a *App) []barButton
+	arcadeExtraKey func(a *App, vk uint32, down bool) bool
+)
+
 // arcadeKey passes the PC keyboard to an arcade game: arrows the
 // joystick, Z X C A S D buttons 1-6, 1 or Enter Start, 2 player 2's
 // Start, 5 or Backspace a coin, 6 a coin in the second slot, 9 the
 // service switch. Player 2 has I J K L for the joystick and the number
-// pad's 1-6 for the buttons. F4 is the AI player, in a game that has one.
+// pad's 1-6 for the buttons.
 func (a *App) arcadeKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsArcade() || !a.PlayOpen {
 		return false
 	}
-	if vk == 0x73 && a.Sess.ArcadeHasAI() { // F4: the AI player
-		if down {
-			a.toggleAI()
-		}
+	if arcadeExtraKey != nil && arcadeExtraKey(a, vk, down) {
 		return true
 	}
 	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",

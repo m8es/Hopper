@@ -1929,17 +1929,10 @@ func (a *App) drawScreen(c *Canvas, x, y, w, h int, immersive bool) {
 	}
 }
 
-// toggleAI lets the arcade game's AI player take over, or gives the
-// controls back.
-func (a *App) toggleAI() {
-	if a.Sess == nil || !a.Sess.ArcadeHasAI() {
-		return
-	}
-	if a.Sess.ArcadeAI(true, !a.Sess.ArcadeAI(false, false)) {
-		a.toast("The AI is playing. Press F4 or AI Player to take over")
-	} else {
-		a.toast("You have the controls. Press F4 or AI Player to let the AI play")
-	}
+// barButton is a button under the play picture.
+type barButton struct {
+	label string
+	fn    func()
 }
 
 func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
@@ -1954,10 +1947,6 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 	lbl := "Pause"
 	if a.Sess.Paused() {
 		lbl = "Resume"
-	}
-	type barButton struct {
-		label string
-		fn    func()
 	}
 	switches := map[string]bool{} // buttons that switch something: green on, grey off
 	bar := []barButton{{"Home", a.tapHome}, {"Shake", a.Shake}, {"Rotate", a.rotate}, {lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }},
@@ -1991,12 +1980,8 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 	}
 	if a.Sess.Upright() { // no tablet buttons, no accelerometer, picture always upright
 		bar = []barButton{{lbl, func() { a.Sess.SetPaused(!a.Sess.Paused()) }}, {"Save", func() { a.SaveSlot(0) }}, {"Load", func() { a.LoadSlot(0) }}, {"Full screen", a.toggleFS}, {"Controls", a.showControls}}
-		if a.Sess.ArcadeHasAI() {
-			l := "AI Player: off"
-			if a.Sess.ArcadeAI(false, false) {
-				l = "AI Player: on"
-			}
-			bar = append(bar, barButton{l, a.toggleAI})
+		if arcadeExtraBar != nil {
+			bar = append(bar, arcadeExtraBar(a)...)
 		}
 		if a.Sess.IsN64() { // the first controller's pak: memory card or rumble
 			pak := "Pak: memory"
