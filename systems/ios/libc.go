@@ -547,7 +547,7 @@ func registerLibc(m *Machine) {
 	// process
 	reg("_exit", func(m *Machine) { m.stop(fmt.Sprintf("the app exited (%d)", int32(m.Arg(0)))) })
 	reg("__exit", m.importFn("_exit"))
-	reg("_abort", func(m *Machine) { m.stop("the app aborted") })
+	reg("_abort", func(m *Machine) { m.aborted() })
 	reg("___assert_rtn", func(m *Machine) {
 		m.stop(fmt.Sprintf("assertion failed in the app: %s (%s:%d)", m.cstring(m.Arg(3)), m.cstring(m.Arg(1)), m.Arg(2)))
 	})

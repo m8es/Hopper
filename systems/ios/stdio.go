@@ -635,6 +635,9 @@ func registerStdio(m *Machine) {
 	reg("_write", func(m *Machine) {
 		fd, p, n := m.Arg(0), m.Arg(1), m.Arg(2)
 		if fd == 1 || fd == 2 {
+			if fd == 2 {
+				m.noteStderr(string(m.bytes(p, min(n, 512))))
+			}
 			if m.Trace {
 				m.Log("ios: app wrote: %q", string(m.bytes(p, min(n, 512))))
 			}
