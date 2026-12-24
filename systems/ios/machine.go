@@ -96,9 +96,10 @@ type Machine struct {
 	segvFrames     []uint32 // the frames of SIGSEGV handlers running (androidsegv.go), innermost last
 	javaQueue      []func() // Java work posted to other threads (android_java.go)
 	inJavaQueue    bool
-	activity       uint32  // the activity object's handle
-	dpadHeld       [4]bool // D-pad buttons a controller's stick stands in for (see leanStick)
-	frameCallbacks []*jobj // Choreographer frame callbacks waiting for the next frame
+	activity       uint32   // the activity object's handle
+	dpadHeld       [4]bool  // D-pad buttons a controller's stick stands in for (see leanStick)
+	lastErr        []string // what the app last wrote to its error output (see aborted)
+	frameCallbacks []*jobj  // Choreographer frame callbacks waiting for the next frame
 	Exe            *MachO
 	Log            func(format string, a ...any)
 	Halt           string // set when the app stops: why
