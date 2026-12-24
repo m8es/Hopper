@@ -61,20 +61,34 @@ func (g *model2) drawTileRows(dst []uint16, tm int, cat uint16, opaque bool, y0,
 	}
 	win := tm&1 != 0
 	base := tm * 0x1000
+	// A pair of maps can be joined into one plane, drawn in the even map's
+	// place without the mask: 1 stacks them, 2 and 3 put them side by side.
+	join := g.tileWord(0x5004+tm&^1) >> 13 & 3
+	if join != 0 && win {
+		return
+	}
 	for y := y0; y < y1; y++ {
-		sx := int(-hscr) & 0x1FF
+		sx := int(-hscr) & 0x3FF
 		if hscr&0x8000 != 0 { // a scroll a line
-			sx = int(-g.tileWord(0x4000+0x200*tm+y)) & 0x1FF
+			sx = int(-g.tileWord(0x4000+0x200*tm+y)) & 0x3FF
 		}
-		sy := (int(vscr) + y) & 0x1FF
+		sy := (int(vscr) + y) & 0x3FF
+		if join == 1 {
+			base = (tm + sy>>9) * 0x1000
+		}
+		sy &= 0x1FF
 		row := dst[y*m2W : (y+1)*m2W]
 		for x := 0; x < m2W; x++ {
-			m := g.tileWord(maskBase + y*4 + x/128)
-			if win {
-				m = ^m
-			}
-			if m&(0x8000>>(x%128/8)) != 0 {
-				continue
+			if join == 0 {
+				m := g.tileWord(maskBase + y*4 + x/128)
+				if win {
+					m = ^m
+				}
+				if m&(0x8000>>(x%128/8)) != 0 {
+					continue
+				}
+			} else if join >= 2 {
+				base = (tm + (sx+x)>>9&1) * 0x1000
 			}
 			mx := (sx + x) & 0x1FF
 			e := g.tileWord(base + (sy/8)*64 + mx/8)

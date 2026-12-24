@@ -541,3 +541,38 @@ func TestM1Sound(t *testing.T) {
 		t.Errorf("a second is %d samples", n)
 	}
 }
+
+// Two of the tile maps can be joined into one plane, up and down or side
+// by side, that scrolls over 1,024 pixels.
+func TestM2JoinedMaps(t *testing.T) {
+	g := &model2{tile: make([]byte, 0x10000), char: make([]byte, 0x80000)}
+	set := func(i int, v uint16) { binary.LittleEndian.PutUint16(g.tile[i*2:], v) }
+	for i := 0; i < 64*64; i++ {
+		set(0x2000+i, 1)
+		set(0x3000+i, 2)
+	}
+	for i := 0; i < 32; i++ {
+		g.char[32+i], g.char[64+i] = 0x11, 0x22
+	}
+	for _, c := range []struct {
+		h, v       uint16
+		x, y, want int
+	}{
+		{0, 0x2000, 0, 383, 1},     // stacked, at the top map
+		{0, 0x2000 | 500, 9, 5, 1}, // its last lines
+		{0, 0x2000 | 500, 9, 20, 2},
+		{0, 0x2000 | 1020, 9, 10, 1}, // round to the top again
+		{0x200, 0x4000, 9, 9, 2},     // side by side
+		{100, 0x4000, 99, 0, 2},
+		{100, 0x4000, 100, 0, 1},
+	} {
+		set(0x5002, c.h)
+		set(0x5006, c.v)
+		dst := make([]uint16, m2W*m2H)
+		g.drawTiles(dst, 3, 0, true)
+		g.drawTiles(dst, 2, 0, true)
+		if p := int(dst[c.y*m2W+c.x] & 15); p != c.want {
+			t.Errorf("scroll %x %x: pixel %d,%d is from map %d, want %d", c.h, c.v, c.x, c.y, p, c.want)
+		}
+	}
+}
