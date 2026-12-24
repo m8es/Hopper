@@ -1844,8 +1844,8 @@ func (a *App) n64Key(vk uint32, down bool) bool {
 	return true
 }
 
-// What some builds add to an arcade game's play page: buttons, and keys
-// before the usual ones. Neither is set in a normal build.
+// What some builds add to the play page of an arcade or Super Nintendo
+// game: buttons, and keys before the usual ones. Neither is set in a normal build.
 var (
 	arcadeExtraBar func(a *App) []barButton
 	arcadeExtraKey func(a *App, vk uint32, down bool) bool
@@ -1929,6 +1929,9 @@ func (a *App) nesKey(vk uint32, down bool) bool {
 func (a *App) snesKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsSNES() || !a.PlayOpen {
 		return false
+	}
+	if arcadeExtraKey != nil && arcadeExtraKey(a, vk, down) {
+		return true
 	}
 	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
 		'X': "a", 'Z': "b", 'S': "x", 'A': "y", 'Q': "l", 'W': "r",

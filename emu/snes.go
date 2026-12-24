@@ -26,6 +26,8 @@ type snesCore struct {
 	pad   uint16          // the PC controller's buttons
 	padOn bool
 	pad2  uint16 // a second PC controller: player 2
+
+	snesSeat // who else may work the controller (only in some builds)
 }
 
 // snesButtons are the controller's buttons by name.
@@ -114,6 +116,7 @@ func StartSNES(storeDir, cart string) (*Session, error) {
 			copy(m.SRAM, b)
 		}
 	}
+	core.openSeat(storeDir)
 	s := StartFrameCore(core, filepath.Base(cart))
 	s.snes = core
 	return s, nil
@@ -131,6 +134,7 @@ func (c *snesCore) RunFrame() {
 		}
 	}
 	b2 := c.pad2
+	b = c.seated(b)
 	c.mu.Unlock()
 	// a real pad cannot press opposite directions at once; some games
 	// misbehave if both arrive
@@ -155,6 +159,7 @@ func (c *snesCore) Button(b lf2000.Button, down bool) {
 func (c *snesCore) Touch(x, y int, down bool) {}
 
 func (c *snesCore) Keep() {
+	c.keepSeat()
 	if c.save == "" || !c.m.SRAMDirty {
 		return
 	}
@@ -239,7 +244,15 @@ func (c *snesCore) ReadState(r io.Reader) ([]byte, func() error, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return meta, func() error { return c.m.ReadState(bytes.NewReader(rest)) }, nil
+	return meta, func() error {
+		err := c.m.ReadState(bytes.NewReader(rest))
+		if err == nil {
+			c.mu.Lock()
+			c.reseat()
+			c.mu.Unlock()
+		}
+		return err
+	}, nil
 }
 
 // readSNESStateInfo reads a Super Nintendo save state's description.
