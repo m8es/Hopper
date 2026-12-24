@@ -67,9 +67,10 @@ type gunner struct {
 	lagX, lagY     float64 // where the hand thinks the target is
 	velX, velY     float64
 	shakeX, shakeY float64
-	hold           int // frames the trigger stays pulled
-	wait           int // frames before it is pulled again
-	reload         int // frames left of a reload
+	hurry          bool // the target is flying at the player
+	hold           int  // frames the trigger stays pulled
+	wait           int  // frames before it is pulled again
+	reload         int  // frames left of a reload
 	shots          int
 }
 
@@ -101,6 +102,7 @@ func (p *gunner) play(ts []gunTarget) gunAct {
 		if m.body {
 			tx, ty = t.bodyX, t.bodyY
 		}
+		p.hurry = t.quick
 		if t.id != p.cur {
 			p.cur = t.id
 			p.lagX, p.lagY, p.velX, p.velY = tx, ty, 0, 0
@@ -170,6 +172,9 @@ func (p *gunner) move(x, y, r float64) {
 	p.steps = max(p.about(p.skill.MoveBase+p.skill.MoveBits*math.Log2(d/max(2*r, 0.01)+1)), 3)
 	p.errX = p.skill.Scatter * d * p.rnd.NormFloat64()
 	p.errY = p.skill.Scatter * d * p.rnd.NormFloat64()
+	if p.hurry { // no time to be careful
+		p.steps = max(p.steps*3/5, 3)
+	}
 	p.judge()
 	bow := 0.06 * p.rnd.NormFloat64()
 	p.bowX, p.bowY = -(y-p.y)*bow, (x-p.x)*bow
@@ -204,6 +209,18 @@ func (p *gunner) toward(x, y, r float64) {
 // reloads.
 func (p *gunner) finger(t *gunTarget, act *gunAct) {
 	p.wait--
+	ready := p.step >= p.steps && t != nil && math.Hypot(p.errX, p.errY) <= p.near*t.r
+	if t != nil && t.quick {
+		// shoot as soon as the gun crosses it, and don't stop to reload
+		// a gun that isn't empty
+		ready = ready || math.Hypot(p.x-t.headX, p.y-t.headY) < 0.7*t.r
+		p.wait = min(p.wait, 5)
+		if p.reload > 4 && p.rounds > 0 {
+			p.reload = 0
+		} else if p.reload > 8 {
+			p.reload = 8
+		}
+	}
 	switch {
 	case p.hold > 0:
 		p.hold--
@@ -216,7 +233,7 @@ func (p *gunner) finger(t *gunTarget, act *gunAct) {
 		}
 	case p.rounds == 0 || t == nil && p.rounds <= p.clip/2:
 		p.reload = 4 + p.about(p.skill.Reload)
-	case t != nil && p.wait <= 0 && p.step >= p.steps && math.Hypot(p.errX, p.errY) <= p.near*t.r:
+	case p.wait <= 0 && ready:
 		act.trigger = true
 		p.hold = 2 + p.rnd.IntN(3)
 		p.wait = max(p.about(p.skill.ShotGap), p.hold+3)
