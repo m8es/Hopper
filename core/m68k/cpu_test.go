@@ -145,3 +145,26 @@ func TestInterrupt(t *testing.T) {
 		t.Fatalf("pc %x sr %x", c.PC, c.SR)
 	}
 }
+
+// TestKeyHooks checks what an FD1094 listens for: a CMPI.L with a data
+// register, and RTE.
+func TestKeyHooks(t *testing.T) {
+	var got []uint32
+	rte := 0
+	c, _ := run(t, []uint16{
+		0x0C80, 0x0012, 0xFFFF, // CMPI.L #12FFFF,D0
+		0x0C83, 0x0034, 0xFFFF, // CMPI.L #34FFFF,D3
+		0x0C40, 0x0056, // CMPI.W #56,D0
+		0x0C90, 0x0078, 0xFFFF, // CMPI.L #78FFFF,(A0)
+		0x4E73, // RTE
+	}, 5, func(c *CPU) {
+		c.Cmpi = func(reg, v uint32) { got = append(got, reg, v) }
+		c.Rte = func() { rte++ }
+	})
+	if len(got) != 4 || got[0] != 0 || got[1] != 0x12FFFF || got[2] != 3 || got[3] != 0x34FFFF {
+		t.Errorf("CMPI: %X", got)
+	}
+	if rte != 1 {
+		t.Errorf("%d RTEs, at %X", rte, c.PC)
+	}
+}

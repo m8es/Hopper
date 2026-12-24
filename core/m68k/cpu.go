@@ -50,6 +50,12 @@ type CPU struct {
 	// their extension words and what is read relative to the program
 	// counter. Boards whose program is encrypted need it.
 	Code func(a uint32) uint16
+
+	// Cmpi and Rte, if set, are told of a CMPI.L with a data register and of
+	// an RTE: Hitachi's FD1094, a 68000 that decrypts its program, changes
+	// keys with them.
+	Cmpi func(reg, v uint32)
+	Rte  func()
 }
 
 // New makes a processor on bus; call Reset before running.
@@ -675,6 +681,9 @@ func (c *CPU) line0(op uint32) {
 		c.wr(o, sz, r)
 	case 6:
 		c.sub(d, imm, sz, 0, false, false)
+		if c.Cmpi != nil && sz == 4 && mode == 0 {
+			c.Cmpi(reg, imm)
+		}
 	default:
 		c.illegal()
 	}
@@ -933,6 +942,9 @@ func (c *CPU) line4E(op uint32) {
 			sr := c.pop16()
 			c.PC = c.pop32()
 			c.setSR(uint16(sr))
+			if c.Rte != nil {
+				c.Rte()
+			}
 		}
 	case op == 0x4E75: // RTS
 		c.PC = c.pop32()

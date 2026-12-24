@@ -21,6 +21,13 @@ type Bus interface {
 	T(n int) bool
 }
 
+// Expander is a Bus that also has an 8243, four more ports of four bits,
+// 4 to 7: MOVD, ORLD and ANLD reach it through port 2 and the PROG pin.
+type Expander interface {
+	InX(port int) byte
+	OutX(port int, v byte)
+}
+
 // Bits of PSW.
 const (
 	flagC  = 0x80
@@ -299,8 +306,11 @@ func (c *MCS48) exec() int {
 	case 0x09, 0x0A:
 		c.A = c.in(int(op & 3))
 		return 2
-	case 0x0C, 0x0D, 0x0E, 0x0F: // MOVD A,P: no port expander
+	case 0x0C, 0x0D, 0x0E, 0x0F: // MOVD A,P
 		c.A = 0x0F
+		if x, ok := c.bus.(Expander); ok {
+			c.A = x.InX(int(op&3)+4) & 0x0F
+		}
 		return 2
 	case 0x10, 0x11:
 		*c.at(op)++
@@ -342,6 +352,16 @@ func (c *MCS48) exec() int {
 		c.out(int(op&3), c.A)
 		return 2
 	case 0x3C, 0x3D, 0x3E, 0x3F, 0x8C, 0x8D, 0x8E, 0x8F, 0x9C, 0x9D, 0x9E, 0x9F: // MOVD P,A; ORLD; ANLD
+		if x, ok := c.bus.(Expander); ok {
+			p, v := int(op&3)+4, c.A&0x0F
+			switch op >> 4 {
+			case 8:
+				v |= x.InX(p)
+			case 9:
+				v &= x.InX(p)
+			}
+			x.OutX(p, v)
+		}
 		return 2
 	case 0x40, 0x41:
 		c.A |= *c.at(op)

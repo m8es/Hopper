@@ -39,6 +39,9 @@ var stateCodec = &snap.Codec{
 		"polepos.rom": true, "polepos.prog": true, "polepos.pix": true, "polepos.nvWas": true, "ppSubBus.rom": true,
 		"dkong.rom": true, "dkong.pix": true, "dk2A03.g": true,
 		"williams.prog": true, "williams.bank": true, "williams.rgb": true, "wmSound.rom": true,
+		"sys16.k": true, "sys16.prog": true, "sys16.zrom": true, "sys16.zop": true, "sys16.samples": true,
+		"sys16.mcurom": true, "sys16.tiles": true, "sys16.sprites": true, "sys16.pages": true, "sys16.roms": true, "sys16.nvWas": true,
+		"sys16.pix": true, "fd1094.key": true, "fd1094.ways": true, "fd1094.pages": true,
 		// the sound chips' RAM is the sound board's; its counter too
 		"scsp.ram": true, "scsp.sampleCounter": true,
 		"model2.cab": true, "model2.kept": true, // the set's control panel, and what the disk holds
@@ -51,7 +54,7 @@ var stateCodec = &snap.Codec{
 		"m2Geo.polys": true,
 	},
 	// how a board is wired, set when it is made
-	Transient: map[string]bool{"CPU.Code": true, "CPU.Opcode": true, "eeprom93c46.bytes": true},
+	Transient: map[string]bool{"CPU.Code": true, "CPU.Opcode": true, "CPU.Cmpi": true, "CPU.Rte": true, "eeprom93c46.bytes": true},
 	SkipTypes: map[string]bool{"arcade.model2": true, "arcade.model3": true},
 }
 
@@ -112,6 +115,14 @@ func (g *williams) Snapshot(b []byte) []byte { return encodeState(b, g) }
 func (g *williams) Restore(b []byte) error {
 	_, err := decodeState(b, g)
 	g.nvOK = false // what is kept may differ now
+	return err
+}
+
+func (g *sys16) Snapshot(b []byte) []byte { return encodeState(b, g) }
+
+func (g *sys16) Restore(b []byte) error {
+	_, err := decodeState(b, g)
+	g.wire()
 	return err
 }
 

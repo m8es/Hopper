@@ -106,3 +106,25 @@ func TestPorts(t *testing.T) {
 		t.Errorf("A %02x, ports %02x %02x, bus %02x", c.A, b.out[1], b.out[2], b.x[0x12])
 	}
 }
+
+// expanded is a board with an 8243.
+type expanded struct {
+	board
+	port [8]byte
+}
+
+func (b *expanded) InX(port int) byte     { return b.port[port] }
+func (b *expanded) OutX(port int, v byte) { b.port[port] = v }
+
+func TestExpander(t *testing.T) {
+	// MOV A,#A5; MOVD P4,A; ORLD P5,A; ANLD P6,A; MOVD A,P7
+	b := &expanded{port: [8]byte{5: 0xA, 6: 0xC, 7: 0x9}}
+	copy(b.rom[:], []byte{0x23, 0xA5, 0x3C, 0x8D, 0x9E, 0x0F})
+	c := New(64, b)
+	for range 5 {
+		c.Step()
+	}
+	if c.A != 9 || b.port[4] != 5 || b.port[5] != 0xF || b.port[6] != 4 {
+		t.Errorf("A %02X, ports %X", c.A, b.port[4:])
+	}
+}
