@@ -1,5 +1,7 @@
 package arcade
 
+import "encoding/binary"
+
 // The Model 2C cabinets beside The House of the Dead's: what each wires to
 // the I/O chip's ports B, C and D and to its analog inputs, following the
 // published descriptions. Every switch is active low unless noted.
@@ -9,6 +11,8 @@ type m2Def struct {
 	Name, Parent, Title, Year, Maker string
 	Cabinet                          string         // the control panel, a key of m2Cabinets
 	Sizes                            map[string]int // each region's full size
+	Board                            string         // "": Model 2C-CRX
+	Key                              uint32         // the 315-5881's, on boards that have one
 	Repeats                          []m2Repeat
 	ROMs                             []ROM
 }
@@ -59,7 +63,29 @@ type m2Panel struct {
 	x, y       uint8 // the wheel, handle or board: 0x80 is centred
 	gas, brake uint8
 	gunX, gunY uint8
+	out        uint8 // what the game last wrote to port E, the drive board
 }
+
+// m2Pad is a joystick with its up to four buttons, as ports C and D wire
+// one for each player.
+func m2Pad(p uint32) uint8 {
+	return m2Bit(p&InB1 != 0, 0) | m2Bit(p&InB2 != 0, 1) | m2Bit(p&InB3 != 0, 2) | m2Bit(p&InB4 != 0, 3) |
+		m2Bit(p&InDown != 0, 4) | m2Bit(p&InUp != 0, 5) | m2Bit(p&InRight != 0, 6) | m2Bit(p&InLeft != 0, 7)
+}
+
+// m2Starts are both players' start buttons on port B.
+func m2Starts(in Input) uint8 {
+	return m2Bit(in.P1&InStart != 0, 4) | m2Bit(in.P2&InStart != 0, 5)
+}
+
+func (p *m2Panel) padPorts(in Input) (b, c, d uint8) {
+	return m2Starts(in), m2Pad(in.P1), m2Pad(in.P2)
+}
+
+func (p *m2Panel) noAnalog() [4]uint8 { return [4]uint8{0xFF, 0xFF, 0xFF, 0xFF} }
+
+// m2Joystick is a joystick and buttons for each of two players.
+var m2Joystick = &m2Cabinet{ports: (*m2Panel).padPorts, analog: (*m2Panel).noAnalog}
 
 func m2Bit(on bool, b uint) uint8 {
 	if on {
@@ -171,6 +197,72 @@ var m2Cabinets = map[string]*m2Cabinet{
 		},
 		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.x, 0xFF, 0xFF, 0xFF} }},
 
+	// Indy 500 and Super GT 24h: as Touring Car.
+	"indy500": {move: (*m2Panel).drive, ports: (*m2Panel).drivePorts,
+		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.x, p.gas, p.brake, 0xFF} }},
+	"sgt24h": {move: (*m2Panel).drive, ports: (*m2Panel).drivePorts,
+		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.x, p.gas, p.brake, 0xFF} }},
+
+	// The fighters, and the shooters and others with a joystick.
+	"vf2": m2Joystick, "doa": m2Joystick, "schamp": m2Joystick, "dynamcop": m2Joystick,
+	"zerogun": m2Joystick, "pltkids": m2Joystick,
+
+	// Virtua Striker: buttons 1 to 3 are the short pass, the long pass and
+	// the shot, as on Virtua Striker 2.
+	"vstriker": {analog: (*m2Panel).noAnalog,
+		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
+			turn := func(v uint8) uint8 { return v&^7 | v&1<<2 | v>>1&3 }
+			return m2Starts(in), turn(m2Pad(in.P1)), turn(m2Pad(in.P2))
+		}},
+
+	// Virtual On's two levers, worked as Virtual On 2's are.
+	"von": {analog: (*m2Panel).noAnalog,
+		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
+			l, r := twinLevers(in)
+			return m2Starts(in), m2Pad(l), m2Pad(r)
+		}},
+
+	// Rail Chase 2: a gun on a lever each, high to the left and to the top.
+	// The ride answers its commands on port D.
+	"rchase2": {
+		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
+			switch p.out {
+			case 0xE0, 0x0E:
+				d = 1
+			case 0xD0, 0x0D:
+				d = 2
+			case 0xB0, 0x0B:
+				d = 4
+			case 0x70, 0x07:
+				d = 8
+			}
+			return m2Starts(in), m2Bit(in.P1&InB1 != 0, 0) | m2Bit(in.P2&InB1 != 0, 1), d
+		},
+		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{0x80, ^p.gunX, 0x80, ^p.gunY} }},
+
+	// Gunblade NY: a mounted gun each.
+	"gunblade": {
+		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
+			return m2Starts(in), m2Bit(in.P1&InB1 != 0, 0) | m2Bit(in.P2&InB1 != 0, 1), 0
+		},
+		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.gunX, 0x80, ^p.gunY, 0x80} }},
+
+	// Dynamite Baseball: button 3 swings the bat.
+	"dynabb": {
+		move: func(p *m2Panel, in Input) {
+			swing := func(v uint8, on bool) uint8 {
+				if on {
+					return uint8(min(int(v)+50, 255))
+				}
+				return uint8(max(int(v)-50, 0))
+			}
+			p.gas, p.brake = swing(p.gas, in.P1&InB3 != 0), swing(p.brake, in.P2&InB3 != 0)
+		},
+		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
+			return m2Starts(in), m2Pad(in.P1 &^ InB3), m2Pad(in.P2 &^ InB3)
+		},
+		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.gas, p.brake, 0xFF, 0xFF} }},
+
 	// Behind Enemy Lines: mounted guns read as analog inputs (up reads
 	// high), a trigger and a missile button each; the game draws the sights.
 	// Their calibration (each axis's lowest reading, 0, then its range, 255)
@@ -185,17 +277,39 @@ var m2Cabinets = map[string]*m2Cabinet{
 		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.gunX, 0x80, ^p.gunY, 0x80} }},
 }
 
+// m2WideIOP are the Model 2B games that write the SHARC's registers whole.
+var m2WideIOP = map[string]bool{"schamp": true, "sfight": true, "fvipers": true, "fvipersb": true,
+	"vstriker": true, "vstrikero": true, "gunblade": true, "von": true, "vonj": true, "vonr": true,
+	"vonu": true, "rchase2": true}
+
+// m2Fixes are words of a game's program that need changing: these games
+// overwrite their own interrupt table and never put it right.
+var m2Fixes = map[string]map[int]uint32{
+	"pltkids": {0x730: 0x08000004}, "zerogun": {0x700: 0x08000004}, "sgt24h": {0x56578: 0x08000004},
+}
+
 func init() {
-	for i := range m2Defs {
-		d := &m2Defs[i]
+	for _, d := range append(m2Defs, m2bDefs...) {
 		cab := m2Cabinets[d.Cabinet]
+		if d.Board == "" {
+			d.Board = "Model 2C-CRX"
+		}
 		register(&Set{Name: d.Name, Title: d.Title, Year: d.Year, Maker: d.Maker, Parent: d.Parent,
-			ROMs: d.ROMs, Board: "Model 2C-CRX", New: func(rs Regions, dips uint32) (Game, error) {
+			ROMs: d.ROMs, Board: d.Board, New: func(rs Regions, dips uint32) (Game, error) {
 				gm, err := newModel2(d.regions(rs))
 				if err != nil {
 					return nil, err
 				}
 				g := gm.(*model2)
+				for a, w := range m2Fixes[d.Cabinet] {
+					binary.LittleEndian.PutUint32(g.prog[a:], w)
+				}
+				if d.Board == "Model 2B-CRX" {
+					g.useSharc(m2WideIOP[d.Name])
+				}
+				if d.Key != 0 || d.Cabinet == "doa" {
+					g.prot = newM2Prot(d.Key)
+				}
 				g.cab = cab
 				g.keepNV = true
 				for i, w := range cab.eeprom {

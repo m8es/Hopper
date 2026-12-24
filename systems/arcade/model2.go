@@ -6,6 +6,7 @@ import (
 
 	"leapemu/core/i960"
 	"leapemu/core/mb86235"
+	"leapemu/core/sharc"
 )
 
 // Sega Model 2 (1994-1998): an Intel i960KB main processor, a geometry
@@ -61,7 +62,8 @@ const (
 
 type model2 struct {
 	cpu   *i960.CPU
-	copro *mb86235.CPU
+	copro *mb86235.CPU // Model 2C's geometry processor, or
+	sharc *sharc.CPU   // Model 2B's
 	prog  []byte
 	data  []byte // 32 MB: the last 8 MB repeat the small data EPROMs
 	cdata []byte // the TGPx4's data ROM
@@ -86,6 +88,10 @@ type model2 struct {
 
 	coproCtl uint32
 	coproCnt int
+	iopWide  bool // the SHARC's registers are written whole, not by halves
+	iopHalf  bool
+	iopLow   uint32
+	prot     *m2Prot // a protection chip; nil: none
 	fifoIn   []uint32
 	fifoOut  []uint32
 	geoCtl   uint32
@@ -200,6 +206,8 @@ func (g *model2) mem(a uint32) []byte {
 		return g.net.ram[a&0xFFFF:]
 	case a >= 0x01D00000 && a < 0x01D04000:
 		return g.back[a-0x01D00000:]
+	case a >= 0x01D80000 && a < 0x01D90000 && g.prot != nil:
+		return g.prot.mem(a - 0x01D80000)
 	case a >= 0x02000000 && a < 0x04000000:
 		return g.data[a-0x02000000:]
 	case a >= 0x06000000 && a < 0x07000000:
@@ -224,6 +232,11 @@ func (g *model2) Read32(a uint32) uint32 {
 func (g *model2) Read16(a uint32) uint16 {
 	if m := g.mem(a); len(m) >= 2 {
 		return binary.LittleEndian.Uint16(m)
+	}
+	if g.prot != nil && a >= 0x01D80000 && a < 0x01D90010 { // each read takes a word
+		if v, ok := g.prot.read16(a - 0x01D80000); ok {
+			return v
+		}
 	}
 	return uint16(g.io32(a&^3) >> (8 * (a & 2)))
 }
@@ -326,6 +339,15 @@ func (g *model2) io32(a uint32) uint32 {
 		}
 		return st << 16
 	}
+	if g.prot != nil && a >= 0x01D80000 && a < 0x01D90010 {
+		if v, ok := g.prot.read16(a - 0x01D80000); ok {
+			if a != 0x01D87FF8 {
+				return uint32(v)
+			}
+			lo, _ := g.prot.read16(a - 0x01D80000)
+			return uint32(v)<<16 | uint32(lo)
+		}
+	}
 	g.note(a, "read")
 	return 0
 }
@@ -351,10 +373,9 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		if (v^g.coproCtl)&0x80000000 != 0 {
 			if v&0x80000000 != 0 { // program upload begins
 				g.coproCnt = 0
-				g.copro.Halted = true
-			} else { // and the TGPx4 starts
-				g.copro.Reset()
-				g.copro.Halted = false
+				g.haltCopro()
+			} else { // and the processor starts
+				g.startCopro()
 			}
 		}
 		g.coproCtl = v
@@ -369,7 +390,10 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		g.fifoIn = append(g.fifoIn, v&0x800FFFFF|((a>>4)&0xFF)<<23)
 		return
 	case a >= 0x00884000 && a < 0x00888000:
-		if g.coproCtl&0x80000000 != 0 { // the program, two words an instruction
+		if g.coproCtl&0x80000000 != 0 && g.sharc != nil {
+			g.sharc.HostDMA(uint32(g.coproCnt), v)
+			g.coproCnt++
+		} else if g.coproCtl&0x80000000 != 0 { // the program, two words an instruction
 			i := g.coproCnt / 2 & 0xFFF
 			if g.coproCnt&1 != 0 {
 				g.copro.Prog[i] = g.copro.Prog[i]&0xFFFFFFFF | uint64(v)<<32
@@ -380,6 +404,9 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		} else {
 			g.fifoIn = append(g.fifoIn, v)
 		}
+		return
+	case a >= 0x008C0000 && a < 0x008C1000 && g.sharc != nil:
+		g.writeIOP((a-0x008C0000)/4, v)
 		return
 	case a >= 0x00804000 && a < 0x00808000: // the geometrizer's program (ignored) or data
 		if g.geoCtl&0x80000000 == 0 {
@@ -466,6 +493,9 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		g.geo.zClip = v
 		return
 	}
+	if g.prot != nil && a >= 0x01D80000 && a < 0x01D90010 && g.prot.write(a-0x01D80000, v, mask) {
+		return
+	}
 	g.note(a, fmt.Sprintf("write %08x to", v))
 }
 
@@ -478,7 +508,7 @@ func (g *model2) pushGeo(v uint32) {
 // FIFO, so the TGPx4 runs until it has written something.
 func (g *model2) popOut() uint32 {
 	for tries := 0; len(g.fifoOut) == 0 && tries < 400; tries++ {
-		if g.copro.Halted || g.copro.Run(m2Slice) == 0 {
+		if g.runCopro(m2Slice/2) == 0 {
 			break
 		}
 	}
@@ -537,6 +567,9 @@ func (g *model2) ioWrite(n uint32, v uint8) {
 	switch {
 	case n <= 6:
 		g.ioPort[n] = v
+		if n == 4 {
+			g.panel.out = v
+		}
 		if n == 0 { // port A: the EEPROM's lines
 			g.ioCtrl = v&1 != 0
 			g.eeprom.write(v&0x40 != 0, v&0x80 != 0, v&0x20 != 0)
@@ -689,14 +722,11 @@ func (g *model2) RunFrame(in Input) {
 		g.panel.gunX, g.panel.gunY = uint8(g.gunX*255), uint8(g.gunY*255)
 	}
 	per := m2Clock / 2 / 57
-	coproSlice := m2Copro / 57 * m2Slice / per
 	for i := 0; i < per; i += m2Slice {
 		for k := 0; k < m2Slice; k++ {
 			g.cpu.Step()
 		}
-		if !g.copro.Halted {
-			g.copro.Run(coproSlice)
-		}
+		g.runCopro(m2Slice)
 		if g.uartHold > 0 && g.cpu.Cycles >= g.uartHold {
 			g.uartHold = 0
 			g.soundIRQ()

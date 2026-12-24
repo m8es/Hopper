@@ -36,7 +36,7 @@ func fakeM2(t *testing.T, name string) *model2 {
 
 // TestModel2State: a board put back to a state goes on exactly as it did.
 func TestModel2State(t *testing.T) {
-	for _, name := range []string{"hotd", "stcc", "topskatr"} {
+	for _, name := range []string{"hotd", "stcc", "topskatr", "von", "zerogun", "doa"} {
 		g := fakeM2(t, name)
 		in := Input{P1: InB1 | InLeft}
 		for i := 0; i < 3; i++ {
@@ -91,8 +91,7 @@ func TestModel2State(t *testing.T) {
 // TestM2Sets: every ROM of the listed sets lies in its region, no two on
 // top of each other, and the board starts with them.
 func TestM2Sets(t *testing.T) {
-	for i := range m2Defs {
-		d := &m2Defs[i]
+	for _, d := range append(m2Defs, m2bDefs...) {
 		if m2Cabinets[d.Cabinet] == nil {
 			t.Fatalf("%s: no cabinet %q", d.Name, d.Cabinet)
 		}
@@ -119,6 +118,9 @@ func TestM2Sets(t *testing.T) {
 		g.RunFrame(Input{})
 		if len(g.prog) != 0x200000 || len(g.data) != 0x2000000 {
 			t.Errorf("%s: regions %X %X", d.Name, len(g.prog), len(g.data))
+		}
+		if (g.sharc != nil) != (d.Board == "Model 2B-CRX") || (g.copro != nil) == (g.sharc != nil) {
+			t.Errorf("%s: the wrong geometry processor for %s", d.Name, d.Board)
 		}
 	}
 	rs := (&m2Def{Sizes: map[string]int{"poly": 8}, Repeats: []m2Repeat{{"poly", 2, 2, 8}}}).regions(Regions{"poly": {1, 2, 3, 4}})
@@ -199,6 +201,27 @@ func TestM2Cabinets(t *testing.T) {
 		t.Errorf("bel: %02X", v)
 	}
 
+	pads := func(name string, in Input) [3]uint8 {
+		g := fakeM2(t, name)
+		hold(g, in)
+		return [3]uint8{^g.Read8(io + 2), ^g.Read8(io + 4), ^g.Read8(io + 6)}
+	}
+	if v := pads("fvipers", Input{P1: InUp | InB1 | InB3 | InStart, P2: InLeft | InB2}); v != [3]uint8{0x10, 0x25, 0x82} {
+		t.Errorf("fvipers: %02X", v)
+	}
+	if v := pads("vstriker", Input{P1: InB1, P2: InB2 | InB3 | InRight}); v != [3]uint8{0, 0x04, 0x43} {
+		t.Errorf("vstriker: %02X", v)
+	}
+	if v := pads("von", Input{P1: InB4 | InB2 | InB3}); v != [3]uint8{0, 0x12, 0x23} { // turning left, right weapon, dash
+		t.Errorf("von: %02X", v)
+	}
+	g = fakeM2(t, "rchase2")
+	hold(g, Input{Stick: true, StickX: -32768, StickY: 32767})
+	g.Write8(io+8, 0xB0) // the ride is asked
+	if v := analog(g); v[1] != 0xFF || v[3] != 0xFF || g.Read8(io+6) != 0xFB {
+		t.Errorf("rchase2: %02X, the ride %02X", v, g.Read8(io+6))
+	}
+
 	// what the board keeps with the power off comes back
 	g.Write8(0x01D00010, 0x5A)
 	g.eeprom.Mem[1] = 0xABCD
@@ -233,5 +256,89 @@ func TestM2Timer(t *testing.T) {
 	g.timer[3] = 0
 	if v := g.Read32(0x00F0000C); v != 0xFFFFF {
 		t.Fatalf("run out: %x", v)
+	}
+}
+
+// The i960 sends the SHARC a program and starts it: here one that sends
+// back a word of the data ROM plus each word it is given.
+func TestM2Sharc(t *testing.T) {
+	for _, name := range []string{"indy500", "von"} { // registers by halves, and whole
+		g := fakeM2(t, name)
+		binary.LittleEndian.PutUint32(g.cdata[4*0x123:], 1000)
+		iop := func(n, v uint32) {
+			if name == "von" {
+				g.Write32(0x008C0000+4*n, v)
+				return
+			}
+			g.Write32(0x008C0000+4*n, v&0xFFFF)
+			g.Write32(0x008C0000+4*n, v>>16)
+		}
+		iop(0x40, 0x20000) // the program's address
+		iop(0x41, 1)
+		iop(0x1C, 0xA1)
+		g.Write32(0x00980000, 0x80000000)
+		for _, op := range []uint64{0, 0, 0, 0,
+			0x10_01_01C00123,        // R1 = DM(0x1C00123)
+			0x10_02_00400000,        // R2 = DM(FIFO)
+			0x01_3E_00001012 | 1<<8, // R1 = R1 + R2
+			0x11_01_00C00000,        // DM(FIFO) = R1
+			0x06_3E_00020005,        // and again
+		} {
+			for i := 0; i < 3; i++ {
+				g.Write32(0x00884000, uint32(op>>(16*i))&0xFFFF)
+			}
+		}
+		g.Write32(0x00980000, 0)
+		g.Write32(0x00884000, 5)
+		g.Write32(0x00884000, 7)
+		if a, b := g.Read32(0x00884000), g.Read32(0x00884000); a != 1005 || b != 1012 || g.sharc.Bad != 0 {
+			t.Errorf("%s: %d %d, %d bad", name, a, b, g.sharc.Bad)
+		}
+	}
+}
+
+// Dead or Alive reads its text through the protection chip, two letters at
+// a time; a 315-5881 gives a blank word first and then its stream.
+func TestM2Protection(t *testing.T) {
+	g := fakeM2(t, "doa")
+	g.Write32(0x01D87FF0, 0)
+	text := ""
+	for i := 0; i < 25; i++ {
+		v := g.Read16(0x01D87FF8)
+		text += string([]byte{byte(v >> 8), byte(v)})
+	}
+	if text != m2ProtText {
+		t.Errorf("doa: %q", text)
+	}
+
+	g = fakeM2(t, "zerogun")
+	for i := uint32(0); i < 0x1000; i++ {
+		g.Write8(0x01D80000+i, uint8(i*7))
+	}
+	c := &crypt5881{key: 0x042C0D13, read: func(a uint32) uint16 { return uint16(uint8(a*2*7))<<8 | uint16(uint8((a*2+1)*7)) }}
+	sub := uint16(0) // one that makes the start of this noise say "not compressed"
+	for ; ; sub++ {
+		c.setAddrLow(0x10)
+		c.setAddrHigh(0)
+		c.setSubkey(sub)
+		if c.start(); c.header&cryptCompressed == 0 {
+			break
+		}
+	}
+	c = &crypt5881{key: c.key, read: c.read}
+	c.setAddrLow(0x10)
+	c.setAddrHigh(0)
+	c.setSubkey(sub)
+	g.Write16(0x01D90008, 0x10)
+	g.Write16(0x01D9000A, 0)
+	g.Write16(0x01D9000C, sub)
+	if v := g.Read16(0x01D9000E); v != 0 {
+		t.Errorf("zerogun: starts with %04X", v)
+	}
+	for i := 0; i < 20; i++ {
+		w := c.decrypt()
+		if v := g.Read16(0x01D9000E); v != w>>8|w<<8 {
+			t.Fatalf("zerogun: word %d is %04X, not %04X swapped", i, v, w)
+		}
 	}
 }
