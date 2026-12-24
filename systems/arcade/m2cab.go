@@ -290,14 +290,18 @@ var m2Cabinets = map[string]*m2Cabinet{
 			}
 			return m2Starts(in), m2Bit(in.P1&InB1 != 0, 0) | m2Bit(in.P2&InB1 != 0, 1), d
 		},
-		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{0x80, ^p.gunX, 0x80, ^p.gunY} }},
+		analog: func(p *m2Panel) [4]uint8 {
+			return [4]uint8{0x80, ^m2Aim(p.gunX, 96, 61, 128, 192), 0x80, ^m2Aim(p.gunY, 128, 58, 128, 214)}
+		}},
 
-	// Gunblade NY: a mounted gun each.
+	// Gunblade NY: a mounted gun each, player 1's to the left of the screen.
 	"gunblade": {
 		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
 			return m2Starts(in), m2Bit(in.P1&InB1 != 0, 0) | m2Bit(in.P2&InB1 != 0, 1), 0
 		},
-		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.gunX, 0x80, ^p.gunY, 0x80} }},
+		analog: func(p *m2Panel) [4]uint8 {
+			return [4]uint8{m2Aim(p.gunX, 128, 114, 178, 242), 0x80, m2Aim(p.gunY, 128, 29, 97, 165), 0x80}
+		 }},
 
 	// Virtua Cop 2: light guns; button 2 shoots off the screen, which
 	// reloads.
@@ -424,6 +428,18 @@ var m2Cabinets = map[string]*m2Cabinet{
 				m2Bit(in.P1&InB1 != 0, 0) | m2Bit(in.P2&InB1 != 0, 1) | m2Bit(in.P1&InB2 != 0, 4) | m2Bit(in.P2&InB2 != 0, 5), 0
 		},
 		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.gunX, 0x80, ^p.gunY, 0x80} }},
+}
+
+// m2Aim is where a lever stands to point its gun at v of the screen's 0 to
+// 255: at lo for 0, mid for the point at, hi for 255. The games as set up at
+// the factory don't point the guns at the middle of the screen when their
+// levers are; these were measured from where the sights went.
+func m2Aim(v uint8, at, lo, mid, hi int) uint8 {
+	if n := int(v); n < at {
+		return uint8(lo + (mid-lo)*n/at)
+	} else {
+		return uint8(mid + (hi-mid)*(n-at)/(255-at))
+	}
 }
 
 // m2WideIOP are the Model 2B games that write the SHARC's registers whole.

@@ -231,6 +231,9 @@ func (g *model2) mem(a uint32) []byte {
 	case a >= 0x06000000 && a < 0x07000000:
 		return g.data[a-0x06000000+0x1000000:]
 	case a >= 0x11000000 && a < 0x11400000:
+		if g.sharc != nil { // 2B: each texture RAM shows up twice
+			a &^= 0x100000
+		}
 		return g.texR[a-0x11000000:]
 	case a >= 0x11400000 && a < 0x11410000:
 		return g.luma[a-0x11400000:]
