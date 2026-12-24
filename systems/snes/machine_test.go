@@ -162,3 +162,31 @@ func TestRefresh(t *testing.T) {
 		t.Errorf("the program ran for %d of %d clocks, want about %d", got, all, want)
 	}
 }
+
+// A cartridge of 1.5 MB is a chip of 1 MB and one of 512 KB: past the end
+// the small one repeats, and after 2 MB all of it does.
+func TestMirror(t *testing.T) {
+	const kb = 1 << 10
+	for _, c := range []struct{ at, size, want uint32 }{
+		{100, 1536 * kb, 100},
+		{1536*kb + 5, 1536 * kb, 1024*kb + 5},
+		{2048*kb + 5, 1536 * kb, 5},
+		{3584*kb + 5, 1536 * kb, 1024*kb + 5},
+		{2048*kb + 7, 1024 * kb, 7},
+		{3*1024*kb + 9, 3 * 1024 * kb, 2048*kb + 9},
+		{1280*kb + 3, 1280 * kb, 1024*kb + 3},
+		{70, 64, 6},
+	} {
+		if got := mirror(c.at, c.size); got != c.want {
+			t.Errorf("mirror(%#x, %#x) = %#x, want %#x", c.at, c.size, got, c.want)
+		}
+	}
+	rom := make([]byte, 1536*kb)
+	for i := 0; i < len(rom); i += 0x8000 {
+		rom[i] = byte(i >> 15)
+	}
+	m := &Machine{Cart: &Cart{ROM: rom}}
+	if got := m.rom(0x40, 0x8000); got != 0 {
+		t.Errorf("bank 40 shows bank %02x, want 00", got)
+	}
+}

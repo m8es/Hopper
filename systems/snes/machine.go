@@ -257,9 +257,29 @@ func (m *Machine) rom(bank byte, off uint16) byte {
 		o = uint32(bank&0x7F)<<15 | uint32(off&0x7FFF)
 	}
 	if o >= uint32(len(r)) {
-		o %= uint32(len(r))
+		o = mirror(o, uint32(len(r)))
 	}
 	return r[o]
+}
+
+// mirror finds the byte of a cartridge of the given size that an address
+// past its end shows. A size that is no power of two comes from two chips, a
+// big and a small one, and only the small one repeats behind the big one.
+// Mega Man X (1 MB and 512 KB) compares bank 40 with bank 00 and takes the
+// player's upgrades away when they differ.
+func mirror(o, size uint32) uint32 {
+	var base uint32
+	for bit := uint32(1) << 31; o >= size; bit >>= 1 {
+		if o&bit == 0 {
+			continue
+		}
+		o -= bit
+		if size > bit {
+			size -= bit
+			base += bit
+		}
+	}
+	return base + o
 }
 
 // Write is the CPU's write.
