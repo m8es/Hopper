@@ -25,6 +25,7 @@ var stateCodec = &snap.Codec{
 	Skip: map[string]bool{
 		// ROMs, and slices into them
 		"model2.prog": true, "model2.data": true, "model2.cdata": true, "model2.poly": true, "model2.tex": true,
+		"m2TGP.tables": true,
 		"m2sound.prog": true, "m2sound.samples": true,
 		"model3.crom": true, "model3.bank": true, "model3.vrom": true,
 		"m3sound.prog": true, "m3sound.samples": true, "m3dsb.prog": true, "m3dsb.mpeg": true,

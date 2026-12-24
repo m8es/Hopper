@@ -48,11 +48,15 @@ func (d *m2Def) regions(rs Regions) Regions {
 // are the coins, test and service everywhere), C and D; analog is its
 // analog inputs.
 type m2Cabinet struct {
-	move     func(p *m2Panel, in Input)
-	ports    func(p *m2Panel, in Input) (b, c, d uint8) // 1: closed
-	analog   func(p *m2Panel) [4]uint8
-	highD    uint8 // port D's switches that are active high
-	swapTest bool  // the test and service switches are the other way round
+	move   func(p *m2Panel, in Input)
+	ports  func(p *m2Panel, in Input) (b, c, d uint8) // 1: closed
+	analog func(p *m2Panel) [4]uint8
+	highD  uint8 // port D's switches that are active high
+	// guns are light guns, read through the I/O chip's serial channel, not
+	// analog inputs: the readings at the screen's left, right, top and
+	// bottom.
+	guns     *[4]float32
+	swapTest bool // the test and service switches are the other way round
 	// eeprom is what a new cabinet's EEPROM holds, by word: calibration
 	// the game's own factory settings leave out.
 	eeprom map[int]uint16
@@ -63,6 +67,9 @@ type m2Panel struct {
 	x, y       uint8 // the wheel, handle or board: 0x80 is centred
 	gas, brake uint8
 	gunX, gunY uint8
+	gear       uint8 // Sega Rally's shifter: 0 neutral, 1 to 4
+	shifting   bool  // a shift button is down
+	brake2     uint8 // the hand brake
 	out        uint8 // what the game last wrote to port E, the drive board
 }
 
@@ -72,6 +79,22 @@ func m2Pad(p uint32) uint8 {
 	return m2Bit(p&InB1 != 0, 0) | m2Bit(p&InB2 != 0, 1) | m2Bit(p&InB3 != 0, 2) | m2Bit(p&InB4 != 0, 3) |
 		m2Bit(p&InDown != 0, 4) | m2Bit(p&InUp != 0, 5) | m2Bit(p&InRight != 0, 6) | m2Bit(p&InLeft != 0, 7)
 }
+
+// shiftGear moves a shifter one gear at each press, first to fourth.
+func (p *m2Panel) shiftGear(in Input) {
+	up := in.P1&InB6 != 0 || in.P1&InUp != 0 && !in.Stick
+	down := in.P1&InB5 != 0 || in.P1&InDown != 0 && !in.Stick
+	if up != down && !p.shifting {
+		if up {
+			p.gear = min(p.gear+1, 4)
+		} else {
+			p.gear = max(p.gear, 2) - 1
+		}
+	}
+	p.shifting = up || down
+}
+
+func (p *m2Panel) bike() [4]uint8 { return [4]uint8{p.gas, p.brake, ^p.x, 0xFF} }
 
 // m2Starts are both players' start buttons on port B.
 func m2Starts(in Input) uint8 {
@@ -247,6 +270,52 @@ var m2Cabinets = map[string]*m2Cabinet{
 		},
 		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.gunX, 0x80, ^p.gunY, 0x80} }},
 
+	// Virtua Cop 2: light guns; button 2 shoots off the screen, which
+	// reloads.
+	"vcop2": {guns: &[4]float32{137, 630, 36, 425}, analog: (*m2Panel).noAnalog,
+		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
+			return m2Starts(in), m2Bit(in.P1&(InB1|InB2) != 0, 0) | m2Bit(in.P2&InB1 != 0, 1), 0
+		}},
+
+	// Sega Rally: as the racing games, with a four-gear shifter that up and
+	// down move a gear at a time, the hand brake on button 3 and the view
+	// on button 4.
+	"srallyc": {
+		move: func(p *m2Panel, in Input) {
+			p.drive(in)
+			p.shiftGear(in)
+			p.brake2 = 0
+			if in.P1&InB3 != 0 {
+				p.brake2 = 0xFF
+			}
+		},
+		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
+			shifter := [5]uint8{0, 2, 1, 6, 5}[p.gear] // these read high
+			return m2Bit(in.P1&InB4 != 0, 5) | m2Bit(in.P1&InStart != 0, 6), 0x70 &^ (shifter << 4), ^p.brake2
+		},
+		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.x, p.gas, p.brake, 0xFF} }},
+
+	// Manx TT and Motor Raid: left and right lean the bike; the throttle
+	// and brake are as the racing games', and up and down shift. Motor
+	// Raid punches with button 3 and kicks with button 4 instead.
+	"manxtt": {move: (*m2Panel).drive, analog: (*m2Panel).bike,
+		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
+			_, c, _ = p.drivePorts(in)
+			return m2Bit(in.P1&InStart != 0, 6), c & 0x30, 0
+		}},
+	"motoraid": {move: (*m2Panel).drive, analog: (*m2Panel).bike,
+		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
+			return m2Bit(in.P1&InStart != 0, 6), m2Bit(in.P1&InB3 != 0, 4) | m2Bit(in.P1&InB4 != 0, 5), 0
+		}},
+
+	// Sky Target: a flight stick (high to the left), the machine gun,
+	// missiles and the view.
+	"skytargt": {move: (*m2Panel).levers,
+		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
+			return m2Bit(in.P1&InB3 != 0, 5) | m2Bit(in.P1&InStart != 0, 6), m2Bit(in.P1&InB1 != 0, 4) | m2Bit(in.P1&InB2 != 0, 5), 0
+		},
+		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.y, 0xFF, ^p.x, 0xFF} }},
+
 	// Dynamite Baseball: button 3 swings the bat.
 	"dynabb": {
 		move: func(p *m2Panel, in Input) {
@@ -288,8 +357,12 @@ var m2Fixes = map[string]map[int]uint32{
 	"pltkids": {0x730: 0x08000004}, "zerogun": {0x700: 0x08000004}, "sgt24h": {0x56578: 0x08000004},
 }
 
+func m2AllDefs() []m2Def {
+	return append(append(m2Defs[:len(m2Defs):len(m2Defs)], m2bDefs...), m2aDefs...)
+}
+
 func init() {
-	for _, d := range append(m2Defs, m2bDefs...) {
+	for _, d := range m2AllDefs() {
 		cab := m2Cabinets[d.Cabinet]
 		if d.Board == "" {
 			d.Board = "Model 2C-CRX"
@@ -304,8 +377,11 @@ func init() {
 				for a, w := range m2Fixes[d.Cabinet] {
 					binary.LittleEndian.PutUint32(g.prog[a:], w)
 				}
-				if d.Board == "Model 2B-CRX" {
+				switch d.Board {
+				case "Model 2B-CRX":
 					g.useSharc(m2WideIOP[d.Name])
+				case "Model 2A-CRX":
+					g.useTGP(rs["tables"])
 				}
 				if d.Key != 0 || d.Cabinet == "doa" {
 					g.prot = newM2Prot(d.Key)
@@ -317,7 +393,7 @@ func init() {
 				}
 				g.net = &m2net{ram: make([]byte, 0x4000)}
 				g.fb = make([]byte, 0x100000)
-				g.panel = m2Panel{x: 0x80, y: 0x80, gunX: 0x80, gunY: 0x80}
+				g.panel = m2Panel{x: 0x80, y: 0x80, gear: 1, gunX: 0x80, gunY: 0x80}
 				return g, nil
 			}})
 	}

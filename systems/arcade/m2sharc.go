@@ -82,23 +82,28 @@ func (g *model2) writeIOP(n, v uint32) {
 
 // haltCopro and startCopro are the program upload's beginning and end.
 func (g *model2) haltCopro() {
-	if g.sharc == nil {
+	switch {
+	case g.tgp != nil:
+		g.tgp.cpu.Halted = true
+	case g.sharc == nil:
 		g.copro.Halted = true
-		return
-	}
-	if !g.sharc.Halted {
+	case !g.sharc.Halted:
 		g.sharc.Reset()
 		g.sharc.Halted = true
 	}
 }
 
 func (g *model2) startCopro() {
-	if g.sharc == nil {
+	switch {
+	case g.tgp != nil:
+		g.tgp.cpu.Reset()
+		g.tgp.cpu.Halted = false
+	case g.sharc != nil:
+		g.sharc.Halted = false
+	default:
 		g.copro.Reset()
 		g.copro.Halted = false
-		return
 	}
-	g.sharc.Halted = false
 }
 
 // runCopro gives the geometry processor its share of a slice of n of the
@@ -106,6 +111,9 @@ func (g *model2) startCopro() {
 func (g *model2) runCopro(n int) int {
 	if g.sharc != nil {
 		return g.sharc.Run(n * (m2SharcClock / 1000) / (m2Clock / 2 / 1000))
+	}
+	if g.tgp != nil {
+		return g.tgp.cpu.Run(n * (m2TGPClock / 1000) / (m2Clock / 2 / 1000))
 	}
 	if g.copro.Halted {
 		return 0

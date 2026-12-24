@@ -144,7 +144,7 @@ func (g *model2) compose() {
 			put(i, lut[v&0x1FFF])
 		}
 	}
-	if g.cab == nil {
+	if g.cab == nil || g.cab.guns != nil {
 		g.drawCrosshair()
 	}
 }

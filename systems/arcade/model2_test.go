@@ -3,6 +3,7 @@ package arcade
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 	"testing"
 )
 
@@ -36,7 +37,7 @@ func fakeM2(t *testing.T, name string) *model2 {
 
 // TestModel2State: a board put back to a state goes on exactly as it did.
 func TestModel2State(t *testing.T) {
-	for _, name := range []string{"hotd", "stcc", "topskatr", "von", "zerogun", "doa"} {
+	for _, name := range []string{"hotd", "stcc", "topskatr", "von", "zerogun", "doa", "srallyc"} {
 		g := fakeM2(t, name)
 		in := Input{P1: InB1 | InLeft}
 		for i := 0; i < 3; i++ {
@@ -91,7 +92,7 @@ func TestModel2State(t *testing.T) {
 // TestM2Sets: every ROM of the listed sets lies in its region, no two on
 // top of each other, and the board starts with them.
 func TestM2Sets(t *testing.T) {
-	for _, d := range append(m2Defs, m2bDefs...) {
+	for _, d := range m2AllDefs() {
 		if m2Cabinets[d.Cabinet] == nil {
 			t.Fatalf("%s: no cabinet %q", d.Name, d.Cabinet)
 		}
@@ -116,10 +117,11 @@ func TestM2Sets(t *testing.T) {
 		}
 		g := fakeM2(t, d.Name)
 		g.RunFrame(Input{})
-		if len(g.prog) != 0x200000 || len(g.data) != 0x2000000 {
+		if len(g.prog) != 0x200000 || len(g.data) < 0x2000000 {
 			t.Errorf("%s: regions %X %X", d.Name, len(g.prog), len(g.data))
 		}
-		if (g.sharc != nil) != (d.Board == "Model 2B-CRX") || (g.copro != nil) == (g.sharc != nil) {
+		if (g.sharc != nil) != (d.Board == "Model 2B-CRX") || (g.tgp != nil) != (d.Board == "Model 2A-CRX") ||
+			(g.copro == nil) != (g.sharc != nil || g.tgp != nil) {
 			t.Errorf("%s: the wrong geometry processor for %s", d.Name, d.Board)
 		}
 	}
@@ -220,6 +222,22 @@ func TestM2Cabinets(t *testing.T) {
 	g.Write8(io+8, 0xB0) // the ride is asked
 	if v := analog(g); v[1] != 0xFF || v[3] != 0xFF || g.Read8(io+6) != 0xFB {
 		t.Errorf("rchase2: %02X, the ride %02X", v, g.Read8(io+6))
+	}
+
+	g = fakeM2(t, "srallyc")
+	hold(g, Input{P1: InB1 | InB3 | InUp | InRight}) // held up is one gear
+	if v := analog(g); v != [4]uint8{0xFF, 0xFF, 0, 0xFF} || g.Read8(io+4) != 0x9F || g.Read8(io+6) != 0xFF {
+		t.Errorf("srallyc: %02X, gear %02X, hand brake %02X", v, g.Read8(io+4), g.Read8(io+6))
+	}
+	hold(g, Input{})
+	if g.panel.gear != 2 || g.Read8(io+6) != 0 {
+		t.Errorf("srallyc at rest: gear %d, hand brake %02X", g.panel.gear, g.Read8(io+6))
+	}
+	g = fakeM2(t, "vcop2")
+	hold(g, Input{Stick: true, StickX: 32767, StickY: 32767, P1: InB1})
+	gun := func(n uint8) uint8 { g.Write8(io+0x14, n); return g.Read8(io + 0x18) }
+	if x, y := int(gun(3))<<8|int(gun(2)), int(gun(1))<<8|int(gun(0)); x != 630 || y != 36 || g.Read8(io+4) != 0xFE || gun(8) != 0xFD {
+		t.Errorf("vcop2: gun at %d,%d", x, y)
 	}
 
 	// what the board keeps with the power off comes back
@@ -340,5 +358,70 @@ func TestM2Protection(t *testing.T) {
 		if v := g.Read16(0x01D9000E); v != w>>8|w<<8 {
 			t.Fatalf("zerogun: word %d is %04X, not %04X swapped", i, v, w)
 		}
+	}
+}
+
+// The TGP takes its program and its data as the SHARC does, and looks
+// functions up in the table ROMs: made-up ones here, from the functions.
+func TestM2TGP(t *testing.T) {
+	g := fakeM2(t, "vf2")
+	tab := func(n, i int, v uint32) { binary.LittleEndian.PutUint32(g.tgp.tables[(n<<14+i)*4:], v) }
+	bits := math.Float32bits
+	for i := 0; i < 0x4000; i++ {
+		tab(0, i, bits(float32(math.Sin(float64(i)/0x3FFF*math.Pi/2))))
+		a := uint32(math.Atan(float64(i)/0x4000)/math.Pi*0x8000 + 0.5)
+		tab(1, i, -a<<16|a)
+		tab(2, i, bits(float32(1/(1+float64(i>>1)/0x2000))))
+		x := 1 + float64(i>>1&0xFFF)/0x1000 // the mantissa; the second half is for even exponents
+		if i&0x2000 != 0 {
+			x /= 2
+		}
+		tab(3, i, bits(float32(1/math.Sqrt(x))))
+	}
+	b := &m2TGPBus{g, g.tgp}
+	near := func(what string, got uint32, want float64) {
+		if v := float64(math.Float32frombits(got)); math.Abs(v-want) > math.Abs(want)*0.001+0.001 {
+			t.Errorf("%s = %g, want %g", what, v, want)
+		}
+	}
+	for _, a := range []uint32{0x1000, 0x5000, 0x9000, 0xE000} {
+		b.WriteIO(0x20, a)
+		near("sine", b.ReadIO(0x20), math.Sin(float64(a)/0x8000*math.Pi))
+		near("cosine", b.ReadIO(0x21), math.Cos(float64(a)/0x8000*math.Pi))
+	}
+	for _, x := range []float64{3, -0.4, 1000, 2, 1} {
+		b.WriteIO(0x28, bits(float32(x)))
+		near("1/x", b.ReadIO(0x28), 1/x)
+		b.WriteIO(0x2A, bits(float32(math.Abs(x))))
+		near("1/sqrt(x)", b.ReadIO(0x2A), 1/math.Sqrt(math.Abs(x)))
+	}
+	for _, p := range [][2]float64{{3, 1}, {1, 3}, {-3, 1}, {-1, -3}, {2, -1}, {1, -2}} {
+		ax, ay := math.Abs(p[0]), math.Abs(p[1])
+		b.WriteIO(0x24, bits(float32(p[0])))
+		b.WriteIO(0x25, bits(float32(p[1])))
+		b.WriteIO(0x27, bits(float32(min(ax, ay)/max(ax, ay))))
+		want := math.Atan2(p[1], p[0]) / math.Pi * 0x8000
+		if d := int16(b.ReadIO(0x24) - uint32(int32(want))); d < -2 || d > 2 {
+			t.Errorf("the angle of %v is %d off", p, d)
+		}
+	}
+
+	g.Write32(0x00980000, 0x80000000)
+	for _, op := range []uint32{0x50<<24 | 1000, // A = 1000
+		7<<26 | 7<<18 | (6<<6|0x19)<<9 | 0x21, // D = the FIFO
+		0x0F<<26 | 0x1A<<20 | 1<<17,           // D += A
+		7<<26 | 7<<18 | (6<<6|0x22)<<9 | 0x19, // the FIFO = D
+		0x2F<<26 | 0x16<<20 | 1} {             // and again
+		g.Write32(0x00884000, op)
+	}
+	g.Write32(0x00980000, 0)
+	g.Write32(0x00884000, 5)
+	g.Write32(0x00884000, 7)
+	if a, b := g.Read32(0x00884000), g.Read32(0x00884000); a != 1005 || b != 1007 || g.tgp.cpu.Bad != 0 {
+		t.Errorf("%d %d, %d bad", a, b, g.tgp.cpu.Bad)
+	}
+	g.Write32(0x12400004, 0xABCD) // texture RAM 1, its second word
+	if v := binary.LittleEndian.Uint16(g.texR[0x200002:]); v != 0xABCD {
+		t.Errorf("texture RAM: %04X", v)
 	}
 }

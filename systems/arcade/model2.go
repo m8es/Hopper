@@ -63,7 +63,8 @@ const (
 type model2 struct {
 	cpu   *i960.CPU
 	copro *mb86235.CPU // Model 2C's geometry processor, or
-	sharc *sharc.CPU   // Model 2B's
+	sharc *sharc.CPU   // Model 2B's, or
+	tgp   *m2TGP       // Model 2A's
 	prog  []byte
 	data  []byte // 32 MB: the last 8 MB repeat the small data EPROMs
 	cdata []byte // the TGPx4's data ROM
@@ -390,7 +391,10 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		g.fifoIn = append(g.fifoIn, v&0x800FFFFF|((a>>4)&0xFF)<<23)
 		return
 	case a >= 0x00884000 && a < 0x00888000:
-		if g.coproCtl&0x80000000 != 0 && g.sharc != nil {
+		if g.coproCtl&0x80000000 != 0 && g.tgp != nil {
+			g.tgp.cpu.Prog[g.coproCnt&0xFFF] = v
+			g.coproCnt++
+		} else if g.coproCtl&0x80000000 != 0 && g.sharc != nil {
 			g.sharc.HostDMA(uint32(g.coproCnt), v)
 			g.coproCnt++
 		} else if g.coproCtl&0x80000000 != 0 { // the program, two words an instruction
@@ -436,6 +440,15 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		return
 	case a >= 0x10000000 && a < 0x10200000:
 		g.renderMode = v
+		return
+	case a >= 0x12000000 && a < 0x12800000 && g.tgp != nil: // the texture RAMs, a word in four bytes
+		t := g.texR[a>>1&0x200000|a>>1&0xFFFFE:]
+		if mask&0xFF != 0 {
+			t[0] = uint8(v)
+		}
+		if mask&0xFF00 != 0 {
+			t[1] = uint8(v >> 8)
+		}
 		return
 	case a >= 0x12800000 && a < 0x12820000 && g.cab != nil:
 		l := g.luma[(a-0x12800000)/2:]
@@ -621,6 +634,10 @@ func (g *model2) gunValues() (p1x, p1y uint16, off bool) {
 	off = g.in.P1&InB2 != 0 || x < 0.02 || x > 0.98 || y < 0.02 || y > 0.98
 	if g.in.P1&InB2 != 0 {
 		x, y = 0, 0
+	}
+	if g.cab != nil && g.cab.guns != nil {
+		r := g.cab.guns
+		return uint16(r[0] + x*(r[1]-r[0]) + 0.5), uint16(r[2] + y*(r[3]-r[2]) + 0.5), off
 	}
 	// the calibration marks lie 32 pixels in from the screen's sides and
 	// 33 from its top and bottom
