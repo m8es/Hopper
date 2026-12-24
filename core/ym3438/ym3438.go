@@ -483,7 +483,13 @@ func (c *Chip) stepTimers() {
 }
 
 // Step makes the next sample, in Left and Right.
-func (c *Chip) Step() {
+func (c *Chip) Step() { c.step(5) } // the converter has nine bits
+
+// StepOPNB makes the next sample as the YM2610's FM part does: the same
+// voices, 13 bits each, summed whole. Left and Right are the sums.
+func (c *Chip) StepOPNB() { c.step(1) }
+
+func (c *Chip) step(shift uint) {
 	c.stepTimers()
 
 	// the LFO is a triangle for the volume and, at a quarter of its height,
@@ -544,13 +550,17 @@ func (c *Chip) Step() {
 		default:
 			v.last = [2]int32{}
 		}
-		s >>= 5 // the converter has nine bits
+		s >>= shift
 		if v.left {
 			l += s
 		}
 		if v.right {
 			r += s
 		}
+	}
+	if shift == 1 {
+		c.Left, c.Right = l, r
+		return
 	}
 	c.Left, c.Right = l*128/6, r*128/6
 }

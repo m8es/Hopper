@@ -161,6 +161,11 @@ type Set struct {
 	New    func(rs Regions, dips uint32) (Game, error)
 	Dips   uint32 // the factory DIP switch settings
 	Rotate int    // the monitor's turn: 0, or 90 (a tall picture)
+
+	// The chips of a board that takes cartridges, in a zip of their own
+	// beside the games'.
+	BIOS     string // its name, without .zip
+	BIOSROMs []ROM
 }
 
 // Regions are the loaded ROM areas by name ("maincpu", "gfx1", ...).
@@ -260,7 +265,8 @@ func (s *Set) LoadZip(path string) (Regions, error) {
 	dir := filepath.Dir(path)
 	files := map[string][]byte{}
 	wanted := map[string]bool{}
-	for _, r := range s.ROMs {
+	roms := append(s.ROMs[:len(s.ROMs):len(s.ROMs)], s.BIOSROMs...)
+	for _, r := range roms {
 		for _, n := range r.names() {
 			wanted[n] = true
 		}
@@ -298,10 +304,13 @@ func (s *Set) LoadZip(path string) (Regions, error) {
 	if s.Parent != "" {
 		read(filepath.Join(dir, s.Parent+".zip")) // optional: the set may hold everything itself
 	}
+	if s.BIOS != "" {
+		read(filepath.Join(dir, s.BIOS+".zip"))
+	}
 	// chips that games share (Sega's lookup tables) may lie in another
 	// game's zip beside this one
 	lacking := func() bool {
-		for _, r := range s.ROMs {
+		for _, r := range roms {
 			ok := false
 			for _, n := range r.names() {
 				ok = ok || files[n] != nil
@@ -321,7 +330,7 @@ func (s *Set) LoadZip(path string) (Regions, error) {
 		}
 	}
 	sizes := map[string]int{}
-	for _, r := range s.ROMs {
+	for _, r := range roms {
 		if e := r.end(); e > sizes[r.Region] {
 			sizes[r.Region] = e
 		}
@@ -331,7 +340,7 @@ func (s *Set) LoadZip(path string) (Regions, error) {
 		rs[k] = make([]byte, n)
 	}
 	var missing []string
-	for _, r := range s.ROMs {
+	for _, r := range roms {
 		var b []byte
 		ok := false
 		for _, n := range r.names() {
@@ -340,10 +349,14 @@ func (s *Set) LoadZip(path string) (Regions, error) {
 			}
 		}
 		if !ok || len(b) != r.Size {
-			missing = append(missing, r.Name)
+			name, _, _ := strings.Cut(r.Name, "|")
+			missing = append(missing, name)
 			continue
 		}
 		r.place(rs[r.Region], b)
+	}
+	if s.BIOS != "" && len(missing) == len(s.BIOSROMs) && strings.HasPrefix(s.BIOSROMs[0].Name, missing[0]) {
+		return nil, fmt.Errorf("%s needs the %s board's own ROMs: put %s.zip beside it", s.Title, s.Board, s.BIOS)
 	}
 	if len(missing) > 0 {
 		return nil, errors.New("the ROM set is missing " + strings.Join(missing, ", "))

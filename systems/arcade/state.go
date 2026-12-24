@@ -30,6 +30,9 @@ var stateCodec = &snap.Codec{
 		"model3.crom": true, "model3.bank": true, "model3.vrom": true,
 		"m3sound.prog": true, "m3sound.samples": true, "m3dsb.prog": true, "m3dsb.mpeg": true,
 		"pacman.rom": true, "pacman.tile": true, "pacman.sprt": true, "pacman.pal": true, "pacman.look": true, "pacman.wave": true,
+		"neogeo.prog": true, "neogeo.bios": true, "neogeo.m1": true, "neogeo.sm1": true, "neogeo.sprites": true,
+		"neogeo.fix": true, "neogeo.sfix": true, "neogeo.shrink": true, "neogeo.sramOld": true, "neogeo.pix": true,
+		"ngCart.sma": true, "Chip.RomA": true, "Chip.RomB": true,
 		// the sound chips' RAM is the sound board's; its counter too
 		"scsp.ram": true, "scsp.sampleCounter": true,
 		"model2.cab": true, "model2.kept": true, // the set's control panel, and what the disk holds
@@ -71,6 +74,13 @@ func (g *model2) Restore(b []byte) error {
 func (g *pacman) Snapshot(b []byte) []byte { return encodeState(b, g) }
 
 func (g *pacman) Restore(b []byte) error {
+	_, err := decodeState(b, g)
+	return err
+}
+
+func (g *neogeo) Snapshot(b []byte) []byte { return encodeState(b, g) }
+
+func (g *neogeo) Restore(b []byte) error {
 	_, err := decodeState(b, g)
 	return err
 }

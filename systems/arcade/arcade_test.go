@@ -17,7 +17,7 @@ func fakeSet(t *testing.T, dir string, s *Set, prog []byte) {
 	}
 	z := zip.NewWriter(f)
 	for _, r := range s.ROMs {
-		w, _ := z.Create(r.Name)
+		w, _ := z.Create(r.names()[0])
 		b := make([]byte, r.Size)
 		if r.Region == "maincpu" && r.Offset == 0 {
 			copy(b, prog)
