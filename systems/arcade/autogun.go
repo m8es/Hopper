@@ -23,7 +23,7 @@ type gunSkill struct {
 	ShotGap   float64 // frames between shots
 	Reload    float64 // frames to notice an empty gun and reload it
 	GiveUp    int     // shots at one target before trying another
-	Rest      int     // frames that target is then left alone
+	Rest      int     // frames that target then comes after all others
 }
 
 var gunHuman = gunSkill{React: 13, MoveBase: 6, MoveBits: 4.5, Scatter: 0.07, Tremor: 0.0022,
@@ -36,6 +36,7 @@ type gunTarget struct {
 	bodyX, bodyY float64
 	r            float64 // the head's radius
 	z            float64 // how far away it is, in the game's units
+	quick        bool    // it is flying at the player: noticed sooner
 }
 
 type gunMemo struct {
@@ -132,13 +133,19 @@ func (p *gunner) choose(ts []gunTarget) *gunTarget {
 		m := p.memo[t.id]
 		if m == nil {
 			m = &gunMemo{since: p.tick, react: p.about(p.skill.React), body: p.rnd.Float64() > p.skill.HeadShare}
+			if t.quick {
+				m.react /= 2
+			}
 			p.memo[t.id] = m
 		}
 		m.last = p.tick
-		if p.tick-m.since < m.react || p.tick < m.rest {
+		if p.tick-m.since < m.react {
 			continue
 		}
 		z := t.z
+		if p.tick < m.rest { // only when there is nothing else
+			z += 1e6
+		}
 		if t.id == p.cur {
 			z *= 0.7
 		}

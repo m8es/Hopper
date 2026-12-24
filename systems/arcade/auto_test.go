@@ -52,18 +52,28 @@ func quadROM(g *model2, a uint32, h float32) uint32 {
 	return 0x00800000 | a
 }
 
-// person is the parts of a standing figure, feet at (x, y, z): the head
-// is the last but two, and the raised hand after it is higher.
-func person(x, y, z float32) (at [][3]float32, head int) {
-	for _, p := range [][2]float32{{-.2, .1}, {.2, .1}, {-.2, .3}, {.2, .3}, {-.2, .55}, {.2, .55}, {0, .8}, {0, 1.05},
-		{0, 1.3}, {-.3, 1.3}, {-.5, 1.4}, {0, 1.65}, {.3, 1.4}, {.55, 1.8}} {
-		at = append(at, [3]float32{x + p[0], y + p[1], z})
+// body is a figure as the game draws it: each bone runs along its own
+// first direction, here straight up, and has a squashed shadow after it.
+// The head is the second bone, 4.46 up from the chest.
+func body(l *listWriter, chest, head uint32, x, y, z float32) {
+	object := func(addr uint32, m ...float32) {
+		l.put(0x0B << 23)
+		l.f(m...)
+		l.put(0x01<<23, 0, 0, addr, 1)
 	}
-	return at, 11
+	bone := func(addr uint32, x, y, z float32) {
+		object(addr, 0, 1, 0, -1, 0, 0, 0, 0, 1, x, y, z)
+		object(addr, 0, 0, 0, -1, 0, 0, 0, 0, 1, x, -15, z)
+	}
+	bone(chest, x, y, z)
+	bone(head, x, y+4.46, z)
+	bone(head, x-3, y+1, z)
+	bone(head, x-3, y-2, z)
 }
 
-// scene writes a display list with a floor and people into the buffer.
-func scene(g *model2, floor, part uint32, people [][3]float32) {
+// scene writes a display list with a floor and figures into the buffer.
+func scene(g *model2, figures [][3]float32) {
+	floor, chest, head := quadROM(g, 0x100, 80), quadROM(g, 0x200, 2.5), quadROM(g, 0x300, 1.4)
 	l := listWriter{b: g.buf}
 	l.put(0x03<<23, 0, 495<<16|383)
 	for i := 0; i < 4; i++ {
@@ -71,72 +81,88 @@ func scene(g *model2, floor, part uint32, people [][3]float32) {
 	}
 	l.put(0x09 << 23)
 	l.f(400, 400)
-	object := func(addr uint32, p [3]float32) {
-		l.put(0x0B << 23)
-		l.f(1, 0, 0, 0, 1, 0, 0, 0, 1, p[0], p[1], p[2])
-		l.put(0x01<<23, 0, 0, addr, 1)
-	}
-	for _, p := range people {
-		object(floor, [3]float32{0, 0, 10})
-		at, _ := person(p[0], p[1], p[2])
-		for _, q := range at {
-			object(part, q)
-		}
+	l.put(0x0B << 23)
+	l.f(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 90)
+	l.put(0x01<<23, 0, 0, floor, 1)
+	for _, p := range figures {
+		body(&l, chest, head, p[0], p[1], p[2])
 	}
 	l.put(0x0F << 23)
 	g.geoRead = 0
 }
 
-// TestAutoSeesPeople: the AI Player finds each character, and its head
-// where the renderer draws that part.
-func TestAutoSeesPeople(t *testing.T) {
+// TestAutoSeesHeads: the AI Player finds each figure's head where the
+// renderer draws that part.
+func TestAutoSeesHeads(t *testing.T) {
 	g := newTestModel2(t)
 	g.crtcX, g.crtcY = 0, 0
-	floor, part := quadROM(g, 0x100, 8), quadROM(g, 0x200, 0.15)
-	people := [][3]float32{{-1.5, -1, 5}, {1, -1, 8}}
-	scene(g, floor, part, people)
+	at := [][3]float32{{-8, -5, 30}, {10, -4, 45}}
+	scene(g, at)
 	view := viewOf(g.geo)
 	g.geoParse()
 	var w m2Watcher
-	figs := figures(w.look(g, view))
-	if len(figs) != 2 {
-		t.Fatalf("%d characters, not 2", len(figs))
+	l := hotdBodies(w.look(g, view), nil)
+	if len(l) != 2 {
+		t.Fatalf("%d figures, not 2", len(l))
 	}
-	for i, f := range figs {
-		at, head := person(people[i][0], people[i][1], people[i][2])
-		if len(f.parts) != len(at) || f.head != head {
-			t.Fatalf("character %d has %d parts, head %d", i, len(f.parts), f.head)
+	for i, b := range l {
+		// the head's own polygon: the quad's middle is the bone's origin
+		x := 248 + at[i][0]*400/at[i][2]
+		y := 192 - (at[i][1]+4.46)*400/at[i][2]
+		found := false
+		for _, p := range g.geo.polys {
+			if _, _, _, _, _, ok := g.preparePoly(&p); !ok || p.n == 0 {
+				continue
+			}
+			var px, py float32
+			for k := 0; k < p.n; k++ {
+				px += p.v[k].x / float32(p.n)
+				py += p.v[k].y / float32(p.n)
+			}
+			found = found || math.Hypot(float64(px-x), float64(py-y)) < 1
 		}
-		// the renderer's own polygon for that object, in list order: each
-		// person is a floor and then the parts
-		p := g.geo.polys[i*(len(at)+1)+1+head]
-		if _, _, _, _, _, ok := g.preparePoly(&p); !ok {
-			t.Fatal("the head isn't drawn")
+		if !found {
+			t.Errorf("no head is drawn at %.1f,%.1f", x, y)
 		}
-		var x, y float32
-		for k := 0; k < p.n; k++ {
-			x += p.v[k].x / float32(p.n)
-			y += p.v[k].y / float32(p.n)
-		}
-		h := f.parts[f.head]
-		if math.Abs(float64(x-h.sx)) > 1 || math.Abs(float64(y-h.sy)) > 1 {
-			t.Errorf("head at %.1f,%.1f; drawn at %.1f,%.1f", h.sx, h.sy, x, y)
+		if math.Hypot(float64(b.head.sx-x), float64(b.head.sy-y)) > 1 {
+			t.Errorf("head at %.1f,%.1f, not %.1f,%.1f", b.head.sx, b.head.sy, x, y)
 		}
 	}
 }
 
-// TestAutoPlaysBoard: on a board drawing a person, the AI Player's gun
-// ends up shooting its head.
-func TestAutoPlaysBoard(t *testing.T) {
+// attackers gives the figures at these places records in the game's
+// memory, holding places to attack from, moved by the routine f.
+func attackers(g *model2, f uint32, at ...[3]float32) {
+	for i, v := range []float32{1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0} { // the camera
+		g.Write32(hotdTurn+uint32(i)*4, m2u(v))
+	}
+	g.Write32(hotdState, hotdPlaying)
+	g.Write32(hotdLives, 3)
+	g.Write8(hotdRounds, 6)
+	for i, p := range at {
+		who := 0x560000 + uint32(i)*0x400
+		slot := uint32(hotdAttack + i*hotdAttackL)
+		g.Write32(slot, 1)
+		g.Write32(slot+4, who)
+		g.Write32(who, f)
+		for k := range p {
+			g.Write32(who+hotdChest+uint32(k)*4, m2u(p[k]))
+		}
+	}
+}
+
+// TestAutoShootsHeads: an enemy attacking is shot in the head.
+func TestAutoShootsHeads(t *testing.T) {
 	g := newTestModel2(t)
 	g.crtcX, g.crtcY = 0, 0
-	floor, part := quadROM(g, 0x100, 8), quadROM(g, 0x200, 0.15)
-	scene(g, floor, part, [][3]float32{{-1.5, -1, 5}})
-	p := AutoPlay(sets["hotd"].Title, g)
+	at := [3]float32{-8, -5, 30}
+	scene(g, [][3]float32{at})
+	attackers(g, 0x77400, at)
+	p := AutoPlay(sets["hotdo"].Title, g)
 	if p == nil {
 		t.Fatal("the AI Player doesn't know the game")
 	}
-	p.gun = newGunner(gunHuman, 6, 0.6, 0.5, 1)
+	p.Seed(1)
 	p.gun.skill.HeadShare = 1
 	shots, hits, pulled := 0, 0, false
 	for i := 0; i < 400; i++ {
@@ -151,12 +177,27 @@ func TestAutoPlaysBoard(t *testing.T) {
 			}
 		}
 	}
-	if shots < 15 || hits*10 < shots*6 {
-		t.Errorf("%d of %d shots on the head", hits, shots)
-	}
 	t.Logf("%d of %d shots on the head", hits, shots)
+	if shots < 12 || hits*10 < shots*6 {
+		t.Errorf("only %d of %d shots on the head", hits, shots)
+	}
 	if p.Board() != Game(g) {
 		t.Error("the board isn't given back")
+	}
+}
+
+// TestAutoSparesPeople: someone to be rescued isn't shot at.
+func TestAutoSparesPeople(t *testing.T) {
+	g := newTestModel2(t)
+	at := [3]float32{-8, -5, 30}
+	scene(g, [][3]float32{at})
+	attackers(g, 0x5B450, at)
+	p := AutoPlay(sets["hotdo"].Title, g)
+	for i := 0; i < 150; i++ {
+		p.RunFrame(Input{})
+	}
+	if p.gun.shots > 0 {
+		t.Errorf("%d shots at a person", p.gun.shots)
 	}
 }
 
@@ -235,7 +276,7 @@ func TestGunnerFollows(t *testing.T) {
 // restored as the board alone is.
 func TestAutoSaveState(t *testing.T) {
 	g := newTestModel2(t)
-	p := AutoPlay(sets["hotd"].Title, g)
+	p := AutoPlay(sets["hotdo"].Title, g)
 	s, ok := Game(p).(Snapshotter)
 	if !ok {
 		t.Fatal("no save states with the AI Player on")

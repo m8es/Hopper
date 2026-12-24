@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"time"
 
 	"leapemu/systems/arcade"
@@ -26,7 +27,18 @@ func main() {
 	out := flag.String("out", ".", "folder for the pictures")
 	objects := flag.Int("objects", 0, "print what the AI Player sees every this many frames")
 	marks := flag.Bool("marks", false, "ring the heads the AI Player sees")
+	seed := flag.Uint64("seed", 0, "the AI Player's luck (0: different every time)")
+	load := flag.String("load", "", "begin from a state saved by -hurt")
+	hurt := flag.Bool("hurt", false, "when the AI Player loses a life, save the pictures before it and a state")
+	prof := flag.String("cpuprofile", "", "write a CPU profile")
 	flag.Parse()
+	if *prof != "" {
+		f, err := os.Create(*prof)
+		if err == nil {
+			pprof.StartCPUProfile(f)
+			defer pprof.StopCPUProfile()
+		}
+	}
 	die := func(err error) {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -46,10 +58,41 @@ func main() {
 		if p = arcade.AutoPlay(set.Title, g); p == nil {
 			die(fmt.Errorf("the AI Player doesn't know %s", set.Title))
 		}
+		if *seed != 0 {
+			p.Seed(*seed)
+		}
 		g = p
+	}
+	if *load != "" {
+		b, err := os.ReadFile(*load)
+		die(err)
+		s, ok := g.(arcade.Snapshotter)
+		if !ok {
+			die(fmt.Errorf("%s has no save states", set.Title))
+		}
+		die(s.Restore(b))
 	}
 	die(os.MkdirAll(*out, 0o755))
 	var pix []byte
+	picture := func(name string) {
+		var w, h int
+		pix, w, h = g.Screen(pix)
+		im := &image.RGBA{Pix: pix, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
+		if p != nil && *marks {
+			for _, m := range p.Marks() {
+				ring(im, m)
+			}
+		}
+		o, err := os.Create(filepath.Join(*out, name))
+		die(err)
+		die(png.Encode(o, im))
+		die(o.Close())
+	}
+	// -hurt: the last few pictures, and two states to go back to
+	const every = 12
+	var recent []string
+	var states [2][]byte
+	lives := 0
 	start := time.Now()
 	for f := 1; f <= *frames; f++ {
 		g.RunFrame(arcade.Input{})
@@ -61,22 +104,39 @@ func main() {
 			fmt.Print(p.Describe())
 		}
 		if *shot > 0 && f%*shot == 0 {
-			var w, h int
-			pix, w, h = g.Screen(pix)
-			im := &image.RGBA{Pix: pix, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
-			if p != nil && *marks {
-				for _, m := range p.Marks() {
-					ring(im, m)
+			picture(fmt.Sprintf("%06d.png", f))
+		}
+		if p != nil && *hurt {
+			if f%every == 0 {
+				n := fmt.Sprintf("recent%d.png", f/every%6)
+				picture(n)
+				if recent = append(recent, n); len(recent) > 6 {
+					recent = recent[1:]
 				}
 			}
-			o, err := os.Create(filepath.Join(*out, fmt.Sprintf("%06d.png", f)))
-			die(err)
-			die(png.Encode(o, im))
-			die(o.Close())
+			if f%150 == 0 {
+				states[0], states[1] = states[1], g.(arcade.Snapshotter).Snapshot(states[0][:0])
+			}
+			n, playing := p.Lives()
+			if playing && n < lives {
+				fmt.Printf("hurt at frame %d, %d lives\n%s", f, n, p.Describe())
+				for i, r := range recent {
+					b, err := os.ReadFile(filepath.Join(*out, r))
+					die(err)
+					die(os.WriteFile(filepath.Join(*out, fmt.Sprintf("hurt%06d-%d.png", f, i)), b, 0o644))
+				}
+				if states[0] != nil {
+					die(os.WriteFile(filepath.Join(*out, fmt.Sprintf("hurt%06d.state", f)), states[0], 0o644))
+				}
+			}
+			lives = n
 		}
 	}
 	el := time.Since(start).Seconds()
 	fmt.Printf("%d frames in %.1f s, %.0f%% of the game's speed\n", *frames, el, float64(*frames)/g.FrameRate()/el*100)
+	if p != nil {
+		fmt.Print(p.Describe())
+	}
 }
 
 // ring draws a square round a head: yellow, or red for the one aimed at.

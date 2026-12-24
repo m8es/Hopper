@@ -6,38 +6,36 @@ import (
 )
 
 // What the AI Player sees: the objects of Model 2's display list, read
-// again from the geometry buffer after the board has drawn from it, and
-// the characters they make up. It only reads the board; it changes
-// nothing the game can notice.
+// again from the geometry buffer after the board has drawn from it. It
+// only reads the board; it changes nothing the game can notice.
 
 // m2Object is one object of the display list, placed on the screen.
 type m2Object struct {
-	addr   uint32     // where its polygons are (a body part keeps its address)
-	pos    [3]float32 // its middle, from the camera: x right, y up, z away
-	r      float32    // the radius of a ball around it
-	sx, sy float32    // its middle on the screen, in pixels
-	sr     float32    // the radius on the screen
+	addr   uint32      // where its polygons are (a body part keeps its address)
+	pos    [3]float32  // its middle, from the camera: x right, y up, z away
+	r      float32     // the radius of a ball around it
+	sx, sy float32     // its middle on the screen, in pixels
+	sr     float32     // the radius on the screen
+	m      [12]float32 // how it is turned (three rows) and where its origin is
 }
 
 func (o *m2Object) onScreen() bool {
 	return o.sx >= 0 && o.sx < m2W && o.sy >= 0 && o.sy < m2H
 }
 
-// m2Figure is a character: objects next to each other, drawn one after
-// another.
-type m2Figure struct {
-	parts []m2Object
-	head  int // which part is taken for the head
+// at is where the point p, in the object's own directions, is from the
+// object's origin, along each of the three.
+func (o *m2Object) at(p [3]float32) (a, b, c float32) {
+	x, y, z := p[0]-o.m[9], p[1]-o.m[10], p[2]-o.m[11]
+	return x*o.m[0] + y*o.m[1] + z*o.m[2], x*o.m[3] + y*o.m[4] + z*o.m[5], x*o.m[6] + y*o.m[7] + z*o.m[8]
 }
 
-// middle is the average of its parts' places.
-func (f *m2Figure) middle() (m [3]float32) {
-	for i := range f.parts {
-		for k := range m {
-			m[k] += f.parts[i].pos[k] / float32(len(f.parts))
-		}
-	}
-	return
+// rigid is whether the object is drawn at its own size and shape: a
+// shadow is squashed flat onto the floor.
+func (o *m2Object) rigid() bool {
+	m := &o.m
+	d := m[0]*(m[4]*m[8]-m[5]*m[7]) - m[1]*(m[3]*m[8]-m[5]*m[6]) + m[2]*(m[3]*m[7]-m[4]*m[6])
+	return d > 0.9 && d < 1.1
 }
 
 // m2Ball is an object's extent in its own coordinates.
@@ -150,7 +148,7 @@ func (w *m2Watcher) place(g *model2, v *m2View, addr, count uint32, center [2]in
 		return m2Object{}, false
 	}
 	m := &v.matrix
-	o := m2Object{addr: addr}
+	o := m2Object{addr: addr, m: *m}
 	for i := range o.pos {
 		o.pos[i] = b.c[0]*m[i] + b.c[1]*m[3+i] + b.c[2]*m[6+i] + m[9+i]
 	}
@@ -222,65 +220,7 @@ func (w *m2Watcher) ball(g *model2, addr, count uint32) m2Ball {
 	return b
 }
 
-// A character has about 20 parts; fewer are seen when some are shot off.
-const (
-	figureMin = 8
-	figureMax = 40
-)
-
-// figures finds the characters: runs of objects drawn one after another
-// where each touches one before it and none is far larger than the rest
-// (a wall or a floor is).
-func figures(objs []m2Object) []m2Figure {
-	var out []m2Figure
-	for i := 0; i < len(objs); {
-		j := i + 1
-		small, large := objs[i].r, objs[i].r
-		for j < len(objs) && j-i < figureMax {
-			o := &objs[j]
-			s, l := min(small, o.r), max(large, o.r)
-			if l > 12*s || !touches(o, objs[i:j]) {
-				break
-			}
-			small, large = s, l
-			j++
-		}
-		if j-i >= figureMin {
-			f := m2Figure{parts: append([]m2Object(nil), objs[i:j]...)}
-			f.findHead()
-			out = append(out, f)
-			i = j
-		} else {
-			i++
-		}
-	}
-	return out
-}
-
-func touches(o *m2Object, parts []m2Object) bool {
-	for i := range parts {
-		if dist(o.pos, parts[i].pos) <= 1.2*(o.r+parts[i].r) {
-			return true
-		}
-	}
-	return false
-}
-
 func dist(a, b [3]float32) float32 {
 	x, y, z := a[0]-b[0], a[1]-b[1], a[2]-b[2]
 	return float32(math.Sqrt(float64(x*x + y*y + z*z)))
-}
-
-// findHead takes the highest part near the line up the character's
-// middle: raised hands are higher than the head, but off to a side.
-func (f *m2Figure) findHead() {
-	mid := f.middle()
-	best := float32(math.Inf(-1))
-	for i := range f.parts {
-		p := &f.parts[i].pos
-		side := math.Hypot(float64(p[0]-mid[0]), float64(p[2]-mid[2]))
-		if s := p[1] - mid[1] - 1.5*float32(side); s > best {
-			best, f.head = s, i
-		}
-	}
 }
