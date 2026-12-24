@@ -50,7 +50,7 @@ func s16TestBoard(t *testing.T, name string) *sys16 {
 	}
 	prog = append(prog, 0x46FC, 0x2000, 0x60FE) // MOVE #2000,SR; BRA *
 	s16Words(rs, 0x400, prog...)
-	s16Words(rs, 0x500, 0x5279, 0x00FF, 0x0000, 0x4E73)      // ADDQ #1,FF0000; RTE
+	s16Words(rs, 0x500, 0x5279, 0x00FF, 0x0000, 0x4E73)   // ADDQ #1,FF0000; RTE
 	copy(rs["soundcpu"], []byte{0xF3, 0x18, 0xFE})        // DI; JR *
 	copy(rs["soundcpu"][0x66:], []byte{0xDB, 0xC0, 0x32}) // the 16A's: IN A,(C0); LD (F800),A
 	copy(rs["soundcpu"][0x69:], []byte{0x00, 0xF8, 0xED, 0x45})
