@@ -678,11 +678,9 @@ func (c *CPU) regOp(insn uint32) {
 		old := c.TC
 		c.TC = s2&s1 | c.TC&^s1
 		set(old)
-	case 0x655: // modpc
+	case 0x655: // modpc src, mask, src/dst: the new bits come from src/dst
 		old := c.PC
-		if s1 != 0 {
-			c.PC = s2&s1 | c.PC&^s1
-		}
+		c.PC = c.reg(df)&s2 | c.PC&^s2
 		set(old)
 	case 0x660: // calls
 		c.callSystem(s1)

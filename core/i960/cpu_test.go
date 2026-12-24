@@ -156,3 +156,15 @@ func TestInterrupt(t *testing.T) {
 		t.Fatalf("g0 %d g1 %d ip %x pri %d", c.R[g0], c.R[g1], c.IP, c.Priority())
 	}
 }
+
+// TestModpc: the mask is src2 and the new bits come from src/dst, which
+// gets the old controls back.
+func TestModpc(t *testing.T) {
+	c, _ := setup([]uint32{reg(0x655, g0, g0, g1, false)})
+	c.R[g0], c.R[g1] = 31<<16, 0
+	old := c.PC
+	c.Step()
+	if c.Priority() != 0 || c.PC != old&^(31<<16) || c.R[g1] != old {
+		t.Fatalf("PC %x g1 %x", c.PC, c.R[g1])
+	}
+}

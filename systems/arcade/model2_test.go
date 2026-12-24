@@ -203,3 +203,17 @@ func TestM2Cabinets(t *testing.T) {
 		t.Error("NVRAM didn't come back")
 	}
 }
+
+// A timer reads its count while it runs and 0xFFFFF once it has run out;
+// Touring Car loads its courses only while one reads high.
+func TestM2Timer(t *testing.T) {
+	g := fakeM2(t, "stcc")
+	g.Write32(0x00F0000C, 0x1234)
+	if v := g.Read32(0x00F0000C); v != 0x1234 {
+		t.Fatalf("running: %x", v)
+	}
+	g.timer[3] = 0
+	if v := g.Read32(0x00F0000C); v != 0xFFFFF {
+		t.Fatalf("run out: %x", v)
+	}
+}

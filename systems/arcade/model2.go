@@ -279,7 +279,11 @@ func (g *model2) io32(a uint32) uint32 {
 	case a == 0x00E80004:
 		return g.irqEn
 	case a >= 0x00F00000 && a < 0x00F00010:
-		return uint32(g.timer[a>>2&3]/2) & 0xFFFFF
+		t := g.timer[a>>2&3]
+		if t <= 0 { // run out: the 20-bit count has gone past 0
+			return 0xFFFFF
+		}
+		return uint32(t/2) & 0xFFFFF
 	case a == 0x00980000:
 		return g.coproCtl
 	case a == 0x00980004: // bit 0: the TGPx4's output FIFO is empty
