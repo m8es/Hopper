@@ -304,11 +304,17 @@ func (g *model2) Write8(a uint32, v uint8) {
 
 // io32 reads the registers.
 func (g *model2) io32(a uint32) uint32 {
+	if a&^0xFFFF == 0x009C0000 && g.ctl == nil { // the UART again, with nothing after it
+		if a != 0x009C0000 {
+			return 0xFFFFFFFF
+		}
+		a = 0x01C80000
+	}
 	switch {
 	case a == 0x00E80000:
 		return g.irqSt
-	case a == 0x00E80004:
-		return g.irqEn
+	case a == 0x00E80004: // the enabled requests (every handler tests its bits here)
+		return g.irqSt & g.irqEn
 	case a >= 0x00F00000 && a < 0x00F00010:
 		t := g.timer[a>>2&3]
 		if t <= 0 { // run out: the 20-bit count has gone past 0
@@ -384,6 +390,12 @@ func (g *model2) io32(a uint32) uint32 {
 
 // ioW32 writes the registers (mask: the bytes written).
 func (g *model2) ioW32(a, v, mask uint32) {
+	if a&^0xFFFF == 0x009C0000 && g.ctl == nil {
+		if a != 0x009C0000 {
+			return
+		}
+		a = 0x01C80000
+	}
 	switch {
 	case a == 0x00E80000: // zero bits acknowledge
 		g.irqSt &= v | ^mask

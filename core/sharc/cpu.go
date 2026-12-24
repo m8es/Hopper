@@ -120,16 +120,18 @@ type CPU struct {
 	IRPTL uint32
 	IMASK uint32
 
-	pcs    [32]uint32
-	pcsp   int
-	loops  [6]loop
-	lsp    int // how many loops are open; loops[lsp-1] is the innermost
-	stats  [5][2]uint32
-	ssp    int
-	LCNTR  uint32
-	target uint32 // of a delayed branch, taken after delay instructions
-	delay  int
-	jumped bool // the instruction set PC itself
+	pcs     [32]uint32
+	pcsp    int
+	loops   [6]loop
+	lsp     int // how many loops are open; loops[lsp-1] is the innermost
+	stats   [5][2]uint32
+	ssp     int
+	LCNTR   uint32
+	target  uint32 // of a delayed branch, taken after delay instructions
+	delay   int
+	jumped  bool   // the instruction set PC itself
+	next    uint32 // where a call from this instruction returns
+	leaving bool   // this instruction is the last of a loop's last turn
 
 	idle      bool
 	inIRQ     bool
@@ -174,8 +176,10 @@ func sext(v, bits uint32) uint32 {
 
 // ---- memory ----
 
-// cell48 is where a 48-bit word lives: each block is columns of 16 bits,
-// and three columns make an instruction word.
+// cell48 is where a 48-bit word lives: each block is eight columns of 16
+// bits and 8K rows, and three columns make an instruction word. (The games
+// keep data right after their programs, so the rows matter: Fighting Vipers
+// has its matrices at 0x21F40, by an instruction at 0x20F40.)
 func cell48(a uint32) (block, hi, lo uint32, odd, ok bool) {
 	if a < 0x20000 || a >= 0x40000 {
 		return
@@ -183,15 +187,14 @@ func cell48(a uint32) (block, hi, lo uint32, odd, ok bool) {
 	if a >= 0x28000 {
 		block = 1
 	}
-	slot := a >> 12 & 7
-	if slot > 4 {
+	if a&0x7FFF >= 0x4000 {
 		return
 	}
-	base := a&0xFFF + slot>>1*0x3000
-	odd = slot&1 != 0
-	hi, lo = base, base+0x1000
+	row := a & 0x1FFF
+	odd = a&0x2000 != 0
+	hi, lo = row, row+0x2000
 	if odd {
-		hi = base + 0x2000
+		hi = row + 0x4000
 	}
 	return block, hi, lo, odd, true
 }
@@ -579,6 +582,9 @@ func (c *CPU) cond(n uint32) bool {
 }
 
 // until is a DO loop's ending condition.
+// isFlag is whether a condition is one of the flag pins, or its opposite.
+func isFlag(cc uint32) bool { return cc&15 >= 9 && cc&15 <= 12 }
+
 func (c *CPU) until(n uint32) bool {
 	switch n {
 	case always: // forever
@@ -727,6 +733,14 @@ func (c *CPU) step() {
 			c.ASTAT = now
 		}
 	}
+	// Where a call returns: after the last instruction of a loop, to its
+	// start, or out of it.
+	c.next, c.leaving = pc+1, end && !again
+	if again {
+		c.next = c.pcs[c.pcsp]
+		c.spin = c.next == pc && isFlag(c.loops[c.lsp-1].Code) // the host changes them
+	}
+
 	h := c.hist
 	c.hist = [2]uint32{c.ASTAT, h[0]}
 
@@ -745,7 +759,7 @@ func (c *CPU) step() {
 			c.swapBanks()
 		}
 	}
-	if end && !again {
+	if c.leaving {
 		c.popLoop()
 		c.popPC()
 	}
@@ -776,9 +790,18 @@ func (c *CPU) jump(a uint32, delayed bool) {
 
 func (c *CPU) call(a uint32, delayed bool) {
 	if delayed {
-		c.pushPC(c.PC + 3)
+		next := c.PC + 3
+		if c.lsp > 0 && c.loops[c.lsp-1].End == next-1 && c.loops[c.lsp-1].Code == always {
+			next = c.pcs[c.pcsp]
+		}
+		c.pushPC(next)
 	} else {
-		c.pushPC(c.PC + 1)
+		if c.leaving {
+			c.leaving = false
+			c.popLoop()
+			c.popPC()
+		}
+		c.pushPC(c.next)
 	}
 	c.jump(a, delayed)
 }
