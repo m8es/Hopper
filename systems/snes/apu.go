@@ -317,23 +317,25 @@ func (d *DSP) rateHit(rate int) bool {
 	return (d.count+envOffsets[rate])%envRates[rate] == 0
 }
 
-// interp is a smooth 4-point kernel standing in for the chip's own
-// table: a Gaussian sampled at 512 points, each row of four summing to 2048.
+// interp is the chip's interpolation table: a windowed sinc in 512 points
+// that rises from two samples away (0) to the sample itself (511). The four
+// that belong to a place between two samples sum to 2048.
 var interp = func() (t [512]int32) {
 	var raw [512]float64
 	for i := range raw {
-		x := float64(i) / 256.0 // 0..2 taps away
-		raw[i] = math.Exp(-x * x / 0.64)
+		k := float64(i) + 0.5
+		window := 1 + 0.5*(math.Cos(2*math.Pi*k/1023)-1) + 0.08*(math.Cos(4*math.Pi*k/1023)-1)
+		raw[511-i] = math.Sin(1.28*math.Pi*k/1024) * window / k
 	}
-	for i := 0; i < 256; i++ {
-		a, b := raw[255-i], raw[511-i]
-		c, e := raw[256+i], raw[i]
-		s := a + b + c + e
-		k := 2040.0 / s
-		t[255-i] = int32(a * k)
-		t[511-i] = int32(b * k)
-		t[256+i] = int32(c * k)
-		t[i] = int32(e * k)
+	for i := range 128 {
+		four := [4]int{i, 255 - i, 256 + i, 511 - i}
+		sum := 0.0
+		for _, j := range four {
+			sum += raw[j]
+		}
+		for _, j := range four {
+			t[j] = int32(raw[j]*2048/sum + 0.5)
+		}
 	}
 	return
 }()
@@ -378,7 +380,7 @@ func (d *DSP) decodeBRR(a *APU, v *dspVoice) {
 		case 2:
 			s += p1 + (-(p1 + p1>>1))>>5 - p2 + p2>>4
 		case 3:
-			s += p1 + (-(p1 + p1<<2 + p1<<3))>>7 - p2 + (p2+p2>>1)>>4
+			s += p1 + (-(p1 + p1<<2 + p1<<3))>>7 - p2 + (p2*3)>>4
 		}
 		s = clamp16(s)
 		s = int32(int16(s << 1))
