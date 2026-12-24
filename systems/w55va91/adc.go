@@ -94,6 +94,9 @@ func (a *adc) convert() {
 	case a.mode() == 2 || a.ctl&adcStart != 0 && a.mode() != 3:
 		if a.mode() == 2 {
 			a.x, a.y = a.px, a.py
+			if IXL && a.pen {
+				a.x, a.y = a.shaky(a.x, 0), a.shaky(a.y, 1)
+			}
 		} else if a.ctl>>9&7 == 7 {
 			a.x = BatteryLevel
 		} else if IXL {
@@ -108,6 +111,15 @@ func (a *adc) convert() {
 	case a.mode() == 3 && a.pen && a.ctl&adcWTEn != 0:
 		a.ctl |= adcWTFlag
 	}
+}
+
+// shaky is a reading with a real panel's noise, half a pixel either way.
+// The iXL needs it. Linux passes only changes on and the touch library waits
+// for a second reading, so a finger held perfectly still would not be noticed
+// until it is lifted, nor one put down twice in the same row or column.
+func (a *adc) shaky(v uint32, k uint64) uint32 {
+	n := (a.m.NowNS/1000 + k) * 0x9e3779b97f4a7c15 >> 62
+	return uint32(min(max(int(v)+int(n)-2, 0), 1023))
 }
 
 // Touch puts the pen on the screen at (x, y), in screen pixels, or lifts it.
