@@ -69,6 +69,8 @@ type m2Panel struct {
 	gunX, gunY uint8
 	gear       uint8 // Sega Rally's shifter: 0 neutral, 1 to 4
 	shifting   bool  // a shift button is down
+	view       uint8 // the last of the view buttons pressed, from 0
+	viewing    bool  // it still is
 	brake2     uint8 // the hand brake
 	out        uint8 // what the game last wrote to port E, the drive board
 }
@@ -93,6 +95,20 @@ func (p *m2Panel) shiftGear(in Input) {
 	}
 	p.shifting = up || down
 }
+
+// pickView presses the next or the last of n view buttons.
+func (p *m2Panel) pickView(next, back bool, n uint8) {
+	if next != back && !p.viewing {
+		if next {
+			p.view = (p.view + 1) % n
+		} else {
+			p.view = (p.view + n - 1) % n
+		}
+	}
+	p.viewing = next != back
+}
+
+func (p *m2Panel) viewButton() uint8 { return m2Bit(p.viewing, uint(p.view)) }
 
 func (p *m2Panel) bike() [4]uint8 { return [4]uint8{p.gas, p.brake, ^p.x, 0xFF} }
 
@@ -175,6 +191,18 @@ func (p *m2Panel) drivePorts(in Input) (b, c, d uint8) {
 	}
 	return m2Bit(in.P1&InStart != 0, 6),
 		m2Bit(in.P1&InB4 != 0, 0) | m2Bit(in.P1&InB3 != 0, 1) | m2Bit(up, 4) | m2Bit(down, 5), 0
+}
+
+// m2Pedals is up and down as the buttons drive takes for its pedals.
+func m2Pedals(p uint32) uint32 {
+	var b uint32
+	if p&InUp != 0 {
+		b |= InB1
+	}
+	if p&InDown != 0 {
+		b |= InB2
+	}
+	return b
 }
 
 var m2Cabinets = map[string]*m2Cabinet{
@@ -295,6 +323,51 @@ var m2Cabinets = map[string]*m2Cabinet{
 		},
 		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.x, p.gas, p.brake, 0xFF} }},
 
+	// Daytona USA: as Sega Rally, without the hand brake. Its four view
+	// buttons, which also pick the music, are worked by two: button 4
+	// presses the next one and button 3 the one before.
+	"daytona": {
+		move: func(p *m2Panel, in Input) {
+			p.drive(in)
+			p.shiftGear(in)
+			p.pickView(in.P1&InB4 != 0, in.P1&InB3 != 0, 4)
+		},
+		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
+			shifter := [5]uint8{0, 2, 1, 6, 5}[p.gear] // these read high
+			v := p.viewButton()
+			return m2Bit(in.P1&InStart != 0, 4) | v<<5, v>>3 | 0x70&^(shifter<<4), 0
+		},
+		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.x, p.gas, p.brake, 0xFF} }},
+
+	// Desert Tank: up and down are the pedals, buttons 1 and 2 the machine
+	// gun and the cannon, 4 the next of the three views, and 3 puts the
+	// tank in reverse and back.
+	"desert": {
+		move: func(p *m2Panel, in Input) {
+			held := in
+			held.P1 &^= InB1 | InB2
+			if !in.Stick {
+				held.P1 |= m2Pedals(in.P1)
+			}
+			p.drive(held)
+			if in.P1&InB3 != 0 && !p.shifting {
+				p.gear ^= 1
+			}
+			p.shifting = in.P1&InB3 != 0
+			p.pickView(in.P1&InB4 != 0, false, 3)
+		},
+		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
+			return m2Bit(in.P1&InStart != 0, 4) | p.viewButton()<<5,
+				m2Bit(p.gear == 0, 0) | m2Bit(in.P1&InB1 != 0, 4) | m2Bit(in.P1&InB2 != 0, 5), 0
+		},
+		analog: func(p *m2Panel) [4]uint8 { return [4]uint8{p.x, p.gas, p.brake, 0xFF} }},
+
+	// Virtua Cop: as Virtua Cop 2.
+	"vcop": {guns: &[4]float32{0x83, 0x276, 0x24, 0x1A9}, analog: (*m2Panel).noAnalog,
+		ports: func(p *m2Panel, in Input) (b, c, d uint8) {
+			return m2Starts(in), m2Bit(in.P1&(InB1|InB2) != 0, 0) | m2Bit(in.P2&InB1 != 0, 1), 0
+		}},
+
 	// Manx TT and Motor Raid: left and right lean the bike; the throttle
 	// and brake are as the racing games', and up and down shift. Motor
 	// Raid punches with button 3 and kicks with button 4 instead.
@@ -358,7 +431,7 @@ var m2Fixes = map[string]map[int]uint32{
 }
 
 func m2AllDefs() []m2Def {
-	return append(append(m2Defs[:len(m2Defs):len(m2Defs)], m2bDefs...), m2aDefs...)
+	return append(append(m2Defs[:len(m2Defs):len(m2Defs)], m2bDefs...), append(m2aDefs[:len(m2aDefs):len(m2aDefs)], m2oDefs...)...)
 }
 
 func init() {
@@ -369,7 +442,8 @@ func init() {
 		}
 		register(&Set{Name: d.Name, Title: d.Title, Year: d.Year, Maker: d.Maker, Parent: d.Parent,
 			ROMs: d.ROMs, Board: d.Board, New: func(rs Regions, dips uint32) (Game, error) {
-				gm, err := newModel2(d.regions(rs))
+				rs = d.regions(rs)
+				gm, err := newModel2(rs)
 				if err != nil {
 					return nil, err
 				}
@@ -382,6 +456,9 @@ func init() {
 					g.useSharc(m2WideIOP[d.Name])
 				case "Model 2A-CRX":
 					g.useTGP(rs["tables"])
+				case "Model 2":
+					g.useTGP(rs["tables"])
+					g.useModel1Boards(rs)
 				}
 				if d.Key != 0 || d.Cabinet == "doa" {
 					g.prot = newM2Prot(d.Key)

@@ -101,6 +101,8 @@ type model2 struct {
 
 	geo          *m2Geo
 	snd          *m2sound
+	m1snd        *m1sound   // the original Model 2's sound board, instead
+	ctl          *m1Control // and its control board
 	sndFrac      float64
 	uartMode     bool   // the UART's next control write is a mode byte
 	uartTx       bool   // transmitting is enabled
@@ -168,7 +170,12 @@ func newModel2(rs Regions) (Game, error) {
 }
 
 func (g *model2) FrameRate() float64 { return m2FPS }
-func (g *model2) TakeAudio() []byte  { return g.snd.take() }
+func (g *model2) TakeAudio() []byte {
+	if g.m1snd != nil {
+		return g.m1snd.take()
+	}
+	return g.snd.take()
+}
 
 func (g *model2) note(a uint32, what string) {
 	k := a &^ 3
@@ -186,6 +193,8 @@ func (g *model2) mem(a uint32) []byte {
 	switch {
 	case a < 0x200000:
 		return g.prog[a:]
+	case a >= 0x220000 && a < 0x240000 && g.ctl != nil: // the original has half the RAM, and program ROM after it
+		return g.prog[a-0x200000:]
 	case a >= 0x200000 && a < 0x240000:
 		return g.ram[a-0x200000:]
 	case a >= 0x500000 && a < 0x600000:
@@ -250,7 +259,7 @@ func (g *model2) Read8(a uint32) uint8 {
 }
 
 func (g *model2) writable(a uint32) []byte {
-	if a < 0x200000 || a >= 0x02000000 && a < 0x08000000 {
+	if a < 0x200000 || a >= 0x02000000 && a < 0x08000000 || a >= 0x220000 && a < 0x240000 && g.ctl != nil {
 		return nil
 	}
 	return g.mem(a)
@@ -301,6 +310,9 @@ func (g *model2) io32(a uint32) uint32 {
 	case a == 0x00980000:
 		return g.coproCtl
 	case a == 0x00980004: // bit 0: the TGPx4's output FIFO is empty
+		if g.ctl != nil { // the original has nothing here
+			return 0xFFFFFFFF
+		}
 		if len(g.fifoOut) == 0 {
 			return 1
 		}
@@ -324,6 +336,9 @@ func (g *model2) io32(a uint32) uint32 {
 		return g.geoRead
 	case a >= 0x10000000 && a < 0x10200000:
 		return g.renderMode
+	case a >= 0x01C00000 && a < 0x01C01000 && g.ctl != nil: // the control board's memory, likewise
+		n := (a - 0x01C00000) / 2
+		return uint32(g.ctl.ram[n]) | uint32(g.ctl.ram[n+1])<<16
 	case a >= 0x01C00000 && a < 0x01C00020: // the I/O chip: a register in bytes 0 and 2
 		n := (a - 0x01C00000) / 2
 		return uint32(g.ioRead(n)) | uint32(g.ioRead(n+1))<<16
@@ -337,6 +352,10 @@ func (g *model2) io32(a uint32) uint32 {
 		st := uint32(0x80) // DSR
 		if g.uartHold == 0 {
 			st |= 0x05 // TxRDY, TxEMPTY
+		}
+		if g.m1snd != nil && len(g.m1snd.reply) > 0 {
+			st |= 0x02 // RxRDY
+			return st<<16 | uint32(g.m1snd.reply[0])
 		}
 		return st << 16
 	}
@@ -469,8 +488,13 @@ func (g *model2) ioW32(a, v, mask uint32) {
 		return
 	case a == 0x01C80000: // the sound board's UART
 		if mask&0xFF != 0 { // data: on to the sound board; busy for a byte's time
-			g.snd.midi(uint8(v))
 			g.uartHold = g.cpu.Cycles + 2000
+			if g.m1snd != nil {
+				g.m1snd.midi(uint8(v))
+				g.uartHold += 2000
+			} else {
+				g.snd.midi(uint8(v))
+			}
 		}
 		if mask&0xFF0000 != 0 { // mode, then commands (bit 0 transmit enable, bit 6 reset)
 			c := uint8(v >> 16)
@@ -484,6 +508,15 @@ func (g *model2) ioW32(a, v, mask uint32) {
 			}
 		}
 		g.soundIRQ()
+		return
+	case a >= 0x01C00000 && a < 0x01C01000 && g.ctl != nil:
+		n := (a - 0x01C00000) / 2
+		if mask&0xFF != 0 {
+			g.ctl.ram[n] = uint8(v)
+		}
+		if mask&0xFF0000 != 0 {
+			g.ctl.ram[n+1] = uint8(v >> 16)
+		}
 		return
 	case a >= 0x01C00000 && a < 0x01C00020:
 		n := (a - 0x01C00000) / 2
@@ -738,6 +771,9 @@ func (g *model2) RunFrame(in Input) {
 		}
 		g.panel.gunX, g.panel.gunY = uint8(g.gunX*255), uint8(g.gunY*255)
 	}
+	if g.ctl != nil {
+		g.controlBoard()
+	}
 	per := m2Clock / 2 / 57
 	for i := 0; i < per; i += m2Slice {
 		for k := 0; k < m2Slice; k++ {
@@ -771,10 +807,18 @@ func (g *model2) RunFrame(in Input) {
 		g.irqSt |= 1
 		g.irqLines()
 	}
-	g.sndFrac += m3SndRate / m2FPS
+	rate := float64(m3SndRate)
+	if g.m1snd != nil {
+		rate = m1SndRate
+	}
+	g.sndFrac += rate / m2FPS
 	ns := int(g.sndFrac)
 	g.sndFrac -= float64(ns)
-	g.snd.run(ns)
+	if g.m1snd != nil {
+		g.m1snd.run(ns)
+	} else {
+		g.snd.run(ns)
+	}
 	g.frames++
 }
 

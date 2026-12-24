@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"math"
 	"testing"
+
+	"leapemu/core/multipcm"
 )
 
 // fakeM2 is a board of set name with made-up ROMs: an i960 program that
@@ -26,8 +28,13 @@ func fakeM2(t *testing.T, name string) *model2 {
 	p(0x1004, 0x92<<24|16<<19|0x3000) // st g0, 0x00500000
 	p(0x1008, 0x00500000)
 	p(0x100C, 0x08000000|(0xFFFFFF&^3-0xC+4)) // b 0x1000
-	copy(rs["sndcpu"], []byte{0, 0, 0x80, 0, 0, 0x60, 1, 0})
-	copy(rs["sndcpu"][0x100:], []byte{0x52, 0xB9, 0, 0, 0x10, 0, 0x60, 0xF8}) // addq.l #1,$1000; bra
+	if s.Board == "Model 2" {
+		copy(rs["sndcpu"], []byte{0, 0xF0, 0x80, 0, 0, 0, 1, 0})
+		copy(rs["sndcpu"][0x100:], []byte{0x52, 0xB9, 0, 0xF0, 0x10, 0, 0x60, 0xF8}) // addq.l #1,$F01000; bra
+	} else {
+		copy(rs["sndcpu"], []byte{0, 0, 0x80, 0, 0, 0x60, 1, 0})
+		copy(rs["sndcpu"][0x100:], []byte{0x52, 0xB9, 0, 0, 0x10, 0, 0x60, 0xF8}) // addq.l #1,$1000; bra
+	}
 	g, err := s.New(rs, s.Dips)
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +44,7 @@ func fakeM2(t *testing.T, name string) *model2 {
 
 // TestModel2State: a board put back to a state goes on exactly as it did.
 func TestModel2State(t *testing.T) {
-	for _, name := range []string{"hotd", "stcc", "topskatr", "von", "zerogun", "doa", "srallyc"} {
+	for _, name := range []string{"hotd", "stcc", "topskatr", "von", "zerogun", "doa", "srallyc", "daytona"} {
 		g := fakeM2(t, name)
 		in := Input{P1: InB1 | InLeft}
 		for i := 0; i < 3; i++ {
@@ -46,12 +53,23 @@ func TestModel2State(t *testing.T) {
 		if n := binary.LittleEndian.Uint32(g.ram2); n < 100000 || g.cpu.Bad != 0 {
 			t.Fatalf("%s: the program counted to %d (%d bad instructions)", name, n, g.cpu.Bad)
 		}
-		if n := binary.BigEndian.Uint32(g.snd.ram[0x1000:]); n < 1000 {
+		ram := func() []byte {
+			if g.m1snd != nil {
+				return g.m1snd.ram
+			}
+			return g.snd.ram
+		}
+		if n := binary.BigEndian.Uint32(ram()[0x1000:]); n < 1000 {
 			t.Fatalf("%s: the sound program counted to %d", name, n)
 		}
 		g.fifoIn = []uint32{1, 2, 3}
 		g.geo.polys = append(g.geo.polys, m2Poly{n: 3, z: 7})
-		g.snd.chip.dsp.temp[3] = 9
+		if g.snd != nil {
+			g.snd.chip.dsp.temp[3] = 9
+		} else {
+			g.Write8(0x01C80000, 0x42)
+			g.m1snd.Write8(0xF00000, 9)
+		}
 		g.eeprom.Mem[5] = 0x1234
 		g.TakeAudio()
 		was := g.Snapshot(nil)
@@ -77,7 +95,7 @@ func TestModel2State(t *testing.T) {
 			t.Errorf("%s: the board went on differently after a restore", name)
 		}
 		// the 68000 and the SCSP still share one RAM
-		if &g.snd.ram[0] != &g.snd.chip.ram[0] {
+		if g.snd != nil && &g.snd.ram[0] != &g.snd.chip.ram[0] {
 			t.Errorf("%s: the sound RAM came apart", name)
 		}
 		if g.Restore(was[:len(was)/2]) == nil || g.Restore(nil) == nil {
@@ -120,7 +138,7 @@ func TestM2Sets(t *testing.T) {
 		if len(g.prog) != 0x200000 || len(g.data) < 0x2000000 {
 			t.Errorf("%s: regions %X %X", d.Name, len(g.prog), len(g.data))
 		}
-		if (g.sharc != nil) != (d.Board == "Model 2B-CRX") || (g.tgp != nil) != (d.Board == "Model 2A-CRX") ||
+		if (g.sharc != nil) != (d.Board == "Model 2B-CRX") || (g.tgp != nil) != (d.Board == "Model 2A-CRX" || d.Board == "Model 2") ||
 			(g.copro == nil) != (g.sharc != nil || g.tgp != nil) {
 			t.Errorf("%s: the wrong geometry processor for %s", d.Name, d.Board)
 		}
@@ -423,5 +441,84 @@ func TestM2TGP(t *testing.T) {
 	g.Write32(0x12400004, 0xABCD) // texture RAM 1, its second word
 	if v := binary.LittleEndian.Uint16(g.texR[0x200002:]); v != 0xABCD {
 		t.Errorf("texture RAM: %04X", v)
+	}
+}
+
+// The original Model 2's control board leaves the controls and the EEPROM
+// in memory it shares with the i960, and half the RAM is program ROM.
+func TestM2ControlBoard(t *testing.T) {
+	const io = 0x01C00000
+	g := fakeM2(t, "daytona")
+	g.eeprom.Mem[1] = 0x1234
+	in := Input{P1: InB1 | InB4 | InUp | InRight, Coin1: true}
+	for i := 0; i < 30; i++ {
+		g.RunFrame(in)
+	}
+	if v := g.Read32(io); v != 0x00FF00FF {
+		t.Errorf("wheel and gas: %08X", v)
+	}
+	// second gear (1), the second view button
+	if v := g.Read32(io + 0x10); v != 0x009F00BE {
+		t.Errorf("switches: %08X", v)
+	}
+	if v := g.Read32(io + 0x204); v != 0x00340012 { // the EEPROM's second word
+		t.Errorf("settings: %08X", v)
+	}
+	g.Write16(io+0x208, 0x5A) // kept as the EEPROM
+	g.RunFrame(Input{})
+	if g.eeprom.Mem[1] != 0x1234 || g.eeprom.Mem[2] != 0x5AFF {
+		t.Errorf("the EEPROM has %04X", g.eeprom.Mem[:4])
+	}
+	g.prog[0x20010] = 0x77
+	if g.Write8(0x00220010, 1); g.Read8(0x00220010) != 0x77 || g.Read32(0x00980004) != 0xFFFFFFFF {
+		t.Error("the program ROM isn't after the RAM")
+	}
+
+	g = fakeM2(t, "desert")
+	g.RunFrame(Input{P1: InB2 | InB3 | InDown})
+	if v := g.Read32(io + 4); v&0xFF != 0xFF { // the brake
+		t.Errorf("desert: brake %08X", v)
+	}
+	if v := g.Read8(io + 0x12); v != 0xDE { // reverse, the cannon
+		t.Errorf("desert: %02X", v)
+	}
+}
+
+// The 68000 of Model 1's sound board hears the main board's bytes one at a
+// time by interrupt, and here writes each to the YM3438's direct output.
+func TestM1Sound(t *testing.T) {
+	prog := make([]byte, 0x40000)
+	copy(prog, []byte{0, 0xF0, 0x80, 0, 0, 0, 1, 0})
+	copy(prog[4*26:], []byte{0, 0, 2, 0}) // interrupt 2
+	copy(prog[0x100:], []byte{
+		0x13, 0xFC, 0, 0x2B, 0, 0xD0, 0, 1, // move.b #$2B,$D00001: the direct output on
+		0x13, 0xFC, 0, 0x80, 0, 0xD0, 0, 3,
+		0x13, 0xFC, 0, 0x2A, 0, 0xD0, 0, 1,
+		0x46, 0xFC, 0x20, 0, // move #$2000,sr
+		0x60, 0xFE})
+	copy(prog[0x200:], []byte{
+		0x10, 0x39, 0, 0xC2, 0, 1, // move.b $C20001,d0
+		0x13, 0xC0, 0, 0xD0, 0, 3, // move.b d0,$D00003
+		0x13, 0xC0, 0, 0xC2, 0, 1, // and back to the main board
+		0x4E, 0x73})
+	pcm := make([]byte, 0x400000)
+	pcm[0x300000] = 5
+	s := newM1Sound(prog, pcm, nil)
+	s.midi(0xFF)
+	s.midi(0x80)
+	s.run(10)
+	if l := s.fm.Left; l < 5000 || string(s.reply) != "\xFF" {
+		t.Errorf("after one byte: %d, % x", l, s.reply)
+	}
+	s.run(20)
+	if l := s.fm.Left; l != 0 || string(s.reply) != "\xFF\x80" {
+		t.Errorf("after two: %d, % x", l, s.reply)
+	}
+	if s.Write8(0xC50001, 3); s.pcm[0].read(0x100000) != 5 || s.pcm[0].read(0) != 0 {
+		t.Error("the samples' bank")
+	}
+	s.run(m1SndClock/multipcm.Clocks - 30)
+	if n := len(s.take()) / 4; n < 31990 || n > 32000 {
+		t.Errorf("a second is %d samples", n)
 	}
 }

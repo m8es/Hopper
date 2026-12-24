@@ -26,7 +26,7 @@ var stateCodec = &snap.Codec{
 		// ROMs, and slices into them
 		"model2.prog": true, "model2.data": true, "model2.cdata": true, "model2.poly": true, "model2.tex": true,
 		"m2TGP.tables": true,
-		"m2sound.prog": true, "m2sound.samples": true,
+		"m2sound.prog": true, "m2sound.samples": true, "m1sound.prog": true, "m1pcm.rom": true,
 		"model3.crom": true, "model3.bank": true, "model3.vrom": true,
 		"m3sound.prog": true, "m3sound.samples": true, "m3dsb.prog": true, "m3dsb.mpeg": true,
 		"pacman.rom": true, "pacman.tile": true, "pacman.sprt": true, "pacman.pal": true, "pacman.look": true, "pacman.wave": true,
@@ -62,7 +62,9 @@ func (g *model2) Snapshot(b []byte) []byte { return encodeState(b, g) }
 
 func (g *model2) Restore(b []byte) error {
 	_, err := decodeState(b, g)
-	g.snd.chip.ram = g.snd.ram
+	if g.snd != nil {
+		g.snd.chip.ram = g.snd.ram
+	}
 	return err
 }
 
