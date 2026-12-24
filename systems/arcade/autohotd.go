@@ -54,6 +54,10 @@ const (
 	hotdPos   = 0x20  // where it stands
 	hotdChest = 0x2D4 // its chest
 
+	hotdMagician  = 0x75520  // the last boss is moved by two routines
+	hotdMagician2 = 0x71000  //
+	hotdWeak      = 0xEBCB72 // its thigh, which has no armor
+
 	hotdPlaying = 5
 )
 
@@ -254,6 +258,14 @@ func (a *AutoPlayer) target(v m2View, who uint32, p [3]float32, near float32) (g
 		t.headY = float64(float32(384-v.center[0][1]) + float32(a.crtcY) - p[1]*v.focusY/p[2])
 		t.r = float64(2 * v.focusX / p[2])
 		t.bodyX, t.bodyY = t.headX, t.headY
+	}
+	if f == hotdMagician || f == hotdMagician2 { // armored but for some places
+		for i := range a.eye.objs {
+			if o := &a.eye.objs[i]; o.addr == hotdWeak && dist(o.pos, p) < 25 {
+				t.headX, t.headY, t.r = float64(o.sx), float64(o.sy), float64(o.sr)*0.6
+				t.bodyX, t.bodyY = t.headX, t.headY
+			}
+		}
 	}
 	if chariot { // weak only low in the chest
 		if b != nil {
