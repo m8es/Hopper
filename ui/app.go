@@ -914,6 +914,15 @@ func (a *App) Launch(sysID, cart, title string) {
 		a.connectCamera(s)
 		a.Sess = s
 		a.toast("Game Boy: arrows the d-pad, X A, Z B, Enter Start, Shift Select; a controller plays as well")
+	case "gba":
+		s, err := emu.StartGBA(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("Game Boy Advance: arrows the d-pad, X A, Z B, Q L, W R, Enter Start, Shift Select; a controller plays as well")
 	case "gbc":
 		s, err := emu.StartGBC(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
 		if err != nil {
@@ -2055,6 +2064,11 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 				a.Set.GBGreen = !a.Set.GBGreen
 				a.Sess.GBGreen(a.Set.GBGreen)
 				a.save()
+			}})
+		}
+		if sun, has := a.Sess.GBASun(); has {
+			bar = append(bar, barButton{"Sunlight: " + [emu.GBASuns]string{"none", "weak", "good", "strong"}[sun], func() {
+				a.Sess.SetGBASun((sun + 1) % emu.GBASuns)
 			}})
 		}
 		if a.Sess.IsMobiGo() { // back to the console's menu: it starts again, the cartridge still in
