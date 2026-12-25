@@ -1,5 +1,7 @@
 package leappad
 
+import "bytes"
+
 // A stand-in for the base unit's ROM.
 //
 // Hopper never uses LeapFrog's base ROM. Book cartridges carry their own
@@ -97,7 +99,50 @@ func (m *Machine) UseBaseROM(rom []byte) {
 	}
 	m.Base = b
 	m.realBase = true
+	m.oldBaseTables()
 	if len(rom) >= CodebookOffset+CodebookSize && ValidCodebook(rom[CodebookOffset:]) {
 		m.Codebook = append([]byte(nil), rom[CodebookOffset:CodebookOffset+CodebookSize]...)
+	}
+}
+
+// oldBaseTables gives a 1999 or 2000 book the base's sounds where it looks
+// for them. Its header names the tables of the first base units: phrases
+// (0x10110) at 0x280000, sound effects (0x10118) at 0x353000 and tunes
+// (0x10120) at 0x3FFF00. Later units
+// hold the same numbered entries at other places, which their own header
+// names. Without this the book reads addresses out of whatever lies there:
+// the effect stays silent, and its voice plays on for hours, for nothing, and
+// can keep the book from ever speaking again.
+//
+// Entries are 32-bit offsets from the table's start, so a table moves by
+// changing them. (The instruments, 0x10128, lie at 0x350000, which the ROM's
+// mirror already brings to the right place.)
+func (m *Machine) oldBaseTables() {
+	if len(m.Cart) < 0x10130 || len(m.Base) != 0x100000 {
+		return
+	}
+	ptr := func(b []byte, a uint32) uint32 {
+		return uint32(b[a])<<24 | uint32(b[a+1])<<16 | uint32(b[a+2])<<8 | uint32(b[a+3])
+	}
+	rom := m.Base
+	var out []byte
+	for _, head := range []uint32{0x10110, 0x10118, 0x10120} {
+		want, have := ptr(m.Cart, head), ptr(rom, head)
+		if want < uint32(len(rom)) || want >= 0x400000 || have == 0 || have >= uint32(len(rom)) {
+			continue // the book has no such table, or it is in the cartridge
+		}
+		if out == nil { // the whole 4 MB the base can take, mirrored as before
+			out = bytes.Repeat(rom, 4)
+		}
+		for i := uint32(0); have+i+4 <= uint32(len(rom)) && want+i+4 <= uint32(len(out)); i += 4 {
+			o := ptr(rom, have+i)
+			if o >= uint32(len(rom))-have { // past the last entry
+				break
+			}
+			be32(out[want+i:], o+have-want)
+		}
+	}
+	if out != nil {
+		m.Base = out
 	}
 }

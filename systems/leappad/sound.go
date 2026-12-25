@@ -54,6 +54,7 @@ type soundUnit struct {
 	out     []byte      // 16-bit stereo at AudioRate, waiting to be taken
 	hist    [16]float64 // recent unit samples, for the interpolator
 	Mute    bool
+	unheard bool // a copy of the machine to try things on: it makes no sound at all
 }
 
 func alaw(b byte) int32 {
@@ -329,6 +330,9 @@ func (m *Machine) soundTick(k int) {
 	for hz := m.hz(); s.acc >= hz; {
 		s.acc -= hz
 		v := m.soundSample()
+		if s.unheard {
+			continue
+		}
 		if s.Mute {
 			v = 0
 		}

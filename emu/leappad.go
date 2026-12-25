@@ -349,6 +349,7 @@ func (c *padCore) draw() {
 	if c.penShown && c.little {
 		drawFinger(dst, c.penX, c.penY, c.penDown)
 	} else if c.penShown {
+		draw.Draw(dst, bodyGroove.Rect, bodyGroove, bodyGroove.Rect.Min, draw.Src) // it isn't resting now
 		drawPen(dst, c.penX, c.penY, c.penDown)
 	}
 	c.pix = dst.Pix
