@@ -48,6 +48,14 @@
     speech are no longer cut short: the sound chip reported the wrong voice as playing.
 - **Sega Pico (early work):** the Storyware book's pages, the pen, the buttons and the ADPCM
   speech chip. All 14 cartridges tried reach their titles or menus.
+- **Flash (early work):** Flash games from the web (.swf) play in Hopper, run by Ruffle, the open
+  source Flash player, with a renderer of Hopper's own that needs no graphics card.
+  - The mouse (also the right button and the wheel) and the whole keyboard are the game's; it
+    can hide or change the mouse pointer. Saved games and save states work.
+  - Drop a .swf on Hopper, or put it in Cartridges\Flash. The other files of a game go in a folder
+    with its name beside it, or everything in one .zip.
+  - "HD vectors" in Settings draws Flash games at 2, 3 or 4 times their size.
+  - Not yet: 3D (Stage3D), H.264 video and Pixel Bender effects. Games never reach the internet.
 - **Credits:** the README credits X-Scale's CIC-NUS-6105 algorithm (BSD-2-Clause).
 
 ## 0.38.0 (17 December 2026)

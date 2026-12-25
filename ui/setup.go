@@ -565,6 +565,9 @@ func cartSystem(p string) string {
 	if emu.GBACartOK(p) {
 		return "GBA"
 	}
+	if emu.FlashOK(p) {
+		return "Flash"
+	}
 	if ext != ".bin" && ext != ".zip" {
 		return ""
 	}

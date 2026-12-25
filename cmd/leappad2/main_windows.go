@@ -15,6 +15,7 @@ import (
 	"time"
 	"unsafe"
 
+	"leapemu/systems/flash"
 	"leapemu/ui"
 )
 
@@ -42,6 +43,8 @@ var (
 	pInvalidateRect     = user32.NewProc("InvalidateRect")
 	pSetTimer           = user32.NewProc("SetTimer")
 	pLoadCursorW        = user32.NewProc("LoadCursorW")
+	pSetCursor          = user32.NewProc("SetCursor")
+	pGetCursorPos       = user32.NewProc("GetCursorPos")
 	pLoadIconW          = user32.NewProc("LoadIconW")
 	pAdjustWindowRect   = user32.NewProc("AdjustWindowRect")
 	pGetClientRect      = user32.NewProc("GetClientRect")
@@ -103,6 +106,9 @@ const (
 	wmLButtonDown   = 0x0201
 	wmLButtonUp     = 0x0202
 	wmMouseWheel    = 0x020A
+	wmRButtonDown   = 0x0204
+	wmRButtonUp     = 0x0205
+	wmSetCursor     = 0x0020
 	wmSetIcon       = 0x0080
 )
 
@@ -520,6 +526,29 @@ func wndProc(hwnd, m, wp, lp uintptr) (ret uintptr) {
 	return r
 }
 
+// setPointer gives the mouse over a Flash game's picture the pointer the
+// game wants; false leaves it the window's arrow.
+func setPointer(hwnd uintptr) bool {
+	var pt struct{ X, Y int32 }
+	pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	pScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
+	id := uintptr(0)
+	switch app.PlayPointer(int(pt.X), int(pt.Y)) {
+	case flash.PointerArrow:
+		return false
+	case flash.PointerHand:
+		id = 32649 // IDC_HAND
+	case flash.PointerText:
+		id = 32513 // IDC_IBEAM
+	}
+	cursor := uintptr(0) // none
+	if id != 0 {
+		cursor, _, _ = pLoadCursorW.Call(0, id)
+	}
+	pSetCursor.Call(cursor)
+	return true
+}
+
 // playProc is the window a game runs in.
 func playProc(hwnd, m, wp, lp uintptr) (ret uintptr) {
 	defer guard()
@@ -548,6 +577,16 @@ func playProc(hwnd, m, wp, lp uintptr) (ret uintptr) {
 	case wmMouseMove:
 		app.PlayMouseMove(x, y)
 		return 0
+	case wmMouseWheel:
+		app.PlayWheel(int(int16(wp >> 16)))
+		return 0
+	case wmRButtonDown, wmRButtonUp:
+		app.PlayRight(x, y, m == wmRButtonDown)
+		return 0
+	case wmSetCursor:
+		if lp&0xffff == 1 && setPointer(hwnd) { // over the window's inside
+			return 1
+		}
 	case wmLButtonUp:
 		pReleaseCapture.Call()
 		app.PlayMouseUp(x, y)

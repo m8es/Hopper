@@ -1,0 +1,29 @@
+# Hopper's Flash player: Ruffle (https://ruffle.rs, MIT or Apache-2.0) built
+# to WebAssembly, with a renderer of its own that needs no graphics card.
+# build.sh makes ../flash.wasm.gz from it.
+[package]
+name = "hopper-flash"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ruffle_core = { git = "https://github.com/ruffle-rs/ruffle", rev = "406411b2570d542934b45c2adad69d8db9bf4a5f", features = ["audio", "mp3", "aac", "nellymoser", "lzma", "default_font", "default_compatibility_rules"] }
+ruffle_render = { git = "https://github.com/ruffle-rs/ruffle", rev = "406411b2570d542934b45c2adad69d8db9bf4a5f" }
+ruffle_video_software = { git = "https://github.com/ruffle-rs/ruffle", rev = "406411b2570d542934b45c2adad69d8db9bf4a5f" }
+swf = { git = "https://github.com/ruffle-rs/ruffle", rev = "406411b2570d542934b45c2adad69d8db9bf4a5f" }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+url = "2.5"
+encoding_rs = "0.8"
+async-channel = "2.5"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true

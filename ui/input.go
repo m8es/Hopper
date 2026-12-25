@@ -247,6 +247,9 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.nesKey(vk, down) {
 		return true
 	}
+	if a.flashKey(vk, down) {
+		return true
+	}
 	if a.snesKey(vk, down) || a.gbcKey(vk, down) || a.gbaKey(vk, down) {
 		return true
 	}
@@ -1951,6 +1954,32 @@ func (a *App) nesKey(vk uint32, down bool) bool {
 	}
 	a.testKeySent("NES", name, down)
 	a.Sess.NESKey(name, down)
+	return true
+}
+
+// flashKey passes the PC keyboard to a Flash game: every key but the
+// function keys, which stay Hopper's. Windows' numbers for the keys are the
+// ones Flash uses, and a key held down repeats there too.
+func (a *App) flashKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsFlash() || !a.PlayOpen {
+		return false
+	}
+	switch {
+	case arcadeExtraKey != nil && arcadeExtraKey(a, vk, down):
+		return true
+	case vk >= 0x70 && vk <= 0x87: // F1 to F24
+		return false
+	case vk == 0xA0 || vk == 0xA1:
+		vk = 0x10 // Shift
+	case vk == 0xA2 || vk == 0xA3:
+		vk = 0x11 // Ctrl
+	}
+	kind := emu.FlashKeyUp
+	if down {
+		kind = emu.FlashKeyDown
+	}
+	a.testKeySent("Flash", keyName(vk), down)
+	a.Sess.FlashInput(emu.FlashEvent{Kind: kind, Code: int(vk)})
 	return true
 }
 

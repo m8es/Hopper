@@ -122,6 +122,7 @@ type Session struct {
 	iq       *iquestCore   // set when the session is an iQuest
 	n64      *n64Core      // set when the session is a Nintendo 64
 	nes      *nesCore      // set when the session is an NES
+	fl       *flashCore    // set when the session is a Flash game
 	snes     *snesCore     // set when the session is a Super Nintendo
 	gbc      *gbcCore      // set when the session is a Game Boy Color
 	gba      *gbaCore      // set when the session is a Game Boy Advance
@@ -1884,6 +1885,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 	f.Seek(0, 0)
 	if info, ok := readNESStateInfo(f); ok {
 		return info, nil // an NES state
+	}
+	f.Seek(0, 0)
+	if info, ok := readFlashStateInfo(f); ok {
+		return info, nil // a Flash state
 	}
 	f.Seek(0, 0)
 	if info, ok := readSNESStateInfo(f); ok {
