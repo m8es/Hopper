@@ -27,6 +27,8 @@ type superFX struct {
 	pipe       byte // the next instruction, fetched (the delay slot)
 	lastRAM    uint16
 	clock      uint64
+	romAt      uint64 // when the byte R14 points to will have been read
+	ramAt      uint64 // when the last write to RAM will be done
 	running    bool
 	latch      byte      // low byte of a register write from the console
 	pix        [2]pixRow // primary and secondary pixel caches
@@ -101,6 +103,15 @@ func (g *superFX) fetchAt(bank byte, off uint16) byte {
 	return g.romByte(bank, off)
 }
 
+// tick is one cycle of the processor in master clocks, and memory what a
+// byte of ROM or RAM takes.
+func (g *superFX) tick() uint64 { return uint64(2 - g.clsr&1) }
+
+func (g *superFX) memory() uint64 { return uint64(6 - g.clsr&1) }
+
+// waitRAM lets the write that is still under way finish.
+func (g *superFX) waitRAM() { g.clock = max(g.clock, g.ramAt) }
+
 func (g *superFX) fetch() byte {
 	a := g.r[15]
 	g.r[15]++
@@ -111,10 +122,25 @@ func (g *superFX) fetch() byte {
 				g.cache[o&^15+i] = g.fetchAt(g.pbr, base+i)
 			}
 			g.cacheOK[o>>4] = true
+			g.waitCode()
+			g.clock += 16 * g.memory()
+		} else {
+			g.clock += g.tick()
 		}
 		return g.cache[o]
 	}
+	g.waitCode()
+	g.clock += g.memory()
 	return g.fetchAt(g.pbr, a)
+}
+
+// waitCode waits until the memory the code is in is free.
+func (g *superFX) waitCode() {
+	if g.pbr >= 0x70 {
+		g.waitRAM()
+	} else {
+		g.clock = max(g.clock, g.romAt)
+	}
 }
 
 // flushCache empties the code cache and moves it to base.
@@ -127,6 +153,8 @@ func (g *superFX) ramAddr(a uint16) uint32 { return uint32(g.rambr&1)<<16 | uint
 
 func (g *superFX) readWord(a uint16) uint16 {
 	g.lastRAM = a
+	g.waitRAM()
+	g.clock += 2 * g.memory()
 	lo := *g.ram(g.ramAddr(a))
 	hi := *g.ram(g.ramAddr(a ^ 1))
 	return uint16(lo) | uint16(hi)<<8
@@ -134,6 +162,8 @@ func (g *superFX) readWord(a uint16) uint16 {
 
 func (g *superFX) writeWord(a, v uint16) {
 	g.lastRAM = a
+	g.waitRAM()
+	g.ramAt = g.clock + 2*g.memory() // it goes on meanwhile
 	*g.ram(g.ramAddr(a)) = byte(v)
 	*g.ram(g.ramAddr(a ^ 1)) = byte(v >> 8)
 	g.m.SRAMDirty = true
@@ -141,16 +171,23 @@ func (g *superFX) writeWord(a, v uint16) {
 
 func (g *superFX) readByte(a uint16) byte {
 	g.lastRAM = a
+	g.waitRAM()
+	g.clock += g.memory()
 	return *g.ram(g.ramAddr(a))
 }
 
 func (g *superFX) writeByte(a uint16, v byte) {
 	g.lastRAM = a
+	g.waitRAM()
+	g.ramAt = g.clock + g.memory()
 	*g.ram(g.ramAddr(a)) = v
 	g.m.SRAMDirty = true
 }
 
-func (g *superFX) romBuf() byte { return g.romByte(g.rombr, g.r[14]) }
+func (g *superFX) romBuf() byte {
+	g.clock = max(g.clock, g.romAt)
+	return g.romByte(g.rombr, g.r[14])
+}
 
 // --- the console's side ---
 
@@ -164,6 +201,11 @@ func (g *superFX) snesRead(bank byte, off uint16) (byte, bool) {
 		case off >= 0x6000 && off < 0x8000:
 			return *g.ram(uint32(off - 0x6000)), true
 		case off >= 0x8000:
+			if g.running && g.scmr&0x10 != 0 {
+				// the ROM is the GSU's: the console sees these instead,
+				// which send its interrupts to work RAM
+				return [16]byte{0, 1, 0, 1, 4, 1, 0, 1, 0, 1, 8, 1, 0, 1, 12, 1}[off&15], true
+			}
 			return g.romByte(b, off), true
 		}
 	case b < 0x60:
@@ -292,13 +334,12 @@ func (g *superFX) runTo(t uint64) {
 		g.clock = t
 		return
 	}
-	per := uint64(2) // master clocks an instruction (10.7 MHz)
-	if g.clsr&1 != 0 {
-		per = 1
-	}
 	for g.running && g.clock < t {
+		at := g.r[14]
 		g.step()
-		g.clock += per * 2
+		if g.r[14] != at { // the byte it points to is read ahead
+			g.romAt = max(g.clock, g.romAt) + g.memory()
+		}
 	}
 	if !g.running {
 		g.clock = t
@@ -531,7 +572,7 @@ func (g *superFX) step() {
 			if v&0x8080 != 0 {
 				g.sfr |= sfrS
 			}
-			if v&0xF0F0 == 0 {
+			if v&0xF0F0 != 0 { // this one too is set for any bit
 				g.sfr |= sfrZ
 			}
 			if v&0xE0E0 != 0 {
@@ -563,6 +604,9 @@ func (g *superFX) step() {
 			v = uint16(s&0xFF) * uint16(b&0xFF)
 		} else {
 			v = uint16(int16(int8(s)) * int16(int8(b)))
+		}
+		if g.cfgr&0x20 == 0 {
+			g.clock += g.tick()
 		}
 		g.setD(v)
 		g.setSZ(v)
@@ -611,6 +655,9 @@ func (g *superFX) step() {
 			}
 		default: // FMULT / LMULT
 			p := int32(int16(s)) * int32(int16(g.r[6]))
+			if g.clock += 3 * g.tick(); g.cfgr&0x20 == 0 {
+				g.clock += 4 * g.tick()
+			}
 			if alt&1 != 0 {
 				g.r[4] = uint16(p)
 			}
@@ -729,12 +776,12 @@ func (g *superFX) color(v byte) {
 	}
 }
 
-// bpp is the plot depth: SCMR bits 0-1 (0: 2, 1: 4, 3: 8 bits).
+// bpp is the plot depth: SCMR bits 0-1 (0: 2, 1 and 2: 4, 3: 8 bits).
 func (g *superFX) bpp() int {
 	switch g.scmr & 3 {
 	case 0:
 		return 2
-	case 1:
+	case 1, 2:
 		return 4
 	}
 	return 8
@@ -810,6 +857,12 @@ func (g *superFX) writePix(p *pixRow) {
 	if p.pend == 0 {
 		return
 	}
+	g.waitRAM()
+	each := g.memory()
+	if p.pend != 0xFF { // the other pixels have to be read first
+		each *= 2
+	}
+	g.clock += uint64(p.bpp) * each
 	for n := 0; n < p.bpp; n++ {
 		q := g.ram(p.addr + uint32(n>>1)*16 + uint32(n&1))
 		v := *q &^ p.pend
@@ -826,6 +879,7 @@ func (g *superFX) writePix(p *pixRow) {
 
 func (g *superFX) rpix() byte {
 	g.flushPix()
+	g.clock += uint64(g.bpp()) * g.memory()
 	x, y := int(g.r[1]&0xFF), int(g.r[2]&0xFF)
 	a := g.pixelAddr(x, y)
 	bit := byte(0x80) >> (x & 7)

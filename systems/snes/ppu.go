@@ -328,7 +328,7 @@ func (p *PPU) drawBG(n, y, half int, out *lineBuf) {
 	if half >= 0 {
 		hofs <<= 1
 	}
-	yy := y + vofs
+	yy := y + 1 + vofs // the picture begins with line 1
 	var cachedTile = -1
 	var row [8]byte
 	var entry uint16
@@ -424,7 +424,7 @@ func (p *PPU) drawMode7(y int, out *lineBuf, ext bool) {
 	}
 	ox := clip(int32(p.m7hofs) - cx)
 	oy := clip(int32(p.m7vofs) - cy)
-	yy := int32(y)
+	yy := int32(y) + 1 // the picture begins with line 1
 	if p.m7sel&2 != 0 {
 		yy = 255 - yy
 	}
