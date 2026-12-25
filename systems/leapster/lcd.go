@@ -21,9 +21,9 @@ const (
 	lcdDMACycles = 96000
 )
 
-// Pixels are 4:4:4, two to three bytes: the left one is byte 0 (red in the
-// low nibble, green in the high) with blue in the high nibble of byte 1;
-// the right one is byte 2 with blue in the low nibble of byte 1.
+// Pixels are 4:4:4, two to three bytes: the left one is byte 0 (blue in the
+// low nibble, green in the high) with red in the high nibble of byte 1;
+// the right one is byte 2 with red in the low nibble of byte 1.
 func (m *Machine) startLCDDMA() {
 	src := (*m.reg(lcdDMA + 4)) // already at the first row
 	words := (*m.reg(lcdDMA + 8)) & 0xFFFF
@@ -48,9 +48,9 @@ func (m *Machine) startLCDDMA() {
 	m.FrameCount++
 }
 
-// rgb12 turns a 4:4:4 pixel (red in the low nibble) into 0xRRGGBB.
+// rgb12 turns a 4:4:4 pixel (blue in the low nibble) into 0xRRGGBB.
 func rgb12(p uint32) uint32 {
-	r, g, b := p&0xF, p>>4&0xF, p>>8&0xF
+	b, g, r := p&0xF, p>>4&0xF, p>>8&0xF
 	return r*0x11<<16 | g*0x11<<8 | b*0x11
 }
 
