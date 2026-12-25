@@ -34,6 +34,16 @@ type CPU struct {
 	NoDecimal     bool // the D flag has no effect (the NES's 2A03)
 
 	bus Bus
+
+	cpuExtra
+}
+
+// cpuExtra is what only the NES uses, and what a Run keeps for itself. It is
+// a struct of its own so that the Pixter's save states can leave it out.
+type cpuExtra struct {
+	end       uint64 // Run goes on until here
+	NMILate   bool   // an NMI raised by the instruction under way: taken after the next one
+	TwoWrites bool   // read-modify-write instructions write the old value back first, as the chip does
 }
 
 // New makes a processor on bus; call Reset before running.
@@ -64,6 +74,7 @@ func (c *CPU) Reset() {
 	c.PC = c.rd16(0xfffc)
 	c.Waiting = false
 	c.NMIPending = false
+	c.NMILate = false
 }
 
 func (c *CPU) nz(v byte) {
@@ -89,11 +100,20 @@ func (c *CPU) interrupt(vec uint16, brk bool) {
 	c.Cycles += 7
 }
 
+// Yield has Run return after the instruction under way, for a bus whose
+// next event has just been changed.
+func (c *CPU) Yield() { c.end = 0 }
+
 // Run runs until at least n cycles have passed; it returns the cycles run.
 func (c *CPU) Run(n int) int {
 	start := c.Cycles
-	end := start + uint64(n)
-	for c.Cycles < end {
+	c.end = start + uint64(n)
+	for c.Cycles < c.end {
+		if c.NMILate {
+			c.NMILate, c.NMIPending = false, true
+			c.step()
+			continue
+		}
 		if c.NMIPending {
 			c.NMIPending = false
 			c.Waiting = false
@@ -106,7 +126,7 @@ func (c *CPU) Run(n int) int {
 			continue
 		}
 		if c.Waiting {
-			c.Cycles = end
+			c.Cycles = c.end
 			break
 		}
 		c.step()
@@ -303,6 +323,9 @@ func (c *CPU) bit(v byte) {
 // rmw applies f to the byte at a.
 func (c *CPU) rmw(a uint16, f func(byte) byte) {
 	v := c.rd(a)
+	if c.TwoWrites {
+		c.wr(a, v)
+	}
 	c.wr(a, f(v))
 }
 

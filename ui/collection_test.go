@@ -36,18 +36,20 @@ func TestDropCollection(t *testing.T) {
 		z.Close()
 		return b.Bytes()
 	}
+	rom[3], rom[0xB2] = 0xEA, 0x96
 	d := t.TempDir()
 	p := filepath.Join(d, "Nintendo.zip")
 	writeZip(t, p, map[string][]byte{
 		"One (USA).zip": zipped("One (USA).gb"), "One (Japan).zip": zipped("One (Japan).gb"), "Two (World).zip": zipped("Two (World).gbc"),
+		"Three (USA).zip": zipped("Three (USA).gba"),
 	})
 	a := NewApp(t.TempDir(), 1)
 	say := func(string) {}
 	msg, err := a.addDropped(p, say)
-	if err != nil || !strings.Contains(msg, "Added 2 game") {
+	if err != nil || !strings.Contains(msg, "Added 3 game") {
 		t.Fatalf("%q, %v", msg, err)
 	}
-	for f, want := range map[string]bool{"GB/One (USA).zip": true, "GBC/Two (World).zip": true, "GB/One (Japan).zip": false} {
+	for f, want := range map[string]bool{"GB/One (USA).zip": true, "GBC/Two (World).zip": true, "GBA/Three (USA).zip": true, "GB/One (Japan).zip": false} {
 		if _, err := os.Stat(filepath.Join(a.Dir, "Cartridges", filepath.FromSlash(f))); (err == nil) != want {
 			t.Errorf("%s: there %v, want %v", f, err == nil, want)
 		}
