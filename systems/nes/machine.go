@@ -118,7 +118,15 @@ func (m *Machine) read(a uint16) byte {
 }
 
 // Read is the CPU's read (the m6502 bus).
-func (m *Machine) Read(a uint16) byte { return m.read(a) }
+func (m *Machine) Read(a uint16) byte {
+	if b := m.Board; a >= 0x8000 && !b.prgIsRAM[a>>13&3] { // mostly
+		return b.PRG[b.prgMap[a>>13&3]+int(a&0x1FFF)]
+	}
+	if a < 0x2000 {
+		return m.RAM[a&0x7FF]
+	}
+	return m.read(a)
+}
 
 // Write is the CPU's write.
 func (m *Machine) Write(a uint16, v byte) {
