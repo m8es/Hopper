@@ -3,8 +3,9 @@ package ui
 import (
 	"fmt"
 	"leapemu/systems/arcade"
-	"leapemu/systems/leapster"
 	"leapemu/systems/gb"
+	"leapemu/systems/gba"
+	"leapemu/systems/leapster"
 	"leapemu/systems/nes"
 	"leapemu/systems/snes"
 	"math"
@@ -246,7 +247,7 @@ func (a *App) KeyEvent(vk uint32, down, repeat bool) bool {
 	if a.nesKey(vk, down) {
 		return true
 	}
-	if a.snesKey(vk, down) || a.gbcKey(vk, down) {
+	if a.snesKey(vk, down) || a.gbcKey(vk, down) || a.gbaKey(vk, down) {
 		return true
 	}
 	if a.scKey(vk, down) {
@@ -771,6 +772,18 @@ func (a *App) PadState(in PadInput) {
 			s.GBCPad(in.Connected, gbcPadButtons(in))
 		} else {
 			s.GBCPad(false, 0)
+		}
+		a.padBits = bits &^ (1<<padLT | 1<<padRT)
+		if in.Buttons&0x0020 == 0 { // Back still opens the menu
+			return
+		}
+	}
+	if s := a.Sess; s != nil && s.IsGBA() {
+		// the controller is the Game Boy Advance's: it plays the game directly
+		if a.PlayOpen {
+			s.GBAPad(in.Connected, gbaPadButtons(in))
+		} else {
+			s.GBAPad(false, 0)
 		}
 		a.padBits = bits &^ (1<<padLT | 1<<padRT)
 		if in.Buttons&0x0020 == 0 { // Back still opens the menu
@@ -2004,6 +2017,50 @@ func gbcPadButtons(in PadInput) byte {
 	set(x&0x2000 != 0 || x&0x4000 != 0, gb.BtnB)
 	set(x&0x8000 != 0, gb.BtnSelect)
 	set(x&0x0010 != 0, gb.BtnStart)
+	return b
+}
+
+// gbaKey passes the PC keyboard to a Game Boy Advance game: arrows the d-pad,
+// X A, Z B, Q L, W R, Enter Start and Shift Select.
+func (a *App) gbaKey(vk uint32, down bool) bool {
+	if a.Sess == nil || !a.Sess.IsGBA() || !a.PlayOpen {
+		return false
+	}
+	if arcadeExtraKey != nil && arcadeExtraKey(a, vk, down) {
+		return true
+	}
+	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+		'X': "a", 'Z': "b", 'Q': "l", 'W': "r", 0x0d: "start", 0x10: "select", 0xA0: "select", 0xA1: "select"}[vk]
+	if name == "" {
+		return false
+	}
+	a.testKeySent("Game Boy Advance", name, down)
+	a.Sess.GBAKey(name, down)
+	return true
+}
+
+// gbaPadButtons maps a PC controller to the Game Boy Advance's buttons: the
+// d-pad or left stick the d-pad, A A, B or X B, the bumpers or triggers L
+// and R, Y Select and Start Start (Back stays Hopper's menu).
+func gbaPadButtons(in PadInput) uint16 {
+	var b uint16
+	set := func(on bool, v uint16) {
+		if on {
+			b |= v
+		}
+	}
+	x := in.Buttons
+	const dead = 16000
+	set(x&0x0001 != 0 || in.LY > dead, gba.BtnUp)
+	set(x&0x0002 != 0 || in.LY < -dead, gba.BtnDown)
+	set(x&0x0004 != 0 || in.LX < -dead, gba.BtnLeft)
+	set(x&0x0008 != 0 || in.LX > dead, gba.BtnRight)
+	set(x&0x1000 != 0, gba.BtnA)
+	set(x&0x2000 != 0 || x&0x4000 != 0, gba.BtnB)
+	set(x&0x0100 != 0 || in.LT > 100, gba.BtnL)
+	set(x&0x0200 != 0 || in.RT > 100, gba.BtnR)
+	set(x&0x8000 != 0, gba.BtnSelect)
+	set(x&0x0010 != 0, gba.BtnStart)
 	return b
 }
 
