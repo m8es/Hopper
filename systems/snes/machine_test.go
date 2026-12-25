@@ -117,3 +117,26 @@ func TestHDMALateStart(t *testing.T) {
 		t.Errorf("$212C by line % x, want % x", got, want)
 	}
 }
+// A sprite list sent by DMA leaves the OAM address in the high table.
+// Writing only $2102 then starts over at the first sprite, by the high bit
+// written last (Contra III never writes $2103 again).
+func TestOAMAddress(t *testing.T) {
+	var p PPU
+	p.write(2, 0)
+	p.write(3, 0)
+	for range 2 {
+		p.write(2, 0)
+		for i := range 544 {
+			p.write(4, byte(i))
+		}
+	}
+	for i := range 512 {
+		if p.OAM[i] != byte(i) {
+			t.Fatalf("OAM %d is %d", i, p.OAM[i])
+		}
+	}
+	p.write(4, 99) // 0x220 is 0x200 again
+	if p.OAM[512] != 99 || p.OAM[0] != 0 {
+		t.Fatal("the high table doesn't repeat")
+	}
+}
