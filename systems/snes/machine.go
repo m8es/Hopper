@@ -620,6 +620,10 @@ func (m *Machine) RunFrame() {
 			}
 			if m.nmitimen&1 != 0 {
 				m.autoJoy = m.Pads
+				// that clocked all sixteen buttons out of the pads: from then
+				// on $4016 reads 1s, by which Super Mario All-Stars knows
+				// that there is a pad in port 1
+				m.joySerial = [2]uint16{0xFFFF, 0xFFFF}
 				m.joyBusyUntil = m.clock + 3*lineClocks
 			}
 		}
