@@ -130,3 +130,27 @@ func TestNoisePitch(t *testing.T) {
 		t.Errorf("%d steps, want 100", steps)
 	}
 }
+
+// A sample started again in its own interrupt ends on time every time, also
+// when that is before anything else the console was waiting for.
+func TestSampleInterrupts(t *testing.T) {
+	b := tinyROM()
+	prg := b[16:]
+	copy(prg, []byte{0xA2, 0xFF, 0x9A, // LDX #$FF; TXS
+		0xA9, 0x40, 0x8D, 0x17, 0x40, // no interrupt from the frame counter
+		0xA9, 0x8F, 0x8D, 0x10, 0x40, 0xA9, 3, 0x8D, 0x13, 0x40, // 49 bytes, fastest
+		0xA9, 0x10, 0x8D, 0x15, 0x40, 0x58, // on; CLI
+		0x4C, 0x18, 0x80})
+	copy(prg[0x60:], []byte{0xE6, 0x10, 0xA9, 0x10, 0x8D, 0x15, 0x40, 0x40}) // INC $10; on again; RTI
+	prg[0x7FFE], prg[0x7FFF] = 0x60, 0x80
+	m, err := New(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for m.CPU.Cycles < 100*49*8*54 {
+		m.RunFrame()
+	}
+	if n, want := int(m.RAM[0x10]), int(m.CPU.Cycles/(49*8*54)); n < want-1 || n > want+1 {
+		t.Errorf("%d interrupts, want %d", n, want)
+	}
+}

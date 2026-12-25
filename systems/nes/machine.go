@@ -143,6 +143,9 @@ func (m *Machine) Write(a uint16, v byte) {
 		m.syncAPU()
 		m.APU.Write(a, v)
 		m.setIRQ()
+		if a >= 0x4010 {
+			m.CPU.Yield() // its next interrupt may come sooner now
+		}
 	case a < 0x6000:
 		m.syncPPU()
 		m.Board.writeLow(a, v)
@@ -159,6 +162,9 @@ func (m *Machine) Write(a uint16, v byte) {
 		m.Board.writePRG(a, v)
 		if a >= 0x8000 {
 			m.setIRQ()
+			if m.Board.Number == 69 {
+				m.CPU.Yield()
+			}
 		}
 	}
 }

@@ -36,6 +36,7 @@ type CPU struct {
 	TwoWrites     bool // read-modify-write instructions write the old value back first, as the chip does
 
 	bus Bus
+	end uint64 // Run goes on until here
 }
 
 // New makes a processor on bus; call Reset before running.
@@ -92,11 +93,15 @@ func (c *CPU) interrupt(vec uint16, brk bool) {
 	c.Cycles += 7
 }
 
+// Yield has Run return after the instruction under way, for a bus whose
+// next event has just been changed.
+func (c *CPU) Yield() { c.end = 0 }
+
 // Run runs until at least n cycles have passed; it returns the cycles run.
 func (c *CPU) Run(n int) int {
 	start := c.Cycles
-	end := start + uint64(n)
-	for c.Cycles < end {
+	c.end = start + uint64(n)
+	for c.Cycles < c.end {
 		if c.NMILate {
 			c.NMILate, c.NMIPending = false, true
 			c.step()
@@ -114,7 +119,7 @@ func (c *CPU) Run(n int) int {
 			continue
 		}
 		if c.Waiting {
-			c.Cycles = end
+			c.Cycles = c.end
 			break
 		}
 		c.step()
