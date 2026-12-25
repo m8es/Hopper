@@ -290,6 +290,7 @@ func (m *Machine) ppuRun(to uint64) {
 		was := p.dot
 		end := min(p.dot+n, dotsPerLine)
 		switch {
+		case p.line < 240 && end-was == dotsPerLine && p.Blind && m.blindLine():
 		case p.line < 240:
 			m.drawDots(end)
 		case p.line == 241:
@@ -327,6 +328,48 @@ func (m *Machine) ppuRun(to uint64) {
 		}
 	}
 	p.plan(m.Board)
+}
+
+// blindLine runs a whole line of the picture that nobody sees at once, if
+// nothing can come of it but what it leaves behind: false says that it has
+// to go dot by dot, for sprite 0 or a cartridge that watches the PPU.
+func (m *Machine) blindLine() bool {
+	p, b := &m.PPU, m.Board
+	if b.countsLines() || b.Number == 5 || b.Number == 9 || b.Number == 10 {
+		return false
+	}
+	if !p.rendering() {
+		if p.zeroSpr {
+			return false
+		}
+		p.anySpr = false
+		return true
+	}
+	h := 8
+	if p.Ctrl&0x20 != 0 {
+		h = 16
+	}
+	if p.Status&0x40 == 0 && (p.zeroSpr || uint(p.line-int(p.OAM[0])) < uint(h)) {
+		return false
+	}
+	if p.Status&0x20 == 0 {
+		n := 0
+		for i := 0; i < 256; i += 4 {
+			if uint(p.line-int(p.OAM[i])) < uint(h) {
+				n++
+			}
+		}
+		if n > 8 {
+			p.Status |= 0x20
+		}
+	}
+	p.anySpr, p.zeroSpr = false, false
+	p.OAMAddr = 0
+	p.incY() // as far down as it would be after the line's tiles,
+	p.copyX()
+	p.incX() // and the first two of the next line
+	p.incX()
+	return true
 }
 
 // plan works out how long the PPU can be left alone.
