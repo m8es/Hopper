@@ -27,6 +27,8 @@ type nesCore struct {
 	pad   byte            // the PC controller's buttons
 	padOn bool
 	pad2  byte // a second PC controller: player 2
+
+	nesSeat // who else may work the controller (only in some builds)
 }
 
 // nesButtons are the controller's buttons by name.
@@ -126,6 +128,7 @@ func StartNES(storeDir, cart string) (*Session, error) {
 			copy(m.Board.WRAM[:], b)
 		}
 	}
+	core.openSeat(storeDir)
 	s := StartFrameCore(core, filepath.Base(cart))
 	s.nes = core
 	return s, nil
@@ -143,6 +146,7 @@ func (c *nesCore) RunFrame() {
 		}
 	}
 	b2 := c.pad2
+	b = c.seated(b)
 	c.mu.Unlock()
 	// a real pad cannot press opposite directions at once; some games
 	// misbehave if both arrive
@@ -167,6 +171,7 @@ func (c *nesCore) Button(b lf2000.Button, down bool) {
 func (c *nesCore) Touch(x, y int, down bool) {}
 
 func (c *nesCore) Keep() {
+	c.keepSeat()
 	if c.save == "" || !c.m.WRAMDirty {
 		return
 	}
@@ -250,7 +255,15 @@ func (c *nesCore) ReadState(r io.Reader) ([]byte, func() error, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return meta, func() error { return c.m.ReadState(bytes.NewReader(rest)) }, nil
+	return meta, func() error {
+		err := c.m.ReadState(bytes.NewReader(rest))
+		if err == nil {
+			c.mu.Lock()
+			c.reseat()
+			c.mu.Unlock()
+		}
+		return err
+	}, nil
 }
 
 // readNESStateInfo reads an NES save state's description.
@@ -267,8 +280,8 @@ func readNESStateInfo(f *os.File) (*StateInfo, bool) {
 	if _, err := io.ReadFull(f, meta); err != nil {
 		return nil, false
 	}
-	magic := make([]byte, len("HOPPER-NES-1"))
-	if _, err := io.ReadFull(f, magic); err != nil || string(magic) != "HOPPER-NES-1" {
+	magic := make([]byte, len("HOPPER-NES-2"))
+	if _, err := io.ReadFull(f, magic); err != nil || string(magic) != "HOPPER-NES-2" {
 		return nil, false
 	}
 	info := &StateInfo{}
