@@ -28,6 +28,8 @@ type leapsterCore struct {
 
 	save       string // where the cartridge's save EEPROM is kept
 	savedBytes []byte // what was last written there
+
+	leapsterSeat // who else may work the controls (only in some builds)
 }
 
 // LeapsterFirmware finds the Leapster's BaseROM in dir: a 2 MB (Leapster)
@@ -159,6 +161,7 @@ func StartLeapster(fwDir, storeDir, cart string) (*Session, error) {
 			}
 		}
 	}
+	c.openSeat()
 	s := StartFrameCore(c, name)
 	s.lst = c
 	return s, nil
@@ -172,8 +175,7 @@ func (c *leapsterCore) RunFrame() {
 			b |= leapster.ButtonBits[name]
 		}
 	}
-	c.m.Buttons = b | c.pad
-	c.m.Pen = c.pen
+	c.m.Buttons, c.m.Pen = c.seated(b|c.pad, c.pen)
 	c.mu.Unlock()
 	c.m.RunFrame()
 }
@@ -320,7 +322,15 @@ func (c *leapsterCore) ReadState(r io.Reader) ([]byte, func() error, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return meta, func() error { return c.m.ReadState(bytes.NewReader(rest)) }, nil
+	return meta, func() error {
+		if err := c.m.ReadState(bytes.NewReader(rest)); err != nil {
+			return err
+		}
+		c.mu.Lock()
+		c.reseat()
+		c.mu.Unlock()
+		return nil
+	}, nil
 }
 
 func readLeapsterStateHead(r io.Reader) ([]byte, error) {
