@@ -11,7 +11,7 @@ import (
 )
 
 // Save states: the machine, its cartridge board, its CPU and any extra
-// chip (SA-1 and its CPU, Super FX, DSP-1), walked field by field in a
+// chip (SA-1 and its CPU, Super FX, DSP-1, Cx4), walked field by field in a
 // fixed order (fields tagged state:"-", pointers, the ROMs and the sound
 // not yet taken are left out). A state is for the build that wrote it
 // and the same cartridge.
@@ -40,6 +40,9 @@ func (m *Machine) parts() []reflect.Value {
 	if m.gsu != nil {
 		p = append(p, reflect.ValueOf(m.gsu).Elem())
 	}
+	if m.cx4 != nil {
+		p = append(p, reflect.ValueOf(m.cx4).Elem())
+	}
 	if m.dsp != nil {
 		p = append(p, reflect.ValueOf(m.dsp).Elem())
 	}
@@ -67,6 +70,10 @@ func (m *Machine) ReadState(r io.Reader) error {
 		g := *m.gsu
 		cp.gsu = &g
 	}
+	if m.cx4 != nil {
+		x := *m.cx4
+		cp.cx4 = &x
+	}
 	if m.dsp != nil {
 		d := *m.dsp
 		d.in = append([]int16(nil), d.in...)
@@ -90,6 +97,10 @@ func (m *Machine) ReadState(r io.Reader) error {
 	if m.gsu != nil {
 		*m.gsu = *cp.gsu
 		cp.gsu = m.gsu
+	}
+	if m.cx4 != nil {
+		*m.cx4 = *cp.cx4
+		cp.cx4 = m.cx4
 	}
 	if m.dsp != nil {
 		*m.dsp = *cp.dsp
