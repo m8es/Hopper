@@ -129,9 +129,15 @@ func (m *Machine) thumb(op uint32) {
 		}
 		if m.cond(n) {
 			m.jump(m.R[15] + uint32(int32(int8(op)))*2)
+			if op&0x80 != 0 {
+				m.waits()
+			}
 		}
 	case 28:
 		m.jump(m.R[15] + uint32(int32(op<<21)>>20))
+		if op&0x400 != 0 {
+			m.waits()
+		}
 	case 30:
 		m.R[14] = m.R[15] + uint32(int32(op<<21)>>9)
 	case 31:

@@ -210,6 +210,7 @@ func (p *Pak) reset(kind byte) {
 // --- battery memory and flash ---
 
 func (m *Machine) pakRead(a uint32) byte {
+	m.stirs++
 	a &= 0xFFFFFF
 	c := m.Cart
 	if c.Extras&HasTilt != 0 && a>>8 >= 0x82 && a>>8 <= 0x85 {
@@ -398,6 +399,7 @@ func (m *Machine) eepromSend(v uint16) {
 }
 
 func (m *Machine) eepromGet() uint16 {
+	m.stirs++
 	p := &m.Pak
 	if p.EEOut > 0 {
 		p.EEOut--

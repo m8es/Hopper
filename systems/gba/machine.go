@@ -120,6 +120,8 @@ type Machine struct {
 	line    lineWork
 	samples []int16
 	quiet   bool
+	stirs   uint32 // counts what makes a round of a program differ from the last: writes, and reads of what changes by itself
+	round   round
 }
 
 // New makes a console with the cartridge image in.

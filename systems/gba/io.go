@@ -221,6 +221,7 @@ type Timer struct {
 func (t *Timer) shift() uint { return [4]uint{0, 6, 8, 10}[t.Ctl&3] }
 
 func (m *Machine) timerNow(n int) uint16 {
+	m.stirs++
 	t := &m.Timer[n]
 	if t.Ctl&0x80 == 0 || n > 0 && t.Ctl&4 != 0 || m.Clock < t.Start {
 		return t.Cnt
@@ -486,6 +487,7 @@ func (m *Machine) dmaUnit(n int) {
 type SIO struct{ Next uint64 }
 
 func (m *Machine) sioRead() uint16 {
+	m.stirs++
 	v := m.reg(rSIOCNT)
 	switch v >> 12 & 3 {
 	case 0, 1:

@@ -26,6 +26,7 @@ func (m *Machine) gpioWrite(a uint32, v uint16) {
 }
 
 func (m *Machine) gpioRead(a uint32) uint16 {
+	m.stirs++
 	p := &m.Pak
 	switch a {
 	case 0xC4:

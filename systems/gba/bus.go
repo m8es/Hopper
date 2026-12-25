@@ -312,6 +312,7 @@ func (m *Machine) byteAt(a uint32) byte {
 }
 
 func (m *Machine) poke32(a, v uint32) {
+	m.stirs++
 	switch a >> 24 {
 	case 2:
 		le.PutUint32(m.EWRAM[a&0x3FFFC:], v)
@@ -339,6 +340,7 @@ func (m *Machine) poke32(a, v uint32) {
 }
 
 func (m *Machine) poke16(a uint32, v uint16) {
+	m.stirs++
 	switch a >> 24 {
 	case 2:
 		le.PutUint16(m.EWRAM[a&0x3FFFE:], v)
@@ -364,6 +366,7 @@ func (m *Machine) poke16(a uint32, v uint16) {
 }
 
 func (m *Machine) poke8(a uint32, v byte) {
+	m.stirs++
 	switch a >> 24 {
 	case 2:
 		m.EWRAM[a&0x3FFFF] = v
