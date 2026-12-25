@@ -124,6 +124,7 @@ type Session struct {
 	nes      *nesCore      // set when the session is an NES
 	snes     *snesCore     // set when the session is a Super Nintendo
 	gbc      *gbcCore      // set when the session is a Game Boy Color
+	gba      *gbaCore      // set when the session is a Game Boy Advance
 	arcade   *arcadeCore   // set when the session is an arcade board
 	pico     *picoCore     // set when the session is a Sega Pico
 	lst      *leapsterCore // set when the session is a Leapster
@@ -1893,6 +1894,10 @@ func ReadStateInfo(path string) (*StateInfo, error) {
 		return info, nil // a Game Boy Color state
 	}
 	f.Seek(0, 0)
+	if info, ok := readGBAStateInfo(f); ok {
+		return info, nil // a Game Boy Advance state
+	}
+	f.Seek(0, 0)
 	if info, ok := readArcadeStateInfo(f); ok {
 		return info, nil // an arcade state
 	}
@@ -2085,6 +2090,12 @@ func (s *Session) SetTilt(right, toward float64) {
 		s.mu.Lock()
 		s.it.m.SetTilt(right*full, toward*full)
 		s.mu.Unlock()
+		return
+	}
+	if s.gba != nil { // the cartridge's
+		s.gba.mu.Lock()
+		s.gba.tilt = [2]float64{right, toward}
+		s.gba.mu.Unlock()
 		return
 	}
 	if s.small() {

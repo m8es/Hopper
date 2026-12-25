@@ -6,12 +6,12 @@ import "math"
 // drag: the console tilts the way the dot is pulled, in any direction (top
 // left, top, top right, right...), and further the further it is pulled.
 // Letting go sets the console level again. Consoles with a motion sensor
-// have it: the LeapPad2 (any angle and strength) and the MobiGo (its sensor
+// have it: the LeapPad2 (any angle and strength), two Game Boy Advance cartridges and the MobiGo (its sensor
 // model takes eight directions).
 
 // canTilt reports whether the running console has a motion sensor.
 func (a *App) canTilt() bool {
-	return a.Sess != nil && (a.Sess.IsMobiGo() || !a.Sess.Upright()) && !a.Sess.IsSmartCycle() && !a.Sess.IsLeapFrogApp()
+	return a.Sess != nil && (a.Sess.IsMobiGo() || a.Sess.GBATilts() || !a.Sess.Upright()) && !a.Sess.IsSmartCycle() && !a.Sess.IsLeapFrogApp()
 }
 
 // tiltPadAt moves the pad's dot to the pointer.
