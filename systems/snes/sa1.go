@@ -317,10 +317,11 @@ func (s *sa1) round() bool {
 
 // wake makes up for the time it rested, before something changes.
 func (s *sa1) wake() {
+	s.quiet = false // what the loop has read so far may be out of date
 	if !s.resting {
 		return
 	}
-	s.resting, s.quiet = false, false
+	s.resting = false
 	if s.due > s.clock {
 		s.clock += (s.due - 1 - s.clock) / s.loopLen * s.loopLen
 	}
