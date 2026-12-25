@@ -88,12 +88,18 @@ func (g *superFX) romByte(bank byte, off uint16) byte {
 	default:
 		a = uint32(bank&0x1F)<<16 | uint32(off)
 	}
-	return r[a%uint32(len(r))]
+	if a >= uint32(len(r)) {
+		a %= uint32(len(r))
+	}
+	return r[a]
 }
 
 func (g *superFX) ram(a uint32) *byte {
 	r := g.m.SRAM
-	return &r[a%uint32(len(r))]
+	if a >= uint32(len(r)) {
+		a %= uint32(len(r))
+	}
+	return &r[a]
 }
 
 func (g *superFX) fetchAt(bank byte, off uint16) byte {
@@ -113,6 +119,16 @@ func (g *superFX) memory() uint64 { return uint64(6 - g.clsr&1) }
 func (g *superFX) waitRAM() { g.clock = max(g.clock, g.ramAt) }
 
 func (g *superFX) fetch() byte {
+	if o := g.r[15] - g.cbr; o < 0x200 && g.cacheOK[o>>4] {
+		g.r[15]++
+		g.clock += uint64(2 - g.clsr&1)
+		return g.cache[o]
+	}
+	return g.fetchSlow()
+}
+
+// fetchSlow is fetch where the byte isn't in the cache yet.
+func (g *superFX) fetchSlow() byte {
 	a := g.r[15]
 	g.r[15]++
 	if o := a - g.cbr; o < 0x200 {
