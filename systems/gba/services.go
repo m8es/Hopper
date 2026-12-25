@@ -81,13 +81,15 @@ func (m *Machine) serveBegin(n uint32) (done bool) {
 			m.idle(19)
 		}
 		r[4], r[5] = r[0], r[1] // to be given back
-		r[0], r[1], r[2], r[3] = r[0]&^(size-1), r[1]&^(size-1), k, r[2]
+		r[2], r[3] = k, r[2]
 		if r[3]&(1<<24) != 0 { // the same over and over
 			if size == 4 {
-				r[12] = m.read32(r[0])
+				if r[12] = m.read32(r[0]); n == 0x0C {
+					r[12] = bits.RotateLeft32(r[12], -int(r[0]&3)*8)
+				}
 				r[0] += 4
 			} else {
-				r[12] = uint32(m.read16(r[0]))
+				r[12] = m.loadHalf(r[0])
 			}
 		}
 		return false
@@ -163,12 +165,12 @@ func (m *Machine) serveMore(n uint32) (done bool) {
 	case 0x10, 0x11:
 		r[3] = 0
 	case 0x12:
-		r[1] &^= 1
+		r[1] -= r[5] >> 8 & 1
 		r[3] = r[5] & 0xFF
 	case 0x13:
 		r[3] = r[5]
 	case 0x15:
-		r[1] &^= 1
+		r[1] -= r[5] >> 8 & 1
 	case 0x18:
 		r[3] = r[12]
 		return true
@@ -295,14 +297,14 @@ func (m *Machine) turned(sx, sy, angle uint16) (pa, pb, pc, pd int32) {
 func (m *Machine) bgAffine() {
 	r := &m.R
 	ox, oy := int32(m.read32(r[0])), int32(m.read32(r[0]+4))
-	cx, cy := int32(int16(m.read16(r[0]+8))), int32(int16(m.read16(r[0]+10)))
-	sx, sy := m.read16(r[0]+12), m.read16(r[0]+14)
-	pa, pb, pc, pd := m.turned(sx, sy, m.read16(r[0]+16))
+	cx, cy := int32(m.loadSigned(r[0]+8)), int32(m.loadSigned(r[0]+10))
+	sx, sy := uint16(m.loadSigned(r[0]+12)), uint16(m.loadSigned(r[0]+14))
+	pa, pb, pc, pd := m.turned(sx, sy, uint16(m.loadHalf(r[0]+16)))
+	m.write32(r[1]+8, uint32(ox-pa*cx-pb*cy))
+	m.write32(r[1]+12, uint32(oy-pc*cx-pd*cy))
 	for i, v := range [4]int32{pa, pb, pc, pd} {
 		m.write16(r[1]+uint32(i)*2, uint16(v))
 	}
-	m.write32(r[1]+8, uint32(ox-pa*cx-pb*cy))
-	m.write32(r[1]+12, uint32(oy-pc*cx-pd*cy))
 	r[3] = uint32(pa)
 	r[0] += 20
 	r[1] += 16
@@ -311,8 +313,8 @@ func (m *Machine) bgAffine() {
 
 func (m *Machine) objAffine() {
 	r := &m.R
-	sx, sy := m.read16(r[0]), m.read16(r[0]+2)
-	pa, pb, pc, pd := m.turned(sx, sy, m.read16(r[0]+4))
+	sx, sy := uint16(m.loadSigned(r[0])), uint16(m.loadSigned(r[0]+2))
+	pa, pb, pc, pd := m.turned(sx, sy, uint16(m.loadHalf(r[0]+4)))
 	for _, v := range [4]int32{pa, pb, pc, pd} {
 		m.write16(r[1], uint16(v))
 		r[1] += r[3]
@@ -362,7 +364,7 @@ func (m *Machine) copyOne() {
 		return
 	}
 	if r[3]&(1<<24) == 0 {
-		r[12] = uint32(m.read16(r[0]))
+		r[12] = m.loadHalf(r[0]) // some games count on odd addresses
 		r[0] += 2
 	}
 	m.write16(r[1], uint16(r[12]))
@@ -407,7 +409,7 @@ func (m *Machine) put(v byte, pairs bool) {
 		r[1]++
 		return
 	default:
-		m.write16(r[1]&^1, uint16(r[5]&0xFF)|uint16(v)<<8)
+		m.write16(r[1]-1, uint16(r[5]&0xFF)|uint16(v)<<8)
 		r[5] = 0
 	}
 	r[1]++
@@ -427,7 +429,8 @@ func (m *Machine) unpackLZ(pairs bool) (done bool) {
 		at := r[1] - r[4]
 		var v byte
 		if pairs { // of what is stored already
-			v = byte(m.read16(at&^1) >> (at & 1 * 8))
+			second := (at ^ r[1] ^ r[5]>>8) & 1
+			v = byte(m.loadHalf(at-second) >> (second * 8))
 		} else {
 			v = m.read8(at)
 		}
@@ -516,7 +519,7 @@ func (m *Machine) undiff(pairs bool) (done bool) {
 
 func (m *Machine) undiffWide() (done bool) {
 	r := &m.R
-	r[12] = uint32(m.read16(r[0]))
+	r[12] = m.loadHalf(r[0])
 	r[4] += r[12]
 	m.write16(r[1], uint16(r[4]))
 	r[0] += 2

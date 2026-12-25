@@ -167,6 +167,22 @@ func TestServicesMatch(t *testing.T) {
 					mem[i] = byte(rnd.Uint32())
 				}
 				r := s.set(mem[:])
+				if try >= 20 && (s.n == 16 || s.n >= 20 && s.n < 31) {
+					k := rnd.Intn(4)
+					if s.n >= 16 {
+						copy(mem[4+k:0x8000], append([]byte(nil), mem[4:0x7000]...))
+					}
+					r[0] += uint32(k)
+				}
+				if try >= 40 { // games do hand over odd addresses
+					switch s.n {
+					case 11, 12:
+						r[0] += uint32(rnd.Intn(4))
+						fallthrough
+					case 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24:
+						r[1] += uint32(rnd.Intn(4))
+					}
+				}
 				if s.n == 16 {
 					copy(mem[0x30000:], []byte{0, 0, 0, 0})
 				}

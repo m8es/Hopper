@@ -33,30 +33,6 @@ irq:
 	subs	pc, lr, #4
 	.word	0, 0xE55EC002	@ what a game that reads here afterwards finds
 
-@ A service is run in system mode, with interrupts as the caller had them.
-swi:
-	stmfd	sp!, {r12, lr}
-	mrs	r12, spsr
-	stmfd	sp!, {r12}
-	ldrb	r12, [lr, #-2]		@ which
-	ldr	lr, [sp]
-	and	lr, lr, #0x80
-	orr	lr, lr, #0x1F
-	msr	cpsr_c, lr
-	stmfd	sp!, {r2, lr}
-	cmp	r12, #42
-	movhi	r12, #32		@ there is no such
-	add	r12, pc, r12, lsl #2
-	mov	lr, pc
-1:	ldr	pc, [r12, #table - 1b]
-	ldmfd	sp!, {r2, lr}
-	mov	r12, #0x93
-	msr	cpsr_c, r12
-	ldmfd	sp!, {r12}
-	msr	spsr_fc, r12
-	ldmfd	sp!, {r12, pc}^
-	.word	0, 0xE3A02004
-
 table:
 	.word	softReset, ramReset, halt, stopMode
 	.word	intrWait, vblankWait, divide, divideArm
@@ -69,6 +45,34 @@ table:
 	.word	nothing, nothing, nothing, nothing
 	.word	nothing, multiBoot, reset, customHalt
 	.word	soundOff, soundOn, nothing
+
+@ A service is run in system mode, with interrupts as the caller had them. It
+@ goes back to 170 as on the console, with 1F or 9F in R11: both end up on
+@ the caller's stack, and some games go by what was left there.
+	.org	0x138
+swi:
+	stmfd	sp!, {r11, r12, lr}
+	ldrb	r12, [lr, #-2]		@ which
+	mrs	lr, spsr
+	stmfd	sp!, {lr}
+	and	r11, lr, #0x80
+	orr	r11, r11, #0x1F
+	msr	cpsr_c, r11
+	stmfd	sp!, {r2, lr}
+	cmp	r12, #42
+	movhi	r12, #32		@ there is no such
+	add	r12, pc, r12, lsl #2
+	ldr	r12, [r12, #table - (. + 4)]
+	mov	lr, pc
+	bx	r12
+	ldmfd	sp!, {r2, lr}
+	mov	r12, #0x93
+	msr	cpsr_c, r12
+	ldmfd	sp!, {r12}
+	msr	spsr_fc, r12
+	ldmfd	sp!, {r11, r12, pc}^
+	.word	0, 0xE3A02004
+
 	.ltorg
 
 nothing:
@@ -260,43 +264,50 @@ intrWait:
 	.equ	BEGIN, 0xEE000010
 	.equ	MORE, 0xEE000110
 
-@ one that is done at once
-	.macro	atOnce n
+@ one that is done at once; what is saved is as on the console
+	.macro	atOnce n, saved:vararg
+	.ifnb	\saved
+	stmfd	sp!, {\saved}
+	.word	BEGIN | (\n & 15) | (\n & 16) << 13
+	ldmfd	sp!, {\saved}
+	bx	lr
+	.exitm
+	.endif
 	.word	BEGIN | (\n & 15) | (\n & 16) << 13
 	bx	lr
 	.endm
 
-@ one that goes on until it is done. What is saved takes no more of the stack
-@ than on the console: games clear memory right up to it.
+@ one that goes on until it is done. What is saved is as on the console:
+@ games clear memory right up to it, or read what it left there.
 	.macro	inSteps n, saved:vararg
-	stmfd	sp!, {\saved, lr}
+	stmfd	sp!, {\saved}
 	.word	BEGIN | (\n & 15) | (\n & 16) << 13
 	beq	2f
 1:	.word	MORE | (\n & 15) | (\n & 16) << 13
 	bne	1b
-2:	ldmfd	sp!, {\saved, lr}
+2:	ldmfd	sp!, {\saved}
 	bx	lr
 	.endm
 
 divide:		atOnce	6
 divideArm:	atOnce	7
-root:		atOnce	8
+root:		atOnce	8, r4
 arcTan:		atOnce	9
-arcTan2:	atOnce	10
-midiKey:	atOnce	31
-copy:		inSteps	11, r4, r5
-copyFast:	inSteps	12, r4, r5
-bgAffine:	inSteps	14, r4
-objAffine:	inSteps	15, r4
-bitUnpack:	inSteps	16, r4, r5
-lzByte:		inSteps	17, r4, r5
-lzHalf:		inSteps	18, r4, r5
-huffman:	inSteps	19, r4, r5, r6
-runByte:	inSteps	20, r4, r5
-runHalf:	inSteps	21, r4, r5
-diffByte:	inSteps	22, r4
-diffHalf:	inSteps	23, r4, r5
-diffWide:	inSteps	24, r4
+arcTan2:	atOnce	10, r4-r7, lr
+midiKey:	atOnce	31, r4-r7, lr
+copy:		inSteps	11, r4, r5, lr
+copyFast:	inSteps	12, r4-r10, lr
+bgAffine:	inSteps	14, r4-r11
+objAffine:	inSteps	15, r8-r11
+bitUnpack:	inSteps	16, r4-r11, lr
+lzByte:		inSteps	17, r4-r6, lr
+lzHalf:		inSteps	18, r4-r10, lr
+huffman:	inSteps	19, r4-r11, lr
+runByte:	inSteps	20, r4-r7, lr
+runHalf:	inSteps	21, r4-r7, lr
+diffByte:	inSteps	22, r4, lr
+diffHalf:	inSteps	23, r4-r7, lr
+diffWide:	inSteps	24, r4, lr
 
 @ checksum adds up the console's own program, and always comes to this.
 checksum:
