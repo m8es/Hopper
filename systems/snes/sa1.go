@@ -43,6 +43,16 @@ type sa1 struct {
 	vbd    byte
 	vbit   uint32 // the bit reader's position in ROM, in bits
 	vdaLow uint32
+
+	// Games have the SA-1 go round a short loop until the console leaves it
+	// something in memory. Nothing but the console or an interrupt can end
+	// that, so it rests, and the time is made up for when it goes on (wake).
+	resting bool
+	due     uint64 // while it rests: how far it should have run
+	loop    [8]uint16
+	loopAt  uint64 // when it was last at the loop's start
+	loopLen uint64 // clocks a round takes
+	quiet   bool   // it has only read memory since
 }
 
 func newSA1(m *Machine) *sa1 {
@@ -153,12 +163,15 @@ func (s *sa1) snesWrite(bank byte, off uint16, v byte) bool {
 	case bank&0x40 == 0:
 		switch {
 		case off >= 0x2200 && off < 0x2400:
+			s.wake()
 			s.writeReg(off, v)
 			return true
 		case off >= 0x3000 && off < 0x3800:
+			s.wake()
 			s.iram[off-0x3000] = v
 			return true
 		case off >= 0x6000 && off < 0x8000:
+			s.wake()
 			*s.bw(uint32(s.sbm&0x1F)<<13 | uint32(off-0x6000)) = v
 			s.m.SRAMDirty = true
 			return true
@@ -166,6 +179,7 @@ func (s *sa1) snesWrite(bank byte, off uint16, v byte) bool {
 			return true
 		}
 	case bank >= 0x40 && bank < 0x50:
+		s.wake()
 		*s.bw(uint32(bank&0x0F)<<16 | uint32(off)) = v
 		s.m.SRAMDirty = true
 		return true
@@ -188,6 +202,7 @@ func (s *sa1) Read(a uint32) byte {
 		case off < 0x0800:
 			return s.iram[off]
 		case off >= 0x2200 && off < 0x2400:
+			s.quiet = false
 			return s.readReg(off, false)
 		case off >= 0x3000 && off < 0x3800:
 			return s.iram[off-0x3000]
@@ -231,6 +246,7 @@ func (s *sa1) Read(a uint32) byte {
 func (s *sa1) Write(a uint32, v byte) {
 	bank, off := byte(a>>16), uint16(a)
 	s.clock += 2
+	s.quiet = false
 	switch {
 	case bank&0x40 == 0:
 		switch {
@@ -261,17 +277,55 @@ func (s *sa1) Write(a uint32, v byte) {
 
 // run lets the SA-1 catch up with the console's clock.
 func (s *sa1) runTo(t uint64) {
+	if s.resting {
+		s.due = t
+		return
+	}
 	if s.held || s.waiting {
 		s.clock = t
 		return
 	}
 	for s.clock < t {
-		s.cpu.IRQLine = s.cfr&s.cie&0xE0 != 0
-		before := s.clock
-		s.cpu.Step()
-		if s.clock == before {
-			s.clock += 2
+		pc := s.cpu.PC
+		s.step()
+		if n := pc - s.cpu.PC; n-1 < 16 && s.round() {
+			s.resting, s.due = true, t
+			return
 		}
+	}
+}
+
+func (s *sa1) step() {
+	s.cpu.IRQLine = s.cfr&s.cie&0xE0 != 0
+	before := s.clock
+	s.cpu.Step()
+	if s.clock == before {
+		s.clock += 2
+	}
+}
+
+// round is asked where the program goes back a little. It reports whether
+// it was there before with the same registers and has only read memory since.
+func (s *sa1) round() bool {
+	c := s.cpu
+	now := [8]uint16{c.PC, c.A, c.X, c.Y, c.S, c.D, uint16(c.PB)<<8 | uint16(c.P), uint16(c.DB)}
+	same := s.quiet && now == s.loop && !c.IRQLine && !c.NMI && s.clock > s.loopAt
+	s.loopLen = s.clock - s.loopAt
+	s.loop, s.loopAt, s.quiet = now, s.clock, true
+	return same
+}
+
+// wake makes up for the time it rested, before something changes.
+func (s *sa1) wake() {
+	if !s.resting {
+		return
+	}
+	s.resting, s.quiet = false, false
+	if s.due > s.clock {
+		s.clock += (s.due - 1 - s.clock) / s.loopLen * s.loopLen
+	}
+	for s.clock < s.due {
+		s.step()
 	}
 }
 
@@ -293,6 +347,7 @@ func (s *sa1) line(n int) {
 		hit = true // every line at HCNT
 	}
 	if hit {
+		s.wake()
 		s.cfr |= 0x40
 	}
 }
