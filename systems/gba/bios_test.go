@@ -312,3 +312,52 @@ func TestSoundDriverMatches(t *testing.T) {
 		t.Logf("seed %d mode %x: takes %d clocks a picture, theirs %d", seed, mode, a/60, b/60)
 	}
 }
+
+// The services take no more of the caller's stack than the console's own:
+// some games clear memory right up to it.
+func TestStackKept(t *testing.T) {
+	bios, err := os.ReadFile(os.Getenv("HOPPER_GBA_BIOS"))
+	if err != nil {
+		t.Skip("no HOPPER_GBA_BIOS")
+	}
+	for _, n := range []byte{1, 6, 7, 9, 11, 12, 14, 15, 17, 18, 19, 20, 21, 22, 23, 24, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x28, 0x29} {
+		var deep [2]int
+		for i := range deep {
+			m, _ := New(testCart())
+			if i == 1 {
+				m.UseBIOS(bios)
+				m.Reset()
+			}
+			m.R[13] = 0x03007000
+			call(t, m, 0x1A, [4]uint32{0x03001000})
+			if n == 0x1C {
+				call(t, m, 0x1B, [4]uint32{0x8BB1DF})
+				m.IWRAM[0x1050] = 0x80 // a voice
+			}
+			for j := 0x6000; j < 0x7000; j++ {
+				m.IWRAM[j] = 0xA5
+			}
+			r := [4]uint32{0x02000000, 0x02010000, 0x100, 2}
+			switch n {
+			case 1:
+				r[0] = 0
+			case 0x1A:
+				r[0] = 0x03001000
+			case 0x1B:
+				r[0] = 0x9AB1DF
+			case 0x13:
+				copy(m.EWRAM[:], []byte{0x24, 0x20, 0, 0, 1, 0xC0})
+			default:
+				if n > 0x10 && n < 0x19 {
+					m.EWRAM[1] = 0x20
+				}
+			}
+			call(t, m, n, r)
+			for deep[i] = 0x1000; m.IWRAM[0x7000-deep[i]] == 0xA5; deep[i]-- {
+			}
+		}
+		if deep[0] > deep[1] {
+			t.Errorf("service %#x takes %d bytes of the stack, should be no more than %d", n, deep[0], deep[1])
+		}
+	}
+}

@@ -112,108 +112,104 @@ softReset:
 @ ramReset(which)
 ramReset:
 clearAll:
-	stmfd	sp!, {r4-r10, lr}
-	mov	r8, r0
-	mov	r9, #0x04000000
+	stmfd	sp!, {r4-r6, lr}
+	mov	r4, r0
+	mov	r5, #0x04000000
 	mov	r1, #0x80
-	strh	r1, [r9]
-	tst	r8, #0x80
+	strh	r1, [r5]
+	tst	r4, #0x80
 	beq	1f
-	add	r0, r9, #0x200
+	add	r0, r5, #0x200
 	mov	r1, #8
 	bl	clear
-	str	r0, [r9, #0x202]!
-	mov	r9, #0x04000000
-	add	r0, r9, #4
+	str	r0, [r5, #0x202]!
+	mov	r5, #0x04000000
+	add	r0, r5, #4
 	mov	r1, #8
 	bl	clear
-	sub	r0, r9, #0
+	sub	r0, r5, #0
 	add	r0, r0, #0x10
 	mov	r1, #0x50
 	bl	clear
-	add	r0, r9, #0xB0
+	add	r0, r5, #0xb0
 	mov	r1, #0x60
 	bl	clear
 	mov	r1, #0x100
-	strh	r1, [r9, #0x20]
-	strh	r1, [r9, #0x26]
-	strh	r1, [r9, #0x30]
-	strh	r1, [r9, #0x36]
-1:	tst	r8, #0x20
+	strh	r1, [r5, #0x20]
+	strh	r1, [r5, #0x26]
+	strh	r1, [r5, #0x30]
+	strh	r1, [r5, #0x36]
+1:	tst	r4, #0x20
 	beq	1f
-	add	r0, r9, #0x110
+	add	r0, r5, #0x110
 	mov	r1, #0x18
 	bl	clear
 	mov	r1, #0x8000
-	add	r0, r9, #0x130
+	add	r0, r5, #0x130
 	strh	r1, [r0, #4]
 	mov	r1, #7
 	strh	r1, [r0, #0x10]
 	add	r0, r0, #0x14
 	mov	r1, #0x18
 	bl	clear
-1:	tst	r8, #0x40
+1:	tst	r4, #0x40
 	beq	1f
-	strb	r9, [r9, #0x84]
+	strb	r5, [r5, #0x84]
 	mov	r1, #0x80
-	strb	r1, [r9, #0x84]
+	strb	r1, [r5, #0x84]
 	mov	r1, #0
-	str	r1, [r9, #0x80]
-	strh	r1, [r9, #0x70]
-	add	r0, r9, #0x90
+	str	r1, [r5, #0x80]
+	strh	r1, [r5, #0x70]
+	add	r0, r5, #0x90
 	mov	r1, #0x10
 	bl	clear
 	mov	r1, #0x40
-	strh	r1, [r9, #0x70]
-	add	r0, r9, #0x90
+	strh	r1, [r5, #0x70]
+	add	r0, r5, #0x90
 	mov	r1, #0x10
 	bl	clear
 	mov	r1, #0
-	strh	r1, [r9, #0x70]
-	strb	r1, [r9, #0x84]
+	strh	r1, [r5, #0x70]
+	strb	r1, [r5, #0x84]
 	mov	r1, #0x200
-	strh	r1, [r9, #0x88]
+	strh	r1, [r5, #0x88]
 	mov	r1, #0x880
 	add	r1, r1, #0x8000
-	strh	r1, [r9, #0x82]
-1:	tst	r8, #0x01
+	strh	r1, [r5, #0x82]
+1:	tst	r4, #0x01
 	movne	r0, #0x02000000
 	movne	r1, #0x40000
 	blne	clear
-	tst	r8, #0x08
+	tst	r4, #0x08
 	movne	r0, #0x06000000
 	movne	r1, #0x18000
 	blne	clear
-	tst	r8, #0x10
+	tst	r4, #0x10
 	movne	r0, #0x07000000
 	movne	r1, #0x400
 	blne	clear
-	tst	r8, #0x04
+	tst	r4, #0x04
 	movne	r0, #0x05000000
 	movne	r1, #0x400
 	blne	clear
-	tst	r8, #0x02
+	tst	r4, #0x02
 	movne	r0, #0x03000000
-	movne	r1, #0x7E00
+	movne	r1, #0x7e00
 	blne	clear
-	ldmfd	sp!, {r4-r10, lr}
+	ldmfd	sp!, {r4-r6, lr}
 	bx	lr
 
 @ clear(at, bytes)
 clear:
 	mov	r2, #0
 	mov	r3, #0
-	mov	r4, #0
-	mov	r5, #0
 	mov	r6, #0
-	mov	r7, #0
-	mov	r10, #0
 	mov	r12, #0
-1:	subs	r1, r1, #32
-	stmiahs	r0!, {r2-r7, r10, r12}
+1:	subs	r1, r1, #16
+	stmiahs	r0!, {r2, r3, r6, r12}
 	bhi	1b
 	bxeq	lr
-	add	r1, r1, #32
+	add	r1, r1, #16
 2:	str	r2, [r0], #4
 	subs	r1, r1, #4
 	bhi	2b
@@ -270,19 +266,17 @@ intrWait:
 	bx	lr
 	.endm
 
-@ one that goes on until it is done
-	.macro	inSteps n
-	stmfd	sp!, {r4-r11, lr}
+@ one that goes on until it is done. What is saved takes no more of the stack
+@ than on the console: games clear memory right up to it.
+	.macro	inSteps n, saved:vararg
+	stmfd	sp!, {\saved, lr}
 	.word	BEGIN | (\n & 15) | (\n & 16) << 13
-	b	steps
-	.endm
-
-steps:
 	beq	2f
-1:	.word	MORE
+1:	.word	MORE | (\n & 15) | (\n & 16) << 13
 	bne	1b
-2:	ldmfd	sp!, {r4-r11, lr}
+2:	ldmfd	sp!, {\saved, lr}
 	bx	lr
+	.endm
 
 divide:		atOnce	6
 divideArm:	atOnce	7
@@ -290,19 +284,19 @@ root:		atOnce	8
 arcTan:		atOnce	9
 arcTan2:	atOnce	10
 midiKey:	atOnce	31
-copy:		inSteps	11
-copyFast:	inSteps	12
-bgAffine:	inSteps	14
-objAffine:	inSteps	15
-bitUnpack:	inSteps	16
-lzByte:		inSteps	17
-lzHalf:		inSteps	18
-huffman:	inSteps	19
-runByte:	inSteps	20
-runHalf:	inSteps	21
-diffByte:	inSteps	22
-diffHalf:	inSteps	23
-diffWide:	inSteps	24
+copy:		inSteps	11, r4, r5
+copyFast:	inSteps	12, r4, r5
+bgAffine:	inSteps	14, r4
+objAffine:	inSteps	15, r4
+bitUnpack:	inSteps	16, r4, r5
+lzByte:		inSteps	17, r4, r5
+lzHalf:		inSteps	18, r4, r5
+huffman:	inSteps	19, r4, r5, r6
+runByte:	inSteps	20, r4, r5
+runHalf:	inSteps	21, r4, r5
+diffByte:	inSteps	22, r4
+diffHalf:	inSteps	23, r4, r5
+diffWide:	inSteps	24, r4
 
 @ checksum adds up the console's own program, and always comes to this.
 checksum:
@@ -422,23 +416,24 @@ soundInit:
 	ldmfd	sp!, {r4-r6, lr}
 	bx	lr
 
-@ quiet stops the DMA of both buffers; r5 is 04000000.
+@ quiet stops the DMA of both buffers.
 quiet:
+	mov	r3, #0x04000000
 	ldr	r1, =0x84400004
-	ldrh	r0, [r5, #0xC6]
+	ldrh	r0, [r3, #0xC6]
 	tst	r0, #0x200
-	strne	r1, [r5, #0xC4]
-	ldrh	r0, [r5, #0xD2]
+	strne	r1, [r3, #0xC4]
+	ldrh	r0, [r3, #0xD2]
 	tst	r0, #0x200
-	strne	r1, [r5, #0xD0]
+	strne	r1, [r3, #0xD0]
 	mov	r0, #0
-	strh	r0, [r5, #0xC6]
-	strh	r0, [r5, #0xD2]
+	strh	r0, [r3, #0xC6]
+	strh	r0, [r3, #0xD2]
 	bx	lr
 
 @ setRate(1 to 12) of the area at r4
 setRate:
-	stmfd	sp!, {r6, r7, lr}
+	stmfd	sp!, {r6, lr}
 	strb	r0, [r4, #aRate]
 	adr	r1, samples - 2
 	add	r1, r1, r0, lsl #1
@@ -462,13 +457,14 @@ setRate:
 	asr	r0, r0, #1
 	str	r0, [r4, #aStep]
 	mov	r0, #0
-	add	r7, r5, #0x100
-	strh	r0, [r7, #2]
+	add	r12, r5, #0x100
+	strh	r0, [r12, #2]
 	ldr	r0, =280896
 	mov	r1, r6
 	.word	BEGIN | 6
 	rsb	r0, r0, #0
-	strh	r0, [r7]
+	strh	r0, [r12]
+	mov	r3, r4
 	bl	startCopies
 1:	ldrb	r0, [r5, #6]		@ in step with the picture
 	cmp	r0, #159
@@ -477,18 +473,20 @@ setRate:
 	cmp	r0, #159
 	bne	2b
 	mov	r0, #0x80
-	strh	r0, [r7, #2]
-	ldmfd	sp!, {r6, r7, lr}
+	strh	r0, [r12, #2]
+	ldmfd	sp!, {r6, lr}
 	bx	lr
 samples:
 	.hword	96, 132, 176, 224, 264, 304, 352, 448, 528, 608, 672, 704
 
+@ startCopies of the area at r3
 startCopies:
+	mov	r1, #0x04000000
 	mov	r0, #0xB600
-	strh	r0, [r5, #0xC6]
-	strh	r0, [r5, #0xD2]
+	strh	r0, [r1, #0xC6]
+	strh	r0, [r1, #0xD2]
 	mov	r0, #0
-	strb	r0, [r4, #aCount]
+	strb	r0, [r3, #aCount]
 	bx	lr
 
 @ soundMode(what to change): reverb in bits 0 to 7, voices, volume, rate, bits
@@ -564,12 +562,9 @@ soundOff:
 	bx	lr
 
 soundOn:
-	stmfd	sp!, {r4, r5, lr}
-	mov	r5, #0x04000000
-	ldr	r4, [r5, #-16]
-	bl	startCopies
-	ldmfd	sp!, {r4, r5, lr}
-	bx	lr
+	mov	r3, #0x04000000
+	ldr	r3, [r3, #-16]
+	b	startCopies
 
 @ soundClear silences every voice.
 soundClear:
@@ -610,27 +605,26 @@ soundClear:
 
 @ soundVSync, at each picture, begins the buffers again when they have run out.
 soundVSync:
-	stmfd	sp!, {r5, lr}
-	mov	r5, #0x04000000
-	ldr	r0, [r5, #-16]
+	mov	r3, #0x04000000
+	ldr	r0, [r3, #-16]
 	ldr	r1, [r0]
 	ldr	r2, =READY
-	sub	r3, r1, r2
-	cmp	r3, #1
-	bhi	9f
+	sub	r1, r1, r2
+	cmp	r1, #1
+	bxhi	lr
 	ldrb	r1, [r0, #aCount]
 	sub	r1, r1, #1
 	strb	r1, [r0, #aCount]
 	lsls	r1, r1, #24
-	bgt	9f
+	bxgt	lr
 	ldrb	r1, [r0, #aPeriod]
 	strb	r1, [r0, #aCount]
+	mov	r12, lr
 	bl	quiet
 	mov	r0, #0xB600
-	strh	r0, [r5, #0xC6]
-	strh	r0, [r5, #0xD2]
-9:	ldmfd	sp!, {r5, lr}
-	bx	lr
+	strh	r0, [r3, #0xC6]
+	strh	r0, [r3, #0xD2]
+	bx	r12
 	.ltorg
 
 @ soundMain mixes the next picture's worth.
@@ -787,7 +781,7 @@ shaped:
 	subne	r0, r0, r1		@ how long the part is that goes round
 	addne	r6, r3, #16
 	addne	r6, r6, r1		@ and where it begins
-	stmfd	sp!, {r0, r4, r5, r6, r8, r11, r12}
+	stmfd	sp!, {r0, r4, r5, r6, r11, r12}
 	ldr	r2, [r11, #vLeftOver]
 	ldr	r7, [r11, #vAt]
 	ldrb	r0, [r11, #vKind]
@@ -819,7 +813,7 @@ shaped:
 	add	r1, r1, r6
 	subs	r8, r8, #1
 	bgt	1b
-	ldmfd	sp!, {r0, r3, r5, r6, r8, r11, r12}
+	ldmfd	sp!, {r0, r3, r5, r6, r11, r12}
 	str	r1, [r11, #vPart]
 	b	8f
 2:	sub	r1, r1, lr
@@ -838,7 +832,7 @@ shaped:
 	ldr	r0, [sp, #4]
 	mul	r4, r12, r0
 	b	1b
-7:	ldmfd	sp!, {r0, r3, r5, r6, r8, r11, r12}
+7:	ldmfd	sp!, {r0, r3, r5, r6, r11, r12}
 	mov	r1, #0
 	strb	r1, [r11, #vState]
 	b	nextVoice
@@ -863,12 +857,13 @@ fixed:	@ a sample for a sample
 	ldr	r7, [sp, #12]
 2:	subs	r8, r8, #1
 	bgt	1b
-	ldmfd	sp!, {r0, r3, r5, r6, r8, r11, r12}
+	ldmfd	sp!, {r0, r3, r5, r6, r11, r12}
 8:	str	r2, [r11, #vLeftOver]
 	str	r7, [r11, #vAt]
 nextVoice:
 	mov	r4, #0x04000000
 	ldr	r4, [r4, #-16]
+	ldr	r8, [r4, #aSamples]
 	add	r11, r11, #0x40
 	subs	r12, r12, #1
 	bgt	voice

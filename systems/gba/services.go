@@ -7,14 +7,16 @@ import "math/bits"
 // nothing else in the console answers: one begins a service, and for those
 // that go over a stretch of memory another does the next bit of it, over and
 // over, so that interrupts come in between as they do on the console. What
-// a service remembers is in R4 to R11, which are the caller's to get back.
+// a service remembers is in R0 to R3, R12 and those of R4 to R6 that the program
+// has saved: no more than the console's own saves, since games clear memory
+// right up to their stacks.
 //
 // What they do and give is from their public description (GBATEK); how long
 // they take is measured.
 
 const (
 	askBegin = 0xEE000010 // and the service's number
-	askMore  = 0xEE000110 // the one in R11 goes on
+	askMore  = 0xEE000110 // the same
 )
 
 // refused: the services don't read the console's own program.
@@ -25,15 +27,12 @@ func refused(from, n uint32) bool {
 // serve answers one of the stand-in's instructions, and reports whether it
 // was one. Zero says that the service is done.
 func (m *Machine) serve(op uint32) bool {
+	n := op&0xF | op>>13&0x10
 	switch {
-	case op == askMore:
-		m.Z = m.serveMore()
-	case op&^0xF == askBegin || op&^0xF == askBegin|0x20000:
-		n := op&0xF | op>>13&0x10
-		if n > 0x0A && n != 0x1F { // one that goes on
-			m.R[11] = n
-		}
+	case op&^0x2000F == askBegin:
 		m.Z = m.serveBegin(n)
+	case op&^0x2000F == askMore:
+		m.Z = m.serveMore(n)
 	default:
 		return false
 	}
@@ -56,7 +55,6 @@ func (m *Machine) serveBegin(n uint32) (done bool) {
 	case 0x0A:
 		m.arcTan2(int32(r[0]), int32(r[1]))
 	case 0x0E, 0x0F:
-		r[4], r[5], r[6] = r[0], r[1], r[2]
 		return int32(r[2]) <= 0
 	case 0x0B, 0x0C:
 		size := uint32(4)
@@ -79,20 +77,21 @@ func (m *Machine) serveBegin(n uint32) (done bool) {
 		default:
 			m.idle(19)
 		}
-		r[4], r[5], r[6], r[7] = r[0]&^(size-1), r[1]&^(size-1), k, r[2]
-		if r[2]&(1<<24) != 0 { // the same over and over
+		r[4], r[5] = r[0], r[1] // to be given back
+		r[0], r[1], r[2], r[3] = r[0]&^(size-1), r[1]&^(size-1), k, r[2]
+		if r[3]&(1<<24) != 0 { // the same over and over
 			if size == 4 {
-				r[8] = m.read32(r[4])
-				r[4] += 4
+				r[12] = m.read32(r[0])
+				r[0] += 4
 			} else {
-				r[8] = uint32(m.read16(r[4]))
+				r[12] = uint32(m.read16(r[0]))
 			}
 		}
 		return false
 	case 0x10:
-		k := uint32(m.read16(r[2]))
-		r[4], r[5], r[6], r[7], r[8], r[9], r[10] = r[0], r[1], k, r[2], 0, 0, 0
-		return refused(r[0], k) || k == 0
+		r[3], r[12], r[4], r[5] = r[2], 0, 0, 0
+		r[2] = uint32(m.read16(r[3]))
+		return refused(r[0], r[2]) || r[2] == 0
 	case 0x1F:
 		m.midiKey()
 	default: // the packed ones begin with their kind and size
@@ -101,37 +100,26 @@ func (m *Machine) serveBegin(n uint32) (done bool) {
 		if refused(r[0]+4, size&0x1FFFFF) {
 			return true
 		}
-		r[4], r[5], r[6], r[7], r[8], r[9], r[10] = r[0]+4, r[1], size, 0, 0, 0, 0
+		r[0] += 4
+		r[2], r[3], r[12], r[4] = size, 0, 0, 0
+		if n != 0x16 && n != 0x18 {
+			r[5] = 0
+		}
 		if n == 0x13 {
-			r[7] = r[4] + 1 // the tree's root
-			r[9] = r[7]
-			r[4] += uint32(m.read8(r[4]))*2 + 2
-			r[8] = head & 15
+			r[3] = r[0] + 1 // the tree's root
+			r[4] = r[3]
+			r[0] += uint32(m.read8(r[0]))*2 + 2
+			r[12] = head & 15
 		}
 		return size == 0
 	}
 	return true
 }
 
-// serveMore does the next bit of the service in R11.
-func (m *Machine) serveMore() (done bool) {
+// serveMore does the next bit of service n.
+func (m *Machine) serveMore(n uint32) (done bool) {
 	r := &m.R
-	defer func() {
-		if !done { // where they got to is what they leave
-			return
-		}
-		switch {
-		case r[11] == 0x0B && r[7]&(1<<26) == 0:
-		case r[11] == 0x0C && r[7]&(1<<24) != 0:
-			r[1] = r[5]
-		default:
-			r[0], r[1] = r[4], r[5]
-		}
-		if r[11] == 0x0B || r[11] >= 0x14 {
-			r[3] = 0x170
-		}
-	}()
-	switch r[11] {
+	switch n {
 	case 0x0B:
 		m.copyOne()
 	case 0x0C:
@@ -141,18 +129,35 @@ func (m *Machine) serveMore() (done bool) {
 	case 0x0F:
 		m.objAffine()
 	case 0x10:
-		return m.unpackUnit()
+		done = m.unpackUnit()
 	case 0x11, 0x12:
-		return m.unpackLZ()
+		done = m.unpackLZ(n == 0x12)
 	case 0x13:
-		return m.unpackBit()
+		done = m.unpackBit()
 	case 0x14, 0x15:
-		return m.unpackRun()
+		done = m.unpackRun(n == 0x15)
+	case 0x18:
+		done = m.undiffWide()
 	default:
-		return m.undiff()
+		done = m.undiff(n == 0x17)
 	}
-	r[6]--
-	return int32(r[6]) <= 0
+	if n < 0x10 {
+		r[2]--
+		done = int32(r[2]) <= 0
+	}
+	if !done { // where they got to is what they leave, but for these
+		return false
+	}
+	switch {
+	case n == 0x0B && r[3]&(1<<26) == 0:
+		r[0], r[1] = r[4], r[5]
+	case n == 0x0C && r[3]&(1<<24) != 0:
+		r[0] = r[4]
+	}
+	if n == 0x0B || n >= 0x14 {
+		r[3] = 0x170
+	}
+	return true
 }
 
 // --- reckoning ---
@@ -265,30 +270,30 @@ func (m *Machine) turned(sx, sy, angle uint16) (pa, pb, pc, pd int32) {
 
 func (m *Machine) bgAffine() {
 	r := &m.R
-	ox, oy := int32(m.read32(r[4])), int32(m.read32(r[4]+4))
-	cx, cy := int32(int16(m.read16(r[4]+8))), int32(int16(m.read16(r[4]+10)))
-	sx, sy := m.read16(r[4]+12), m.read16(r[4]+14)
-	pa, pb, pc, pd := m.turned(sx, sy, m.read16(r[4]+16))
+	ox, oy := int32(m.read32(r[0])), int32(m.read32(r[0]+4))
+	cx, cy := int32(int16(m.read16(r[0]+8))), int32(int16(m.read16(r[0]+10)))
+	sx, sy := m.read16(r[0]+12), m.read16(r[0]+14)
+	pa, pb, pc, pd := m.turned(sx, sy, m.read16(r[0]+16))
 	for i, v := range [4]int32{pa, pb, pc, pd} {
-		m.write16(r[5]+uint32(i)*2, uint16(v))
+		m.write16(r[1]+uint32(i)*2, uint16(v))
 	}
-	m.write32(r[5]+8, uint32(ox-pa*cx-pb*cy))
-	m.write32(r[5]+12, uint32(oy-pc*cx-pd*cy))
-	r[4] += 20
-	r[5] += 16
-	m.idle(60)
+	m.write32(r[1]+8, uint32(ox-pa*cx-pb*cy))
+	m.write32(r[1]+12, uint32(oy-pc*cx-pd*cy))
+	r[0] += 20
+	r[1] += 16
+	m.idle(63)
 }
 
 func (m *Machine) objAffine() {
 	r := &m.R
-	sx, sy := m.read16(r[4]), m.read16(r[4]+2)
-	pa, pb, pc, pd := m.turned(sx, sy, m.read16(r[4]+4))
+	sx, sy := m.read16(r[0]), m.read16(r[0]+2)
+	pa, pb, pc, pd := m.turned(sx, sy, m.read16(r[0]+4))
 	for _, v := range [4]int32{pa, pb, pc, pd} {
-		m.write16(r[5], uint16(v))
-		r[5] += r[3]
+		m.write16(r[1], uint16(v))
+		r[1] += r[3]
 	}
-	r[4] += 8
-	m.idle(36)
+	r[0] += 8
+	m.idle(39)
 }
 
 // keyRate is how fast key n of a keyboard plays: twice as fast an octave up.
@@ -316,82 +321,84 @@ func (m *Machine) midiKey() {
 func (m *Machine) copyOne() {
 	r := &m.R
 	m.idle(3)
-	if r[7]&(1<<24) == 0 {
+	if r[3]&(1<<24) == 0 {
 		m.idle(1)
 	}
-	if r[7]&(5<<24) == 0 {
+	if r[3]&(5<<24) == 0 {
 		m.idle(1)
 	}
-	if r[7]&(1<<26) != 0 {
-		if r[7]&(1<<24) == 0 {
-			r[8] = m.read32(r[4])
-			r[4] += 4
+	if r[3]&(1<<26) != 0 {
+		if r[3]&(1<<24) == 0 {
+			r[12] = m.read32(r[0])
+			r[0] += 4
 		}
-		m.write32(r[5], r[8])
-		r[5] += 4
+		m.write32(r[1], r[12])
+		r[1] += 4
 		return
 	}
-	if r[7]&(1<<24) == 0 {
-		r[8] = uint32(m.read16(r[4]))
-		r[4] += 2
+	if r[3]&(1<<24) == 0 {
+		r[12] = uint32(m.read16(r[0]))
+		r[0] += 2
 	}
-	m.write16(r[5], uint16(r[8]))
-	r[5] += 2
+	m.write16(r[1], uint16(r[12]))
+	r[1] += 2
 }
 
 func (m *Machine) copyEight() {
 	r := &m.R
 	var v [8]uint32
-	if r[7]&(1<<24) == 0 {
+	if r[3]&(1<<24) == 0 {
 		for i := range v {
-			v[i] = m.readBlock(r[4], i == 0)
-			r[4] += 4
+			v[i] = m.readBlock(r[0], i == 0)
+			r[0] += 4
 		}
 		m.idle(2)
 	} else {
 		m.idle(1)
 		for i := range v {
-			v[i] = r[8]
+			v[i] = r[12]
 		}
 	}
 	for i := range v {
-		m.writeBlock(r[5], v[i], i == 0)
-		r[5] += 4
+		m.writeBlock(r[1], v[i], i == 0)
+		r[1] += 4
 	}
-	r[6] -= 7
+	r[2] -= 7
 }
 
 // --- unpacking ---
 
 // put stores the next byte of what is unpacked: by itself, or where that
-// isn't possible (video memory) with its neighbour, R10 having the first one
+// isn't possible (video memory) with its neighbour, R5 having the first one
 // and bit 8 saying so.
 func (m *Machine) put(v byte, pairs bool) {
 	r := &m.R
 	switch {
 	case !pairs:
-		m.write8(r[5], v)
-	case r[10]&0x100 == 0:
-		r[10] = 0x100 | uint32(v)
-		r[5]++
+		m.write8(r[1], v)
+	case r[5]&0x100 == 0:
+		r[5] = 0x100 | uint32(v)
+		r[1]++
 		return
 	default:
-		m.write16(r[5]&^1, uint16(r[10]&0xFF)|uint16(v)<<8)
-		r[10] = 0
+		m.write16(r[1]&^1, uint16(r[5]&0xFF)|uint16(v)<<8)
+		r[5] = 0
 	}
-	r[5]++
+	r[1]++
 }
 
 // unpackLZ: a byte of 8 flags, then for each a byte, or two that say how far
-// back and how many to copy. R7 has the flags to come below a 1, R8 how many
-// are still to copy and R9 from how far back.
-func (m *Machine) unpackLZ() (done bool) {
+// back and how many to copy. R3 has the flags to come below a 1, R12 how many
+// are still to copy and R4 from how far back.
+func (m *Machine) unpackLZ(pairs bool) (done bool) {
 	r := &m.R
-	pairs := r[11] == 0x12
-	cost := &costLZ[r[11]&1]
+	cost := &costLZ[0]
+	if pairs {
+		cost = &costLZ[1]
+	}
 	switch {
-	case r[8] > 0:
-		at := r[5] - r[9]
+	case r[12] > 0:
+		at := r[1] - r[4]
 		var v byte
 		if pairs { // of what is stored already
 			v = byte(m.read16(at&^1) >> (at & 1 * 8))
@@ -399,158 +406,165 @@ func (m *Machine) unpackLZ() (done bool) {
 			v = m.read8(at)
 		}
 		m.put(v, pairs)
-		r[8]--
+		r[12]--
 		m.idle(cost.copy)
-		if r[8] > 0 {
+		if r[12] > 0 {
 			return false
 		}
-	case r[7]&0xFF == 0:
-		r[7] = uint32(m.read8(r[4]))<<1 | 1
-		r[4]++
+	case r[3]&0xFF == 0:
+		r[3] = uint32(m.read8(r[0]))<<1 | 1
+		r[0]++
 		m.idle(cost.flags)
 		return false
-	case r[7]&0x100 != 0:
-		a, b := m.read8(r[4]), m.read8(r[4]+1)
-		r[4] += 2
-		r[8] = uint32(a>>4) + 3
-		r[9] = uint32(a&15)<<8 + uint32(b) + 1
-		r[6] -= r[8]
-		r[7] = r[7] << 1 & 0x1FF
+	case r[3]&0x100 != 0:
+		a, b := m.read8(r[0]), m.read8(r[0]+1)
+		r[0] += 2
+		r[12] = uint32(a>>4) + 3
+		r[4] = uint32(a&15)<<8 + uint32(b) + 1
+		r[2] -= r[12]
+		r[3] = r[3] << 1 & 0x1FF
 		m.idle(cost.copied)
 		return false
 	default:
-		m.put(m.read8(r[4]), pairs)
-		r[4]++
-		r[6]--
-		r[7] = r[7] << 1 & 0x1FF
+		m.put(m.read8(r[0]), pairs)
+		r[0]++
+		r[2]--
+		r[3] = r[3] << 1 & 0x1FF
 		m.idle(cost.one)
 	}
-	return int32(r[6]) <= 0
+	return int32(r[2]) <= 0
 }
 
 // unpackRun: a length, its top bit saying whether one byte follows that is
-// repeated, or as many as that. R8 has how many are to come, R9 the one, or
+// repeated, or as many as that. R12 has how many are to come, R4 the one, or
 // 100.
-func (m *Machine) unpackRun() (done bool) {
+func (m *Machine) unpackRun(pairs bool) (done bool) {
 	r := &m.R
-	pairs := r[11] == 0x15
-	cost := &costRun[r[11]&1]
-	if r[8] == 0 {
-		n := uint32(m.read8(r[4]))
-		r[4]++
+	cost := &costRun[0]
+	if pairs {
+		cost = &costRun[1]
+	}
+	if r[12] == 0 {
+		n := uint32(m.read8(r[0]))
+		r[0]++
 		if n&0x80 != 0 {
-			r[8] = n&0x7F + 3
-			r[9] = uint32(m.read8(r[4]))
-			r[4]++
+			r[12] = n&0x7F + 3
+			r[4] = uint32(m.read8(r[0]))
+			r[0]++
 			m.idle(cost.same)
 		} else {
-			r[8], r[9] = n+1, 0x100
+			r[12], r[4] = n+1, 0x100
 			m.idle(cost.other)
 		}
-		r[6] -= r[8]
+		r[2] -= r[12]
 		return false
 	}
-	if r[10] != 0 {
+	if r[5] != 0 {
 		m.idle(1)
 	}
-	if r[9] == 0x100 {
-		m.put(m.read8(r[4]), pairs)
-		r[4]++
+	if r[4] == 0x100 {
+		m.put(m.read8(r[0]), pairs)
+		r[0]++
 		m.idle(cost.otherEach)
 	} else {
-		m.put(byte(r[9]), pairs)
+		m.put(byte(r[4]), pairs)
 		m.idle(cost.sameEach)
 	}
-	r[8]--
-	return r[8] == 0 && int32(r[6]) <= 0
+	r[12]--
+	return r[12] == 0 && int32(r[2]) <= 0
 }
 
-// undiff: each is what to add to the last (R9).
-func (m *Machine) undiff() (done bool) {
+// undiff: each is what to add to the last (R4).
+func (m *Machine) undiff(pairs bool) (done bool) {
 	r := &m.R
-	if r[11] == 0x18 {
-		r[9] += uint32(m.read16(r[4]))
-		m.write16(r[5], uint16(r[9]))
-		r[4] += 2
-		r[5] += 2
-		r[6] -= 2
-		m.idle(costDiff[2])
-		return int32(r[6]) <= 0
+	r[4] += uint32(m.read8(r[0]))
+	r[0]++
+	r[2]--
+	m.put(byte(r[4]), pairs)
+	m.idle(7)
+	if pairs {
+		m.idle(7)
 	}
-	r[9] += uint32(m.read8(r[4]))
-	r[4]++
-	r[6]--
-	m.put(byte(r[9]), r[11] == 0x17)
-	m.idle(costDiff[r[11]&1])
-	return int32(r[6]) <= 0
+	return int32(r[2]) <= 0
 }
 
-// unpackBit follows one bit of Huffman's code: R7 is the tree's root and R9
-// where in it we are, R8 has the size of a unit, how many of the bits read
+func (m *Machine) undiffWide() (done bool) {
+	r := &m.R
+	r[4] += uint32(m.read16(r[0]))
+	m.write16(r[1], uint16(r[4]))
+	r[0] += 2
+	r[1] += 2
+	r[2] -= 2
+	m.idle(7)
+	return int32(r[2]) <= 0
+}
+
+// unpackBit follows one bit of Huffman's code: R3 is the tree's root and R4
+// where in it we are, R12 has the size of a unit, how many of the bits read
 // are left (from bit 8) and how much of the word being made is there (from
-// bit 16), R10 is that word and R3 the bits.
+// bit 16), R5 is that word and R6 the bits.
 func (m *Machine) unpackBit() (done bool) {
 	r := &m.R
-	if r[8]>>8&0xFF == 0 {
-		r[3] = m.read32(r[4])
-		r[4] += 4
-		r[8] |= 32 << 8
+	if r[12]>>8&0xFF == 0 {
+		r[6] = m.read32(r[0])
+		r[0] += 4
+		r[12] |= 32 << 8
 		m.idle(9)
 	}
-	node := uint32(m.read8(r[9]))
-	way := r[3] >> 31
-	r[3] <<= 1
-	r[8] -= 1 << 8
-	r[9] = r[9]&^1 + node&0x3F*2 + 2 + way
+	node := uint32(m.read8(r[4]))
+	way := r[6] >> 31
+	r[6] <<= 1
+	r[12] -= 1 << 8
+	r[4] = r[4]&^1 + node&0x3F*2 + 2 + way
 	m.idle(24)
 	if node<<way&0x80 == 0 { // on it goes
 		return false
 	}
-	unit := r[8] & 15
-	r[10] = r[10]>>unit | uint32(m.read8(r[9]))<<(32-unit)
-	r[8] += unit << 16
-	r[9] = r[7]
+	unit := r[12] & 15
+	r[5] = r[5]>>unit | uint32(m.read8(r[4]))<<(32-unit)
+	r[12] += unit << 16
+	r[4] = r[3]
 	m.idle(14)
-	if r[8]>>16 < 32 {
+	if r[12]>>16 < 32 {
 		return false
 	}
-	r[8] &= 0xFFFF
-	m.write32(r[5], r[10])
-	r[5] += 4
-	r[6] -= 4
-	return int32(r[6]) <= 0
+	r[12] &= 0xFFFF
+	m.write32(r[1], r[5])
+	r[1] += 4
+	r[2] -= 4
+	return int32(r[2]) <= 0
 }
 
-// unpackUnit makes one unit of some bits into one of more: R7 is where that
-// is described, R8 the byte read and from bit 8 how much of it is used, R9
-// how much of the word being made (R10) is there.
+// unpackUnit makes one unit of some bits into one of more: R3 is where that
+// is described, R12 the byte read and from bit 8 how much of it is used, R4
+// how much of the word being made (R5) is there.
 func (m *Machine) unpackUnit() (done bool) {
 	r := &m.R
-	how := m.word(r[7])
+	how := m.word(r[3])
 	from, to := how>>16&0xFF, how>>24
-	add := m.word(r[7] + 4)
-	if r[8]>>8 == 0 {
-		r[8] = uint32(m.read8(r[4]))
-		r[4]++
+	add := m.word(r[3] + 4)
+	if r[12]>>8 == 0 {
+		r[12] = uint32(m.read8(r[0]))
+		r[0]++
 		m.idle(12)
 	}
-	v := r[8] & 0xFF >> (r[8] >> 8) & (1<<from - 1)
+	v := r[12] & 0xFF >> (r[12] >> 8) & (1<<from - 1)
 	if v != 0 || add>>31 != 0 {
 		v += add & 0x7FFFFFFF
 	}
-	r[10] |= v << r[9]
-	r[9] += to
+	r[5] |= v << r[4]
+	r[4] += to
 	m.idle(18)
-	if r[9] >= 32 {
-		m.write32(r[5], r[10])
-		r[5] += 4
-		r[9], r[10] = 0, 0
+	if r[4] >= 32 {
+		m.write32(r[1], r[5])
+		r[1] += 4
+		r[4], r[5] = 0, 0
 		m.idle(1)
 	}
-	if r[8] += from << 8; r[8]>>8 >= 8 {
-		r[8] = 0
-		r[6]--
-		return r[6] == 0
+	if r[12] += from << 8; r[12]>>8 >= 8 {
+		r[12] = 0
+		r[2]--
+		return r[2] == 0
 	}
 	return false
 }
@@ -558,7 +572,6 @@ func (m *Machine) unpackUnit() (done bool) {
 // How long they take, besides the memory they read and write.
 var (
 	costBegin = [32]int{0x10: 52, 0x11: 4, 0x12: 14, 0x13: 35, 0x14: 17, 0x15: 21, 0x16: 4, 0x17: 6, 0x18: 4}
-	costLZ    = [2]struct{ flags, one, copied, copy int }{{5, 16, 24, 17}, {5, 12, 21, 3}}
+	costLZ    = [2]struct{ flags, one, copied, copy int }{{5, 12, 21, 3}, {5, 16, 24, 17}}
 	costRun   = [2]struct{ same, other, sameEach, otherEach int }{{13, 8, 2, 5}, {23, 16, 11, 11}}
-	costDiff  = [3]int{7, 14, 7}
 )
