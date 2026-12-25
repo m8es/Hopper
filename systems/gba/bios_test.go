@@ -77,7 +77,7 @@ func TestServicesMatch(t *testing.T) {
 				}
 			}
 		}
-		return [4]uint32{src, dst}
+		return [4]uint32{src, dst, 0, 0x3333}
 	}
 	rl := func(b []byte) [4]uint32 {
 		n := rnd.Intn(3000)&^3 + 4
@@ -95,11 +95,11 @@ func TestServicesMatch(t *testing.T) {
 				at += int(f) + 1
 			}
 		}
-		return [4]uint32{src, dst}
+		return [4]uint32{src, dst, 0, 0x3333}
 	}
 	diff := func(b []byte) [4]uint32 {
 		head(b, 0x81, rnd.Intn(3000)&^3+4)
-		return [4]uint32{src, dst}
+		return [4]uint32{src, dst, 0, 0x3333}
 	}
 	huff := func(deep byte) func(b []byte) [4]uint32 {
 		return func(b []byte) [4]uint32 {
@@ -110,7 +110,7 @@ func TestServicesMatch(t *testing.T) {
 			for i := 8; i < 12; i++ {
 				b[i] = byte(rnd.Uint32()) & (1<<deep - 1)
 			}
-			return [4]uint32{src, dst}
+			return [4]uint32{src, dst, 0, 0x3333}
 		}
 	}
 	list := []service{
@@ -185,7 +185,7 @@ func TestServicesMatch(t *testing.T) {
 							d = w
 						}
 						copy(m.EWRAM[0x30000:], []byte{byte(try*4 + 4), byte(try & 3), w, d, byte(try % 3), 0, 0, byte(try&1) << 7})
-						r[3] = 0
+						r[3] = 0x3333
 					}
 					for k := 4; k < 13; k++ {
 						m.R[k] = uint32(k) * 0x01234567
@@ -196,12 +196,12 @@ func TestServicesMatch(t *testing.T) {
 				}
 				for i := 0; i < s.from; i++ {
 					if ms[0].R[i] != ms[1].R[i] {
-						t.Fatalf("try %d, given %x: r%d is %x, should be %x", try, r, i, ms[0].R[i], ms[1].R[i])
+						t.Errorf("try %d, given %x: r%d is %x, should be %x", try, r, i, ms[0].R[i], ms[1].R[i])
 					}
 				}
 				for i := range ms[0].R { // the rest is the caller's to keep
-					if i != 0 && i != 1 && i != 3 && ms[0].R[i] != ms[1].R[i] {
-						t.Fatalf("try %d, given %x: r%d is %x, should be %x", try, r, i, ms[0].R[i], ms[1].R[i])
+					if i != 0 && i != 15 && ms[0].R[i] != ms[1].R[i] {
+						t.Errorf("try %d, given %x: r%d is %x, should be %x", try, r, i, ms[0].R[i], ms[1].R[i])
 					}
 				}
 				if a, b := ms[0], ms[1]; a.N != b.N || a.Z != b.Z || a.C != b.C || a.V != b.V {

@@ -51,7 +51,7 @@ func (m *Machine) serveBegin(n uint32) (done bool) {
 		m.root()
 	case 0x09:
 		m.idle(47)
-		r[0] = arcTan(r[0])
+		r[0] = m.arcTan(r[0])
 	case 0x0A:
 		m.arcTan2(int32(r[0]), int32(r[1]))
 	case 0x0E, 0x0F:
@@ -67,6 +67,9 @@ func (m *Machine) serveBegin(n uint32) (done bool) {
 		}
 		if k == 0 || refused(r[0], k*4) {
 			m.idle(4)
+			if n == 0x0B {
+				r[3] = 0x170
+			}
 			return true
 		}
 		switch {
@@ -154,6 +157,22 @@ func (m *Machine) serveMore(n uint32) (done bool) {
 	case n == 0x0C && r[3]&(1<<24) != 0:
 		r[0] = r[4]
 	}
+	switch n { // games go even by what is left in R3
+	case 0x0C:
+		r[3] = r[12]
+	case 0x10, 0x11:
+		r[3] = 0
+	case 0x12:
+		r[1] &^= 1
+		r[3] = r[5] & 0xFF
+	case 0x13:
+		r[3] = r[5]
+	case 0x15:
+		r[1] &^= 1
+	case 0x18:
+		r[3] = r[12]
+		return true
+	}
 	if n == 0x0B || n >= 0x14 {
 		r[3] = 0x170
 	}
@@ -183,6 +202,10 @@ func (m *Machine) root() {
 		}
 	}
 	m.R[0] = v
+	if m.R[1], m.R[3] = 0, 1; v > 0 {
+		m.R[3] = n / v
+		m.R[1] = uint32((uint64(v) + uint64(m.R[3])) / 2)
+	}
 	// the console's own comes nearer and nearer by dividing
 	if n == 0 {
 		m.idle(46)
@@ -202,13 +225,14 @@ func (m *Machine) root() {
 
 // arcTan takes a tangent (1.14) and gives the angle, 0x10000 being a whole
 // turn, by the console's polynomial.
-func arcTan(t uint32) uint32 {
+func (m *Machine) arcTan(t uint32) uint32 {
 	x := int32(t)
 	sq := -(x * x >> 14)
 	v := int32(0xA9)
 	for _, k := range [...]int32{0x390, 0x91C, 0xFB6, 0x16AA, 0x2081, 0x3651, 0xA2F9} {
 		v = v*sq>>14 + k
 	}
+	m.R[1], m.R[3] = uint32(sq), uint32(v)
 	return uint32(v * x >> 16)
 }
 
@@ -230,11 +254,11 @@ func (m *Machine) arcTan2(x, y int32) {
 			quarter = 0x8000
 		}
 		m.divide(uint32(y)<<14, uint32(x))
-		m.R[0] = quarter + arcTan(m.R[0])
+		m.R[0] = quarter + m.arcTan(m.R[0])
 	default:
 		quarter = 0x4000 | uint32(y)>>31<<15
 		m.divide(uint32(x)<<14, uint32(y))
-		m.R[0] = quarter - arcTan(m.R[0])
+		m.R[0] = quarter - m.arcTan(m.R[0])
 	}
 	m.R[0] &= 0xFFFF
 	m.R[3] = 0x170
@@ -279,6 +303,7 @@ func (m *Machine) bgAffine() {
 	}
 	m.write32(r[1]+8, uint32(ox-pa*cx-pb*cy))
 	m.write32(r[1]+12, uint32(oy-pc*cx-pd*cy))
+	r[3] = uint32(pa)
 	r[0] += 20
 	r[1] += 16
 	m.idle(63)
@@ -311,7 +336,7 @@ func (m *Machine) midiKey() {
 	}
 	low, high := keyRate(key), keyRate(key+1)
 	rate := uint64(low) + uint64(high-low)*part>>32
-	m.R[0] = uint32(uint64(m.read32(m.R[0]+4)) * rate >> 32)
+	m.R[0], m.R[1] = uint32(uint64(m.read32(m.R[0]+4))*rate>>32), uint32(rate)
 	m.R[3] = 0x170
 	m.idle(89)
 }
@@ -352,6 +377,7 @@ func (m *Machine) copyEight() {
 			v[i] = m.readBlock(r[0], i == 0)
 			r[0] += 4
 		}
+		r[12] = v[1]
 		m.idle(2)
 	} else {
 		m.idle(1)
@@ -490,7 +516,8 @@ func (m *Machine) undiff(pairs bool) (done bool) {
 
 func (m *Machine) undiffWide() (done bool) {
 	r := &m.R
-	r[4] += uint32(m.read16(r[0]))
+	r[12] = uint32(m.read16(r[0]))
+	r[4] += r[12]
 	m.write16(r[1], uint16(r[4]))
 	r[0] += 2
 	r[1] += 2
