@@ -32,11 +32,18 @@ type CPU struct {
 	Bad           uint64
 	Waiting       bool // stopped by the board (sleep); IRQ/NMI wake it
 	NoDecimal     bool // the D flag has no effect (the NES's 2A03)
-	NMILate       bool // an NMI raised by the instruction under way: taken after the next one
-	TwoWrites     bool // read-modify-write instructions write the old value back first, as the chip does
 
 	bus Bus
-	end uint64 // Run goes on until here
+
+	cpuExtra
+}
+
+// cpuExtra is what only the NES uses, and what a Run keeps for itself. It is
+// a struct of its own so that the Pixter's save states can leave it out.
+type cpuExtra struct {
+	end       uint64 // Run goes on until here
+	NMILate   bool   // an NMI raised by the instruction under way: taken after the next one
+	TwoWrites bool   // read-modify-write instructions write the old value back first, as the chip does
 }
 
 // New makes a processor on bus; call Reset before running.

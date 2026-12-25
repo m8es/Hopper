@@ -174,8 +174,7 @@ func (m *Color) RunFrame() { m.Run(InsnHz / 60) }
 var classicCodec = &snap.Codec{
 	Transient: map[string]bool{"CPU.cpuExtra": true},
 	Skip: map[string]bool{
-		// the NES's 6502 switches, and where Run stops, added after the layout was pinned
-		"CPU.NoDecimal": true, "CPU.NMILate": true, "CPU.TwoWrites": true, "CPU.end": true,
+		"CPU.NoDecimal": true, // the NES's 6502 switch, added after the layout was pinned
 		"Classic.rom": true, "Classic.cart": true, "Classic.cart1": true,
 		"melodyChip.tunes": true, "clSound.pcm": true, "i2cEEPROM.Mem": true, "i2cEEPROM.Dirty": true, "clFlash.Mem": true, "clFlash.Dirty": true,
 	},
