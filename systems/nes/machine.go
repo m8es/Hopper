@@ -42,9 +42,9 @@ type Machine struct {
 	latch  [2]byte // the controllers' shift registers
 	strobe bool
 
-	stall     int    // CPU cycles taken by DMA, to add before going on
 	frame     uint64 // frames run
-	dots      uint64 // PPU dots run (for the CPU's share of each line)
+	apuAt     uint64 // CPU cycles the APU has run
+	boardAt   uint64 // CPU cycles the board's counter has run
 	Bad       uint64 `state:"-"`
 	WRAMDirty bool
 }
@@ -63,15 +63,22 @@ func NewWithCart(c *Cart) *Machine {
 	m := &Machine{Board: newBoard(c)}
 	m.CPU = m6502.New(m)
 	m.CPU.NoDecimal = true
+	m.CPU.TwoWrites = true
+	m.PPU.palReset()
 	m.Reset()
 	return m
 }
 
 // Reset is the console's reset button.
 func (m *Machine) Reset() {
+	m.syncAPU()
 	m.APU.Reset()
-	m.PPU.Ctrl, m.PPU.Mask, m.PPU.w = 0, 0, false
+	m.syncPPU()
+	m.PPU.Ctrl, m.PPU.Mask, m.PPU.w, m.PPU.buf = 0, 0, false, 0
+	m.PPU.nmi = false
 	m.CPU.Reset()
+	m.CPU.Cycles += 5
+	m.setIRQ()
 }
 
 // --- the CPU's bus ---
@@ -83,7 +90,10 @@ func (m *Machine) read(a uint16) byte {
 	case a < 0x4000:
 		return m.ppuReadReg(a)
 	case a == 0x4015:
-		return m.APU.Status()
+		m.syncAPU()
+		v := m.APU.Status()
+		m.setIRQ()
+		return v
 	case a == 0x4016 || a == 0x4017:
 		i := a - 0x4016
 		if m.strobe {
@@ -93,7 +103,12 @@ func (m *Machine) read(a uint16) byte {
 		m.latch[i] = m.latch[i]>>1 | 0x80 // after 8 reads: 1s
 		return v
 	case a < 0x6000:
-		if v, ok := m.Board.readLow(a); ok {
+		if m.Board.Number == 5 {
+			m.syncPPU()
+		}
+		v, ok := m.Board.readLow(a)
+		m.setIRQ()
+		if ok {
 			return v
 		}
 		return byte(a >> 8) // open bus
@@ -113,26 +128,38 @@ func (m *Machine) Write(a uint16, v byte) {
 	case a < 0x4000:
 		m.ppuWriteReg(a, v)
 	case a == 0x4014:
+		m.syncPPU()
 		base := uint16(v) << 8
 		for i := 0; i < 256; i++ {
-			m.PPU.OAM[m.PPU.OAMAddr] = m.read(base + uint16(i))
-			m.PPU.OAMAddr++
+			m.PPU.writeOAM(m.read(base + uint16(i)))
 		}
-		m.stall += 513 + int(m.CPU.Cycles&1)
+		m.CPU.Cycles += 513 + m.CPU.Cycles&1
 	case a == 0x4016:
 		m.strobe = v&1 != 0
 		if m.strobe {
 			m.latch = m.Pads
 		}
 	case a < 0x4018:
+		m.syncAPU()
 		m.APU.Write(a, v)
+		m.setIRQ()
 	case a < 0x6000:
+		m.syncPPU()
 		m.Board.writeLow(a, v)
+		m.setIRQ()
 	default:
 		if a < 0x8000 && m.Board.Battery() {
 			m.WRAMDirty = true
 		}
+		if a >= 0x8000 || m.Board.Number == 87 || m.Board.Number == 184 {
+			m.syncPPU() // the picture so far is drawn with the banks as they were
+			m.syncBoard()
+			m.Board.at = m.CPU.Cycles
+		}
 		m.Board.writePRG(a, v)
+		if a >= 0x8000 {
+			m.setIRQ()
+		}
 	}
 }
 
@@ -141,89 +168,61 @@ func (m *Machine) Write(a uint16, v byte) {
 var PCHook func(m *Machine)
 
 // --- running ---
+//
+// The CPU leads. The picture processor, the APU and the cartridge's
+// counters are brought up to its time when it touches them, and at the
+// times when they themselves do something the CPU can feel.
+
+// ppuPhase is how many dots the PPU is ahead of the end of a CPU cycle.
+const ppuPhase = 0
+
+func (m *Machine) syncPPU() { m.ppuRun(m.CPU.Cycles*3 + ppuPhase) }
+
+func (m *Machine) syncAPU() {
+	if n := m.CPU.Cycles - m.apuAt; int64(n) > 0 {
+		m.apuAt += n
+		m.APU.Run(m, int(n))
+	}
+}
+
+func (m *Machine) syncBoard() {
+	m.Board.Cycles(int(m.CPU.Cycles - m.boardAt))
+	m.boardAt = m.CPU.Cycles
+}
+
+func (m *Machine) setIRQ() {
+	m.CPU.IRQLine = m.APU.FrameIRQ || m.APU.DMC.IRQ || m.Board.IRQLine()
+}
 
 // ReadSample reads a byte for the APU's sample channel.
 func (m *Machine) ReadSample(a uint16) byte {
-	m.stall += 4
+	m.CPU.Cycles += 4
 	return m.read(a)
 }
 
-// runCPU runs the CPU (and the APU beside it) up to dot d of the frame.
-func (m *Machine) runCPU(toDot uint64) {
-	target := toDot / 3
-	for {
-		cur := m.CPU.Cycles
-		if cur >= target {
-			return
+// RunFrame runs one frame, up to the end of the picture (just before the
+// vertical blank, in which games read the controllers).
+func (m *Machine) RunFrame() {
+	c, p := m.CPU, &m.PPU
+	p.done = false
+	for !p.done {
+		// an interrupt is taken if it came before an instruction's last
+		// cycle, so the CPU runs to a cycle past the event
+		n := int(p.until()-ppuPhase+2)/3 - int(c.Cycles) + 1
+		n = min(n, m.APU.Until()+1, m.Board.until()+1)
+		c.Run(max(n, 1))
+		m.syncPPU()
+		m.syncAPU()
+		m.syncBoard()
+		if p.nmi {
+			p.nmi = false
+			c.NMIPending = true
 		}
-		m.CPU.IRQLine = m.APU.FrameIRQ || m.APU.DMC.IRQ || m.Board.IRQLine()
-		n := int(target - cur)
-		if n > 8 {
-			n = 8 // keep the APU and IRQs in step
-		}
-		m.CPU.Run(n)
+		m.setIRQ()
 		if PCHook != nil {
 			PCHook(m)
 		}
-		if m.stall > 0 {
-			m.CPU.Cycles += uint64(m.stall)
-			m.stall = 0
-		}
-		for c := cur; c < m.CPU.Cycles; c++ {
-			m.APU.Step(m)
-		}
-		m.Board.Cycles(int(m.CPU.Cycles - cur))
 	}
-}
-
-// RunFrame runs one frame (262 lines).
-func (m *Machine) RunFrame() {
-	p := &m.PPU
-	base := m.dots
-	for line := 0; line < linesPerFrame; line++ {
-		start := base + uint64(line*dotsPerLine)
-		switch {
-		case line < 240:
-			m.renderLine(line, (start+2)/3)
-			m.runCPU(start + 257)
-			if p.rendering() {
-				p.incY()
-				p.copyX()
-			}
-			m.runCPU(start + 260)
-			if p.rendering() {
-				m.Board.Scanline()
-			}
-		case line == 241:
-			m.Board.mmc5Frame()
-			m.runCPU(start + 1)
-			p.Status |= 0x80
-			if p.Ctrl&0x80 != 0 {
-				// the NMI is taken after the instruction under way, which
-				// may be a read of $2002 that sees the flag first (games
-				// that wait for it in a loop while their NMI handler also
-				// reads it rely on this)
-				before := m.CPU.Cycles
-				m.CPU.Run(1)
-				for c := before; c < m.CPU.Cycles; c++ {
-					m.APU.Step(m)
-				}
-				m.CPU.NMIPending = true
-			}
-		case line == 261:
-			m.runCPU(start + 1)
-			p.Status &^= 0xE0
-			p.hitAt = 0
-			m.runCPU(start + 260)
-			if p.rendering() {
-				m.Board.Scanline()
-				p.copyX()
-				p.copyY()
-			}
-		}
-		m.runCPU(start + dotsPerLine)
-	}
-	m.dots = base + linesPerFrame*dotsPerLine
 	m.frame++
 }
 
@@ -234,12 +233,8 @@ func (m *Machine) Screen(dst []byte) ([]byte, int, int) {
 	if len(dst) != 256*240*4 {
 		dst = make([]byte, 256*240*4)
 	}
-	grey := byte(0x3F)
-	if m.PPU.Mask&1 != 0 {
-		grey = 0x30
-	}
 	for i, c := range m.PPU.Frame {
-		rgb := palette[c&grey]
+		rgb := colours[m.PPU.Emph[i>>8]>>5][c&0x3F]
 		dst[i*4], dst[i*4+1], dst[i*4+2], dst[i*4+3] = byte(rgb>>16), byte(rgb>>8), byte(rgb), 255
 	}
 	return dst, 256, 240
@@ -268,3 +263,30 @@ var palette = [64]uint32{
 	0xFFFFFF, 0xB6E1FF, 0xCED1FF, 0xE9C3FF, 0xFFBCFF, 0xFFBDF4, 0xFFC6C3, 0xFFD59A,
 	0xE9E681, 0xCEF481, 0xB6FB9A, 0xA9FAC3, 0xA9F0F4, 0xB8B8B8, 0x000000, 0x000000,
 }
+
+// colours is the palette for each setting of the three emphasis bits,
+// which darken the other colours.
+var colours [8][64]uint32
+
+func init() {
+	for e := range colours {
+		for c, rgb := range palette {
+			var ch [3]float64
+			for i := range ch { // red, green, blue
+				ch[i] = float64(rgb >> (16 - 8*i) & 255)
+				if other := e &^ (1 << i); other != 0 && c&15 < 14 {
+					if other&(other-1) != 0 {
+						ch[i] *= 0.65
+					} else {
+						ch[i] *= 0.81
+					}
+				}
+			}
+			colours[e][c] = uint32(ch[0])<<16 | uint32(ch[1])<<8 | uint32(ch[2])
+		}
+	}
+}
+
+// Colour is the colour of a palette index (6 bits) with the emphasis bits
+// of the mask over it, as 0xRRGGBB.
+func Colour(i int) uint32 { return colours[i>>13&7][i&0x3F] }

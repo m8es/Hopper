@@ -32,6 +32,8 @@ type CPU struct {
 	Bad           uint64
 	Waiting       bool // stopped by the board (sleep); IRQ/NMI wake it
 	NoDecimal     bool // the D flag has no effect (the NES's 2A03)
+	NMILate       bool // an NMI raised by the instruction under way: taken after the next one
+	TwoWrites     bool // read-modify-write instructions write the old value back first, as the chip does
 
 	bus Bus
 }
@@ -64,6 +66,7 @@ func (c *CPU) Reset() {
 	c.PC = c.rd16(0xfffc)
 	c.Waiting = false
 	c.NMIPending = false
+	c.NMILate = false
 }
 
 func (c *CPU) nz(v byte) {
@@ -94,6 +97,11 @@ func (c *CPU) Run(n int) int {
 	start := c.Cycles
 	end := start + uint64(n)
 	for c.Cycles < end {
+		if c.NMILate {
+			c.NMILate, c.NMIPending = false, true
+			c.step()
+			continue
+		}
 		if c.NMIPending {
 			c.NMIPending = false
 			c.Waiting = false
@@ -303,6 +311,9 @@ func (c *CPU) bit(v byte) {
 // rmw applies f to the byte at a.
 func (c *CPU) rmw(a uint16, f func(byte) byte) {
 	v := c.rd(a)
+	if c.TwoWrites {
+		c.wr(a, v)
+	}
 	c.wr(a, f(v))
 }
 

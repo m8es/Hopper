@@ -20,7 +20,7 @@ import (
 
 // cartFolders are the Cartridges folders by the images' extensions, for the
 // consoles whose collections are known.
-var cartFolders = map[string]string{".gb": "GB", ".gbc": "GBC"}
+var cartFolders = map[string]string{".gb": "GB", ".gbc": "GBC", ".nes": "NES"}
 
 const mostCart = 16 << 20 // no cartridge of those is bigger
 

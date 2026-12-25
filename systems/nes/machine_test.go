@@ -32,11 +32,13 @@ func TestTinyROM(t *testing.T) {
 	if m.RAM[0x10] == 0 {
 		t.Fatal("the program did not run")
 	}
-	if m.CPU.Cycles < 29700 || m.CPU.Cycles > 29900 {
-		t.Fatalf("a frame ran %d CPU cycles, want about 29781", m.CPU.Cycles)
+	was := m.CPU.Cycles
+	for i := 0; i < 100; i++ {
+		m.RunFrame()
 	}
-	if m.PPU.Status&0x80 == 0 {
-		// the vblank flag was cleared at the pre-render line; it is set again in vblank
+	// every other frame is a dot shorter while the picture is on
+	if n := m.CPU.Cycles - was; n < 2978040 || n > 2978060 {
+		t.Fatalf("100 frames ran %d CPU cycles, want 2978050", n)
 	}
 }
 
@@ -75,5 +77,56 @@ func TestMMC1Serial(t *testing.T) {
 	}
 	if b.readPRG(0x8000) != 3 {
 		t.Fatalf("$8000 holds bank %d, want 3", b.readPRG(0x8000))
+	}
+}
+
+type noBus struct{}
+
+func (noBus) ReadSample(uint16) byte { return 0 }
+
+// rises counts how often the APU's output goes up in a second.
+func rises(a *APU) (n int) {
+	last := 0.0
+	for range CPUHz {
+		a.Step(noBus{})
+		if a.out > last {
+			n++
+		}
+		last = a.out
+	}
+	return
+}
+
+// A sweep unit set to go down by nothing doesn't silence the first pulse
+// channel ($08 in $4001, which many games write).
+func TestPulse(t *testing.T) {
+	for i := range uint16(2) {
+		a := &APU{}
+		a.Reset()
+		for _, w := range [][2]uint16{{0x4015, 3}, {0x4000 + 4*i, 0xBF}, {0x4001 + 4*i, 8}, {0x4002 + 4*i, 0xFD}, {0x4003 + 4*i, 0}} {
+			a.Write(w[0], byte(w[1]))
+		}
+		if n := rises(a); n < 439 || n > 441 { // CPUHz / 16 / 254
+			t.Errorf("pulse %d sounds at %d Hz, want 440", i+1, n)
+		}
+	}
+}
+
+// The noise channel's register is clocked every so many CPU cycles.
+func TestNoisePitch(t *testing.T) {
+	a := &APU{}
+	a.Reset()
+	a.Write(0x4015, 8)
+	a.Write(0x400C, 0x3F)
+	a.Write(0x400E, 0x8F) // short noise: 93 steps of 4068 cycles
+	a.Write(0x400F, 0)
+	steps, last := 0, a.Noise.lfsr
+	for range 4068 * 100 {
+		if a.Step(noBus{}); a.Noise.lfsr != last {
+			steps, last = steps+1, a.Noise.lfsr
+		}
+	}
+	if steps < 99 || steps > 101 {
+		t.Errorf("%d steps, want 100", steps)
 	}
 }

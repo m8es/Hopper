@@ -1928,6 +1928,9 @@ func (a *App) nesKey(vk uint32, down bool) bool {
 	if a.Sess == nil || !a.Sess.IsNES() || !a.PlayOpen {
 		return false
 	}
+	if arcadeExtraKey != nil && arcadeExtraKey(a, vk, down) {
+		return true
+	}
 	name := map[uint32]string{0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
 		'X': "a", 'Z': "b", 0x0d: "start", 0x10: "select", 0xA0: "select", 0xA1: "select"}[vk]
 	if name == "" {
