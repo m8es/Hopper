@@ -44,6 +44,8 @@
     on the real Leapster; older save files are split automatically.
   - The busiest games run at about twice real speed or more on a fast PC.
   - Red and blue were the wrong way round in every game (SpongeBob was blue); fixed.
+  - Games no longer stand still for up to a few seconds when a sound starts, and music and
+    speech are no longer cut short: the sound chip reported the wrong voice as playing.
 - **Sega Pico (early work):** the Storyware book's pages, the pen, the buttons and the ADPCM
   speech chip. All 14 cartridges tried reach their titles or menus.
 - **Credits:** the README credits X-Scale's CIC-NUS-6105 algorithm (BSD-2-Clause).

@@ -25,8 +25,11 @@ type voiceState struct {
 	Looping   bool
 	Step      uint64
 	EndAt     uint64
-	Timed     bool
 	Clip      uint32 // speech: the stream, decoded again on loading
+
+	Held        bool
+	Left        uint64
+	Level, Fade uint32
 }
 
 type machineState struct {
@@ -61,7 +64,7 @@ func (m *Machine) WriteState(w io.Writer) error {
 		Frame: m.Frame, FrameCount: m.FrameCount, LCDBusy: m.lcdBusy, LCDAt: m.lcdAt,
 		SndCmdAt: m.snd.cmdAt, EEPROM: m.EEPROM, Buttons: m.Buttons, ConsoleEEPROM: m.ConsoleEEPROM}
 	for i, v := range m.snd.v {
-		s.SndVoices[i] = voiceState{v.on, v.celp, v.pos, v.end, v.loop, v.looping, v.step, v.endAt, v.timed, v.clip}
+		s.SndVoices[i] = voiceState{v.on, v.celp, v.pos, v.end, v.loop, v.looping, v.step, v.endAt, v.clip, v.held, v.left, v.level, v.fade}
 	}
 	for i, t := range m.timers {
 		s.Timers[i] = cmpTimerState{t.zero, t.next, t.ctrl, t.limit}
@@ -118,12 +121,26 @@ func (m *Machine) ReadState(r io.Reader) error {
 	m.Frame, m.FrameCount, m.lcdBusy, m.lcdAt = s.Frame, s.FrameCount, s.LCDBusy, s.LCDAt
 	m.snd.cmdAt = s.SndCmdAt
 	for i, v := range s.SndVoices {
-		m.snd.v[i] = voice{on: v.On, celp: v.CELP, pos: v.Pos, end: v.End, loop: v.Loop, looping: v.Looping, step: v.Step, n: i, endAt: v.EndAt, timed: v.Timed, clip: v.Clip}
+		m.snd.v[i] = voice{on: v.On, celp: v.CELP, pos: v.Pos, end: v.End, loop: v.Loop, looping: v.Looping, step: v.Step, n: i, endAt: v.EndAt, clip: v.Clip,
+			held: v.Held, left: v.Left, level: v.Level, fade: v.Fade}
 		if v.CELP && v.On {
 			m.snd.v[i].pcm = m.decodeSpeech(v.Clip)
 		}
 	}
 	m.snd.mixedAt, m.snd.out = 0, nil
+	// states from before the voices' playing bits were put right have them
+	// in another order: tell the game to look again if they change
+	bits := uint32(0)
+	for i, v := range m.snd.v {
+		if v.on && !v.held {
+			bits |= playing(i)
+		}
+	}
+	if st := m.reg(sndStatus); *st&0xFF != bits {
+		*st = *st&^0xFF | bits
+		*m.reg(blk80) |= 1 << 16
+		m.CPU.Raise(sndDoneIRQ, true)
+	}
 	m.EEPROM, m.Buttons, m.ConsoleEEPROM = s.EEPROM, s.Buttons, s.ConsoleEEPROM
 	m.adc = adc{}
 	for ch := 0; ch < 4; ch++ {
