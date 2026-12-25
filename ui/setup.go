@@ -556,6 +556,15 @@ func (a *App) chooseGames() {
 // cartSystem tells which console a cartridge file is for, or "".
 func cartSystem(p string) string {
 	ext := strings.ToLower(filepath.Ext(p))
+	switch emu.GameBoyKind(p) {
+	case ".gb":
+		return "GB"
+	case ".gbc":
+		return "GBC"
+	}
+	if emu.GBACartOK(p) {
+		return "GBA"
+	}
 	if ext != ".bin" && ext != ".zip" {
 		return ""
 	}

@@ -88,6 +88,7 @@ type Settings struct {
 	// AllVersions lists every dump of a game (revisions, alternative
 	// dumps); otherwise the V.Smile family shows one card per title.
 	AllVersions bool `json:"showAllVersions"`
+	GBGreen     bool `json:"gbGreen"` // the Game Boy's screen in its own green
 	// Beena: English subtitles for spoken lines, kept on between games
 	BeenaSubs bool `json:"beenaSubtitles"`
 	// BeenaVoice reads the subtitles aloud in English in place of the
@@ -902,6 +903,26 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
 		a.toast("Super Nintendo: arrows the d-pad, X A, Z B, S X, A Y, Q L, W R, Enter Start, Shift Select; a controller plays as a Super Nintendo pad")
+	case "gb":
+		s, err := emu.StartGB(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		s.GBGreen(a.Set.GBGreen)
+		a.connectCamera(s)
+		a.Sess = s
+		a.toast("Game Boy: arrows the d-pad, X A, Z B, Enter Start, Shift Select; a controller plays as well")
+	case "gba":
+		s, err := emu.StartGBA(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
+		if err != nil {
+			a.fail("starting the "+sys.Name, sys.Name+": "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("Game Boy Advance: arrows the d-pad, X A, Z B, Q L, W R, Enter Start, Shift Select; a controller plays as well")
 	case "gbc":
 		s, err := emu.StartGBC(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
 		if err != nil {
@@ -2032,6 +2053,22 @@ func (a *App) drawPlay(c *Canvas, x, y, w, h int) {
 				} else {
 					a.toast("Controller 1 now has its Controller Pak (memory card) again")
 				}
+			}})
+		}
+		if a.runSys == "gb" {
+			look := "Screen: grey"
+			if a.Set.GBGreen {
+				look = "Screen: green"
+			}
+			bar = append(bar, barButton{look, func() {
+				a.Set.GBGreen = !a.Set.GBGreen
+				a.Sess.GBGreen(a.Set.GBGreen)
+				a.save()
+			}})
+		}
+		if sun, has := a.Sess.GBASun(); has {
+			bar = append(bar, barButton{"Sunlight: " + [emu.GBASuns]string{"none", "weak", "good", "strong"}[sun], func() {
+				a.Sess.SetGBASun((sun + 1) % emu.GBASuns)
 			}})
 		}
 		if a.Sess.IsMobiGo() { // back to the console's menu: it starts again, the cartridge still in

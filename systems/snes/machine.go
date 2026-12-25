@@ -76,6 +76,7 @@ type Machine struct {
 	dsp              *dsp1 // the DSP-1, when the cartridge has one
 	sa1              *sa1  // the SA-1, when the cartridge has one
 	gsu              *superFX
+	cx4              *cx4 // the Cx4, when the cartridge has one
 	frames           uint64
 }
 
@@ -121,6 +122,9 @@ func NewWithCart(c *Cart) *Machine {
 		}
 		m.sa1 = newSA1(m)
 	}
+	if c.Coprocessor() == "Cx4" {
+		m.cx4 = newCx4()
+	}
 	m.CPU = w65816.New(m)
 	m.APU.reset()
 	m.Reset()
@@ -130,6 +134,11 @@ func NewWithCart(c *Cart) *Machine {
 // Reset is the console's reset button.
 func (m *Machine) Reset() {
 	m.nmitimen = 0
+	if m.cx4 != nil {
+		clock := m.cx4.clock
+		*m.cx4 = *newCx4()
+		m.cx4.clock = clock
+	}
 	m.CPU.Reset()
 	m.APU.reset()
 	m.PPU.inidisp = 0x80
@@ -193,6 +202,14 @@ func (m *Machine) read(bank byte, off uint16) (byte, bool) {
 		}
 		if v, ok := m.sa1.snesRead(bank, off); ok {
 			return v, true
+		}
+	}
+	if m.cx4 != nil {
+		if cx4At(bank, off) {
+			return m.cx4Read(off), true
+		}
+		if bank&0x78 == 0x70 && off < 0x8000 && bank < 0x80 {
+			return 0, true // where such a cartridge could have its RAM
 		}
 	}
 	if m.dsp != nil {
@@ -295,6 +312,10 @@ func (m *Machine) write(bank byte, off uint16, v byte) {
 		return
 	}
 	if m.sa1 != nil && m.sa1.snesWrite(bank, off, v) {
+		return
+	}
+	if m.cx4 != nil && cx4At(bank, off) {
+		m.cx4Write(off, v)
 		return
 	}
 	if m.dsp != nil {
@@ -519,6 +540,10 @@ func (m *Machine) runCPU(t uint64) {
 		if m.gsu != nil {
 			m.CPU.IRQLine = m.irqFlag || m.gsu.snesIRQ()
 		}
+		if m.cx4 != nil && !m.cx4.irqOff {
+			m.cx4Sync()
+			m.CPU.IRQLine = m.irqFlag || m.cx4.irq
+		}
 		if m.nmiLate > 0 {
 			if m.nmiLate--; m.nmiLate == 0 {
 				m.CPU.NMI = true
@@ -595,6 +620,10 @@ func (m *Machine) RunFrame() {
 			}
 			if m.nmitimen&1 != 0 {
 				m.autoJoy = m.Pads
+				// that clocked all sixteen buttons out of the pads: from then
+				// on $4016 reads 1s, by which Super Mario All-Stars knows
+				// that there is a pad in port 1
+				m.joySerial = [2]uint16{0xFFFF, 0xFFFF}
 				m.joyBusyUntil = m.clock + 3*lineClocks
 			}
 		}

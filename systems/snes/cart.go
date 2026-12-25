@@ -14,6 +14,7 @@ type Cart struct {
 	Title   string
 	Chip    byte // the header's chipset byte ($xFD6)
 	Region  byte
+	sub     byte // which custom chip it is ($xFBF)
 }
 
 // ParseROM reads a cartridge image (with or without a 512-byte copier
@@ -50,6 +51,7 @@ func ParseROM(b []byte) (*Cart, error) {
 	}, string(hdr[:21])))
 	c.Chip = hdr[0x16]
 	c.Region = hdr[0x19]
+	c.sub = b[at-1]
 	if n := hdr[0x18]; n > 0 && n <= 8 {
 		c.SRAM = make([]byte, 1024<<n)
 	}
@@ -82,7 +84,10 @@ func (c *Cart) Coprocessor() string {
 	case 0xE:
 		return "Super Game Boy or Satellaview"
 	case 0xF:
-		return "a custom chip (Cx4, SPC7110, ST010 or similar)"
+		if c.sub == 0x10 {
+			return "Cx4"
+		}
+		return "a custom chip (SPC7110, ST010 or similar)"
 	}
 	return ""
 }

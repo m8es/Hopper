@@ -29,6 +29,8 @@ const (
 	boardMBC2
 	boardMBC3
 	boardMBC5
+	boardMBC1M  // two or more games of 256 KB on an MBC1, whose upper bits are wired lower
+	boardCamera // the Game Boy Camera
 )
 
 // logo is the start of the picture every cartridge carries in its header;
@@ -68,6 +70,9 @@ func ParseROM(b []byte) (*Cart, error) {
 		c.board = boardNone
 	case 0x01, 0x02, 0x03:
 		c.board = boardMBC1
+		if len(b) == 0x100000 && string(b[0x40104:0x40104+len(logo)]) == string(logo[:]) {
+			c.board = boardMBC1M
+		}
 	case 0x05, 0x06:
 		c.board, c.RAMSize = boardMBC2, 0x200
 	case 0x0F, 0x10, 0x11, 0x12, 0x13:
@@ -76,11 +81,13 @@ func ParseROM(b []byte) (*Cart, error) {
 	case 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E:
 		c.board = boardMBC5
 		c.Rumble = c.Kind >= 0x1C
+	case 0xFC:
+		c.board, c.RAMSize = boardCamera, 0x20000
 	default:
 		return nil, fmt.Errorf("this cartridge has a board of type %02X, which Hopper does not have yet", c.Kind)
 	}
 	switch c.Kind {
-	case 0x03, 0x06, 0x09, 0x0F, 0x10, 0x13, 0x1B, 0x1E:
+	case 0x03, 0x06, 0x09, 0x0F, 0x10, 0x13, 0x1B, 0x1E, 0xFC:
 		c.Battery = true
 	}
 	// the banks wrap at a power of two; an image cut short is filled up
@@ -112,6 +119,15 @@ func (m *Machine) remap() {
 		if m.BankMode {
 			lo = int(m.RAMBank&3) << 5
 		}
+	case boardMBC1M:
+		hi = int(m.ROMBank & 0x1F)
+		if hi == 0 {
+			hi = 1
+		}
+		hi = hi&0xF | int(m.RAMBank&3)<<4
+		if m.BankMode {
+			lo = int(m.RAMBank&3) << 4
+		}
 	}
 	m.lo = lo % c.banks * 0x4000
 	m.hi = hi % c.banks * 0x4000
@@ -120,7 +136,7 @@ func (m *Machine) remap() {
 // mapperWrite is a write to the cartridge's ROM area: its board's registers.
 func (m *Machine) mapperWrite(a uint16, v byte) {
 	switch m.Cart.board {
-	case boardMBC1:
+	case boardMBC1, boardMBC1M:
 		switch a >> 13 {
 		case 0:
 			m.RAMOn = v&0xF == 0xA
@@ -172,19 +188,31 @@ func (m *Machine) mapperWrite(a uint16, v byte) {
 			}
 			m.RAMBank = v & 0xF
 		}
+	case boardCamera:
+		switch a >> 13 {
+		case 0:
+			m.RAMOn = v&0xF == 0xA
+		case 1:
+			m.ROMBank = uint16(v & 0x3F)
+		case 2:
+			m.RAMBank = v & 0x1F
+		}
 	}
 	m.remap()
 }
 
 func (m *Machine) ramAt(a uint16) int {
 	b := 0
-	if m.Cart.board != boardMBC1 || m.BankMode {
+	if b1 := m.Cart.board == boardMBC1 || m.Cart.board == boardMBC1M; !b1 || m.BankMode {
 		b = int(m.RAMBank)
 	}
 	return (b<<13 | int(a&0x1FFF)) % len(m.RAM)
 }
 
 func (m *Machine) cartRead(a uint16) byte {
+	if m.Cart.board == boardCamera {
+		return m.camRead(a)
+	}
 	if !m.RAMOn {
 		return 0xFF
 	}
@@ -205,6 +233,10 @@ func (m *Machine) cartRead(a uint16) byte {
 }
 
 func (m *Machine) cartWrite(a uint16, v byte) {
+	if m.Cart.board == boardCamera && m.RAMBank&0x10 != 0 {
+		m.camWrite(a, v)
+		return
+	}
 	if !m.RAMOn {
 		return
 	}

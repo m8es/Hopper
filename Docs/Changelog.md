@@ -29,7 +29,8 @@
     dozen more games work.
 - **Super Nintendo (early work):** all eight background modes, sound, battery saves and save
   states, with the Super FX (Star Fox, Yoshi's Island), SA-1 (Super Mario RPG, Kirby Super
-  Star), DSP-1 (Super Mario Kart, Pilotwings) and OBC1 chips. All 113 cartridges tried start.
+  Star), DSP-1 (Super Mario Kart, Pilotwings), Cx4 (Mega Man X2 and X3) and OBC1 chips.
+  All 113 cartridges tried start.
   Keyboard: arrows, X A, Z B, S X, A Y, Q L, W R, Enter Start, Shift Select.
 - **NES:** pictures, sound, battery saves and save states, with the common boards (NROM, MMC1-4,
   UxROM, CNROM, AxROM, Color Dreams, BNROM, GxROM, Camerica). Keyboard: arrows, X A, Z B, Enter

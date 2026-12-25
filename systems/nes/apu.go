@@ -2,8 +2,9 @@ package nes
 
 // APU is the 2A03's sound: two pulse channels, a triangle, noise and the
 // delta-modulation (DMC) sample channel, with the frame counter that
-// clocks their envelopes, sweeps and length counters. It runs a CPU
-// cycle at a time and is averaged down to 32 kHz.
+// clocks their envelopes, sweeps and length counters. It runs from one
+// change of its output to the next, and each change goes into the 32 kHz
+// sound as a band-limited step (blip.go).
 type APU struct {
 	Pulse [2]Pulse
 	Tri   Triangle
@@ -15,12 +16,11 @@ type APU struct {
 	FrameIRQ    bool
 	frameCycle  int
 
-	acc     float64 // sum of samples since the last output sample
-	accN    int
-	frac    int64 // output clock against the CPU clock
+	Mute bool `state:"-"` // make no sound (the channels' counters still run)
+
+	out     float64 // the mixer's output now
+	blip    blip
 	samples []int16
-	hp      float64 // high-pass state (the console's output capacitor)
-	hpIn    float64
 }
 
 type envelope struct {
@@ -107,11 +107,16 @@ var dmcRates = [16]uint16{428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142,
 
 // Reset is power-on.
 func (a *APU) Reset() {
-	*a = APU{}
+	*a = APU{Mute: a.Mute}
 	a.Noise.lfsr = 1
 	a.Pulse[1].second = true
+	a.Noise.period = noisePeriods[0]
 	a.DMC.rate = dmcRates[0]
+	a.DMC.timer = a.DMC.rate
+	a.DMC.bits = 8
 	a.DMC.silence = true
+	a.DMC.length = 1
+	a.DMC.addr = 0xC000
 }
 
 // Write sets register r, 4000-4017.
@@ -204,7 +209,7 @@ func (a *APU) Write(r uint16, v byte) {
 		if a.frameIRQOff {
 			a.FrameIRQ = false
 		}
-		a.frameCycle = 0
+		a.frameCycle = -3 // it starts again a few cycles later
 		if a.frameMode5 {
 			a.quarter()
 			a.half()
@@ -280,13 +285,18 @@ func (a *APU) half() {
 	}
 }
 
+// sweepTarget is the period the sweep unit works out; going down it stops
+// at 0.
 func (p *Pulse) sweepTarget() uint16 {
 	d := p.period >> p.shift
 	if p.sweepNeg {
-		if p.second {
-			return p.period - d
+		if !p.second {
+			d++
 		}
-		return p.period - d - 1
+		if d > p.period {
+			return 0
+		}
+		return p.period - d
 	}
 	return p.period + d
 }
@@ -299,18 +309,130 @@ type SampleBus interface {
 	ReadSample(a uint16) byte
 }
 
+// frameSteps are the frame counter's steps (NTSC, in CPU cycles).
+var frameSteps = [5]int{7457, 14913, 22371, 29829, 37281}
+
+// never is longer than anything waits.
+const never = 1 << 30
+
+// Until is the number of cycles to the next thing the CPU can feel: the
+// frame counter's interrupt, or a sample byte fetched.
+func (a *APU) Until() int {
+	n := never
+	if !a.frameMode5 && !a.frameIRQOff {
+		n = 29829 - a.frameCycle
+		if n <= 0 {
+			n += 29830
+		}
+	}
+	if a.DMC.left > 0 {
+		if !a.DMC.bufFull {
+			return 1
+		}
+		if k := int(a.DMC.timer) + int(a.DMC.bits-1)*int(a.DMC.rate); k < n {
+			n = k
+		}
+	}
+	return n
+}
+
 // Step runs the APU for one CPU cycle.
-func (a *APU) Step(bus SampleBus) {
-	// frame counter (NTSC timings in CPU cycles)
-	a.frameCycle++
-	switch a.frameCycle {
-	case 7457:
+func (a *APU) Step(bus SampleBus) { a.Run(bus, 1) }
+
+// count moves a timer of the given period on by n cycles and reports how
+// many times it ran out.
+func count(timer *uint16, period, n int) int {
+	t := int(*timer)
+	if n < t {
+		*timer = uint16(t - n)
+		return 0
+	}
+	n -= t
+	*timer = uint16(period - n%period)
+	return 1 + n/period
+}
+
+// Run runs the APU for n CPU cycles.
+func (a *APU) Run(bus SampleBus, n int) {
+	a.dmcFill(bus)
+	for n > 0 {
+		k := n
+		// up to the frame counter's next step
+		wrap := 29830
+		if a.frameMode5 {
+			wrap = 37282
+		}
+		step := 0
+		for step < 4 && a.frameCycle >= frameSteps[step] {
+			step++
+		}
+		next := frameSteps[step]
+		if a.frameCycle >= next || next > wrap {
+			next = wrap
+		}
+		if d := next - a.frameCycle; d < k {
+			k = d
+		}
+		if d := int(a.DMC.timer); d < k && (a.DMC.left > 0 || !a.DMC.silence || a.DMC.bufFull) {
+			k = d
+		}
+		// up to the next step of a channel that can be heard
+		if !a.Mute {
+			for i := range a.Pulse {
+				p := &a.Pulse[i]
+				if d := int(p.timer); d < k && p.length > 0 && !p.muted(p.sweepTarget()) {
+					k = d
+				}
+			}
+			if d := int(a.Noise.timer); d < k && a.Noise.length > 0 {
+				k = d
+			}
+			if d := int(a.Tri.timer); d < k && a.Tri.running() {
+				k = d
+			}
+		}
+		if k < 1 {
+			k = 1
+		}
+		n -= k
+		a.blip.at += int64(k) * AudioRate
+
+		a.frameCycle += k
+		if a.frameCycle == next {
+			a.frameStep(next)
+		}
+		for i := range a.Pulse {
+			p := &a.Pulse[i]
+			p.step = (p.step + byte(count(&p.timer, 2*(int(p.period)+1), k))) & 7
+		}
+		if s := count(&a.Tri.timer, int(a.Tri.period)+1, k); s > 0 && a.Tri.running() {
+			a.Tri.step = (a.Tri.step + byte(s&31)) & 31
+		}
+		if s := count(&a.Noise.timer, int(a.Noise.period), k); !a.Mute {
+			for ; s > 0; s-- {
+				a.Noise.clock()
+			}
+		}
+		for s := count(&a.DMC.timer, int(a.DMC.rate), k); s > 0; s-- {
+			a.dmcClock(bus)
+		}
+		if !a.Mute {
+			if o := a.mix(); o != a.out {
+				a.blip.add(o - a.out)
+				a.out = o
+			}
+		}
+	}
+}
+
+// frameStep is the frame counter reaching one of its steps.
+func (a *APU) frameStep(at int) {
+	switch at {
+	case 7457, 22371:
 		a.quarter()
-	case 14913:
+	case 14913, 37281:
 		a.quarter()
 		a.half()
-	case 22371:
-		a.quarter()
 	case 29829:
 		if !a.frameMode5 {
 			a.quarter()
@@ -318,135 +440,90 @@ func (a *APU) Step(bus SampleBus) {
 			if !a.frameIRQOff {
 				a.FrameIRQ = true
 			}
-			a.frameCycle = 0
 		}
-	case 37281:
-		a.quarter()
-		a.half()
+	default:
 		a.frameCycle = 0
 	}
+}
 
-	// timers
-	odd := a.frameCycle&1 == 0
-	if odd {
-		for i := range a.Pulse {
-			p := &a.Pulse[i]
-			if p.timer == 0 {
-				p.timer = p.period
-				p.step = (p.step + 1) & 7
-			} else {
-				p.timer--
-			}
-		}
-		n := &a.Noise
-		if n.timer == 0 {
-			n.timer = n.period
-			bit := uint16(1)
-			if n.mode {
-				bit = 6
-			}
-			fb := (n.lfsr ^ n.lfsr>>bit) & 1
-			n.lfsr = n.lfsr>>1 | fb<<14
-		} else {
-			n.timer--
-		}
-		d := &a.DMC
-		if d.timer == 0 {
-			d.timer = d.rate/2 - 1
-			a.dmcClock(bus)
-		} else {
-			d.timer--
-		}
-	}
-	t := &a.Tri
-	if t.timer == 0 {
-		t.timer = t.period
-		if t.length > 0 && t.linear > 0 && t.period > 1 {
-			t.step = (t.step + 1) & 31
-		}
-	} else {
-		t.timer--
-	}
+func (t *Triangle) running() bool { return t.length > 0 && t.linear > 0 && t.period > 1 }
 
-	// mix
-	var p1, p2 float64
+func (n *Noise) clock() {
+	bit := uint16(1)
+	if n.mode {
+		bit = 6
+	}
+	fb := (n.lfsr ^ n.lfsr>>bit) & 1
+	n.lfsr = n.lfsr>>1 | fb<<14
+}
+
+// mix is the output for the channels' levels now (0 to 1).
+func (a *APU) mix() float64 {
+	pulses := 0
 	for i := range a.Pulse {
 		p := &a.Pulse[i]
-		if p.length > 0 && !p.muted(p.sweepTarget()) && dutyTable[p.duty][p.step] != 0 {
-			if i == 0 {
-				p1 = float64(p.env.out())
-			} else {
-				p2 = float64(p.env.out())
-			}
+		if p.length > 0 && dutyTable[p.duty][p.step] != 0 && !p.muted(p.sweepTarget()) {
+			pulses += int(p.env.out())
 		}
 	}
-	tr := float64(triTable[t.step])
-	var no float64
+	no := 0
 	if a.Noise.length > 0 && a.Noise.lfsr&1 == 0 {
-		no = float64(a.Noise.env.out())
+		no = int(a.Noise.env.out())
 	}
-	dm := float64(a.DMC.level)
-	var out float64
-	if p1+p2 > 0 {
-		out = 95.88 / (8128/(p1+p2) + 100)
-	}
-	if s := tr/8227 + no/12241 + dm/22638; s > 0 {
-		out += 159.79 / (1/s + 100)
-	}
-	a.acc += out
-	a.accN++
-	a.frac += AudioRate
-	if a.frac >= CPUHz {
-		a.frac -= CPUHz
-		v := a.acc / float64(a.accN)
-		a.acc, a.accN = 0, 0
-		// a gentle high-pass takes away the DC (about 37 Hz)
-		a.hp = 0.993 * (a.hp + v - a.hpIn)
-		a.hpIn = v
-		s := a.hp * 40000
-		if s > 32767 {
-			s = 32767
-		} else if s < -32768 {
-			s = -32768
+	return pulseMix[pulses] + tndMix[int(triTable[a.Tri.step])<<11|no<<7|int(a.DMC.level)]
+}
+
+// The mixer is two resistor networks: the pulses, and the other three.
+var (
+	pulseMix [31]float64
+	tndMix   [16 << 11]float64
+)
+
+func init() {
+	for i := range pulseMix {
+		if i > 0 {
+			pulseMix[i] = 95.88 / (8128/float64(i) + 100)
 		}
-		a.samples = append(a.samples, int16(s))
+	}
+	for i := range tndMix {
+		if s := float64(i>>11)/8227 + float64(i>>7&15)/12241 + float64(i&127)/22638; s > 0 {
+			tndMix[i] = 159.79 / (1/s + 100)
+		}
 	}
 }
 
 // TakeSamples is the sound since the last call, 32 kHz; it is good until
-// the next Step.
+// the next one.
 func (a *APU) TakeSamples() []int16 {
-	s := a.samples
-	a.samples = a.samples[:0]
-	return s
+	a.samples = a.blip.take(a.samples[:0])
+	return a.samples
 }
 
+// dmcFill fetches the next byte of the sample when the buffer is empty.
+func (a *APU) dmcFill(bus SampleBus) {
+	d := &a.DMC
+	if d.bufFull || d.left == 0 {
+		return
+	}
+	d.buf = bus.ReadSample(d.cur)
+	d.bufFull = true
+	d.cur++
+	if d.cur == 0 {
+		d.cur = 0x8000
+	}
+	d.left--
+	if d.left == 0 {
+		if d.loop {
+			d.cur, d.left = d.addr, d.length
+		} else if d.irqOn {
+			d.IRQ = true
+		}
+	}
+}
+
+// dmcClock plays the sample's next bit.
 func (a *APU) dmcClock(bus SampleBus) {
 	d := &a.DMC
-	if !d.bufFull && d.left > 0 {
-		d.buf = bus.ReadSample(d.cur)
-		d.bufFull = true
-		d.cur++
-		if d.cur == 0 {
-			d.cur = 0x8000
-		}
-		d.left--
-		if d.left == 0 {
-			if d.loop {
-				d.cur, d.left = d.addr, d.length
-			} else if d.irqOn {
-				d.IRQ = true
-			}
-		}
-	}
-	if d.bits == 0 {
-		d.bits = 8
-		if d.bufFull {
-			d.shift, d.bufFull, d.silence = d.buf, false, false
-		} else {
-			d.silence = true
-		}
-	}
 	if !d.silence {
 		if d.shift&1 != 0 {
 			if d.level <= 125 {
@@ -458,4 +535,13 @@ func (a *APU) dmcClock(bus SampleBus) {
 		d.shift >>= 1
 	}
 	d.bits--
+	if d.bits == 0 {
+		d.bits = 8
+		if d.bufFull {
+			d.shift, d.bufFull, d.silence = d.buf, false, false
+			a.dmcFill(bus)
+		} else {
+			d.silence = true
+		}
+	}
 }
