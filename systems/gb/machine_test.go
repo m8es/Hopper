@@ -3,6 +3,7 @@ package gb
 import (
 	"bytes"
 	"testing"
+	"time"
 )
 
 // cart makes a cartridge that runs a program at 0150; at places bytes
@@ -269,5 +270,27 @@ func TestState(t *testing.T) {
 	}
 	if m.ReadState(bytes.NewReader(saved[:100])) == nil {
 		t.Error("half a state was read")
+	}
+}
+
+// A program that keeps switching the screen off never ends a picture, but
+// RunFrame has to come back.
+func TestNoPictureEverEnds(t *testing.T) {
+	m := cart(t, true, 0, []byte{
+		0xAF,       // XOR A
+		0xE0, 0x40, // LDH (LCDC),A
+		0x3E, 0x91, // LD A,91
+		0xE0, 0x40, // LDH (LCDC),A
+		0x18, 0xF7, // JR to the beginning
+	}, nil)
+	done := make(chan bool)
+	go func() {
+		m.RunFrame()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunFrame never returned")
 	}
 }
