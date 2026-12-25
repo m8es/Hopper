@@ -562,6 +562,9 @@ func cartSystem(p string) string {
 	case ".gbc":
 		return "GBC"
 	}
+	if emu.GBACartOK(p) {
+		return "GBA"
+	}
 	if ext != ".bin" && ext != ".zip" {
 		return ""
 	}

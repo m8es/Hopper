@@ -15,7 +15,7 @@ import (
 // and the sound not yet taken are left out). A state is for the build
 // that wrote it and the same cartridge.
 
-const stateMagic = "HOPPER-NES-1"
+const stateMagic = "HOPPER-NES-2"
 
 // WriteState writes the machine's state.
 func (m *Machine) WriteState(w io.Writer) error {
