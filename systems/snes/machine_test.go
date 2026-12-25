@@ -214,3 +214,49 @@ func TestMirror(t *testing.T) {
 		t.Errorf("bank 40 shows bank %02x, want 00", got)
 	}
 }
+
+// TestSA1Rests: an SA-1 that rests while it waits for the console wakes at
+// the very clock, in the very state, that going round and round takes it to.
+func TestSA1Rests(t *testing.T) {
+	rom := testROM([]byte{0x80, 0xFE}) // the console does nothing
+	rom[0x7FD5], rom[0x7FD6] = 0x23, 0x35
+	// loop: LDA $10; CMP $11; BEQ loop; STA $11; INC $12; BRA loop
+	copy(rom[0x100:], []byte{0xA5, 0x10, 0xC5, 0x11, 0xF0, 0xFA, 0x85, 0x11, 0xE6, 0x12, 0x80, 0xF4})
+	start := func() *sa1 {
+		m, err := New(rom)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.sa1 == nil {
+			t.Fatal("no SA-1")
+		}
+		for a, v := range map[uint16]byte{0x2203: 0x00, 0x2204: 0x81, 0x2229: 0xFF, 0x222A: 0xFF} {
+			m.sa1.writeReg(a, v)
+		}
+		m.sa1.snesWrite(0, 0x2200, 0)
+		return m.sa1
+	}
+	rests, turns := start(), start()
+	rested := false
+	now := uint64(0)
+	for i, d := range []uint64{5000, 1, 7, 12345, 3, 100, 50001} {
+		now += d
+		rests.runTo(now)
+		for turns.clock < now {
+			turns.step()
+		}
+		rested = rested || rests.resting
+		for _, s := range []*sa1{rests, turns} {
+			s.snesWrite(0, 0x3010, byte(i+1))
+		}
+		if rests.clock != turns.clock || rests.cpu.PC != turns.cpu.PC || rests.iram != turns.iram {
+			t.Fatalf("at %d: clock %d, PC %X; without rest %d, %X", now, rests.clock, rests.cpu.PC, turns.clock, turns.cpu.PC)
+		}
+	}
+	if !rested {
+		t.Error("it never rested")
+	}
+	if turns.iram[0x12] < 3 {
+		t.Errorf("it saw %d changes", turns.iram[0x12])
+	}
+}
