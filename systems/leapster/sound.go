@@ -8,12 +8,20 @@ import (
 
 // The sound processor has 8 voices, driven through a command byte at
 // 0x01802070; it reports in a halfword at 0x01802078: the low byte has a
-// bit for each voice still playing, bits 8-9 are set while a command is
-// being taken. It answers a command with interrupt 29 (bit 18 of the
+// bit for each voice still playing (voices 1-7 are bits 0-6 and voice 0
+// is bit 7, by the BaseROM's table at 0x4008F748), bits 8-9 are set while
+// a command is being taken. It answers a command with interrupt 29 (bit 18 of the
 // pending register) and the end of a voice with interrupt 21 (bit 16).
 //
-// Commands: 0x80|n starts voice n, 0x10|n and 0x40|n stop it; others are
-// taken without effect here.
+// Commands, by what the BaseROM's music uses them for:
+//
+//	0x80|n  start voice n
+//	0x40|n  stop it at once (before its voice is given to another note)
+//	0x10|n  let the note go: it fades and ends
+//	0x20|n  hold it: silent and not playing, until
+//	0x08|n  it goes on from there
+//
+// Others are taken without effect here.
 //
 // Voice n's registers:
 //
@@ -26,17 +34,19 @@ import (
 //	0x0180415C+4n       voices 0-4: the note's pitch (0x8000 plays the
 //	                    sample at 8 kHz; equal-tempered ratios such as
 //	                    0x8000·2^(4/12) = 0xA145)
-//	0x01804184+4n       voices 0-4: how long the note sounds, in ms
-//	                    (0x7FFF: until stopped); the music writes the
-//	                    same value to 0x01804170+4n
+//	0x01804184+4n       how fast the sound fades when let go (0x7FFF: at
+//	                    once), a figure of the instrument, not of the
+//	                    note; the music writes the same to 0x01804170+4n.
+//	                    Its unit is a guess: that much of the level each ms
+//	0x018041E8+4n       the volume to go on with after a hold
 //
 // The music works a note's pitch out from its frequency and a figure in
 // each instrument record (0x8000 over the sample's own pitch when played
 // at 8 kHz). A note loops from its loop point (the BaseROM's instrument
-// records all give one; one-shot sounds loop over their last byte) for
-// its length, then ends, clearing its playing bit with interrupt 21: the
-// music waits on that bit before going on. A note with no length reports
-// its end after one pass through its sample and sounds on until stopped.
+// records all give one; one-shot sounds loop over their last byte) until
+// it is let go or stopped. When a voice is needed again the music stops it
+// and waits for its playing bit to clear: with the bits in another order
+// it waited on some other voice, and every game stood still for a moment.
 //
 // Voices 0-4 play the BaseROM's instruments for the music (8-bit A-law,
 // looping from the loop address); voices 5-7 play sound effects and
@@ -44,8 +54,12 @@ import (
 // (a sub-band or CELP coder: it starts with a type, 0 or 1, and a mask
 // of bands), which is not decoded yet: it is timed but silent.
 const (
-	sndCmd     = 0x01802070
-	sndStatus  = 0x01802078
+	sndCmd      = 0x01802070
+	sndStatus   = 0x01802078
+	volumeRight = 0x018041A4
+	volumeKept  = 0x018041E8
+	fadeRate    = 0x01804184
+
 	sndCmdIRQ  = 29
 	sndDoneIRQ = 21
 
@@ -65,10 +79,20 @@ type voice struct {
 	step      uint64 // position advance per output sample (16.16 bytes)
 	n         int
 	endAt     uint64 // cycle at which a voice that does not loop ends
-	timed     bool   // a music note that ends at endAt
+	held      bool   // stopped for a while: silent, not reported playing
+	left      uint64 // cycles from there to endAt
+	level     uint32 // how loud it is while fading, against fullLevel
+	fade      uint32 // how much the level falls each output sample (0: not fading)
 	clip      uint32 // speech: where its stream starts
 	pcm       []int16
 }
+
+// fullLevel is the level of a voice that isn't fading: the fade register's
+// 0x8000, by the output samples in a millisecond.
+const fullLevel = 0x8000 * SampleRate / 1000
+
+// playing is voice n's bit in the status register.
+func playing(n int) uint32 { return 1 << ((n + 7) & 7) }
 
 type sound struct {
 	cmdAt uint64 // cycle at which the pending command is taken (0: none)
@@ -88,16 +112,49 @@ func (m *Machine) soundCommand(cmd uint32) {
 	switch {
 	case cmd&0x80 != 0:
 		m.startVoice(n)
-	case cmd&0xF0 == 0x10, cmd&0xF0 == 0x40:
-		switch {
-		case !m.snd.v[n].on:
-		case *m.reg(sndStatus)&(1<<n) == 0: // already reported ended
-			m.snd.v[n].on = false
-		default:
+	case cmd&0xF0 == 0x40:
+		if m.snd.v[n].on {
 			m.endVoice(n)
+		}
+	case cmd&0xF0 == 0x10:
+		m.releaseVoice(n)
+	case cmd&0xF0 == 0x20:
+		if v := &m.snd.v[n]; v.on && !v.held {
+			v.held = true
+			if v.endAt != 0 {
+				v.left, v.endAt = v.endAt-min(now, v.endAt), 0
+			}
+			*m.reg(volumeKept + 4*uint32(n)) = *m.reg(volumeRight + 4*uint32(n))
+			m.reportEnd(n)
+		}
+	case cmd&0xF8 == 0x08:
+		if v := &m.snd.v[n]; v.on && v.held {
+			v.held = false
+			if v.left != 0 {
+				v.endAt, v.left = now+v.left, 0
+			}
+			*m.reg(sndStatus) |= playing(n)
 		}
 	}
 	m.planSound()
+}
+
+// releaseVoice lets voice n's note go: it fades, then ends.
+func (m *Machine) releaseVoice(n int) {
+	v := &m.snd.v[n]
+	if !v.on || v.fade != 0 {
+		return
+	}
+	rate := *m.reg(fadeRate + 4*uint32(n)) & 0xFFFF
+	if rate == 0 || rate >= 0x7FFF {
+		m.endVoice(n)
+		return
+	}
+	v.level, v.fade = fullLevel, rate
+	at := m.CPU.Cycles + uint64(fullLevel/rate+1)*(CPUHz/SampleRate)
+	if v.endAt == 0 || at < v.endAt {
+		v.endAt = at
+	}
 }
 
 func (m *Machine) startVoice(n int) {
@@ -118,11 +175,6 @@ func (m *Machine) startVoice(n int) {
 			ratio = 0x8000
 		}
 		v.step = ratio * 8000 << 16 / 0x8000 / SampleRate
-		// how long the note sounds, in milliseconds (0x7FFF: until stopped)
-		if d := uint64(r(0x01804184 + 4*uint32(n))); d != 0 && d < 0x7FFF {
-			v.endAt = m.CPU.Cycles + d*CPUHz/1000
-			v.timed = true
-		}
 	} else {
 		v.end = r(0x01804104+8*uint32(n))<<16 | r(0x01804108+8*uint32(n))
 		v.step = 8000 << 16 / SampleRate
@@ -142,14 +194,12 @@ func (m *Machine) startVoice(n int) {
 	if v.end <= start && !v.celp {
 		v.end = start + 1
 	}
-	if !v.celp && !(v.timed && v.looping) { // the end of the first pass through the sample
+	if !v.celp && !v.looping { // it ends with its sample
 		samples := uint64(v.end-start) << 16 / max(v.step, 1)
-		if at := m.CPU.Cycles + samples*(CPUHz/SampleRate); v.endAt == 0 || at < v.endAt {
-			v.endAt = at
-		}
+		v.endAt = m.CPU.Cycles + samples*(CPUHz/SampleRate)
 	}
 	m.snd.v[n] = v
-	*m.reg(sndStatus) |= 1 << n
+	*m.reg(sndStatus) |= playing(n)
 }
 
 // speechGain is the speech's level against the A-law sounds.
@@ -269,7 +319,7 @@ func (m *Machine) endVoice(n int) {
 
 // reportEnd clears voice n's playing bit and raises the voice interrupt.
 func (m *Machine) reportEnd(n int) {
-	*m.reg(sndStatus) &^= 1 << n
+	*m.reg(sndStatus) &^= playing(n)
 	*m.reg(blk80) |= 1 << 16
 	m.CPU.Raise(sndDoneIRQ, true)
 }
@@ -294,13 +344,6 @@ func (m *Machine) updateSound() {
 	}
 	for n, v := range m.snd.v {
 		if v.on && v.endAt != 0 && now >= v.endAt {
-			if v.looping && !v.timed {
-				// a looping note goes on sounding until it is
-				// stopped, but reports the end of its first pass
-				m.snd.v[n].endAt = 0
-				m.reportEnd(n)
-				continue
-			}
 			m.endVoice(n)
 		}
 	}
@@ -325,15 +368,21 @@ func (m *Machine) mixTo(c uint64) {
 	var volL, volR [8]int32
 	for i := range m.snd.v {
 		volL[i] = int32(*m.reg(0x0180413C + 4*uint32(i)) & 0x7FFF)
-		volR[i] = int32(*m.reg(0x018041A4 + 4*uint32(i)) & 0x7FFF)
+		volR[i] = int32(*m.reg(volumeRight + 4*uint32(i)) & 0x7FFF)
 	}
 	var b [4]byte
 	for s := 0; s < n; s++ {
 		var l, r int32
 		for i := range m.snd.v {
 			v := &m.snd.v[i]
-			if !v.on {
+			if !v.on || v.held {
 				continue
+			}
+			vl, vr := volL[i], volR[i]
+			if v.fade != 0 {
+				vl = int32(uint64(vl) * uint64(v.level) / fullLevel)
+				vr = int32(uint64(vr) * uint64(v.level) / fullLevel)
+				v.level -= min(v.fade, v.level)
 			}
 			if v.celp {
 				i8k := int(v.pos >> 16)
@@ -344,8 +393,8 @@ func (m *Machine) mixTo(c uint64) {
 						x += int32(int64(int32(v.pcm[i8k+1])-x) * int64(v.pos&0xFFFF) >> 16)
 					}
 					x *= speechGain
-					l += x * volL[i] >> 15
-					r += x * volR[i] >> 15
+					l += x * vl >> 15
+					r += x * vr >> 15
 					v.pos += v.step
 				}
 				continue
@@ -370,8 +419,8 @@ func (m *Machine) mixTo(c uint64) {
 					x += int32(int64(alaw[m.Read8(nx)]-x) * f >> 16)
 				}
 			}
-			l += x * volL[i] >> 15
-			r += x * volR[i] >> 15
+			l += x * vl >> 15
+			r += x * vr >> 15
 			v.pos += v.step
 		}
 		binary.LittleEndian.PutUint16(b[:], uint16(clamp16(l)))
