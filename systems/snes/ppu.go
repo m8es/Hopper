@@ -71,14 +71,14 @@ func (p *PPU) write(r byte, v byte) {
 	case 0x01:
 		p.obsel = v
 	case 0x02:
-		p.oamaddr = p.oamaddr&0x200 | uint16(v)<<1
-		p.oamReload = p.oamaddr
+		p.oamReload = p.oamReload&0x200 | uint16(v)<<1 // what was written last, not where it has got to
+		p.oamaddr = p.oamReload
 	case 0x03:
-		p.oamaddr = p.oamaddr&0x1FE | uint16(v&1)<<9
+		p.oamReload = p.oamReload&0x1FE | uint16(v&1)<<9
 		p.oamPrio = v&0x80 != 0
-		p.oamReload = p.oamaddr
+		p.oamaddr = p.oamReload
 	case 0x04:
-		a := p.oamaddr % 544
+		a := oamAt(p.oamaddr)
 		if a >= 512 {
 			p.OAM[a] = v
 		} else if a&1 == 0 {
@@ -189,6 +189,15 @@ func (p *PPU) write(r byte, v byte) {
 	}
 }
 
+// oamAt is the byte of the OAM an address means: the high table repeats
+// from 0x220 on, it doesn't go round to the first sprites.
+func oamAt(a uint16) uint16 {
+	if a&0x200 != 0 {
+		return a & 0x21F
+	}
+	return a
+}
+
 func sext13(v uint16) int16 { return int16(v<<3) >> 3 }
 
 func (p *PPU) read(r byte, open byte) byte {
@@ -213,7 +222,7 @@ func (p *PPU) read2(r byte, open byte) byte {
 	case 0x36:
 		return byte(p.mpy >> 16)
 	case 0x38:
-		a := p.oamaddr % 544
+		a := oamAt(p.oamaddr)
 		v := p.OAM[a]
 		p.oamaddr = (p.oamaddr + 1) & 0x3FF
 		return v
