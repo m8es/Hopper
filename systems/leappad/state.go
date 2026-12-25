@@ -72,7 +72,7 @@ func copyFrom(cart []byte, geom PenGeom, st *State) *Machine {
 	if c.RestoreState(st) != nil {
 		return nil
 	}
-	c.snd.Mute = true
+	c.snd.unheard = true
 	return c
 }
 
@@ -98,6 +98,12 @@ func (m *Machine) RestoreState(s *State) error {
 	if len(s.XRAM) != len(m.XRAM) || len(s.EE.Data) != len(m.EE.Data) {
 		return errors.New("the save state is damaged")
 	}
+	m.put(s)
+	return nil
+}
+
+// put puts back a state known to be this cartridge's.
+func (m *Machine) put(s *State) {
 	m.CPU.Restore(s.CPU)
 	copy(m.XRAM[:], s.XRAM)
 	m.Bank, m.Reg = s.Bank, s.Reg
@@ -115,7 +121,6 @@ func (m *Machine) RestoreState(s *State) error {
 	m.penSeen = s.PenSeen
 	m.Spread, m.sinceX = s.Spread, 1<<20
 	m.PenDown = false
-	return nil
 }
 
 // WriteTo writes the state, compressed.

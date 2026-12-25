@@ -27,10 +27,11 @@ var (
 )
 
 var (
-	bodyOnce sync.Once
-	bodyImg  *image.RGBA // the console without a book
-	bodyLit  *image.RGBA // the speaker area, lit (while the book speaks)
-	bodyLitR image.Rectangle
+	bodyOnce   sync.Once
+	bodyImg    *image.RGBA // the console without a book
+	bodyLit    *image.RGBA // the speaker area, lit (while the book speaks)
+	bodyLitR   image.Rectangle
+	bodyGroove *image.RGBA // the groove without its pen (while the pen is in use)
 )
 
 func padBody() (*image.RGBA, *image.RGBA, image.Rectangle) {
@@ -175,6 +176,8 @@ func drawPadBody() *image.RGBA {
 	shape(dst, boxOf(gx-30, 360, gx+30, 1060, 4), 2, rrect(gx-27, 366, gx+27, 1054, 27), func(x, y, d float64) ([3]float64, float64) {
 		return scale3(padBlueBot, 0.80-0.15*math.Max(0, 1+d/10)), 1
 	})
+	bodyGroove = image.NewRGBA(image.Rect(int(gx)-30, 340, padW-50, 1060))
+	draw.Draw(bodyGroove, bodyGroove.Rect, dst, bodyGroove.Rect.Min, draw.Src)
 	drawRestingPen(dst, gx)
 	// power button
 	shape(dst, all, 1.5, circle(padPower.x, padPower.y+3, padPower.r+6), flat(scale3(padBlueRim, 1.1)))
