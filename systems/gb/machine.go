@@ -16,6 +16,10 @@ const (
 	frameLines  = 154
 	frameClocks = lineClocks * frameLines
 
+	// A game that has lost its way may switch the screen on and off for ever,
+	// and then no picture ever ends. RunFrame returns after this time anyway.
+	longestFrame = 4 * frameClocks
+
 	Width, Height = 160, 144
 )
 
@@ -209,7 +213,7 @@ func (m *Machine) events() {
 func (m *Machine) RunFrame() {
 	m.press()
 	m.VBlanked = false
-	for !m.VBlanked {
+	for end := m.Clock + longestFrame; !m.VBlanked && m.Clock < end; {
 		m.step()
 	}
 	m.apuSync()
