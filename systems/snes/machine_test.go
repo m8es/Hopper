@@ -117,3 +117,76 @@ func TestHDMALateStart(t *testing.T) {
 		t.Errorf("$212C by line % x, want % x", got, want)
 	}
 }
+
+// TestFrameLength: a frame takes as long as the console's, whatever the
+// program is doing, a DMA longer than many lines too, and so does its sound.
+func TestFrameLength(t *testing.T) {
+	for name, prog := range map[string][]byte{
+		"loop": {0xE6, 0x10, 0x80, 0xFC}, // INC $10; BRA
+		// LDA #$80; STA $4301; again: LDA #1; STA $420B; BRA again: 64 KB to WRAM each time
+		"DMA": {0xA9, 0x80, 0x8D, 0x01, 0x43, 0xA9, 0x01, 0x8D, 0x0B, 0x42, 0x80, 0xF9},
+	} {
+		m, err := New(testROM(prog))
+		if err != nil {
+			t.Fatal(err)
+		}
+		const frames = 60
+		sound := 0
+		for range frames {
+			m.RunFrame()
+			sound += len(m.TakeAudio()) / 4
+		}
+		if want := frames * linesPerFrame * lineClocks * AudioRate / MasterHz; sound < want-20 || name == "loop" && sound > want+20 {
+			t.Errorf("%s: %d sound samples in %d frames, want about %d", name, sound, frames, want)
+		}
+		if want := uint64(frames * linesPerFrame * lineClocks); m.lineStart != want {
+			t.Errorf("%s: the frames took %d clocks, want %d", name, m.lineStart, want)
+		}
+	}
+}
+
+// TestRefresh: the program has all of a line but the refresh of work RAM.
+func TestRefresh(t *testing.T) {
+	// loop: INC $10; BNE loop; INC $11; BRA loop
+	m, err := New(testROM([]byte{0xE6, 0x10, 0xD0, 0xFC, 0xE6, 0x11, 0x80, 0xF8}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const frames, round = 10, 60 // clocks of INC (38) and BNE (22)
+	for range frames {
+		m.RunFrame()
+	}
+	got := (int(m.WRAM[0x10]) | int(m.WRAM[0x11])<<8) * round
+	all := frames * linesPerFrame * lineClocks
+	if want := all - frames*linesPerFrame*refreshClocks; got > want || got < want*99/100 {
+		t.Errorf("the program ran for %d of %d clocks, want about %d", got, all, want)
+	}
+}
+
+// A cartridge of 1.5 MB is a chip of 1 MB and one of 512 KB: past the end
+// the small one repeats, and after 2 MB all of it does.
+func TestMirror(t *testing.T) {
+	const kb = 1 << 10
+	for _, c := range []struct{ at, size, want uint32 }{
+		{100, 1536 * kb, 100},
+		{1536*kb + 5, 1536 * kb, 1024*kb + 5},
+		{2048*kb + 5, 1536 * kb, 5},
+		{3584*kb + 5, 1536 * kb, 1024*kb + 5},
+		{2048*kb + 7, 1024 * kb, 7},
+		{3*1024*kb + 9, 3 * 1024 * kb, 2048*kb + 9},
+		{1280*kb + 3, 1280 * kb, 1024*kb + 3},
+		{70, 64, 6},
+	} {
+		if got := mirror(c.at, c.size); got != c.want {
+			t.Errorf("mirror(%#x, %#x) = %#x, want %#x", c.at, c.size, got, c.want)
+		}
+	}
+	rom := make([]byte, 1536*kb)
+	for i := 0; i < len(rom); i += 0x8000 {
+		rom[i] = byte(i >> 15)
+	}
+	m := &Machine{Cart: &Cart{ROM: rom}}
+	if got := m.rom(0x40, 0x8000); got != 0 {
+		t.Errorf("bank 40 shows bank %02x, want 00", got)
+	}
+}
