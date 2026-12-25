@@ -228,7 +228,9 @@ func (b *Board) writePRG(a uint16, v byte) {
 	case 2:
 		b.setPRG16(0, int(v))
 	case 3:
-		b.setCHR(0, 8, int(v))
+		// The ROM answers on the same bus as the write, and a low bit wins
+		// (Cybernoid counts on it).
+		b.setCHR(0, 8, int(v&b.PRG[b.prgMap[a>>13&3]+int(a&0x1FFF)]))
 	case 206: // MMC3's bank registers and nothing else
 		if a < 0xA000 {
 			b.mmc3Write(a, v&0x3F)
