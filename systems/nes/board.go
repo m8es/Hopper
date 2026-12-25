@@ -8,8 +8,11 @@ type Board struct {
 	PRG    []byte `state:"-"`
 	CHR    []byte // ROM (kept out of states unless it is RAM, see state.go)
 	CHRRAM bool
-	WRAM   [0x2000]byte // $6000-$7FFF
-	Kept   bool         // a battery keeps WRAM
+	WRAM   []byte // work RAM, seen through the window at $6000-$7FFF
+	wram   int    // the 8 KB of it seen there
+	at     uint64 // CPU cycle of the write under way
+	last   uint64 // MMC1: cycle of the last write to its port
+	Kept   bool   // a battery keeps WRAM
 	Number int
 
 	prgMap [4]int // offsets into PRG
@@ -43,12 +46,14 @@ type Board struct {
 	wramBank  int
 
 	// MMC5
-	m5       [0x40]byte  // $5100-$513F as written ($513E: the IRQ's line, $513F: IRQ enable)
-	exram    [0x400]byte // $5C00-$5FFF
-	chrMapB  [8]int      // the background's CHR banks with 8x16 sprites
-	prgIsRAM [4]bool     // windows showing work RAM
-	m5Line   byte        // scanline counter
-	m5In     bool        // in frame
+	m5       [0x40]byte   // $5100-$513F as written ($513E: the IRQ's line, $513F: IRQ enable)
+	exram    [0x400]byte  // $5C00-$5FFF
+	exram2   [0x2000]byte // TQROM's character RAM
+	chrMapB  [8]int       // the background's CHR banks with 8x16 sprites
+	prgIsRAM [4]bool      // windows showing work RAM
+	ramMap   [4]int       // and where in it
+	m5Line   byte         // scanline counter
+	m5In     bool         // in frame
 	m5Mul    [2]byte
 	BigSpr   bool `state:"-"` // the PPU's 8x16 sprites (set by the PPU)
 	SprFetch bool `state:"-"` // the PPU is fetching sprites (set by the PPU)
@@ -62,16 +67,31 @@ var Supported = map[int]string{
 	0: "NROM", 1: "MMC1", 2: "UxROM", 3: "CNROM", 4: "MMC3", 7: "AxROM",
 	9: "MMC2", 10: "MMC4", 11: "Color Dreams", 34: "BNROM", 66: "GxROM", 71: "Camerica",
 	33: "Taito TC0190", 69: "Sunsoft FME-7", 75: "VRC1", 79: "NINA-003/006", 87: "Jaleco J87",
-	5: "MMC5", 64: "Tengen RAMBO-1", 113: "NINA-006 (HES)", 118: "TxSROM", 152: "Bandai 152", 184: "Sunsoft-1", 232: "Camerica Quattro",
+	5: "MMC5", 64: "Tengen RAMBO-1", 113: "NINA-006 (HES)", 118: "TxSROM", 119: "TQROM", 13: "CPROM", 47: "NES-QJ", 68: "Sunsoft-4", 206: "Namco 118", 152: "Bandai 152", 184: "Sunsoft-1", 232: "Camerica Quattro",
 }
 
 func newBoard(c *Cart) *Board {
-	b := &Board{PRG: c.PRG, CHR: c.CHR, CHRRAM: c.CHRRAM, Kept: c.Battery, Number: c.Mapper, mirror: c.Mirror, fixed: c.Mirror}
+	b := &Board{PRG: c.PRG, CHR: c.CHR, CHRRAM: c.CHRRAM, Kept: c.Battery, Number: c.Mapper, mirror: c.Mirror, fixed: c.Mirror, WRAM: make([]byte, workRAM(c))}
 	if c.Trainer != nil {
 		copy(b.WRAM[0x1000:], c.Trainer)
 	}
+	if c.Mapper == 13 {
+		b.CHR = make([]byte, 0x4000)
+	}
 	b.reset()
 	return b
+}
+
+// workRAM is how much work RAM a cartridge gets. The files don't say, so it
+// is the most its board can have.
+func workRAM(c *Cart) int {
+	switch {
+	case c.Mapper == 1 && c.CHRRAM:
+		return 32 << 10
+	case c.Mapper == 5:
+		return 64 << 10
+	}
+	return 8 << 10
 }
 
 func (b *Board) prgBanks8() int { return len(b.PRG) / 0x2000 }
@@ -142,6 +162,9 @@ func (b *Board) reset() {
 		b.m5[0x00] = 3
 		b.m5[0x17] = 0xFF
 		b.mmc5PRG()
+	case 47, 119, 206:
+		b.mmc3R = [8]byte{0, 2, 4, 5, 6, 7, 0, 1}
+		b.mmc3Update(0)
 	case 118:
 		b.mmc3R = [8]byte{0, 2, 4, 5, 6, 7, 0, 1}
 		b.mmc3Update(0)
@@ -163,13 +186,13 @@ func (b *Board) Mirroring() int { return b.mirror }
 // readPRG reads $6000-$FFFF.
 func (b *Board) readPRG(a uint16) byte {
 	if a >= 0x8000 && b.prgIsRAM[a>>13&3] {
-		return b.WRAM[a&0x1FFF]
+		return b.WRAM[b.ramMap[a>>13&3]+int(a&0x1FFF)]
 	}
 	if a < 0x8000 {
 		if b.wramIsROM {
 			return b.PRG[b.wramBank+int(a&0x1FFF)]
 		}
-		return b.WRAM[a&0x1FFF]
+		return b.WRAM[b.wram+int(a&0x1FFF)]
 	}
 	w := int(a>>13) & 3
 	return b.PRG[b.prgMap[w]+int(a&0x1FFF)]
@@ -178,6 +201,10 @@ func (b *Board) readPRG(a uint16) byte {
 func (b *Board) writePRG(a uint16, v byte) {
 	if a < 0x8000 {
 		switch b.Number {
+		case 47: // two games, a half of the chips each
+			b.reg[7] = v & 1
+			b.mmc3Update(-1)
+			return
 		case 87:
 			b.setCHR(0, 8, int(v&1)<<1|int(v>>1&1))
 			return
@@ -187,12 +214,12 @@ func (b *Board) writePRG(a uint16, v byte) {
 			return
 		}
 		if !b.wramIsROM {
-			b.WRAM[a&0x1FFF] = v
+			b.WRAM[b.wram+int(a&0x1FFF)] = v
 		}
 		return
 	}
 	if b.prgIsRAM[a>>13&3] {
-		b.WRAM[a&0x1FFF] = v
+		b.WRAM[b.ramMap[a>>13&3]+int(a&0x1FFF)] = v
 		return
 	}
 	switch b.Number {
@@ -201,8 +228,18 @@ func (b *Board) writePRG(a uint16, v byte) {
 	case 2:
 		b.setPRG16(0, int(v))
 	case 3:
-		b.setCHR(0, 8, int(v))
-	case 4, 118:
+		// The ROM answers on the same bus as the write, and a low bit wins
+		// (Cybernoid counts on it).
+		b.setCHR(0, 8, int(v&b.PRG[b.prgMap[a>>13&3]+int(a&0x1FFF)]))
+	case 206: // MMC3's bank registers and nothing else
+		if a < 0xA000 {
+			b.mmc3Write(a, v&0x3F)
+		}
+	case 13: // 16 KB of character RAM, the upper window's bank chosen
+		b.setCHR(4, 4, int(v&3))
+	case 68:
+		b.sunsoft4Write(a, v)
+	case 4, 47, 118, 119:
 		b.mmc3Write(a, v)
 	case 64:
 		b.ramboWrite(a, v)
@@ -260,6 +297,11 @@ func (b *Board) readCHR(a uint16) byte {
 	if b.Number == 5 && b.BigSpr && !b.SprFetch {
 		return b.CHR[b.chrMapB[a>>10&7]+int(a&0x3FF)]
 	}
+	if b.Number == 119 {
+		if n := b.tqBank(a); n&0x40 != 0 {
+			return b.exram2[int(n&7)<<10|int(a&0x3FF)]
+		}
+	}
 	v := b.CHR[b.chrMap[a>>10&7]+int(a&0x3FF)]
 	if b.Number == 9 || b.Number == 10 {
 		b.mmc2Latch(a)
@@ -268,14 +310,39 @@ func (b *Board) readCHR(a uint16) byte {
 }
 
 func (b *Board) writeCHR(a uint16, v byte) {
+	if b.Number == 119 {
+		if n := b.tqBank(a); n&0x40 != 0 {
+			b.exram2[int(n&7)<<10|int(a&0x3FF)] = v
+		}
+		return
+	}
 	if b.CHRRAM {
 		b.CHR[b.chrMap[a>>10&7]+int(a&0x3FF)] = v
 	}
 }
 
+// tqBank is the 1 KB bank TQROM shows at a: bit 6 picks its RAM.
+func (b *Board) tqBank(a uint16) byte {
+	w := a >> 10 & 7
+	if b.reg[0]&0x80 != 0 {
+		w ^= 4
+	}
+	if w < 4 {
+		return b.mmc3R[w>>1]&^1 | byte(w&1)
+	}
+	return b.mmc3R[w-2]
+}
+
 // --- MMC1 ---
 
 func (b *Board) mmc1Write(a uint16, v byte) {
+	// the port misses the second of two writes in a row, which is what an
+	// INC or a DEC of it makes
+	again := b.at == b.last && b.at != 0
+	b.last = b.at
+	if again {
+		return
+	}
 	if v&0x80 != 0 {
 		b.shift, b.shiftN = 0, 0
 		b.reg[0] |= 0x0C
@@ -303,7 +370,10 @@ func (b *Board) mmc1Update() {
 	}
 	hi := 0
 	if len(b.PRG) > 256<<10 { // SUROM: the CHR register picks the 256 KB half
-		hi = int(b.reg[1]&0x10) << 0
+		hi = int(b.reg[1] & 0x10)
+	}
+	if b.CHRRAM { // SOROM and SXROM: it picks the work RAM's bank too
+		b.wram = int(b.reg[1]>>2&3) * 0x2000
 	}
 	bank := int(b.reg[3]&0x0F) | hi
 	switch ctl >> 2 & 3 {
@@ -379,6 +449,15 @@ func (b *Board) mmc3Update(_ int) {
 	}
 	b.setPRG8(1, int(r[7]))
 	b.setPRG8(3, -1)
+	if b.Number == 47 {
+		half := int(b.reg[7])
+		for i := range b.prgMap {
+			b.prgMap[i] = b.prgMap[i]&0x1FFFF | half<<17
+		}
+		for i := range b.chrMap {
+			b.chrMap[i] = b.chrMap[i]&0x1FFFF | half<<17
+		}
+	}
 	if b.Number == 118 { // the CHR banks' bit 7 picks each nametable page
 		b.mirror = MirrorMapped
 		if sel&0x80 == 0 {
@@ -389,10 +468,19 @@ func (b *Board) mmc3Update(_ int) {
 	}
 }
 
+// countsLines reports whether the board counts the picture's lines.
+func (b *Board) countsLines() bool {
+	switch b.Number {
+	case 4, 5, 47, 64, 118, 119:
+		return true
+	}
+	return false
+}
+
 // Scanline clocks MMC3's counter (the PPU calls it once a rendered line,
 // when the sprite fetches raise address line 12).
 func (b *Board) Scanline() {
-	if b.Number != 4 && b.Number != 118 && b.Number != 64 {
+	if b.Number == 5 || !b.countsLines() {
 		return
 	}
 	if b.irqCounter == 0 || b.irqReload {
@@ -479,6 +567,30 @@ func (b *Board) writeLow(a uint16, v byte) {
 	}
 }
 
+// --- Sunsoft-4 (68) ---
+
+func (b *Board) sunsoft4Write(a uint16, v byte) {
+	switch r := a >> 12 & 7; r {
+	case 0, 1, 2, 3:
+		b.setCHR(int(r)*2, 2, int(v))
+	case 4, 5:
+		b.reg[r-4] = v | 0x80
+	case 6:
+		b.reg[2] = v
+		b.mirror = [4]int{MirrorVertical, MirrorHorizontal, MirrorSingleA, MirrorSingleB}[v&3]
+	case 7:
+		b.setPRG16(0, int(v&15))
+	}
+}
+
+// ntROM is a nametable byte that comes from character ROM (Sunsoft-4).
+func (b *Board) ntROM(a uint16) (byte, bool) {
+	if b.Number != 68 || b.reg[2]&0x10 == 0 {
+		return 0, false
+	}
+	return b.CHR[(int(b.reg[b.ntPage(a)&1])<<10|int(a&0x3FF))%len(b.CHR)], true
+}
+
 // --- Taito TC0190 (33) ---
 
 func (b *Board) taitoWrite(a uint16, v byte) {
@@ -560,7 +672,7 @@ func (b *Board) fmeWrite(a uint16, v byte) {
 
 // Cycles runs the board's CPU-cycle counters (FME-7) for n cycles.
 func (b *Board) Cycles(n int) {
-	if b.Number != 69 || !b.fmeOn {
+	if b.Number != 69 || !b.fmeOn || n <= 0 {
 		return
 	}
 	if int(b.fmeCount) < n {
@@ -569,6 +681,14 @@ func (b *Board) Cycles(n int) {
 		}
 	}
 	b.fmeCount -= uint16(n)
+}
+
+// until is the number of cycles to the interrupt of a CPU-cycle counter.
+func (b *Board) until() int {
+	if b.Number != 69 || !b.fmeOn || !b.fmeIRQ {
+		return never
+	}
+	return int(b.fmeCount) + 1
 }
 
 // ntPage gives the nametable page (0-3) a PPU address uses.
@@ -631,7 +751,9 @@ func (b *Board) mmc5Write(a uint16, v byte) {
 		switch r := a - 0x5100; {
 		case r == 0x05:
 			b.mirror = MirrorMapped
-		case r == 0x00 || (r >= 0x13 && r <= 0x17):
+		case r == 0x13:
+			b.wram = int(v&7) * 0x2000
+		case r == 0x00 || (r >= 0x14 && r <= 0x17):
 			b.mmc5PRG()
 		case r == 0x01 || (r >= 0x20 && r <= 0x30):
 			b.mmc5CHR(int(r))
@@ -649,6 +771,7 @@ func (b *Board) mmc5PRG() {
 		for i := 0; i < size; i++ {
 			b.prgIsRAM[w+i] = bank&0x80 == 0 && w+i < 3
 			n := int(bank&0x7F)&^(size-1) + i
+			b.ramMap[w+i] = n & 7 * 0x2000
 			b.setPRG8(w+i, n)
 		}
 	}
