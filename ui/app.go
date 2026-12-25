@@ -12,6 +12,7 @@ import (
 
 	"leapemu/emu"
 	"leapemu/firmware"
+	"leapemu/systems/flash"
 )
 
 const Version = "0.39.0"
@@ -894,6 +895,15 @@ func (a *App) Launch(sysID, cart, title string) {
 		s.SetTurbo(a.Set.Turbo)
 		a.Sess = s
 		a.toast("NES: arrows the d-pad, X A, Z B, Enter Start, Shift Select; a controller plays as an NES pad")
+	case "flash":
+		s, err := emu.StartFlash(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart), float64(a.Set.HD))
+		if err != nil {
+			a.fail("starting the game", sys.Name+": "+err.Error())
+			return
+		}
+		s.SetTurbo(a.Set.Turbo)
+		a.Sess = s
+		a.toast("Flash: the mouse and the keyboard are the game's own; Ctrl+R starts it again")
 	case "snes":
 		s, err := emu.StartSNES(filepath.Join(a.Dir, "Storage", sys.Folder), filepath.Join(a.cartDirOf(sys), cart))
 		if err != nil {
@@ -1166,6 +1176,40 @@ func (a *App) PlayMouseDown(x, y int) {
 	}
 }
 
+// PlayRight is the right mouse button in the play window, which only Flash
+// games have a use for.
+func (a *App) PlayRight(x, y int, down bool) {
+	if a.Sess == nil || !a.Sess.IsFlash() || down && !a.onPicture(x, y) {
+		return
+	}
+	kind := emu.FlashUp
+	if down {
+		kind = emu.FlashDown
+	}
+	a.Sess.FlashInput(emu.FlashEvent{Kind: kind, Code: flash.Right})
+}
+
+// PlayWheel is the mouse wheel there; delta is positive when rolled away.
+func (a *App) PlayWheel(delta int) {
+	if a.Sess != nil && a.Sess.IsFlash() {
+		a.Sess.FlashInput(emu.FlashEvent{Kind: emu.FlashWheel, Y: 3 * float64(delta) / 120})
+	}
+}
+
+// PlayPointer is what the mouse pointer should be at x, y in the play window.
+func (a *App) PlayPointer(x, y int) flash.Pointer {
+	if a.Sess != nil && a.onPicture(x, y) {
+		if p, ok := a.Sess.FlashPointer(); ok {
+			return p
+		}
+	}
+	return flash.PointerArrow
+}
+
+func (a *App) onPicture(x, y int) bool {
+	return x >= a.scr.x && y >= a.scr.y && x < a.scr.x+a.scr.w && y < a.scr.y+a.scr.h
+}
+
 func (a *App) PlayMouseUp(x, y int) {
 	if a.tiltDrag {
 		a.tiltPadRelease()
@@ -1184,7 +1228,7 @@ func (a *App) PlayMouseMove(x, y int) {
 	}
 	if a.touching {
 		a.sendTouch(x, y, true)
-	} else if a.Sess != nil && (a.Sess.IsClick() || a.Sess.WantsPointer()) && x >= a.scr.x && y >= a.scr.y && x < a.scr.x+a.scr.w && y < a.scr.y+a.scr.h {
+	} else if a.Sess != nil && (a.Sess.IsClick() || a.Sess.WantsPointer() || a.Sess.IsFlash()) && x >= a.scr.x && y >= a.scr.y && x < a.scr.x+a.scr.w && y < a.scr.y+a.scr.h {
 		a.sendTouch(x, y, false) // a mouse, not a finger: the pointer follows without a press
 	}
 }
@@ -1212,6 +1256,9 @@ func (a *App) Click(x, y int) {
 func (a *App) PlayChar(r rune) {
 	if a.Sess != nil && a.PlayOpen && a.Sess.IOSEditing() {
 		a.Sess.IOSType(r)
+	}
+	if a.Sess != nil && a.PlayOpen && a.Sess.IsFlash() && r >= ' ' && r != 0x7f && !a.ctrlHeld {
+		a.Sess.FlashInput(emu.FlashEvent{Kind: emu.FlashText, Code: int(r)})
 	}
 }
 

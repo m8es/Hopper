@@ -4,7 +4,7 @@ A multi-console LeapFrog, VTech, Fisher-Price and Sega Toys emulator for Windows
 the **ClickStart**, the **MobiGo** and **MobiGo 2**, the **V.Reader**, the **Didj**, the **Leapster Explorer**,
 the Fisher-Price **iXL**, the **InnoTab 2**, the original **LeapPad** and **LittleTouch LeapPad**, the Sega
 **Advanced Pico Beena**, the **V.Smile**, **V.Smile Motion** and **V.Smile Baby**, JAKKS Pacific's **Plug & Play
-TV games** and **Telestory**, and LeapFrog's **iOS** story apps, with more systems planned.
+TV games** and **Telestory**, LeapFrog's **iOS** story apps and **Flash** games, with more systems planned.
 
 Hopper comes with **none of LeapFrog's software**: no firmware, BIOS or games. You supply your own, once, on
 Hopper's Set up page:
@@ -22,6 +22,7 @@ Hopper's Set up page:
   spread (png or jpg, margins included, named with the first page number, like "Pages 10-11.png") in a
   folder named after the cartridge next to it.
 - **V.Smile / V.Smile Motion / V.Smile Baby:** a dump of the console's system ROM (2 MB; 8 MB for the Baby).
+- **Flash:** nothing: games are .swf files, in Cartridges\Flash.
 - **Plug & Play and Telestory:** nothing: each game's or book's ROM holds all its software.
 - **Games:** your own cartridge dumps.
 
@@ -33,7 +34,7 @@ Hopper and replace only the program.
 
 ## Build
 
-Go 1.24 or later, standard library only. `tools/release.sh` builds `Hopper.exe`, its checksum and
+Go 1.24 or later. The one module used is wazero, which runs the Flash player; the rest is the standard library. `tools/release.sh` builds `Hopper.exe`, its checksum and
 `HopperSetup.exe` into `dist/`. See `BUILDING.md`.
 
 ## Making a release
@@ -63,6 +64,10 @@ source of the Ribbit emulator (github.com/MotifMixes/ribbit). No Ribbit code is 
 The iOS support draws Apple's system fonts with the Liberation fonts (Sans and Serif; SIL Open Font License
 1.1, copyright Google and Red Hat), embedded from systems/ios/fonts with their licence in
 systems/ios/fonts/LICENSE-Liberation.txt.
+
+Flash games are run by Ruffle (https://ruffle.rs, MIT or Apache-2.0), built to WebAssembly with a renderer of
+Hopper's own on tiny-skia (BSD-3-Clause), and run by wazero (https://wazero.io, Apache-2.0). Their licences are
+in systems/flash/LICENSES.txt.
 
 The original LeapPad's sound follows MAME's Leapster sound device (src/mame/leapfrog/leapster_a.cpp, BSD-3-Clause,
 copyright Alice Shelton and Peter Wilhelmsen): Hopper's LFC speech decoder is a Go translation of its decoder,

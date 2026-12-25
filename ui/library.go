@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -472,6 +473,11 @@ func (a *App) scanList(old map[string]*game, beenaJP bool) ([]*game, map[string]
 							return false
 						}
 						g.readable = true
+					} else if sys.ID == "flash" {
+						if !emu.FlashOK(p) {
+							return false
+						}
+						g.readable = true
 					} else if sys.ID == "snes" {
 						if !emu.SNESCartOK(p) {
 							return false
@@ -541,6 +547,9 @@ func (a *App) scanList(old map[string]*game, beenaJP bool) ([]*game, map[string]
 		if sys.ID == "explorer" {
 			list = append(list, a.explorerGamesInLeapPad2(sys, old)...)
 		}
+	}
+	if slices.ContainsFunc(list, func(g *game) bool { return g.sys.ID == "flash" }) {
+		go emu.ReadyFlash(filepath.Join(a.Dir, "Storage", "Flash")) // takes seconds the first time
 	}
 	sort.SliceStable(list, func(i, j int) bool { return strings.ToLower(list[i].title) < strings.ToLower(list[j].title) })
 	return list, unknownFiles(a, list)
@@ -1351,7 +1360,7 @@ func (a *App) systemReady(sys emu.System) bool {
 			a.mgFwOK[sys.ID], a.mgFwAt[sys.ID] = ok, time.Now()
 		}
 		return a.mgFwOK[sys.ID]
-	case "ios", "smartcycle", "leapfrogapps", "innotabapps", "leappad1", "plugnplay", "telestory", "smartv", "n64", "pico", "nes", "snes", "gb", "gbc", "gba", "arcade":
+	case "ios", "smartcycle", "leapfrogapps", "innotabapps", "leappad1", "plugnplay", "telestory", "smartv", "n64", "pico", "nes", "flash", "snes", "gb", "gbc", "gba", "arcade":
 		return true // no firmware: Hopper supplies iOS itself; LeapPad books carry their own
 	case "vsmile", "vsmilemotion":
 		_, err := emu.FindVSmileBIOS(filepath.Join(a.Dir, "Firmware", sys.Folder))

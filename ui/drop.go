@@ -404,6 +404,9 @@ func (a *App) addFolder(dir string, say func(string)) (string, error) {
 	var done []string
 	games := 0
 	for _, f := range files {
+		if fileExists(filepath.Dir(f) + ".swf") {
+			continue // a part of the Flash game beside its folder, copied with it
+		}
 		kind, sys, err := identifyDrop(f)
 		if err != nil {
 			continue
@@ -450,6 +453,14 @@ func (a *App) addGame(p, sys string, say func(string)) (string, error) {
 	for _, ext := range exts {
 		if _, err := os.Stat(base + ext); err == nil {
 			copyFile(base+ext, strings.TrimSuffix(dst, filepath.Ext(dst))+ext)
+		}
+	}
+	if sys == "Flash" {
+		// the files that belong to the game are in a folder with its name
+		if fi, err := os.Stat(base); err == nil && fi.IsDir() {
+			if err := os.CopyFS(strings.TrimSuffix(dst, filepath.Ext(dst)), os.DirFS(base)); err != nil {
+				return "", err
+			}
 		}
 	}
 	name := sys

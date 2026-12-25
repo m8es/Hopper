@@ -1,6 +1,6 @@
 # Building
 
-Requires Go 1.24 or newer. No other dependencies (standard library only, no cgo).
+Requires Go 1.24 or newer. No cgo. The one module used, wazero, is fetched by Go itself.
 
 Windows program (from Windows, Linux or macOS):
 
@@ -14,7 +14,12 @@ Developer tools (any OS):
     go build -o playtest  ./cmd/playtest    # real-time run reporting speed, 3D frame rate and sound gaps
     go build -o statetest ./cmd/statetest   # save a state in a live session, run on, load it back, check
     go build -o clickhead ./cmd/clickhead   # ClickStart without a window: -bios -cart -frames -shot -in -io -voice
+    go build -o flashhead ./cmd/flashhead   # Flash without a window: -secs -in -shot -wav -states -look -vars
     go build -o clicktest ./cmd/clicktest   # ClickStart through the session layer (pointer, keys), saving pictures
+
+The Flash player (systems/flash/flash.wasm.gz) is in the repository, built. To build it after a change in
+systems/flash/player, run `systems/flash/player/build.sh`; it needs Rust with the wasm32-wasip1 target. A new
+build does not load the save states of the one before it.
 
 Examples:
 
