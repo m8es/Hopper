@@ -470,13 +470,25 @@ func (m *Machine) Stage() []Thing {
 }
 
 // Values reads variables of the movie's program by their paths, such as
-// "_root.hero.health": "undefined" for one that is not there.
+// "_root.hero.health": "undefined" for one that is not there. In an
+// ActionScript 3 movie a step may also be the name of something on the stage,
+// "#2" for the third thing in a clip or a place in an array, and the first
+// step the name of a class.
 func (m *Machine) Values(paths ...string) []string {
 	at, n, err := m.put([]byte(strings.Join(paths, "\n")))
 	if err != nil {
 		panic(err)
 	}
 	return strings.Split(strings.TrimSuffix(m.text(m.must("hopper_values", at, n)), "\n"), "\n")
+}
+
+// Members lists what the thing at a path holds, as "name=value".
+func (m *Machine) Members(path string) []string {
+	v := m.Values(path + ".*")[0]
+	if v == "" || v == "undefined" {
+		return nil
+	}
+	return strings.Split(v, "\x1f")
 }
 
 // text reads what a call answered with: the place times 2^32, and the length.

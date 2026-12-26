@@ -2,6 +2,8 @@ package flash_test
 
 import (
 	"bytes"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -70,6 +72,12 @@ func TestKeysAndStage(t *testing.T) {
 	run(m, 20)
 	if v := m.Values("_root.box._x", "_root.nothing"); len(v) != 2 || v[0] != "60" || v[1] != "undefined" {
 		t.Errorf("the box is at %q", v)
+	}
+	if l := m.Members("_root"); !slices.ContainsFunc(l, func(s string) bool { return strings.HasPrefix(s, "box=") }) {
+		t.Errorf("the movie holds %q", l)
+	}
+	if l := m.Members("_root.nothing"); l != nil {
+		t.Errorf("nothing holds %q", l)
 	}
 	var box *flash.Thing
 	for _, s := range m.Stage() {
