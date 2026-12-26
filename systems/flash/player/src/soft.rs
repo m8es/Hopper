@@ -845,6 +845,9 @@ impl RenderBackend for SoftRenderer {
 
     fn create_empty_texture(&mut self, width: NonZeroU32, height: NonZeroU32) -> Result<BitmapHandle, Error> {
         let (w, h) = (width.get(), height.get());
+        if w as u64 * h as u64 > 80_000_000 {
+            return Err(Error::TooLarge); // it is drawn without its filters then
+        }
         Ok(BitmapHandle(Arc::new(Tex { w, h, px: RefCell::new(vec![0; (w * h) as usize]) })))
     }
 
