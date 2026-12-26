@@ -2,7 +2,9 @@ package flash_test
 
 import (
 	"bytes"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -181,7 +183,8 @@ func TestVersion(t *testing.T) {
 
 // A list of XML nodes has the attributes of the nodes in it.
 func TestAttributesInLists(t *testing.T) {
-	m, err := flash.New(flashtest.Movie3(), flash.Options{Seed: 1, Start: time.Unix(1e9, 0)})
+	var log []string
+	m, err := flash.New(flashtest.Movie3(), flash.Options{Seed: 1, Start: time.Unix(1e9, 0), Log: func(s string) { log = append(log, s) }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,5 +192,25 @@ func TestAttributesInLists(t *testing.T) {
 	run(m, 4)
 	if v := m.Values("_root.list", "_root.node", "_root.child", "_root.none"); !slices.Equal(v, []string{"true", "true", "true", "false"}) {
 		t.Errorf("in a list, in a node, a child, one that isn't there: %q", v)
+	}
+	if !strings.Contains(strings.Join(log, "\n"), "Error #1009") {
+		t.Errorf("the log doesn't tell of the error: %q", log)
+	}
+}
+
+// However short an MP3 is, its length is known.
+func TestSoundLength(t *testing.T) {
+	for _, frames := range []int{2, 8, 100} {
+		m, err := flash.New(flashtest.Sound(), flash.Options{Seed: 1, Start: time.Unix(1e9, 0),
+			File: func(string) ([]byte, bool) { return flashtest.Silence(frames), true }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run(m, 10)
+		v := m.Values("_root.s.duration")
+		if n, _ := strconv.ParseFloat(v[0], 64); math.Abs(n-float64(frames)*1152/44.1) > 1 {
+			t.Errorf("%d frames last %q ms", frames, v)
+		}
+		m.Close()
 	}
 }

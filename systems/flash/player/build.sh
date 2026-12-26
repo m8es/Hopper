@@ -17,6 +17,9 @@
 # - '@name' in a list of XML nodes looks for an attribute, as it does in Flash
 #   and as Ruffle does for a single node. The monsters of Regular Show: Battle
 #   of the Behemoths hardly fought without it;
+# - an MP3 of only a few frames, whose length can't be guessed from its first
+#   ones, is counted through. It had a length of 0, and Finn & Bones stopped for
+#   good at its shortest sound;
 # - the player's version can be told in a way of ours, see SHOWN in lib.rs.
 set -e
 cd "$(dirname "$0")"
@@ -48,7 +51,8 @@ i\    fn has_property_via_in(self, activation: \&mut Activation<'"'_, 'gc"'>, na
 i\        Ok(self.has_property(\&handle_input_multiname(name.clone(), activation)))
 i\    }
 }' "$src/core/src/avm2/object/xml_list_object.rs"
-for f in avm1/globals avm2/object/xml_list_object system_properties lib; do
+sed -i 's/^    let num_sample_frames = track.codec_params.n_frames.unwrap_or_default() as u32;$/    let num_sample_frames = match track.codec_params.n_frames { Some(n) => n as u32, None => Mp3Decoder::new(Cursor::new(data.clone()))?.count() as u32 };/' "$src/core/src/backend/audio/decoders/mp3.rs"
+for f in backend/audio/decoders/mp3 avm1/globals avm2/object/xml_list_object system_properties lib; do
 	if git -C "$src" diff --quiet -- core/src/$f.rs; then echo "$f.rs was not changed" >&2; exit 1; fi
 done
 use() { echo "patch.\"$url\".$1.path=\"$src/$2\""; }
