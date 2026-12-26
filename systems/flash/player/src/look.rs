@@ -7,7 +7,7 @@ use ruffle_core::avm2::object::TObject;
 use ruffle_core::avm2::property::Property as Property2;
 use ruffle_core::avm2::{Activation as Activation2, Multiname as Multiname2, Value as Value2};
 use ruffle_core::context::UpdateContext;
-use ruffle_core::display_object::{BoundsMode, DisplayObject, TDisplayObject, TDisplayObjectContainer};
+use ruffle_core::display_object::{BoundsMode, DisplayObject, TDisplayObject, TDisplayObjectContainer, TInteractiveObject};
 use ruffle_core::string::AvmString;
 use std::fmt::Write;
 
@@ -17,8 +17,9 @@ fn clean(s: &str) -> String {
 
 /// Everything on the stage, a line each, from back to front: how deep it is
 /// nested, kind, name, class or character number, left, top, right and
-/// bottom (in the movie's pixels), frame, visible and opaque (0 to 1), and
-/// text, with tabs between.
+/// bottom (in the movie's pixels; of a button with nothing drawn, those of the
+/// place to click), frame, visible and opaque (0 to 1; a button
+/// that works has more than 0), and text, with tabs between.
 pub fn stage(p: &mut Player) -> String {
     p.mutate_with_update_context(|c| {
         let mut out = String::new();
@@ -41,7 +42,15 @@ fn object<'gc>(
 ) {
     let seen = seen && o.visible();
     let alpha = alpha * o.alpha();
-    let b = to_movie * o.world_bounds(BoundsMode::Engine);
+    let button = o.as_avm1_button().is_some() || o.as_avm2_button().is_some();
+    let mut b = o.world_bounds(BoundsMode::Engine);
+    if button && (!b.is_valid() || b.width() == swf::Twips::ZERO || b.height() == swf::Twips::ZERO) {
+        // it only has a place to click, with nothing drawn
+        if let Some(i) = o.as_interactive() {
+            b = i.highlight_bounds();
+        }
+    }
+    let b = to_movie * b;
     let kind = format!("{o:?}");
     let kind = kind.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
     let name = o.name().map(|n| n.to_string()).unwrap_or_default();
@@ -65,7 +74,12 @@ fn object<'gc>(
         b[1],
         b[2],
         b[3],
-        if seen { alpha } else { 0.0 },
+        // a button works however clear it is, so it is never quite 0
+        match (seen, button) {
+            (false, _) => 0.0,
+            (_, true) => alpha.max(0.001),
+            _ => alpha,
+        },
         clean(&text)
     );
     if let Some(k) = o.as_container() {
