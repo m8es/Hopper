@@ -395,6 +395,8 @@ pub unsafe extern "C" fn hopper_load(
         say(2, "the movie's address makes no sense");
         return -1;
     };
+    // Old games read one digit of the version, and take 32 for 3.
+    ruffle_core::system_properties::SHOWN.set((movie.version() <= 8).then_some("9,0,124,0"));
     let fps = movie.frame_rate().to_f64();
     let (w, h) = (movie.width().to_pixels(), movie.height().to_pixels());
     let (w, h) = ((w * scale).round().clamp(1.0, 4096.0) as u32, (h * scale).round().clamp(1.0, 4096.0) as u32);

@@ -160,3 +160,21 @@ func TestNoMovie(t *testing.T) {
 		t.Error("a broken movie was started")
 	}
 }
+
+// A movie of Flash 8 or older is told a version of one digit; a newer one the
+// real one.
+func TestVersion(t *testing.T) {
+	for swf, want := range map[byte]string{8: "LNX 9,", 9: "LNX 32,"} {
+		movie := flashtest.Movie()
+		movie[3] = swf
+		m, err := flash.New(movie, flash.Options{Seed: 1, Start: time.Unix(1e9, 0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run(m, 5)
+		if v := m.Values("_root.$version"); len(v) != 1 || !strings.HasPrefix(v[0], want) {
+			t.Errorf("a movie of Flash %d is told %q", swf, v)
+		}
+		m.Close()
+	}
+}
