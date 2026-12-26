@@ -5,7 +5,13 @@
 #
 # look.rs reads parts of a running movie that Ruffle keeps to itself, so
 # Ruffle's source is taken as it is at the version named in Cargo.toml, and
-# only its module list is changed: four private modules are made public.
+# only these places are changed in it (the changes are made each time, so they
+# may be edited here):
+# - four private modules are made public;
+# - movies up to Flash 8 can't take away a clip above depth 1048575, as the
+#   players of their day couldn't. Toon Shift relies on it: its briefing "takes
+#   itself away" up there and then goes on with its script;
+# - the player's version can be told in a way of ours, see SHOWN in lib.rs.
 set -e
 cd "$(dirname "$0")"
 url=https://github.com/ruffle-rs/ruffle
@@ -16,9 +22,18 @@ if [ ! -d "$src" ]; then
 	git init -q "$src.new"
 	git -C "$src.new" fetch -q --depth 1 "$url" "$rev"
 	git -C "$src.new" checkout -q FETCH_HEAD
-	sed -i -E 's/^mod (display_object|avm1|avm2|library);/pub mod \1;/' "$src.new/core/src/lib.rs"
 	mv "$src.new" "$src"
 fi
+git -C "$src" checkout -q -- .
+sed -i -E 's/^mod (display_object|avm1|avm2|library|system_properties);/pub mod \1;/' "$src/core/src/lib.rs"
+sed -i 's/depth < AVM_MAX_REMOVE_DEPTH \&\&/depth < (if activation.swf_version() <= 8 { AVM_DEPTH_BIAS + 1_048_576 } else { AVM_MAX_REMOVE_DEPTH }) \&\&/' "$src/core/src/avm1/globals.rs"
+sed -i -E 's/^(    pub fn get_version_string\(&self, player_version: u8\) -> String \{)$/\1\n        if let Some(v) = SHOWN.get() { return format!("{} {v}", self.manufacturer.get_platform_name()); }/' "$src/core/src/system_properties.rs"
+cat >> "$src/core/src/system_properties.rs" <<'EOF'
+thread_local! { pub static SHOWN: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) }; }
+EOF
+for f in avm1/globals system_properties lib; do
+	if git -C "$src" diff --quiet -- core/src/$f.rs; then echo "$f.rs was not changed" >&2; exit 1; fi
+done
 use() { echo "patch.\"$url\".$1.path=\"$src/$2\""; }
 cargo build --release --target wasm32-wasip1 \
 	--config "$(use ruffle_core core)" --config "$(use ruffle_render render)" \
