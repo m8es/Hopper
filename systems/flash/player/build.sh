@@ -24,6 +24,10 @@
 # - an MP3 of only a few frames, whose length can't be guessed from its first
 #   ones, is counted through. It had a length of 0, and Finn & Bones stopped for
 #   good at its shortest sound;
+# - a method taken as a value (a listener, as a rule) is kept with its object,
+#   not with the class. Kept with the class, no object whose method ever was a
+#   listener could be freed: Finn & Bones took twice as long for a frame after
+#   five minutes, with 400 clips running that had long left the stage;
 # - the player's version can be told in a way of ours, see SHOWN in lib.rs.
 set -e
 cd "$(dirname "$0")"
@@ -57,7 +61,31 @@ i\        Ok(self.has_property(\&handle_input_multiname(name.clone(), activation
 i\    }
 }' "$src/core/src/avm2/object/xml_list_object.rs"
 sed -i 's/^    let num_sample_frames = track.codec_params.n_frames.unwrap_or_default() as u32;$/    let num_sample_frames = match track.codec_params.n_frames { Some(n) => n as u32, None => Mp3Decoder::new(Cursor::new(data.clone()))?.count() as u32 };/' "$src/core/src/backend/audio/decoders/mp3.rs"
-for f in backend/audio/decoders/mp3 avm1/globals avm2/object/xml_list_object system_properties lib; do
+sed -i -e "/^    vtable: Lock<VTable<'gc>>,/a\\\\n    /// Its methods that were taken as values.\\n    bound: RefLock<fnv::FnvHashMap<usize, FunctionObject<'gc>>>," \
+	-e 's/^            vtable: Lock::new(vtable),/&\n            bound: RefLock::new(Default::default()),/' \
+	-e 's/^use crate::avm2::object::{ClassObject, Object, TObject};/use crate::avm2::object::{ClassObject, FunctionObject, Object, TObject};/' "$src/core/src/avm2/object/script_object.rs"
+cat >> "$src/core/src/avm2/object/script_object.rs" <<'EOF'
+
+impl<'gc> ScriptObjectWrapper<'gc> {
+    /// The object's methods that were taken as values, by the method's place.
+    pub fn bound(&self, mc: &Mutation<'gc>) -> RefMut<'_, fnv::FnvHashMap<usize, FunctionObject<'gc>>> {
+        unlock!(Gc::write(mc, self.0), ScriptObjectData, bound).borrow_mut()
+    }
+}
+EOF
+sed -i '/^    pub fn bound_methods(/i\    pub fn place(self) -> usize { Gc::as_ptr(self.0) as usize }\n' "$src/core/src/avm2/method.rs"
+sed -i -e '/^        let mut bound_methods = full_method.method.bound_methods/{
+i\        if let Value::Object(o) = receiver {
+i\            let place = full_method.method.place();
+i\            let known = crate::avm2::object::TObject::base(\&o).bound(context.gc()).get(\&place).copied();
+i\            return known.unwrap_or_else(|| {
+i\                let f = FunctionObject::from_method(context, full_method.method, full_method.scope(), Some(receiver), full_method.super_class_obj);
+i\                crate::avm2::object::TObject::base(\&o).bound(context.gc()).insert(place, f);
+i\                f
+i\            });
+i\        }
+}' "$src/core/src/avm2/vtable.rs"
+for f in avm2/vtable avm2/method avm2/object/script_object backend/audio/decoders/mp3 avm1/globals avm2/object/xml_list_object system_properties lib; do
 	if git -C "$src" diff --quiet -- core/src/$f.rs; then echo "$f.rs was not changed" >&2; exit 1; fi
 done
 use() { echo "patch.\"$url\".$1.path=\"$src/$2\""; }
