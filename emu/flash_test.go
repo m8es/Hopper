@@ -77,6 +77,10 @@ func TestFlashFiles(t *testing.T) {
 	if FlashOK(filepath.Join(d, "other.zip")) {
 		t.Error("a zip without a movie is taken for a Flash game")
 	}
+	// a counter without its address is not the movie itself
+	if _, ok := opt.File(opt.URL + "?id=12"); ok {
+		t.Error("a movie that asks for ?id=12 gets itself")
+	}
 }
 
 func TestFlashTaps(t *testing.T) {

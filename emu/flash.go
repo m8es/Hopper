@@ -234,7 +234,14 @@ func flashGame(cart string) ([]byte, *flashFiles, flash.Options, error) {
 	name := strings.TrimSuffix(filepath.Base(cart), filepath.Ext(cart))
 	opt := flash.Options{URL: flashRoot + url.PathEscape(name) + ".swf"}
 	if err == nil {
-		opt.File = files.read
+		opt.File = func(address string) ([]byte, bool) {
+			// "?id=1" is the web page the movie was on, where a counter
+			// is asked for with nothing before it: not the movie again
+			if own, _, query := strings.Cut(address, "?"); query && own == opt.URL {
+				return nil, false
+			}
+			return files.read(address)
+		}
 	}
 	return swf, files, opt, err
 }

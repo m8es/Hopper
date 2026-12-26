@@ -445,7 +445,7 @@ type Thing struct {
 	X0, Y0 float64
 	X1, Y1 float64 // its bounds, in the movie's pixels
 	Frame  int     // the frame it is at
-	Alpha  float64 // how opaque it is (0 when it is hidden)
+	Alpha  float64 // how opaque it is (0 when it is hidden; a button that works is never quite 0)
 	Text   string
 }
 
