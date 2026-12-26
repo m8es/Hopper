@@ -1070,6 +1070,7 @@ dependencies = [
  "ruffle_video_software",
  "swf 0.5.0",
  "tiny-skia",
+ "tracing",
  "url",
 ]
 

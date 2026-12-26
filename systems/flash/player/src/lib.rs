@@ -53,6 +53,45 @@ fn say(kind: u32, s: &str) {
     unsafe { log(kind, s.as_ptr(), s.len()) }
 }
 
+/// What Ruffle notes down as an error while the movie plays, for the log: above
+/// all the errors that a movie's own program doesn't catch. The same one again
+/// and again is said once.
+struct Notes(Mutex<String>);
+
+impl tracing::Subscriber for Notes {
+    fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
+        m.is_event() && *m.level() == tracing::Level::ERROR
+    }
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(tracing::level_filters::LevelFilter::ERROR)
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, e: &tracing::Event<'_>) {
+        struct Text(String);
+        impl tracing::field::Visit for Text {
+            fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                if f.name() == "message" {
+                    self.0 = format!("{v:?}");
+                }
+            }
+        }
+        let mut t = Text(String::new());
+        e.record(&mut t);
+        if let Ok(mut last) = self.0.try_lock()
+            && *last != t.0
+        {
+            say(1, &t.0);
+            *last = t.0;
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
 fn host_file(url: &str) -> Option<Vec<u8>> {
     let n = unsafe { file_size(url.as_ptr(), url.len()) };
     let n = usize::try_from(n).ok()?;
@@ -379,6 +418,7 @@ pub unsafe extern "C" fn hopper_load(
     scale: f64,
 ) -> i32 {
     std::panic::set_hook(Box::new(|p| say(2, &p.to_string())));
+    let _ = tracing::subscriber::set_global_default(Notes(Mutex::default()));
     let (swf, url, params) = unsafe { (take(swf, swf_len), take(url, url_len), take(params, params_len)) };
     let url = String::from_utf8_lossy(&url).into_owned();
     let mut movie = match SwfMovieData::from_data(&swf, url.clone(), None, None) {

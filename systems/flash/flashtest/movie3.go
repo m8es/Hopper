@@ -10,7 +10,8 @@ import (
 //	var x:XML = new XML('<a><b c="1"/></a>');
 //
 // and keeps the answers: list is '@c' in x.b, node is '@c' in x.b[0], child is
-// 'b' in x, and none is '@d' in x.b.
+// 'b' in x, and none is '@d' in x.b. Then it asks null for something, and
+// doesn't catch the error.
 func Movie3() []byte {
 	list := func(all ...[]byte) []byte { // how many there are, and one more for the one at 0
 		return append([]byte{byte(len(all) + 1)}, bytes.Join(all, nil)...)
@@ -29,6 +30,7 @@ func Movie3() []byte {
 	)
 	name := func(space, s byte) []byte { return []byte{0x07, space, s} }
 	const ( // what the program does
+		pushNull                                  = 0x20
 		pushByte, pushString, pushScope, popScope = 0x24, 0x2c, 0x30, 0x1d
 		returnVoid, super, construct, newClass    = 0x47, 0x49, 0x4a, 0x58
 		find, lex, scope, getProperty, in         = 0x5d, 0x60, 0x65, 0x66, 0xb4
@@ -56,7 +58,8 @@ func Movie3() []byte {
 			this, pushString, 11, x, getProperty, b, in, initProperty, inList,
 			this, pushString, 11, x, getProperty, b, pushByte, 0, getProperty, index, in, initProperty, inNode,
 			this, pushString, 6, x, in, initProperty, child,
-			this, pushString, 12, x, getProperty, b, in, initProperty, none),
+			this, pushString, 12, x, getProperty, b, in, initProperty, none,
+			pushNull, getProperty, b),
 		method(1),
 		method(2, scope, 0, lex, movieClip, pushScope, lex, movieClip, newClass, 0, popScope, initProperty, test),
 	}, nil)

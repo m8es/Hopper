@@ -40,6 +40,7 @@ func tag(code int, body []byte) []byte {
 // Steps of the movie's program.
 const (
 	multiply = 0x0c
+	pop      = 0x17
 	getVar   = 0x1c
 	setVar   = 0x1d
 	add      = 0x47
@@ -47,6 +48,7 @@ const (
 	set      = 0x4f
 	or       = 0x61
 	call     = 0x52
+	create   = 0x40
 )
 
 func program(steps ...any) []byte {
@@ -125,4 +127,21 @@ func Movie() []byte {
 	}, nil)
 	head := append([]byte("FWS\x08"), binary.LittleEndian.AppendUint32(nil, uint32(8+len(body)))...)
 	return append(head, body...)
+}
+
+// Sound is a movie that loads beep.mp3 as the sound s.
+func Sound() []byte {
+	body := bytes.Join([][]byte{
+		rect(0, 200, 0, 100), {0, 30}, u16(1),
+		tag(12, program("s", 0, "Sound", byte(create), byte(setVar),
+			0, "beep.mp3", 2, "s", byte(getVar), "loadSound", byte(call), byte(pop))),
+		tag(1, nil), tag(0, nil),
+	}, nil)
+	head := append([]byte("FWS\x08"), binary.LittleEndian.AppendUint32(nil, uint32(8+len(body)))...)
+	return append(head, body...)
+}
+
+// Silence is an MP3 of so many frames, 1152 samples each at 44100 a second.
+func Silence(frames int) []byte {
+	return bytes.Repeat(append([]byte{0xff, 0xfb, 0x90, 0}, make([]byte, 413)...), frames)
 }
