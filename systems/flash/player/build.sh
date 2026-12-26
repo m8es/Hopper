@@ -14,6 +14,10 @@
 # - a clip with a filter may be as big as the movie's size allows, however big
 #   it is drawn. Flash leaves the filters out above 2880 pixels, so on a 4K
 #   screen the caves of Ben 10: Cavern Run turned from green to purple;
+# - when it is drawn at more than one and a half times its size, a big clip
+#   that a movie wants kept as a picture only for speed (cacheAsBitmap, no
+#   filter) is drawn anew instead. Hero: 108 keeps all its scenery so, and at 4K
+#   ran out of memory;
 # - '@name' in a list of XML nodes looks for an attribute, as it does in Flash
 #   and as Ruffle does for a single node. The monsters of Regular Show: Battle
 #   of the Behemoths hardly fought without it;
@@ -44,8 +48,9 @@ sed -i -e '/^    fn update($/,/^    ) {$/s/swf_version: u8,/swf_version: u8,\n  
 	-e '/^        let acceptable_size = /,/^        };$/{s/actual_width/wide/g;s/actual_height/high/g}' \
 	-e 's/^        let acceptable_size = /        let (wide, high) = ((actual_width as f32 \/ zoom) as u32, (actual_height as f32 \/ zoom) as u32);\n&/' \
 	-e '/^                    cache.update($/,/^                    );$/s/swf_version,/swf_version,\n                        stage_matrix.a.max(stage_matrix.d).max(1.0),/' \
+	-e 's/^            if width <= u16::MAX as f64 \&\& height <= u16::MAX as f64 {$/            let zoom = context.stage.view_matrix().a;\n            if width <= u16::MAX as f64 \&\& height <= u16::MAX as f64 \&\& !(filters.is_empty() \&\& zoom > 1.5 \&\& width * height > 1_000_000.0) {/' \
 	"$src/core/src/display_object.rs"
-if [ "$(grep -c -e 'zoom: f32,' -e 'wide < 2880' -e 'stage_matrix.a.max' "$src/core/src/display_object.rs")" != 3 ]; then echo "display_object.rs was not changed" >&2; exit 1; fi
+if [ "$(grep -c -e 'zoom > 1.5' -e 'zoom: f32,' -e 'wide < 2880' -e 'stage_matrix.a.max' "$src/core/src/display_object.rs")" != 4 ]; then echo "display_object.rs was not changed" >&2; exit 1; fi
 sed -i -e '/^    fn has_own_property_string($/{
 i\    fn has_property_via_in(self, activation: \&mut Activation<'"'_, 'gc"'>, name: \&Multiname<'"'gc"'>) -> Result<bool, Error<'"'gc"'>> {
 i\        Ok(self.has_property(\&handle_input_multiname(name.clone(), activation)))
