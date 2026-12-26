@@ -11,6 +11,9 @@
 # - movies up to Flash 8 can't take away a clip above depth 1048575, as the
 #   players of their day couldn't. Toon Shift relies on it: its briefing "takes
 #   itself away" up there and then goes on with its script;
+# - a clip with a filter may be as big as the movie's size allows, however big
+#   it is drawn. Flash leaves the filters out above 2880 pixels, so on a 4K
+#   screen the caves of Ben 10: Cavern Run turned from green to purple;
 # - the player's version can be told in a way of ours, see SHOWN in lib.rs.
 set -e
 cd "$(dirname "$0")"
@@ -31,6 +34,12 @@ sed -i -E 's/^(    pub fn get_version_string\(&self, player_version: u8\) -> Str
 cat >> "$src/core/src/system_properties.rs" <<'EOF'
 thread_local! { pub static SHOWN: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) }; }
 EOF
+sed -i -e '/^    fn update($/,/^    ) {$/s/swf_version: u8,/swf_version: u8,\n        zoom: f32,/' \
+	-e '/^        let acceptable_size = /,/^        };$/{s/actual_width/wide/g;s/actual_height/high/g}' \
+	-e 's/^        let acceptable_size = /        let (wide, high) = ((actual_width as f32 \/ zoom) as u32, (actual_height as f32 \/ zoom) as u32);\n&/' \
+	-e '/^                    cache.update($/,/^                    );$/s/swf_version,/swf_version,\n                        stage_matrix.a.max(stage_matrix.d).max(1.0),/' \
+	"$src/core/src/display_object.rs"
+if [ "$(grep -c -e 'zoom: f32,' -e 'wide < 2880' -e 'stage_matrix.a.max' "$src/core/src/display_object.rs")" != 3 ]; then echo "display_object.rs was not changed" >&2; exit 1; fi
 for f in avm1/globals system_properties lib; do
 	if git -C "$src" diff --quiet -- core/src/$f.rs; then echo "$f.rs was not changed" >&2; exit 1; fi
 done
