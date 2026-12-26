@@ -178,3 +178,16 @@ func TestVersion(t *testing.T) {
 		m.Close()
 	}
 }
+
+// A list of XML nodes has the attributes of the nodes in it.
+func TestAttributesInLists(t *testing.T) {
+	m, err := flash.New(flashtest.Movie3(), flash.Options{Seed: 1, Start: time.Unix(1e9, 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	run(m, 4)
+	if v := m.Values("_root.list", "_root.node", "_root.child", "_root.none"); !slices.Equal(v, []string{"true", "true", "true", "false"}) {
+		t.Errorf("in a list, in a node, a child, one that isn't there: %q", v)
+	}
+}

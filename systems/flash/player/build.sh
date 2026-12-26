@@ -14,6 +14,9 @@
 # - a clip with a filter may be as big as the movie's size allows, however big
 #   it is drawn. Flash leaves the filters out above 2880 pixels, so on a 4K
 #   screen the caves of Ben 10: Cavern Run turned from green to purple;
+# - '@name' in a list of XML nodes looks for an attribute, as it does in Flash
+#   and as Ruffle does for a single node. The monsters of Regular Show: Battle
+#   of the Behemoths hardly fought without it;
 # - the player's version can be told in a way of ours, see SHOWN in lib.rs.
 set -e
 cd "$(dirname "$0")"
@@ -40,7 +43,12 @@ sed -i -e '/^    fn update($/,/^    ) {$/s/swf_version: u8,/swf_version: u8,\n  
 	-e '/^                    cache.update($/,/^                    );$/s/swf_version,/swf_version,\n                        stage_matrix.a.max(stage_matrix.d).max(1.0),/' \
 	"$src/core/src/display_object.rs"
 if [ "$(grep -c -e 'zoom: f32,' -e 'wide < 2880' -e 'stage_matrix.a.max' "$src/core/src/display_object.rs")" != 3 ]; then echo "display_object.rs was not changed" >&2; exit 1; fi
-for f in avm1/globals system_properties lib; do
+sed -i -e '/^    fn has_own_property_string($/{
+i\    fn has_property_via_in(self, activation: \&mut Activation<'"'_, 'gc"'>, name: \&Multiname<'"'gc"'>) -> Result<bool, Error<'"'gc"'>> {
+i\        Ok(self.has_property(\&handle_input_multiname(name.clone(), activation)))
+i\    }
+}' "$src/core/src/avm2/object/xml_list_object.rs"
+for f in avm1/globals avm2/object/xml_list_object system_properties lib; do
 	if git -C "$src" diff --quiet -- core/src/$f.rs; then echo "$f.rs was not changed" >&2; exit 1; fi
 done
 use() { echo "patch.\"$url\".$1.path=\"$src/$2\""; }
