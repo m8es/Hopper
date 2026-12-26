@@ -61,6 +61,18 @@ func TestFlashFiles(t *testing.T) {
 			}
 		}
 	}
+	// a website in a zip, as Flashpoint keeps games
+	writeFlashZip(t, filepath.Join(d, "site.zip"), map[string]string{
+		"content/www.example.com/games/a/game.swf": movie, "content/www.example.com/data/1.xml": "three", "content/cdn.example.com/1.xml": "four"})
+	swf, opt, err := OpenFlash(filepath.Join(d, "site.zip"))
+	if err != nil || string(swf) != movie {
+		t.Fatal(err)
+	}
+	for u, want := range map[string]string{"http://www.example.com/data/1.xml": "three", "http://cdn.example.com/1.xml?a=b": "four"} {
+		if b, _ := opt.File(u); string(b) != want {
+			t.Errorf("%s reads %q", u, b)
+		}
+	}
 	writeFlashZip(t, filepath.Join(d, "other.zip"), map[string]string{"a.nes": "NES"})
 	if FlashOK(filepath.Join(d, "other.zip")) {
 		t.Error("a zip without a movie is taken for a Flash game")

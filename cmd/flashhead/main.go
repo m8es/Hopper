@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"leapemu/emu"
 	"leapemu/systems/flash"
 )
 
@@ -41,7 +42,7 @@ func main() {
 	draw := flag.Bool("draw", true, "draw every frame, as when it is played")
 	check := flag.Bool("states", false, "check save states: halfway, save, run on, go back, run again, compare")
 	look := flag.Bool("look", false, "say at the end what is on the stage")
-	vars := flag.String("vars", "", "variables to read at the end, with commas between (_root.score,_root.hero._x)")
+	vars := flag.String("vars", "", "variables to read at the end, with commas between (_root.score,_root.hero._x); _root.hero.* lists all it holds")
 	flag.Parse()
 	die := func(err error) {
 		if err != nil {
@@ -49,7 +50,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	b, err := os.ReadFile(flag.Arg(0))
+	b, opt, err := emu.OpenFlash(flag.Arg(0))
 	die(err)
 	var script []input
 	words := strings.Fields(*in)
@@ -72,17 +73,16 @@ func main() {
 	sort.SliceStable(script, func(i, j int) bool { return script[i].at < script[j].at })
 	flash.CacheDir = filepath.Join(os.TempDir(), "hopper-flash")
 	t0 := time.Now()
-	dir := filepath.Dir(flag.Arg(0))
-	m, err := flash.New(b, flash.Options{URL: *url, Scale: *scale, Seed: *seed, Start: time.Unix(1700000000, 0),
-		File: func(u string) ([]byte, bool) {
-			b, err := os.ReadFile(filepath.Join(dir, filepath.Base(u)))
-			return b, err == nil
-		},
-		Log: func(s string) {
-			if !*quiet {
-				fmt.Println("  |", s)
-			}
-		}})
+	if *url != "" {
+		opt.URL = *url
+	}
+	opt.Scale, opt.Seed, opt.Start = *scale, *seed, time.Unix(1700000000, 0)
+	opt.Log = func(s string) {
+		if !*quiet {
+			fmt.Println("  |", s)
+		}
+	}
+	m, err := flash.New(b, opt)
 	die(err)
 	w, h := m.Size()
 	fmt.Printf("%dx%d, %g frames a second, ready in %v\n", w, h, m.FPS(), time.Since(t0).Round(time.Millisecond))
@@ -183,7 +183,7 @@ func main() {
 	if *vars != "" {
 		names := strings.Split(*vars, ",")
 		for i, v := range m.Values(names...) {
-			fmt.Printf("%s = %s\n", names[i], v)
+			fmt.Printf("%s = %s\n", names[i], strings.ReplaceAll(v, "\x1f", "\n    "))
 		}
 	}
 	if *look {
