@@ -158,6 +158,15 @@ func (f *flashFiles) read(address string) ([]byte, bool) {
 		full = strings.TrimPrefix(full, "flash/")
 	}
 	full = path.Clean(full)
+	if f.zip != nil && u.Host != "" {
+		// a zip of a website, as Flashpoint keeps its games
+		for _, top := range []string{"content", ""} {
+			if e := f.zip[strings.ToLower(path.Join(top, u.Host, full))]; e != nil {
+				b, err := readZipped(e)
+				return b, err == nil
+			}
+		}
+	}
 	for _, n := range []string{full, path.Base(full)} {
 		if !filepath.IsLocal(filepath.FromSlash(n)) || n == "." {
 			continue
@@ -220,6 +229,24 @@ func ReadyFlash(storeDir string) {
 
 var flashReady sync.Once
 
+func flashGame(cart string) ([]byte, *flashFiles, flash.Options, error) {
+	swf, files, err := openFlash(cart)
+	name := strings.TrimSuffix(filepath.Base(cart), filepath.Ext(cart))
+	opt := flash.Options{URL: flashRoot + url.PathEscape(name) + ".swf"}
+	if err == nil {
+		opt.File = files.read
+	}
+	return swf, files, opt, err
+}
+
+// OpenFlash reads a Flash game, a .swf or a .zip, for a program that runs it
+// without Hopper's window: the movie, and where it is and finds its files, as
+// it does in Hopper.
+func OpenFlash(cart string) ([]byte, flash.Options, error) {
+	swf, _, opt, err := flashGame(cart)
+	return swf, opt, err
+}
+
 // StartFlash plays the Flash movie at cart; what it stores is kept in
 // storeDir. scale is how many pixels each of the movie's gets each way.
 func StartFlash(storeDir, cart string, scale float64) (*Session, error) {
@@ -227,17 +254,13 @@ func StartFlash(storeDir, cart string, scale float64) (*Session, error) {
 		return nil, errors.New("choose a game: Flash does nothing without one")
 	}
 	ReadyFlash(storeDir)
-	swf, files, err := openFlash(cart)
+	swf, files, opt, err := flashGame(cart)
 	if err != nil {
 		return nil, err
 	}
+	opt.Scale = scale
 	name := strings.TrimSuffix(filepath.Base(cart), filepath.Ext(cart))
 	core := &flashCore{files: files, held: map[FlashEvent]bool{}}
-	opt := flash.Options{
-		URL:   flashRoot + url.PathEscape(name) + ".swf",
-		Scale: scale,
-		File:  files.read,
-	}
 	if storeDir != "" {
 		os.MkdirAll(storeDir, 0o755)
 		core.save = filepath.Join(storeDir, name+".sav")
